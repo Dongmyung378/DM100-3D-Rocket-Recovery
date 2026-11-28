@@ -2206,14 +2206,14 @@ class RtlsController3D:
             if self._td_started_s is None:
                 self._td_started_s = est.time_s
             # In v2 sloped-pad landings, brief cold-gas nitrogen RCS rate damping during the first
-            # 2.5 s after MECO (strictly 0.0 during final 2.5 s passive standing check; main engine
+            # 3.5 s after MECO (strictly 0.0 during final 1.5 s passive standing check; main engine
             # 100% OFF!) damps 2.5-deg sloped-pad leg rocking (Falcon 9 ASDS standard practice).
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
-            if self.gnc_v2.use_online_mpc and dt_td <= 2.5 and est.rcs_propellant_kg > 0.0:
-                fade_td = 1.0 - _smoothstep((dt_td - 2.0) / 0.5)
-                k_td_damp = 2_000_000.0 * fade_td
-                td_lim = min(90_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
+            if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
+                fade_td = 1.0 - _smoothstep((dt_td - 3.0) / 0.5)
+                k_td_damp = 900_000.0 * fade_td
+                td_lim = min(45_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),
