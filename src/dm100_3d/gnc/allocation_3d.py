@@ -52,6 +52,7 @@ class Allocation3DInput:
     fin_jammed_mask: tuple[bool, bool, bool, bool] | None = None
     fin_jammed_angles_rad: tuple[float, float, float, float] | None = None
     current_fin_deflection_rad: tuple[float, float, float, float] | None = None
+    nominal_fin_deflection_rad: tuple[float, float, float, float] | None = None
     fin_jam_elapsed_s: float | None = None
     vb_gimbal_max_step_deg: float = 1.6
 
@@ -390,7 +391,22 @@ class PriorityControlAllocator3D:
                     max(lo_x, min(hi_x, ax_ret + d_roll)),
                 ]
             fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
-            fin_tau_for_rcs = fin_tau
+            fin_tau_for_rcs = fin_tau.copy()
+            if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
+                # Account for 1st-order fin actuator lag (tau=0.08 s) on the low-inertia roll axis
+                # using noise-free causal commanded-fin state so zero-lag RCS seamlessly fills fast
+                # roll transients (roll pulses / slosh-CG spikes) with zero steady-state RCS use
+                # and zero fin-resolver noise injection.
+                f_rate = radians(fins.deflection_rate_deg_s)
+                f_tau_act = fins.actuator_time_constant_s
+                alpha_mid = 1.0 - exp(-0.5 * inp.control_dt_s / f_tau_act)
+                max_step_mid = 0.5 * f_rate * inp.control_dt_s
+                u_cur = np.asarray(inp.nominal_fin_deflection_rad, dtype=np.float64)
+                u_cmd_arr = np.asarray(fin_cmd, dtype=np.float64)
+                u_mid = u_cur + np.clip(
+                    (u_cmd_arr - u_cur) * alpha_mid, -max_step_mid, max_step_mid
+                )
+                fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
 
         res_after_fin = req_guarded - fin_tau
 

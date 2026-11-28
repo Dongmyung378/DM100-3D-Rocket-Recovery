@@ -13,6 +13,7 @@ Implements `ControllerProtocol3D` strictly causally (TelemetryPacket3D -> Actuat
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from math import asin, atan2, cos, degrees, exp, hypot, log, pi, radians, sin, sqrt
 
@@ -254,6 +255,8 @@ class RtlsController3D:
         self._prev_eo_count: int = 0
         self._prev_fj_count: int = 0
         self._mpc_terminal_latched: bool = False
+        self._fin_model_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self._fin_cmd_queue: deque[tuple[float, float, float, float]] = deque()
 
     def _nominal_mass(self, est: EstimatedState3D) -> float:
         return (
@@ -990,6 +993,16 @@ class RtlsController3D:
                 fin_jammed_mask=fin_jam_mask,
                 fin_jammed_angles_rad=fin_jam_ang,
                 current_fin_deflection_rad=(est.fin_deflection_rad if has_fin_jam else None),
+                nominal_fin_deflection_rad=(
+                    (
+                        self._fin_model_rad[0],
+                        self._fin_model_rad[1],
+                        self._fin_model_rad[2],
+                        self._fin_model_rad[3],
+                    )
+                    if (self.gnc_v2.use_structural_filter and not has_fin_jam)
+                    else None
+                ),
                 fin_jam_elapsed_s=(
                     max(0.0, est.time_s - self.fdir.fin_jam_detected_time_s)
                     if (
@@ -2161,6 +2174,27 @@ class RtlsController3D:
             self.estimator.record_command(est.time_s, cmd_out)
             if self.fdir is not None:
                 self.fdir.record_command(cmd_out)
+            if self.gnc_v2.use_structural_filter:
+                if est.fin_extension < 0.05:
+                    self._fin_model_rad = [0.0, 0.0, 0.0, 0.0]
+                    self._fin_cmd_queue.clear()
+                else:
+                    self._fin_cmd_queue.append(cmd_out.fin_deflection_rad)
+                    if len(self._fin_cmd_queue) > self.sensor_config.action_delay_steps:
+                        u_exec = self._fin_cmd_queue.popleft()
+                    else:
+                        u_exec = (0.0, 0.0, 0.0, 0.0)
+                    dt_f = self.settings.control_dt_s
+                    f_tau = self.vehicle.fins.actuator_time_constant_s
+                    f_rate = radians(self.vehicle.fins.deflection_rate_deg_s)
+                    f_lim = radians(self.vehicle.fins.deflection_limit_deg)
+                    a_f = 1.0 - exp(-dt_f / f_tau)
+                    max_df = f_rate * dt_f
+                    for j in range(4):
+                        df = max(-max_df, min(max_df, (u_exec[j] - self._fin_model_rad[j]) * a_f))
+                        self._fin_model_rad[j] = max(
+                            -f_lim, min(f_lim, self._fin_model_rad[j] + df)
+                        )
             return cmd_out
 
         m_mode = self.fdir.mission_mode if self.fdir is not None else "RTLS"
@@ -2172,14 +2206,14 @@ class RtlsController3D:
             if self._td_started_s is None:
                 self._td_started_s = est.time_s
             # In v2 sloped-pad landings, brief cold-gas nitrogen RCS rate damping during the first
-            # 3.5 s after MECO (strictly 0.0 during final 1.5 s passive standing check; main engine
+            # 2.5 s after MECO (strictly 0.0 during final 2.5 s passive standing check; main engine
             # 100% OFF!) damps 2.5-deg sloped-pad leg rocking (Falcon 9 ASDS standard practice).
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
-            if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                fade_td = 1.0 - _smoothstep((dt_td - 3.0) / 0.5)
-                k_td_damp = 900_000.0 * fade_td
-                td_lim = min(45_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
+            if self.gnc_v2.use_online_mpc and dt_td <= 2.5 and est.rcs_propellant_kg > 0.0:
+                fade_td = 1.0 - _smoothstep((dt_td - 2.0) / 0.5)
+                k_td_damp = 2_000_000.0 * fade_td
+                td_lim = min(90_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),
@@ -2610,16 +2644,16 @@ class RtlsController3D:
                     1.0 - _smoothstep((est.pos_enu_m[2] - 19_000.0) / 8_000.0)
                 )
                 if self.gnc_v2.use_structural_filter:
-                    # Smooth slosh-safe aerodynamic AoA envelope (v2):
-                    # - Low-q terminal glide (q <= 3.5 kPa): 11.5 deg for post-blackout closure.
-                    # - Mid-q subsonic glide (q ~ 7.5..9.0 kPa, z ~ 3..6 km): 6.0 deg cap eliminates
-                    #   the 9 kPa cliff and cuts q*alpha^2 dual-tank slosh-CG roll torque by >60%.
-                    # - High-q transonic/supersonic (q >= 11.5 kPa): 4.5 deg cap.
+                    # Smooth slosh-safe & fin-margin aerodynamic AoA envelope (v2):
+                    # - Low-q terminal glide (q <= 3.2 kPa): 11.0 deg for post-blackout closure.
+                    # - Mid-q subsonic glide (q ~ 7.5..9.0 kPa, z ~ 3..6 km): 4.8 deg cap keeps
+                    #   fins off +/-20 deg stop under 15 m/s crosswinds & cuts slosh roll torque.
+                    # - High-q transonic/supersonic (q >= 11.0 kPa): 4.0 deg cap.
                     q_cap = min(
                         hi_z_cap,
-                        11.5
-                        - 5.5 * _smoothstep((q_pa - 3_500.0) / 4_500.0)
-                        - 1.5 * _smoothstep((q_pa - 8_000.0) / 3_500.0),
+                        11.0
+                        - 6.2 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
+                        - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0),
                     )
                 else:
                     q_cap = min(
@@ -2697,6 +2731,17 @@ class RtlsController3D:
                 )
                 gl_acc_lim = 1.45 - 0.35 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.2
                 gl_acc_guard = 1.85 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
+                if self.gnc_v2.use_structural_filter and not has_fj_gl:
+                    # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
+                    # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)
+                    # never handicaps roll recovery or fights natural aerodynamic roll damping.
+                    roll_err_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
+                    roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
+                    roll_urge = max(
+                        _smoothstep((roll_err_gl - 0.25) / 0.65),
+                        _smoothstep((roll_rate_gl - 0.40) / 0.80),
+                    )
+                    gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
                 if has_fj_gl and (
                     abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
                     or abs(degrees(est.omega_body_rad_s[2])) > 1.5
