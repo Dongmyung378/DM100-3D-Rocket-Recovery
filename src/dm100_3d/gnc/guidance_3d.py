@@ -901,8 +901,8 @@ class RtlsController3D:
             # Budget roll-PD acceleration during high-q Fin-Jam reconfiguration so commanded
             # recovery torque never stacks onto resolver tracking uncertainty above 5.0 deg/s^2,
             # while smoothly restoring full authority if |roll| grows past 2.0 deg.
-            roll_urge_fj = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.8) / 1.4)
-            roll_a_lim_deg = min(roll_a_lim_deg, 1.10 + 1.30 * roll_urge_fj)
+            roll_urge_fj = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.7) / 1.3)
+            roll_a_lim_deg = min(roll_a_lim_deg, 0.85 + 1.55 * roll_urge_fj)
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)

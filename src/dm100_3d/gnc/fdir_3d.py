@@ -165,7 +165,7 @@ class CausalFdir3D:
         huber_sigma = 1.5
 
         mu0, mu1 = self._imm_mu[j]
-        pi00, pi01 = 0.90, 0.10
+        pi00, pi01 = 0.86, 0.14
         pi10, pi11 = 0.02, 0.98
         c0 = max(1e-6, pi00 * mu0 + pi10 * mu1)
         c1 = max(1e-6, pi01 * mu0 + pi11 * mu1)
@@ -497,7 +497,7 @@ class CausalFdir3D:
                             v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
                             v0 = max(-f_rate, min(f_rate, v0))
                             self._init_fin_jam_imm(j, meas_j, v0, f_lim)
-                        lead_s = min(2.75, 1.50 + 0.92 * self.total_delay_steps) * dt
+                        lead_s = min(2.75, 1.40 + 0.88 * self.total_delay_steps) * dt
                         self.fin_jam_angles_rad[j] = self._step_fin_jam_imm(
                             j, meas_j, dt, q_pa, f_rate, f_tau, f_lim, lead_s
                         )
