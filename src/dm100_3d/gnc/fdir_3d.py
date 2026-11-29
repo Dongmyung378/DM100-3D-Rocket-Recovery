@@ -112,7 +112,8 @@ class CausalFdir3D:
         self._imm_p1: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(4)]
         self._imm_x2: list[list[float]] = [[0.0, 0.0] for _ in range(4)]
         self._imm_p2: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(4)]
-        self._imm_mu: list[list[float]] = [[0.70, 0.30] for _ in range(4)]
+        self._imm_mu: list[list[float]] = [[0.80, 0.20] for _ in range(4)]
+        self._imm_ticks: list[int] = [0, 0, 0, 0]
         self.mission_mode: str = "RTLS"
         self.engine_out_detected_time_s: float | None = None
         self.fin_jam_detected_time_s: float | None = None
@@ -133,6 +134,7 @@ class CausalFdir3D:
 
     def _init_fin_jam_imm(self, j: int, x0: float, v0: float, f_lim: float) -> None:
         self._imm_init[j] = True
+        self._imm_ticks[j] = 0
         self._imm_x1[j] = [x0, v0]
         p00 = radians(0.15) ** 2
         self._imm_p1[j] = [p00, 0.0, radians(10.0) ** 2]
@@ -151,17 +153,20 @@ class CausalFdir3D:
         f_lim: float,
         lead_s: float,
     ) -> float:
-        """2-Model Causal IMM tracker (CV runaway + Exponential viscous stop) in scalar 2x2 math."""
+        """2-Model Causal Huber-IRLS IMM tracker (CV runaway + Exponential viscous stop)."""
+        self._imm_ticks[j] += 1
+        ticks = self._imm_ticks[j]
         q_pos = max(0.0, float(q_pa))
         v_rate_q = f_rate / (1.0 + q_pos / 12_500.0)
         tau_jam = max(f_tau * (0.25 + 1.75 * min(1.0, q_pos / 12_500.0)), 1e-3)
         inv_tau = 1.0 / tau_jam
         a_exp = exp(-dt * inv_tau)
-        r_var = radians(0.10) ** 2
+        r_var = radians(0.16) ** 2
+        huber_sigma = 1.5
 
         mu0, mu1 = self._imm_mu[j]
         pi00, pi01 = 0.90, 0.10
-        pi10, pi11 = 0.03, 0.97
+        pi10, pi11 = 0.02, 0.98
         c0 = max(1e-6, pi00 * mu0 + pi10 * mu1)
         c1 = max(1e-6, pi01 * mu0 + pi11 * mu1)
         w11 = pi00 * mu0 / c0
@@ -206,15 +211,22 @@ class CausalFdir3D:
         pm2_01 = w12 * (p12_01 + d12_0 * d12_1) + w22 * (p2_01 + d22_0 * d22_1)
         pm2_11 = w12 * (p12_11 + d12_1 * d12_1) + w22 * (p2_11 + d22_1 * d22_1)
 
-        # Model 1 (CV): F1 = [[1, dt], [0, 1]]
-        qv1 = radians(1.5) ** 2
+        # Model 1 (CV): F1 = [[1, dt], [0, 1]] with covariance-consistent Huber-IRLS R inflation
+        qv1 = radians(1.0) ** 2
         x1p_0 = xm1_0 + dt * xm1_1
         x1p_1 = xm1_1
         p1p_00 = pm1_00 + 2.0 * dt * pm1_01 + (dt * dt) * pm1_11 + 0.25 * (dt * dt) * qv1
         p1p_01 = pm1_01 + dt * pm1_11 + 0.5 * dt * qv1
         p1p_11 = pm1_11 + qv1
         y1 = meas - x1p_0
-        s1 = max(1e-12, p1p_00 + r_var)
+        s1_nom = max(1e-12, p1p_00 + r_var)
+        r1_eff = r_var
+        if ticks > 3:
+            z1 = abs(y1) / sqrt(s1_nom)
+            if z1 > huber_sigma:
+                rat1 = min(4.0, z1 / huber_sigma)
+                r1_eff = r_var * rat1 * rat1
+        s1 = max(1e-12, p1p_00 + r1_eff)
         k1_0 = p1p_00 / s1
         k1_1 = p1p_01 / s1
         nx1_0 = max(-f_lim, min(f_lim, x1p_0 + k1_0 * y1))
@@ -226,22 +238,29 @@ class CausalFdir3D:
             max(1e-12, p1p_11 - k1_1 * p1p_01),
         ]
 
-        # Model 2 (EXP): F2 = [[a_exp, 1 - a_exp], [0, 1]]
-        # Widen x_stop process noise while CV dominates so EXP tracks ahead during long runaways.
+        # Model 2 (EXP): F2 = [[a_exp, 1 - a_exp], [0, 1]] with Huber-IRLS & settled freeze
         b_exp = 1.0 - a_exp
-        qs2 = radians(0.36 if mu0 > 0.60 else 0.12) ** 2
+        qs_deg = 0.006 if ticks > 55 else (0.125 if mu0 > 0.60 else 0.05)
+        qs2 = radians(qs_deg) ** 2
         x2p_0 = a_exp * xm2_0 + b_exp * xm2_1
         x2p_1 = xm2_1
         p2p_00 = (
             a_exp * a_exp * pm2_00
             + 2.0 * a_exp * b_exp * pm2_01
             + b_exp * b_exp * pm2_11
-            + radians(0.02) ** 2
+            + radians(0.015) ** 2
         )
         p2p_01 = a_exp * pm2_01 + b_exp * pm2_11
         p2p_11 = pm2_11 + qs2
         y2 = meas - x2p_0
-        s2 = max(1e-12, p2p_00 + r_var)
+        s2_nom = max(1e-12, p2p_00 + r_var)
+        r2_eff = r_var
+        if ticks > 3:
+            z2 = abs(y2) / sqrt(s2_nom)
+            if z2 > huber_sigma:
+                rat2 = min(4.0, z2 / huber_sigma)
+                r2_eff = r_var * rat2 * rat2
+        s2 = max(1e-12, p2p_00 + r2_eff)
         k2_0 = p2p_00 / s2
         k2_1 = p2p_01 / s2
         nx2_0 = max(-f_lim, min(f_lim, x2p_0 + k2_0 * y2))
@@ -253,15 +272,15 @@ class CausalFdir3D:
             max(1e-12, p2p_11 - k2_1 * p2p_01),
         ]
 
-        # Bayesian mode probability update
-        ll1 = exp(-0.5 * min(20.0, (y1 * y1) / s1)) / sqrt(s1)
-        ll2 = exp(-0.5 * min(20.0, (y2 * y2) / s2)) / sqrt(s2)
+        # Bayesian mode probability update (using nominal innovation variance)
+        ll1 = exp(-0.5 * min(20.0, (y1 * y1) / s1_nom)) / sqrt(s1_nom)
+        ll2 = exp(-0.5 * min(20.0, (y2 * y2) / s2_nom)) / sqrt(s2_nom)
         pr0 = c0 * ll1
         pr1 = c1 * ll2
         pr_sum = pr0 + pr1
         if pr_sum > 1e-18:
-            nm0 = max(0.02, min(0.98, pr0 / pr_sum))
-            nm1 = max(0.02, min(0.98, pr1 / pr_sum))
+            nm0 = max(0.01, min(0.99, pr0 / pr_sum))
+            nm1 = max(0.01, min(0.99, pr1 / pr_sum))
             inv_s = 1.0 / (nm0 + nm1)
             nm0 *= inv_s
             nm1 *= inv_s
@@ -269,12 +288,21 @@ class CausalFdir3D:
         else:
             nm0, nm1 = mu0, mu1
 
-        # Physics-matched forward prediction over lead_s
-        pred1 = max(-f_lim, min(f_lim, nx1_0 + nx1_1 * lead_s))
-        a_lead = exp(-lead_s * inv_tau)
-        pred2 = max(-f_lim, min(f_lim, a_lead * nx2_0 + (1.0 - a_lead) * nx2_1))
+        v_est_signed = nm0 * nx1_1 + nm1 * ((nx2_1 - nx2_0) * inv_tau)
         self._fin_jam_pos_rad[j] = nm0 * nx1_0 + nm1 * nx2_0
-        self._fin_jam_vel_rad_s[j] = nm0 * nx1_1 + nm1 * ((nx2_1 - nx2_0) * inv_tau)
+        self._fin_jam_vel_rad_s[j] = v_est_signed
+
+        # Smooth zero-lead taper once settled onto mechanical stop (eliminates post-stop jitter!)
+        v_est_abs = abs(v_est_signed)
+        if ticks > 55 and v_est_abs < radians(1.5):
+            return nx2_0
+        vc_u = max(0.0, min(1.0, (v_est_abs - radians(0.8)) / radians(2.5)))
+        v_conf = vc_u * vc_u * (3.0 - 2.0 * vc_u)
+        eff_lead = lead_s * v_conf
+
+        pred1 = max(-f_lim, min(f_lim, nx1_0 + nx1_1 * eff_lead))
+        a_lead = exp(-eff_lead * inv_tau)
+        pred2 = max(-f_lim, min(f_lim, a_lead * nx2_0 + (1.0 - a_lead) * nx2_1))
         return nm0 * pred1 + nm1 * pred2
 
     def update(
@@ -469,7 +497,7 @@ class CausalFdir3D:
                             v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
                             v0 = max(-f_rate, min(f_rate, v0))
                             self._init_fin_jam_imm(j, meas_j, v0, f_lim)
-                        lead_s = min(2.75, 1.48 + 0.92 * self.total_delay_steps) * dt
+                        lead_s = min(2.75, 1.50 + 0.92 * self.total_delay_steps) * dt
                         self.fin_jam_angles_rad[j] = self._step_fin_jam_imm(
                             j, meas_j, dt, q_pa, f_rate, f_tau, f_lim, lead_s
                         )

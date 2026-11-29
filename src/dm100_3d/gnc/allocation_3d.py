@@ -326,7 +326,7 @@ class PriorityControlAllocator3D:
                         lo_j, hi_j = bounds_4[j]
                         if el_j <= 0.90 and abs(df_lead) > radians(0.10):
                             lead_taper = max(0.0, min(1.0, (0.90 - el_j) / 0.22))
-                            lead_gain = 1.0 + 1.40 * lead_taper
+                            lead_gain = 1.0 + 1.20 * lead_taper
                             u_cmd_j = max(lo_j, min(hi_j, cur_j + lead_gain * df_lead))
                             fin_cmd[j] = u_cmd_j
                         else:
