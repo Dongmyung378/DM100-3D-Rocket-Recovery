@@ -136,10 +136,9 @@ class CausalFdir3D:
         self._imm_x1[j] = [x0, v0]
         p00 = radians(0.15) ** 2
         self._imm_p1[j] = [p00, 0.0, radians(10.0) ** 2]
-        x_stop0 = max(-f_lim, min(f_lim, x0 + v0 * 0.14))
-        self._imm_x2[j] = [x0, x_stop0]
+        self._imm_x2[j] = [x0, max(-f_lim, min(f_lim, x0 + v0 * 0.16))]
         self._imm_p2[j] = [p00, 0.0, radians(4.0) ** 2]
-        self._imm_mu[j] = [0.70, 0.30]
+        self._imm_mu[j] = [0.80, 0.20]
 
     def _step_fin_jam_imm(
         self,
@@ -161,7 +160,7 @@ class CausalFdir3D:
         r_var = radians(0.10) ** 2
 
         mu0, mu1 = self._imm_mu[j]
-        pi00, pi01 = 0.88, 0.12
+        pi00, pi01 = 0.90, 0.10
         pi10, pi11 = 0.03, 0.97
         c0 = max(1e-6, pi00 * mu0 + pi10 * mu1)
         c1 = max(1e-6, pi01 * mu0 + pi11 * mu1)
@@ -228,8 +227,9 @@ class CausalFdir3D:
         ]
 
         # Model 2 (EXP): F2 = [[a_exp, 1 - a_exp], [0, 1]]
+        # Widen x_stop process noise while CV dominates so EXP tracks ahead during long runaways.
         b_exp = 1.0 - a_exp
-        qs2 = radians(0.08) ** 2
+        qs2 = radians(0.36 if mu0 > 0.60 else 0.12) ** 2
         x2p_0 = a_exp * xm2_0 + b_exp * xm2_1
         x2p_1 = xm2_1
         p2p_00 = (
@@ -469,7 +469,7 @@ class CausalFdir3D:
                             v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
                             v0 = max(-f_rate, min(f_rate, v0))
                             self._init_fin_jam_imm(j, meas_j, v0, f_lim)
-                        lead_s = min(2.75, 1.50 + 0.90 * self.total_delay_steps) * dt
+                        lead_s = min(2.75, 1.48 + 0.92 * self.total_delay_steps) * dt
                         self.fin_jam_angles_rad[j] = self._step_fin_jam_imm(
                             j, meas_j, dt, q_pa, f_rate, f_tau, f_lim, lead_s
                         )
