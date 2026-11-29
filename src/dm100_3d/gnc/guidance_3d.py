@@ -890,10 +890,7 @@ class RtlsController3D:
             roll_rate_limit_deg_s if roll_rate_limit_deg_s is not None else s.roll_rate_limit_deg_s
         )
         r_lims = (r_lim_xy, r_lim_xy, r_lim_z)
-        roll_a_deg = s.roll_accel_limit_deg_s2
-        if self.gnc_v2.use_structural_filter and not est.upper_attached and q_pa >= 5_000.0:
-            roll_a_deg = roll_a_deg - 0.55 * _smoothstep((q_pa - 5_000.0) / 7_000.0)
-        a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_deg))
+        a_lims = (a_lim_xy, a_lim_xy, radians(s.roll_accel_limit_deg_s2))
 
         des_alpha = np.zeros(3, dtype=np.float64)
         for ax in range(3):
@@ -2849,17 +2846,18 @@ class RtlsController3D:
                     else 0.0
                 )
                 gl_acc_lim = 1.45 - 0.35 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.2
-                gl_acc_guard = 1.80 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
+                gl_acc_guard = 1.85 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
                 if self.gnc_v2.use_structural_filter and not has_fj_gl:
-                    # Smoothly preserve roll braking authority (up to 2.20 deg/s^2) during external
-                    # roll pulses or slosh-CG roll spikes without stacking > 4.0 deg/s^2 at high-q.
+                    # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
+                    # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)
+                    # never handicaps roll recovery or fights natural aerodynamic roll damping.
                     roll_err_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
                     roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
                     roll_urge = max(
-                        _smoothstep((roll_err_gl - 0.30) / 0.70),
-                        _smoothstep((roll_rate_gl - 0.45) / 0.85),
+                        _smoothstep((roll_err_gl - 0.25) / 0.65),
+                        _smoothstep((roll_rate_gl - 0.40) / 0.80),
                     )
-                    gl_acc_guard = max(gl_acc_guard, 1.35 + 0.85 * roll_urge)
+                    gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
                 if has_fj_gl and (
                     abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
                     or abs(degrees(est.omega_body_rad_s[2])) > 1.5
