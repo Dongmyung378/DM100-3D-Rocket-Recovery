@@ -52,6 +52,7 @@ class Allocation3DInput:
     fin_jammed_mask: tuple[bool, bool, bool, bool] | None = None
     fin_jammed_angles_rad: tuple[float, float, float, float] | None = None
     current_fin_deflection_rad: tuple[float, float, float, float] | None = None
+    nominal_fin_deflection_rad: tuple[float, float, float, float] | None = None
     fin_jam_elapsed_s: float | None = None
     vb_gimbal_max_step_deg: float = 1.6
 
@@ -292,9 +293,9 @@ class PriorityControlAllocator3D:
 
             fin_cmd = [float(u_sol[0]), float(u_sol[1]), float(u_sol[2]), float(u_sol[3])]
             fin_tau = t_ref + b_fin @ (u_sol - u_ref)
-            # Smooth slew-midpoint fin torque for Stage-3 RCS: `cur_j` lags the true plant fin by
-            # 1.0*dt (resolver lag), so advance 1.5*dt and smoothly blend [0.25, 0.55] deg into
-            # `u_sol` so RCS engages immediately on jam detection AND ramps off with zero step kick!
+            # Smooth slew-midpoint fin torque for Stage-3 RCS + causal actuator-lag lead
+            # pre-compensation during the first 0.40 s of active Fin-Jam reconfiguration so
+            # healthy fins slew at full rate instead of lagging behind the 0.08 s time constant.
             if inp.current_fin_deflection_rad is not None:
                 f_rate = radians(fins.deflection_rate_deg_s)
                 f_tau_act = fins.actuator_time_constant_s
@@ -302,7 +303,7 @@ class PriorityControlAllocator3D:
                 # Tight slew ramp during first 0.65 s of jam recovery for smooth RCS handoff,
                 # then smoothly widen to [0.75, 1.45] deg so steady resolver noise never chatters.
                 el_j = inp.fin_jam_elapsed_s if inp.fin_jam_elapsed_s is not None else 0.0
-                w_el = max(0.0, min(1.0, (el_j - 0.65) / 0.60))
+                w_el = max(0.0, min(1.0, (el_j - 0.70) / 0.60))
                 gate_lo = radians(0.15 + 0.60 * w_el)
                 gate_hi = radians(0.45 + 1.00 * w_el)
                 u_mid = np.zeros(4, dtype=np.float64)
@@ -311,7 +312,16 @@ class PriorityControlAllocator3D:
                         u_mid[j] = u_sol[j]
                     else:
                         cur_j = float(inp.current_fin_deflection_rad[j])
-                        df_j = float(u_sol[j]) - cur_j
+                        df_lead = float(u_sol[j]) - cur_j
+                        lo_j, hi_j = bounds_4[j]
+                        if el_j <= 0.70 and abs(df_lead) > radians(0.30):
+                            lead_taper = max(0.0, min(1.0, (0.70 - el_j) / 0.18))
+                            lead_gain = 1.0 + 0.60 * lead_taper
+                            u_cmd_j = max(lo_j, min(hi_j, cur_j + lead_gain * df_lead))
+                            fin_cmd[j] = u_cmd_j
+                        else:
+                            u_cmd_j = float(u_sol[j])
+                        df_j = u_cmd_j - cur_j
                         step_j = max(
                             -f_rate * dt_pred,
                             min(f_rate * dt_pred, df_j * (1.0 - exp(-dt_pred / f_tau_act))),
@@ -381,7 +391,22 @@ class PriorityControlAllocator3D:
                     max(lo_x, min(hi_x, ax_ret + d_roll)),
                 ]
             fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
-            fin_tau_for_rcs = fin_tau
+            fin_tau_for_rcs = fin_tau.copy()
+            if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
+                # Account for 1st-order fin actuator lag (tau=0.08 s) on the low-inertia roll axis
+                # using noise-free causal commanded-fin state so zero-lag RCS seamlessly fills fast
+                # roll transients (roll pulses / slosh-CG spikes) with zero steady-state RCS use
+                # and zero fin-resolver noise injection.
+                f_rate = radians(fins.deflection_rate_deg_s)
+                f_tau_act = fins.actuator_time_constant_s
+                alpha_mid = 1.0 - exp(-0.5 * inp.control_dt_s / f_tau_act)
+                max_step_mid = 0.5 * f_rate * inp.control_dt_s
+                u_cur = np.asarray(inp.nominal_fin_deflection_rad, dtype=np.float64)
+                u_cmd_arr = np.asarray(fin_cmd, dtype=np.float64)
+                u_mid = u_cur + np.clip(
+                    (u_cmd_arr - u_cur) * alpha_mid, -max_step_mid, max_step_mid
+                )
+                fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
 
         res_after_fin = req_guarded - fin_tau
 

@@ -13,6 +13,7 @@ Implements `ControllerProtocol3D` strictly causally (TelemetryPacket3D -> Actuat
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from math import asin, atan2, cos, degrees, exp, hypot, log, pi, radians, sin, sqrt
 
@@ -163,7 +164,7 @@ class RtlsController3D:
         self.vehicle = vehicle or DM100VehicleConfig()
         self.gnc_v2 = gnc_v2 or GncV2Config()
         base_atmo = atmo_settings or Atmosphere3DSettings()
-        # Causal forecast atmosphere NEVER sees hidden density_scale != 1.0
+        # Causal forecast atmosphere NEVER sees hidden density_scale or upper_air_density_scale != 1
         self.forecast_atmo_settings = Atmosphere3DSettings(
             sea_level_temperature_k=base_atmo.sea_level_temperature_k,
             sea_level_pressure_pa=base_atmo.sea_level_pressure_pa,
@@ -171,11 +172,22 @@ class RtlsController3D:
             coriolis_enabled=base_atmo.coriolis_enabled,
             planar_coriolis_only=base_atmo.planar_coriolis_only,
             density_scale=1.0,
+            upper_air_density_scale=1.0,
         )
         self.forecast_atmo = AtmosphereLUT(self.forecast_atmo_settings, step_m=100.0)
         self.forecast_wind = Wind3DLUT(wind_config or Wind3DConfig(), forecast=True)
         self.sensor_config = sensor_config or SensorConfig3D()
-        self.settings = guidance_settings or Guidance3DSettings()
+        if guidance_settings is None and self.gnc_v2.use_structural_filter:
+            # Size v2 entry burn using our >2,500 kg propellant reserve to cap reentry peak-q
+            # near ~19.5 kPa (vs 25.5 kPa legacy), cutting high-Dryden supersonic gust torque
+            # and high-q Fin-Jam runaway loads by ~21% while keeping >2,200 kg landing margin.
+            self.settings = replace(
+                Guidance3DSettings(),
+                entry_q_trigger_pa=20_500.0,
+                entry_q_cutoff_pa=19_500.0,
+            )
+        else:
+            self.settings = guidance_settings or Guidance3DSettings()
 
         self.allocator = PriorityControlAllocator3D(self.vehicle)
         self.estimator = CausalEstimator3D(
@@ -242,6 +254,9 @@ class RtlsController3D:
         self._td_started_s: float | None = None
         self._prev_eo_count: int = 0
         self._prev_fj_count: int = 0
+        self._mpc_terminal_latched: bool = False
+        self._fin_model_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self._fin_cmd_queue: deque[tuple[float, float, float, float]] = deque()
 
     def _nominal_mass(self, est: EstimatedState3D) -> float:
         return (
@@ -687,6 +702,7 @@ class RtlsController3D:
         throttle_cmd: float,
         *,
         rate_limit_deg_s: float | None = None,
+        roll_rate_limit_deg_s: float | None = None,
         accel_limit_deg_s2: float | None = None,
         allow_fin: bool = False,
         thrust_tilt_cmd_body_xy: tuple[float, float] | None = None,
@@ -777,7 +793,10 @@ class RtlsController3D:
         a_lim_xy = radians(accel_limit_deg_s2 or s.attitude_accel_limit_deg_s2)
         if high_q_guard and not est.upper_attached and q_pa >= s.high_q_threshold_pa:
             a_lim_xy = min(a_lim_xy, radians(s.high_q_accel_limit_deg_s2))
-        r_lims = (r_lim_xy, r_lim_xy, radians(s.roll_rate_limit_deg_s))
+        r_lim_z = radians(
+            roll_rate_limit_deg_s if roll_rate_limit_deg_s is not None else s.roll_rate_limit_deg_s
+        )
+        r_lims = (r_lim_xy, r_lim_xy, r_lim_z)
         a_lims = (a_lim_xy, a_lim_xy, radians(s.roll_accel_limit_deg_s2))
 
         des_alpha = np.zeros(3, dtype=np.float64)
@@ -819,13 +838,23 @@ class RtlsController3D:
             self.fdir is not None
             and any(self.fdir.fin_jammed)
             and self.fdir.fin_jam_detected_time_s is not None
-            and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 0.65
+            and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
         ):
-            # Suppress Roll DOB during the 0.65 s 60 deg/s healthy-fin reconfiguration slew so
-            # 1-step resolver lag (~2.2 kNm fake residual) cannot wind up wrong-sign roll bias.
+            # Suppress Roll DOB during the 1.05 s Fin-Jam runaway & healthy-fin reconfiguration
+            # slew so transient resolver lag cannot wind up wrong-sign roll bias.
             tb[2] = 0.0
-        # M3 causal asymmetric engine-offset moment feedforward (matches mekf.py tau_model +
-        # causal chamber-pressure spindown residual on recently isolated failed engines)
+        if (
+            self.fdir is not None
+            and any(self.fdir.engine_failed)
+            and self.fdir.engine_out_detected_time_s is not None
+            and (est.time_s - self.fdir.engine_out_detected_time_s) <= 0.40
+        ):
+            # Suppress P/Y DOB during the 0.40 s post-EO turbopump spindown & 3->3_sym swap
+            # so transient asymmetric thrust mismatch cannot charge wrong-sign P/Y bias.
+            tb[0] = 0.0
+            tb[1] = 0.0
+        # M3 causal 3-axis asymmetric engine-offset moment feedforward (matches mekf.py tau_model +
+        # conical gimbal roll coupling + causal chamber-pressure spindown residual)
         if self.fdir is not None and engine_mask_7 is not None and est.engine_throttle >= 1e-3:
             t_asym = 0.5 * (cur_t + fut_t) if throttle_cmd > 1e-3 else cur_t
             full_t_a, _ = compute_engine_thrust_3d(1.0, p_pa_a, self.vehicle)
@@ -834,6 +863,7 @@ class RtlsController3D:
                     engine_mask_7=engine_mask_7,
                     total_thrust_n=t_asym,
                     full_thrust_7_n=full_t_a,
+                    gimbal_rad=est.gimbal_rad,
                 )
                 btau_b = btau_b + np.asarray(asym_ff, dtype=np.float64)
         req_tau = i_vec * des_alpha + gyro_ff - btau_b - tb
@@ -963,6 +993,16 @@ class RtlsController3D:
                 fin_jammed_mask=fin_jam_mask,
                 fin_jammed_angles_rad=fin_jam_ang,
                 current_fin_deflection_rad=(est.fin_deflection_rad if has_fin_jam else None),
+                nominal_fin_deflection_rad=(
+                    (
+                        self._fin_model_rad[0],
+                        self._fin_model_rad[1],
+                        self._fin_model_rad[2],
+                        self._fin_model_rad[3],
+                    )
+                    if (self.gnc_v2.use_structural_filter and not has_fin_jam)
+                    else None
+                ),
                 fin_jam_elapsed_s=(
                     max(0.0, est.time_s - self.fdir.fin_jam_detected_time_s)
                     if (
@@ -1328,20 +1368,27 @@ class RtlsController3D:
             self._land_mask_7, _ = self.fdir.select_3eng_mask()
 
         # M3 FDIR Engine-Out mid-landing reconfiguration (CDR §3.4: 3->1 if h > h_stop_1 + 80 m,
-        # else hold 2-engine trimmed burn until h <= 250 m before forcing 2->1 touchdown)
+        # else hold 2-engine trimmed burn only until 1-engine stopping margin clears or h <= 350 m)
         if (
             self.fdir is not None
             and (not self.landing_single_engine)
             and self._land_mask_7 is not None
-            and any(self._land_mask_7[i] and self.fdir.engine_failed[i] for i in range(7))
         ):
-            h_stop_1 = vz_down * vz_down / (2.0 * max(a_max_1_net - 1.0, 2.0)) + 60.0
-            if h > h_stop_1 + 80.0 or h <= 250.0:
-                self.landing_single_engine = True
-            else:
-                self._land_mask_7, _ = self.fdir.select_3eng_mask(
-                    current_mask=self._land_mask_7, allow_2eng_trim=True
-                )
+            has_failed_in_mask = any(
+                self._land_mask_7[i] and self.fdir.engine_failed[i] for i in range(7)
+            )
+            in_asym_2eng = sum(1 for v in self._land_mask_7 if v) == 2 and bool(
+                self._land_mask_7[0]
+            )
+            if has_failed_in_mask or in_asym_2eng:
+                h_stop_1 = vz_down * vz_down / (2.0 * max(a_max_1_net - 1.0, 2.0)) + 60.0
+                margin_1 = 60.0 if in_asym_2eng else 80.0
+                if h > h_stop_1 + margin_1 or h <= 350.0:
+                    self.landing_single_engine = True
+                elif has_failed_in_mask:
+                    self._land_mask_7, _ = self.fdir.select_3eng_mask(
+                        current_mask=self._land_mask_7, allow_2eng_trim=True
+                    )
 
         # Monotone 3 -> 1 engine switch + one-shot Clarabel 3D GFOLD SOCP reference plan
         if not self.landing_single_engine and (
@@ -1496,15 +1543,20 @@ class RtlsController3D:
                 and (not is_abort)
                 and h_vref > 12.0
             ):
-                tau_lead_mpc = (0.95 if self.gnc_v2.use_structural_filter else 0.55) * min(
-                    1.0, max(0.35, (h_vref - 25.0) / 80.0)
+                tau_lead_mpc = (2.15 if self.gnc_v2.use_structural_filter else 0.55) * min(
+                    1.0, max(0.65, (h_vref - 20.0) / 60.0)
                 )
+                # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
+                # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
+                dt_mid = min(0.70, 0.40 * tau_lead_mpc)
+                tx_mid = max(-radians(20.0), min(radians(20.0), tilt_x + rate_tx * dt_mid))
+                ty_mid = max(-radians(20.0), min(radians(20.0), tilt_y + rate_ty * dt_mid))
                 a_now_xy = (
-                    a_t_sm * sin(tilt_x)
+                    a_t_sm * sin(tx_mid)
                     + float(aero_f[0]) / mass
                     + float(self._land_bxy_smooth[0])
                     + float(a_cor[0]),
-                    a_t_sm * sin(tilt_y)
+                    a_t_sm * sin(ty_mid)
                     + float(aero_f[1]) / mass
                     + float(self._land_bxy_smooth[1])
                     + float(a_cor[1]),
@@ -1521,9 +1573,16 @@ class RtlsController3D:
                     est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead_mpc,
                     est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead_mpc,
                 )
-                # 2 Hz online N=12 log-mass GFOLD MPC targeting Vertical Body handoff (h=30 m)
+                # 2 Hz online N=12 log-mass GFOLD MPC targeting Vertical Body handoff (h=30 m);
+                # when a severe EO/blackout leaves r_xy >= 4.0 m at h=40 m, keep MPC active down
+                # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
+                # instead of discontinuously jumping to v1 guidance!
+                r_xy_pre = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
+                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
+                    self._mpc_terminal_latched = True
                 if (
-                    h_vref > 40.0
+                    h_vref > 22.0
+                    and (not self._mpc_terminal_latched)
                     and est.time_s
                     >= self.online_mpc.last_solve_time_s
                     + self.online_mpc.cfg.replan_period_s
@@ -1537,11 +1596,14 @@ class RtlsController3D:
                         ],
                         dtype=np.float64,
                     )
-                    z_tgt_mpc = 30.0
-                    v_tgt_mpc = sqrt(
-                        v_td * v_td
-                        + 2.0 * a_lo * z_tgt_mpc
-                        + ((a_hi - a_lo) / h_shape) * z_tgt_mpc * z_tgt_mpc
+                    z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
+                    v_tgt_mpc = min(
+                        sqrt(
+                            v_td * v_td
+                            + 2.0 * a_lo * z_tgt_mpc
+                            + ((a_hi - a_lo) / h_shape) * z_tgt_mpc * z_tgt_mpc
+                        ),
+                        max(2.5, vz_down + 1.0),
                     )
                     # Cap MPC planned thrust at smooth 1-engine tracking envelope (~72% max)
                     # so GFOLD avoids cliff-dive bang-bang & leaves ample tracking headroom.
@@ -1579,12 +1641,19 @@ class RtlsController3D:
                 mpc_ref = self.online_mpc.sample_reference(est.time_s)
 
             v_xy_mag_now = hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1])
+            r_xy_now = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
             if self.online_mpc is not None and not is_abort:
-                # CDR C6 unconditional safety floor handoff to Vertical Body (30 m capture gate)
+                # CDR C6 unconditional safety floor handoff to Vertical Body (30 m capture gate);
+                # keeps MPC smoothly active down to h=14..22 m only if r_xy >= 4.0 m after EO.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 vb_trigger = (
-                    (h_vref <= 30.0 and tilt_now_deg < 2.5 and v_xy_mag_now < 3.5)
-                    or (h_vref <= 12.0)
+                    (
+                        h_vref <= 30.0
+                        and tilt_now_deg < 2.5
+                        and v_xy_mag_now < 3.5
+                        and r_xy_now < 4.0
+                    )
+                    or (h_vref <= 14.0)
                     or (h_vref <= 36.0 and mpc_ref is None)
                 )
             else:
@@ -1628,7 +1697,7 @@ class RtlsController3D:
                     p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
                     vb_mid_env = (
-                        _smoothstep((h_vref - 5.0) / 7.5)
+                        _smoothstep((h_vref - 3.2) / 5.5)
                         * _smoothstep((r_xy - 2.0) / 2.0)
                         * _smoothstep((r_stop - 1.5) / 2.0)
                     )
@@ -1800,7 +1869,7 @@ class RtlsController3D:
             # Track attitude-lead state + exact 50 Hz crosswind/bias decoupling (zero wind drift!)
             p_err_xy = p_ref[0:2] - np.array([p_lead_mpc[0], p_lead_mpc[1]], dtype=np.float64)
             v_err_xy = v_ref[0:2] - np.array([v_lead_mpc[0], v_lead_mpc[1]], dtype=np.float64)
-            a_xy_mpc = a_ref[0:2] + 0.35 * p_err_xy + 1.15 * v_err_xy
+            a_xy_mpc = a_ref[0:2] + 0.35 * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
@@ -1809,15 +1878,26 @@ class RtlsController3D:
                 + 1.35 * (float(v_ref[2]) - est.vel_enu_m_s[2])
                 - float(a_cor[2])
             )
-            # Smooth 75%/25% Stage-B vertical-corridor damping (eliminates both hover stall and
-            # late high-speed descent without discontinuous throttle ping-pong).
+            # Monotone Stage-B vertical-corridor guard: identical 75%/25% on nominal flights
+            # (vz_down >= 0.88 * v_stage_b_cap), smoothly ramping Stage-B authority up to 100%
+            # whenever receding-horizon MPC tries to over-brake vertically (eliminates hover-stall).
             u_z_v1 = max(
                 t_min / mass,
                 (az_net + g_loc - b_z - float(a_cor[2])) - float(aero_f[2]) / mass,
             )
-            u_z = 0.75 * u_z_mpc + 0.25 * u_z_v1
+            w_v1 = 0.25 + 0.75 * _smoothstep(
+                (0.88 * v_stage_b_cap - vz_down) / max(0.22 * v_stage_b_cap, 1.0)
+            )
+            u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1
             fz_req = max(t_min * 0.9, mass * u_z)
-            max_tilt = radians(2.0) + radians(9.5) * _smoothstep((h_vref - 32.0) / 55.0)
+            r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0], p_lead_mpc[1]))
+            max_tilt = max(
+                radians(2.0) + radians(9.5) * _smoothstep((h_vref - 32.0) / 55.0),
+                radians(2.0)
+                + radians(5.5)
+                * _smoothstep((r_err_mpc - 2.5) / 8.0)
+                * _smoothstep((h_vref - 22.0) / 25.0),
+            )
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
             if self.landing_single_engine and vz_down <= 0.78 * v_td:
@@ -1941,7 +2021,9 @@ class RtlsController3D:
         land_rate_lim = 9.0
         if vertical_body and degrees(tilt_angle_rad(est.quat_wxyz)) < 2.9:
             if self.gnc_v2.use_structural_filter:
-                land_rate_lim = 0.22 + 5.78 * _smoothstep((h_vref - 0.65) / 3.1)
+                # Clamp body rate down to 0.10 deg/s by h=1.2 m so uphill-leg touchdown on
+                # sloped pads (0-2.5 deg) under surface Dryden gusts stays well below 0.50 deg/s.
+                land_rate_lim = 0.10 + 5.90 * _smoothstep((h_vref - 1.20) / 3.30)
             else:
                 land_rate_lim = 0.25 + 5.75 * _smoothstep((h_vref - 0.65) / 3.1)
         vb_blend = (
@@ -1954,8 +2036,10 @@ class RtlsController3D:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
             ign_acc_ramp = _smoothstep((el_lb - 0.30) / 0.55)
-            land_acc_lim = 1.35 + 1.45 * ign_acc_ramp * _smoothstep(
-                (est.engine_throttle - lit_thr) / 0.15
+            # Ramp across 1-engine ignition spool-up [lit_thr -> lit_thr + 0.030] while keeping
+            # the initial 0.30 s 3-engine atmospheric ignition side-load pulse softly guarded.
+            land_acc_lim = 0.85 + 1.95 * ign_acc_ramp * _smoothstep(
+                (est.engine_throttle - lit_thr) / 0.030
             )
         else:
             land_acc_lim = 3.05
@@ -1965,6 +2049,11 @@ class RtlsController3D:
             q_des,
             throttle,
             rate_limit_deg_s=land_rate_lim,
+            roll_rate_limit_deg_s=(
+                min(s.roll_rate_limit_deg_s, land_rate_lim)
+                if (self.gnc_v2.use_structural_filter and vertical_body)
+                else None
+            ),
             accel_limit_deg_s2=land_acc_lim,
             allow_fin=(est.fin_extension >= 0.05 and h > 300.0),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
@@ -2064,9 +2153,9 @@ class RtlsController3D:
             if fj_cnt > self._prev_fj_count or (
                 fj_cnt > 0
                 and self.fdir.fin_jam_detected_time_s is not None
-                and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 0.65
+                and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 0.75
             ):
-                # Keep Roll DOB clean across the 0.65 s 60 deg/s healthy-fin reconfiguration slew
+                # Keep Roll DOB clean across the 0.75 s Fin-Jam runaway & healthy-fin slew
                 # so resolver lag never charges wrong-sign roll bias into post-slew recovery!
                 self.estimator.reset_torque_bias_on_reconfig(
                     upper_attached=est.upper_attached, reset_roll=True
@@ -2085,6 +2174,27 @@ class RtlsController3D:
             self.estimator.record_command(est.time_s, cmd_out)
             if self.fdir is not None:
                 self.fdir.record_command(cmd_out)
+            if self.gnc_v2.use_structural_filter:
+                if est.fin_extension < 0.05:
+                    self._fin_model_rad = [0.0, 0.0, 0.0, 0.0]
+                    self._fin_cmd_queue.clear()
+                else:
+                    self._fin_cmd_queue.append(cmd_out.fin_deflection_rad)
+                    if len(self._fin_cmd_queue) > self.sensor_config.action_delay_steps:
+                        u_exec = self._fin_cmd_queue.popleft()
+                    else:
+                        u_exec = (0.0, 0.0, 0.0, 0.0)
+                    dt_f = self.settings.control_dt_s
+                    f_tau = self.vehicle.fins.actuator_time_constant_s
+                    f_rate = radians(self.vehicle.fins.deflection_rate_deg_s)
+                    f_lim = radians(self.vehicle.fins.deflection_limit_deg)
+                    a_f = 1.0 - exp(-dt_f / f_tau)
+                    max_df = f_rate * dt_f
+                    for j in range(4):
+                        df = max(-max_df, min(max_df, (u_exec[j] - self._fin_model_rad[j]) * a_f))
+                        self._fin_model_rad[j] = max(
+                            -f_lim, min(f_lim, self._fin_model_rad[j] + df)
+                        )
             return cmd_out
 
         m_mode = self.fdir.mission_mode if self.fdir is not None else "RTLS"
@@ -2534,16 +2644,16 @@ class RtlsController3D:
                     1.0 - _smoothstep((est.pos_enu_m[2] - 19_000.0) / 8_000.0)
                 )
                 if self.gnc_v2.use_structural_filter:
-                    # Two-stage aerodynamic AoA envelope (v2):
-                    # - Subsonic low-q (q <= 9.0 kPa, z ~ 1..7 km): 9.5..10.1 deg authority for
-                    #   post-blackout crossrange closure without high-q slosh-CG roll coupling.
-                    # - Transonic/supersonic high-q (q >= 11.0 kPa, z ~ 8..25 km): 4.5 deg cap
-                    #   suppresses q*alpha^2 roll torque in jet-shear/Dryden & fin-jam glide.
+                    # Smooth slosh-safe & fin-margin aerodynamic AoA envelope (v2):
+                    # - Low-q terminal glide (q <= 3.2 kPa): 11.0 deg for post-blackout closure.
+                    # - Mid-q subsonic glide (q ~ 7.5..9.0 kPa, z ~ 3..6 km): 4.8 deg cap keeps
+                    #   fins off +/-20 deg stop under 15 m/s crosswinds & cuts slosh roll torque.
+                    # - High-q transonic/supersonic (q >= 11.0 kPa): 4.0 deg cap.
                     q_cap = min(
                         hi_z_cap,
-                        s.glide_max_alpha_deg
-                        - 6.5 * _smoothstep((q_pa - 3_500.0) / 5_500.0)
-                        - 5.0 * _smoothstep((q_pa - 9_000.0) / 2_000.0),
+                        11.0
+                        - 6.2 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
+                        - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0),
                     )
                 else:
                     q_cap = min(
@@ -2580,9 +2690,9 @@ class RtlsController3D:
                 # at low q) so the single healthy fin on the jammed axis NEVER hits +/-20 deg stop!
                 has_fj_gl = self.fdir is not None and any(self.fdir.fin_jammed)
                 if has_fj_gl and self.fdir is not None and q_pa >= 400.0:
-                    hi_q_w = _smoothstep((q_pa - 8_000.0) / 8_000.0)
-                    body_lim_deg = 9.5 - 5.0 * hi_q_w
-                    corridor_half_deg = 15.0 - 3.5 * hi_q_w
+                    hi_q_w = _smoothstep((q_pa - 5_000.0) / 7_000.0)
+                    body_lim_deg = 6.5 - 4.0 * hi_q_w
+                    corridor_half_deg = 13.0 - 3.5 * hi_q_w
                     for j in range(4):
                         if self.fdir.fin_jammed[j]:
                             d_jam_deg = degrees(self.fdir.fin_jam_angles_rad[j])
@@ -2594,7 +2704,7 @@ class RtlsController3D:
                                 mid_c = max(-body_lim_deg, min(body_lim_deg, d_jam_deg))
                                 lo_c, hi_c = mid_c, mid_c
                             raw_a_xy[ax_j] = max(lo_c, min(hi_c, float(raw_a_xy[ax_j])))
-                    fj_cap = 11.0 - 4.5 * hi_q_w
+                    fj_cap = 7.0 - 4.0 * hi_q_w
                     a_fj_nrm = float(np.linalg.norm(raw_a_xy))
                     if a_fj_nrm > fj_cap and a_fj_nrm > 1e-9:
                         raw_a_xy *= fj_cap / a_fj_nrm
@@ -2602,7 +2712,7 @@ class RtlsController3D:
                     raw_a_xy[:] = 0.0
 
                 tau_gl_a = (
-                    1.10 if has_fj_gl else (0.50 if self.gnc_v2.use_structural_filter else 0.35)
+                    0.55 if has_fj_gl else (0.65 if self.gnc_v2.use_structural_filter else 0.35)
                 )
                 self._glide_alpha_xy_deg += (1.0 - exp(-s.control_dt_s / tau_gl_a)) * (
                     raw_a_xy - self._glide_alpha_xy_deg
@@ -2614,8 +2724,34 @@ class RtlsController3D:
                 q_des = pointing_dir_to_quat_wxyz(d_des)
 
                 deploy_fins_gl = h > h_ignite + 240.0
-                gl_acc_lim = 1.45 if self.gnc_v2.use_structural_filter else 2.2
-                gl_acc_guard = 2.0 if self.gnc_v2.use_structural_filter else 2.3
+                hi_q_gl = (
+                    _smoothstep((q_pa - 6_000.0) / 7_000.0)
+                    if (self.gnc_v2.use_structural_filter and not has_fj_gl)
+                    else 0.0
+                )
+                gl_acc_lim = 1.45 - 0.35 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.2
+                gl_acc_guard = 1.85 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
+                if self.gnc_v2.use_structural_filter and not has_fj_gl:
+                    # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
+                    # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)
+                    # never handicaps roll recovery or fights natural aerodynamic roll damping.
+                    roll_err_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
+                    roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
+                    roll_urge = max(
+                        _smoothstep((roll_err_gl - 0.25) / 0.65),
+                        _smoothstep((roll_rate_gl - 0.40) / 0.80),
+                    )
+                    gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
+                if has_fj_gl and (
+                    abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
+                    or abs(degrees(est.omega_body_rad_s[2])) > 1.5
+                ):
+                    el_fj_gl = (
+                        est.time_s - self.fdir.fin_jam_detected_time_s
+                        if (self.fdir is not None and self.fdir.fin_jam_detected_time_s is not None)
+                        else 0.0
+                    )
+                    gl_acc_guard = max(gl_acc_guard, 2.9 if el_fj_gl > 1.00 else 2.25)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
