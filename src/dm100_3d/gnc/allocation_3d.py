@@ -329,7 +329,7 @@ class PriorityControlAllocator3D:
                             # scale healthy-fin lead gain inversely with q so low-q jams keep full
                             # 1.60x tracking while peak-q jams (~17 kPa) never overshoot.
                             q_excess = max(
-                                0.0, min(1.0, (inp.dynamic_pressure_pa - 9_000.0) / 7_500.0)
+                                0.0, min(1.0, (inp.dynamic_pressure_pa - 15_000.0) / 3_500.0)
                             )
                             q_smooth = q_excess * q_excess * (3.0 - 2.0 * q_excess)
                             lead_gain = 1.0 + 0.60 * lead_taper * (1.0 - 0.90 * q_smooth)

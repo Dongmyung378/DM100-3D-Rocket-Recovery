@@ -649,11 +649,11 @@ class OnlineGfoldMpc3D:
         if self.last_valid_solution is not None:
             dt_el = max(0.0, time_s - self.last_valid_solution.plan_start_s)
             tf_pred = self.last_valid_solution.flight_time_s - dt_el
-            # Smoothly track kinematic time-to-go in 1 call (~3-5 ms on Kaggle CPU);
-            # retry 1 fallback candidate inside [tf_lo, tf_hi] within 9.5 ms WCET if primary fails.
+            # Smoothly track kinematic time-to-go in 1 call (~3-7 ms on Kaggle CPU);
+            # enforce strict WCET budget so retries never exceed 12 ms on shared CPU.
             tf_c = max(tf_lo, min(tf_hi, 0.50 * tf_pred + 0.50 * t_kin))
             sol_c = _try_tf(tf_c)
-            if best is None and (perf_counter() - t_all) * 1000.0 < 9.5:
+            if best is None and (perf_counter() - t_all) * 1000.0 < 2.5:
                 if sol_c is not None and not sol_c.lossless_ok:
                     _try_tf(min(tf_hi, tf_c + 0.8))
                 else:
@@ -661,7 +661,7 @@ class OnlineGfoldMpc3D:
         else:
             tf_0 = float(tf_lo + 0.45 * (tf_hi - tf_lo))
             _try_tf(tf_0)
-            if best is None and (perf_counter() - t_all) * 1000.0 < 9.5:
+            if best is None and (perf_counter() - t_all) * 1000.0 < 2.5:
                 _try_tf(float(tf_lo + 0.75 * (tf_hi - tf_lo)))
 
         total_ms = (perf_counter() - t_all) * 1000.0
