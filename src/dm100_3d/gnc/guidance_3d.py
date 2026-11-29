@@ -2384,9 +2384,27 @@ class RtlsController3D:
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
             if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                fade_td = 1.0 - _smoothstep((dt_td - 3.25) / 0.25)
-                k_td_damp = 2_200_000.0 * fade_td
-                td_lim = min(95_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
+                # Two-regime touchdown settling (strictly 0.0 during final 1.5 s passive check):
+                # - Critical baseline damping (850 kN*m*s/rad, 45 kN*m) lets sloped-pad landings
+                #   reach static leg equilibrium rapidly without overdamped creep/release recoil.
+                # - Smooth rate/tilt-triggered impact arrest (up to 2.2 MN*m*s/rad, 95 kN*m,
+                #   fading over 2.3..3.2 s) kills high-rate touchdown bounces & tilt overshoots.
+                fade_base = 1.0 - _smoothstep((dt_td - 2.75) / 0.75)
+                fade_boost = 1.0 - _smoothstep((dt_td - 2.30) / 0.90)
+                om_xy_deg_s = degrees(
+                    hypot(float(est.omega_body_rad_s[0]), float(est.omega_body_rad_s[1]))
+                )
+                tilt_td_deg = degrees(tilt_angle_rad(est.quat_wxyz))
+                w_boost = fade_boost * max(
+                    _smoothstep((om_xy_deg_s - 0.85) / 0.75),
+                    _smoothstep((tilt_td_deg - 3.60) / 0.70)
+                    * _smoothstep((om_xy_deg_s - 0.35) / 0.55),
+                )
+                k_td_damp = (850_000.0 + 1_350_000.0 * w_boost) * fade_base
+                td_lim = (
+                    min(45_000.0 + 50_000.0 * w_boost, self.vehicle.propulsion.rcs_torque_limit_nm)
+                    * fade_base
+                )
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),

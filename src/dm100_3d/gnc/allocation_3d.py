@@ -565,6 +565,11 @@ class PriorityControlAllocator3D:
             for ax_i in range(3):
                 val = float(res_after_tvc[ax_i])
                 db_i = eff_deadband * min(1.0, float(i_vec[ax_i]) / i_ref)
+                if ax_i == 2 and inp.nominal_fin_deflection_rad is not None and not has_jam:
+                    # Low-inertia roll axis (Izz << Ixx): tighten nominal v2 RCS lag-relief
+                    # deadband to 35% (~58 N*m = 0.19 deg/s^2) so zero-lag roll RCS cushions
+                    # >3-sigma roll pulses during 80 ms fin slew while staying 0 in steady glide.
+                    db_i *= 0.35
                 if db_i > 0.0:
                     aval = abs(val)
                     if aval <= db_i:
