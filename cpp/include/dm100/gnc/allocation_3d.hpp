@@ -11,15 +11,27 @@ namespace dm100::gnc {
 
 [[nodiscard]] inline bool solve_small_sys(const double* A, const double* b, int n, double* x) noexcept {
     if (n == 1) {
-        if (std::abs(A[0]) < 1e-18 || !std::isfinite(A[0])) return false;
+        if (A[0] == 0.0 || !std::isfinite(A[0])) return false;
         x[0] = b[0] / A[0];
         return std::isfinite(x[0]);
     }
     if (n == 2) {
-        const double det = A[0] * A[3] - A[1] * A[2];
-        if (std::abs(det) < 1e-18 || !std::isfinite(det)) return false;
-        x[0] = (A[3] * b[0] - A[1] * b[1]) / det;
-        x[1] = (-A[2] * b[0] + A[0] * b[1]) / det;
+        // Scale-invariant 2x2 partial-pivoting Gaussian elimination (matches LAPACK dgesv)
+        double a00 = A[0], a01 = A[1], b0 = b[0];
+        double a10 = A[2], a11 = A[3], b1 = b[1];
+        const double scale = std::max({std::abs(a00), std::abs(a01), std::abs(a10), std::abs(a11)});
+        if (scale == 0.0 || !std::isfinite(scale)) return false;
+        if (std::abs(a10) > std::abs(a00)) {
+            std::swap(a00, a10);
+            std::swap(a01, a11);
+            std::swap(b0, b1);
+        }
+        if (std::abs(a00) <= 1e-30 * scale) return false;
+        const double fac = a10 / a00;
+        const double u11 = a11 - fac * a01;
+        if (std::abs(u11) <= 1e-30 * scale || !std::isfinite(u11)) return false;
+        x[1] = (b1 - fac * b0) / u11;
+        x[0] = (b0 - a01 * x[1]) / a00;
         return std::isfinite(x[0]) && std::isfinite(x[1]);
     }
     const Mat3 M{A[0], A[1], A[2], A[3], A[4], A[5], A[6], A[7], A[8]};

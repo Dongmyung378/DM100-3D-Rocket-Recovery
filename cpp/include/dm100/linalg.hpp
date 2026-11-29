@@ -90,8 +90,16 @@ template <std::floating_point T>
     return out;
 }
 
-/// Exact 3x3 linear solve A*x = b via partial-pivoting Gaussian elimination (zero heap alloc).
+/// Exact 3x3 linear solve A*x = b via partial-pivoting Gaussian elimination (scale-invariant).
 [[nodiscard]] inline bool solve_3x3(const Mat3& A_in, const Vec3& b_in, Vec3& x_out) noexcept {
+    double scale = 0.0;
+    for (double v : A_in) {
+        if (!std::isfinite(v)) return false;
+        scale = std::max(scale, std::abs(v));
+    }
+    if (scale == 0.0) return false;
+    const double piv_tol = 1e-30 * scale;
+
     double a[3][4] = {
         {A_in[0], A_in[1], A_in[2], b_in[0]},
         {A_in[3], A_in[4], A_in[5], b_in[1]},
@@ -106,7 +114,7 @@ template <std::floating_point T>
                 piv = r;
             }
         }
-        if (max_abs < 1e-18 || !std::isfinite(max_abs)) {
+        if (max_abs <= piv_tol || !std::isfinite(max_abs)) {
             return false;
         }
         if (piv != col) {
@@ -132,13 +140,19 @@ template <std::floating_point T>
     return std::isfinite(x_out[0]) && std::isfinite(x_out[1]) && std::isfinite(x_out[2]);
 }
 
-/// Exact 3x3 matrix inverse via adjugate/determinant (for MEKF 3x3 innovation S^{-1}).
+/// Exact 3x3 matrix inverse via adjugate/determinant (scale-invariant).
 [[nodiscard]] inline bool invert_3x3(const Mat3& m, Mat3& inv_out) noexcept {
+    double scale = 0.0;
+    for (double v : m) {
+        if (!std::isfinite(v)) return false;
+        scale = std::max(scale, std::abs(v));
+    }
+    if (scale == 0.0) return false;
     const double c00 = m[4] * m[8] - m[5] * m[7];
     const double c01 = m[5] * m[6] - m[3] * m[8];
     const double c02 = m[3] * m[7] - m[4] * m[6];
     const double det = m[0] * c00 + m[1] * c01 + m[2] * c02;
-    if (std::abs(det) < 1e-18 || !std::isfinite(det)) {
+    if (std::abs(det) <= 1e-30 * scale * scale * scale || !std::isfinite(det)) {
         return false;
     }
     const double inv_d = 1.0 / det;

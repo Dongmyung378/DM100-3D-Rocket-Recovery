@@ -18,15 +18,21 @@ using Mat15 = Mat<15, 15>;
     return {0.0, -v[2], v[1], v[2], 0.0, -v[0], -v[1], v[0], 0.0};
 }
 
-/// Invert small M x M matrix (M <= 9) via Gauss-Jordan with partial pivoting on stack.
+/// Invert small M x M matrix (M <= 9) via scale-invariant Gauss-Jordan with partial pivoting.
 [[nodiscard]] inline bool invert_small_mxm(const double* A, int m, double* inv_out) noexcept {
+    double scale = 0.0;
     double aug[9][18]{};
     for (int r = 0; r < m; ++r) {
         for (int c = 0; c < m; ++c) {
-            aug[r][c] = A[r * m + c];
+            const double val = A[r * m + c];
+            if (!std::isfinite(val)) return false;
+            scale = std::max(scale, std::abs(val));
+            aug[r][c] = val;
             aug[r][m + c] = (r == c) ? 1.0 : 0.0;
         }
     }
+    if (scale == 0.0) return false;
+    const double piv_tol = 1e-30 * scale;
     for (int col = 0; col < m; ++col) {
         int piv = col;
         double max_abs = std::abs(aug[col][col]);
@@ -36,7 +42,7 @@ using Mat15 = Mat<15, 15>;
                 piv = r;
             }
         }
-        if (max_abs < 1e-18 || !std::isfinite(max_abs)) {
+        if (max_abs <= piv_tol || !std::isfinite(max_abs)) {
             return false;
         }
         if (piv != col) {

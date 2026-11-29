@@ -598,19 +598,20 @@ def test_gnc_kernels_equivalence() -> None:
         np.testing.assert_allclose(g_cpp, g_py, rtol=1e-13, atol=1e-14)
         np.testing.assert_allclose(a_cpp, a_py, rtol=1e-13, atol=1e-14)
 
-    # 3. 3x3 ill-conditioned Box QP
-    for m in (1, 2, 3):
-        a = rng.normal(size=(3, m))
-        w = np.diag([1.0, 1.0, 1e3])
-        h_mat = (w @ a).T @ (w @ a) + 1e-6 * np.eye(m)
-        g_vec = rng.normal(scale=500.0, size=m)
-        lo = -np.full(m, 0.25)
-        hi = np.full(m, 0.25)
-        with backend_override("python"):
-            u_py = PriorityControlAllocator3D._solve_small_box_qp(h_mat, g_vec, lo, hi)
-        with backend_override("cpp"):
-            u_cpp = PriorityControlAllocator3D._solve_small_box_qp(h_mat, g_vec, lo, hi)
-        np.testing.assert_allclose(u_cpp, u_py, rtol=1e-11, atol=1e-11)
+    # 3. 3x3 ill-conditioned AND small-scale (1e-12 inertia-normalized) Box QP
+    for scale in (1.0, 1e-10, 1e-14):
+        for m in (1, 2, 3):
+            a = rng.normal(size=(3, m))
+            w = np.diag([1.0, 1.0, 1e3])
+            h_mat = scale * ((w @ a).T @ (w @ a) + 1e-6 * np.eye(m))
+            g_vec = scale * rng.normal(scale=500.0, size=m)
+            lo = -np.full(m, 0.25)
+            hi = np.full(m, 0.25)
+            with backend_override("python"):
+                u_py = PriorityControlAllocator3D._solve_small_box_qp(h_mat, g_vec, lo, hi)
+            with backend_override("cpp"):
+                u_cpp = PriorityControlAllocator3D._solve_small_box_qp(h_mat, g_vec, lo, hi)
+            np.testing.assert_allclose(u_cpp, u_py, rtol=1e-11, atol=1e-11)
 
     # 4. 15x15 Strapdown MEKF propagation + GPS/attitude/radar Joseph updates
     veh = DM100VehicleConfig()
