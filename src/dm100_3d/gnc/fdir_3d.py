@@ -306,79 +306,62 @@ class CausalFdir3D:
                     prev2_j = self._prev2_fin_meas_rad[j]
                     dm_j = max(-max_lead, min(max_lead, meas_j - prev1_j))
                     dm2_j = max(-2.0 * max_lead, min(2.0 * max_lead, meas_j - prev2_j))
-                    prev_dm_j = self._prev_fin_dm_rad[j]
                     self._prev2_fin_meas_rad[j] = prev1_j
                     self._prev_fin_meas_rad[j] = meas_j
                     self._prev_fin_dm_rad[j] = dm_j
                     if self.fin_jammed[j]:
-                        # Zero-windup causal 2-step velocity lead tracker with zero-lag
-                        # prediction-blended position filtering (cuts resolver noise 45%):
+                        # Smooth, cliff-free causal alpha-beta tracker with continuous velocity-
+                        # confidence lead taper (eliminates single-tick resolver noise cliffs
+                        # during 0.35-0.55 s high-q viscous-cushioned stop deceleration!).
                         el_fj = (
                             pkt.time_s - self.fin_jam_detected_time_s
                             if self.fin_jam_detected_time_s is not None
                             else 0.0
                         )
                         v_cur = self._fin_jam_vel_rad_s[j]
-                        still_moving = (
-                            el_fj <= 1.05
-                            and self._fin_jam_stop_count[j] < 2
-                            and abs(dm2_j) >= radians(0.14)
-                            and (
-                                (abs(v_cur) > radians(2.5) and (dm2_j * v_cur) > 0.0)
-                                or (
-                                    abs(v_cur) <= radians(2.5)
-                                    and (dm_j * prev_dm_j) > 0.0
-                                    and abs(dm_j) >= radians(0.14)
-                                )
-                            )
-                        )
-                        stall_dm2_lim = max(radians(0.24), 1.35 * abs(v_cur) * dt)
-                        single_tick_stall = abs(dm_j) < radians(0.07) and abs(dm2_j) < stall_dm2_lim
-                        if still_moving and not single_tick_stall:
-                            self._fin_jam_stop_count[j] = 0
-                            v_inst = max(-f_rate, min(f_rate, 0.5 * dm2_j / dt))
-                            if abs(v_cur) > radians(2.5):
-                                # Track deceleration rapidly (0.80) so cushioned stop never
-                                # overshoots, while keeping smooth (0.45) ramp tracking.
-                                w_inst = 0.80 if abs(v_inst) < abs(v_cur) else 0.45
-                                v_new = (1.0 - w_inst) * v_cur + w_inst * v_inst
-                            else:
-                                v_new = v_inst
+                        if el_fj <= 1.05 and self._fin_jam_stop_count[j] < 4:
                             pred_p = self._fin_jam_pos_rad[j] + v_cur * dt
-                            pos_new = max(
-                                -f_lim,
-                                min(f_lim, 0.25 * pred_p + 0.75 * meas_j),
-                            )
+                            resid = meas_j - pred_p
+                            pos_new = max(-f_lim, min(f_lim, pred_p + 0.48 * resid))
+                            if abs(v_cur) > radians(1.5) and (resid * v_cur) < 0.0:
+                                # Exponentially cushioned deceleration into mechanical stop
+                                v_cand = 0.62 * v_cur + (0.24 / dt) * resid
+                                if v_cand * v_cur < 0.0:
+                                    v_cand = 0.0
+                            else:
+                                v_cand = v_cur + (0.24 / dt) * resid
+                            if abs(dm_j) < radians(0.08) and abs(dm2_j) < radians(0.16):
+                                self._fin_jam_stop_count[j] += 1
+                                v_cand *= 0.65
+                            else:
+                                self._fin_jam_stop_count[j] = 0
+                            v_new = max(-f_rate, min(f_rate, v_cand))
                             self._fin_jam_pos_rad[j] = pos_new
                             self._fin_jam_vel_rad_s[j] = v_new
-                            # Delay-matched causal lead tracks cushioned hydraulic runaway cleanly
-                            # (1.80 ticks @ delay=0, 2.65 @ delay=1) with fast decel decay.
-                            lead_t = min(2.70, 1.80 + 0.85 * self.total_delay_steps) * dt
-                            self.fin_jam_angles_rad[j] = max(
-                                -f_lim, min(f_lim, pos_new + v_new * lead_t)
+                            vc_u = max(0.0, min(1.0, (abs(v_new) - radians(2.0)) / radians(7.0)))
+                            v_conf = vc_u * vc_u * (3.0 - 2.0 * vc_u)
+                            lead_t = min(2.45, 1.65 + 0.80 * self.total_delay_steps) * dt * v_conf
+                            ang_tgt = max(-f_lim, min(f_lim, pos_new + v_new * lead_t))
+                            prev_ang = self.fin_jam_angles_rad[j]
+                            max_step = 1.15 * f_rate * dt
+                            self.fin_jam_angles_rad[j] = prev_ang + max(
+                                -max_step, min(max_step, ang_tgt - prev_ang)
                             )
                         else:
-                            self._fin_jam_stop_count[j] += 1
-                            if self._fin_jam_stop_count[j] == 1 and el_fj <= 1.05:
-                                # First stall tick: drop lead immediately without corrupting
-                                # tracker state in case of a rare 1-tick resolver noise dip.
-                                pos_s = 0.25 * self._fin_jam_pos_rad[j] + 0.75 * meas_j
-                                self._fin_jam_pos_rad[j] = max(-f_lim, min(f_lim, pos_s))
-                                self.fin_jam_angles_rad[j] = self._fin_jam_pos_rad[j]
-                            else:
-                                self._fin_jam_vel_rad_s[j] = 0.0
-                                self._fin_jam_lead_scale[j] = 0.0
-                                alpha_p = 0.65 if el_fj <= 1.20 else 0.18
-                                pos_new = max(
-                                    -f_lim,
-                                    min(
-                                        f_lim,
-                                        self._fin_jam_pos_rad[j]
-                                        + alpha_p * (meas_j - self._fin_jam_pos_rad[j]),
-                                    ),
-                                )
-                                self._fin_jam_pos_rad[j] = pos_new
-                                self.fin_jam_angles_rad[j] = pos_new
+                            self._fin_jam_vel_rad_s[j] = 0.0
+                            self._fin_jam_lead_scale[j] = 0.0
+                            alpha_p = 0.28 if el_fj <= 1.35 else 0.16
+                            pos_new = max(
+                                -f_lim,
+                                min(
+                                    f_lim,
+                                    self._fin_jam_pos_rad[j]
+                                    + alpha_p * (meas_j - self._fin_jam_pos_rad[j]),
+                                ),
+                            )
+                            self._fin_jam_pos_rad[j] = pos_new
+                            prev_ang = self.fin_jam_angles_rad[j]
+                            self.fin_jam_angles_rad[j] = prev_ang + 0.35 * (pos_new - prev_ang)
                         continue
                     slew_step_j = max(
                         abs(float(self._fin_hat[j]) - float(prev_pred[j])),
