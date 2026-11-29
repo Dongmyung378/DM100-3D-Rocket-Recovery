@@ -97,25 +97,97 @@
   },
   "dm100_landing_pad": {
     "path": "ue5\\assets\\meshes\\dm100_landing_pad.glb",
-    "bytes": 19344,
-    "part_count": 8,
-    "vertex_count": 732,
-    "face_count": 1432,
+    "bytes": 25484,
+    "part_count": 9,
+    "vertex_count": 894,
+    "face_count": 1752,
     "bounds_zup_m": {
       "min": [
-        -18.0,
-        -18.0,
-        -0.3
+        -15.0,
+        -15.0,
+        -2.5
       ],
       "max": [
-        18.0,
-        18.0,
+        15.0,
+        15.0,
         0.034
       ],
       "extents": [
-        36.0,
-        36.0,
-        0.334
+        30.0,
+        30.0,
+        2.534
+      ]
+    }
+  },
+  "dm100_ground_surround": {
+    "path": "ue5\\assets\\meshes\\dm100_ground_surround.glb",
+    "bytes": 29308,
+    "part_count": 5,
+    "vertex_count": 1298,
+    "face_count": 2592,
+    "bounds_zup_m": {
+      "min": [
+        -2000.0,
+        -2000.0,
+        -2.75
+      ],
+      "max": [
+        2000.0,
+        2000.0,
+        0.02
+      ],
+      "extents": [
+        4000.0,
+        4000.0,
+        2.77
+      ]
+    }
+  },
+  "dm100_launch_tower": {
+    "path": "ue5\\assets\\meshes\\dm100_launch_tower.glb",
+    "bytes": 32740,
+    "part_count": 41,
+    "vertex_count": 810,
+    "face_count": 1456,
+    "bounds_zup_m": {
+      "min": [
+        -2.6,
+        -2.6,
+        -0.5
+      ],
+      "max": [
+        2.6,
+        2.6,
+        41.5
+      ],
+      "extents": [
+        5.2,
+        5.2,
+        42.0
+      ]
+    }
+  },
+  "dm100_umbilical_arm": {
+    "path": "ue5\\assets\\meshes\\dm100_umbilical_arm.glb",
+    "bytes": 8600,
+    "part_count": 11,
+    "vertex_count": 114,
+    "face_count": 184,
+    "bounds_zup_m": {
+      "min": [
+        -0.32,
+        -0.425,
+        -0.75
+      ],
+      "max": [
+        14.175,
+        0.425,
+        0.75
+      ],
+      "extents": [
+        14.495,
+        0.85,
+        1.5
       ]
     }
   }

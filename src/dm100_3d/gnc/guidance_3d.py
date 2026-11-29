@@ -255,6 +255,9 @@ class RtlsController3D:
         self._prev_eo_count: int = 0
         self._prev_fj_count: int = 0
         self._mpc_terminal_latched: bool = False
+        self._last_step_mpc_solved: bool = False
+        self._last_step_mpc_solve_ms: float = 0.0
+        self._last_step_mpc_traj_enu: tuple[tuple[float, float, float], ...] | None = None
         self._fin_model_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
         self._fin_cmd_queue: deque[tuple[float, float, float, float]] = deque()
 
@@ -1611,7 +1614,7 @@ class RtlsController3D:
                         t_min_1 + 25_000.0,
                         min(t_max_1, mass * (g_loc + a_hi + 1.0)),
                     )
-                    self.online_mpc.solve(
+                    mpc_sol = self.online_mpc.solve(
                         time_s=est.time_s,
                         pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref),
                         vel0_enu_m_s=(
@@ -1638,7 +1641,18 @@ class RtlsController3D:
                         ),
                         z_target_m=z_tgt_mpc,
                     )
+                    self._last_step_mpc_solved = True
+                    if mpc_sol is not None:
+                        self._last_step_mpc_solve_ms = float(mpc_sol.solve_ms)
+                        self._last_step_mpc_traj_enu = mpc_sol.pos_enu_m
                 mpc_ref = self.online_mpc.sample_reference(est.time_s)
+                if (
+                    not self._last_step_mpc_solved
+                    and self.online_mpc.last_valid_solution is not None
+                ):
+                    self._last_step_mpc_solve_ms = float(
+                        self.online_mpc.last_valid_solution.solve_ms
+                    )
 
             v_xy_mag_now = hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             r_xy_now = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
@@ -2116,6 +2130,9 @@ class RtlsController3D:
 
     def step(self, telemetry: TelemetryPacket3D) -> ActuatorCommand3D:
         """Execute one strictly causal 50 Hz 6DOF GNC cycle."""
+        self._last_step_mpc_solved = False
+        self._last_step_mpc_solve_ms = 0.0
+        self._last_step_mpc_traj_enu = None
         # Cleanly reset MEKF linear bias across stage-separation COM shift
         if self._was_upper_attached and not telemetry.upper_attached:
             self.estimator.reset_for_separation(

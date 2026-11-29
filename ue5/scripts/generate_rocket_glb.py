@@ -10,7 +10,12 @@ match the MuJoCo 6DOF physics & contact geometry to the millimeter:
                                pivot at hinge root (mounts at r = 1.55 m, z = 22.4 m).
   - `dm100_landing_leg.glb`  : Carbon A-frame landing leg spanning r = 1.55 m -> 4.0 m,
                                z = +1.2 m -> -1.0 m, pivot at hull root hinge.
-  - `dm100_landing_pad.glb`  : 10.0 m radius target landing pad with 2.0 m bullseye & blast apron.
+  - `dm100_landing_pad.glb`     : 15.0 m radius finite sloped landing pad with -2.5 m skirt,
+                                   10.0 m target ring & 2.0 m bullseye painting.
+  - `dm100_ground_surround.glb` : Horizontal fixed z=0.0 m terrain apron with central r=15.5 m,
+                                   z=-2.5 m pit so sloped pad rotation never tilts the horizon.
+  - `dm100_launch_tower.glb`    : 36 m steel lattice launch tower placed at r >= 16.5 m outside
+                                   the finite landing pad, with retracting umbilical arm.
 
 Coordinate convention:
   - Internal construction is done in right-handed ENU/Z-up meters (+Z up, +X East, +Y North).
@@ -411,31 +416,95 @@ def build_landing_leg_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimes
     return parts
 
 
-def build_landing_pad_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
-    """Build 10.0 m radius DM100 landing pad with 2.0 m target bullseye & blast apron."""
-    r_pad = cfg.landing_gear.pad_radius_m  # 10.0 m
-    r_bull = cfg.safety.max_position_error_m  # 2.0 m
+def _annulus_z(
+    r_inner: float,
+    r_outer: float,
+    z0: float,
+    z1: float,
+    *,
+    sections: int = 64,
+) -> trimesh.Trimesh:
+    """Create a closed flat annular ring between r_inner and r_outer from z0 to z1."""
+    angles = np.linspace(0.0, 2.0 * pi, sections, endpoint=False)
+    ca, sa = np.cos(angles), np.sin(angles)
+    verts = []
+    # 0..s-1: inner bottom, s..2s-1: outer bottom, 2s..3s-1: inner top, 3s..4s-1: outer top
+    for i in range(sections):
+        verts.append([r_inner * ca[i], r_inner * sa[i], z0])
+    for i in range(sections):
+        verts.append([r_outer * ca[i], r_outer * sa[i], z0])
+    for i in range(sections):
+        verts.append([r_inner * ca[i], r_inner * sa[i], z1])
+    for i in range(sections):
+        verts.append([r_outer * ca[i], r_outer * sa[i], z1])
 
-    asphalt = (52, 56, 64, 255)
+    faces = []
+    s = sections
+    for i in range(s):
+        j = (i + 1) % s
+        ib0, ib1 = i, j
+        ob0, ob1 = s + i, s + j
+        it0, it1 = 2 * s + i, 2 * s + j
+        ot0, ot1 = 3 * s + i, 3 * s + j
+        # Top face (+Z)
+        faces.append([it0, ot0, ot1])
+        faces.append([it0, ot1, it1])
+        # Bottom face (-Z)
+        faces.append([ib0, ob1, ob0])
+        faces.append([ib0, ib1, ob1])
+        # Outer wall (+r)
+        faces.append([ob0, ob1, ot1])
+        faces.append([ob0, ot1, ot0])
+        # Inner wall (-r)
+        faces.append([ib0, it1, ib1])
+        faces.append([ib0, it0, it1])
+
+    mesh = trimesh.Trimesh(vertices=np.asarray(verts, dtype=np.float64), faces=np.asarray(faces))
+    trimesh.repair.fix_normals(mesh)
+    return mesh
+
+
+def build_landing_pad_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build 15.0 m radius finite landing pad with -2.5 m foundation skirt & 10 m / 2 m rings.
+
+    CDR §5.2 #3: Outer radius r = 15.0 m matches the finite MuJoCo sloped pad cylinder exactly,
+    with a solid concrete skirt down to z = -2.5 m so tilting up to 2.5 deg (+/-0.65 m edge)
+    never exposes air gaps inside the r = 15.5 m surround pit.
+    """
+    r_outer = 15.0  # Exact finite physical pad radius (CDR §2.6 / §5.2 #3)
+    r_target = cfg.landing_gear.pad_radius_m  # 10.0 m target safety ring
+    r_bull = cfg.safety.max_position_error_m  # 2.0 m bullseye
+
+    skirt_dark = (44, 48, 56, 255)
+    asphalt = (58, 62, 70, 255)
     concrete = (118, 122, 128, 255)
     white_ring = (232, 236, 240, 255)
     amber_ring = (230, 172, 34, 255)
 
     parts: dict[str, trimesh.Trimesh] = {}
-    parts["blast_apron"] = _paint(
-        _cylinder_z(r_pad + 8.0, -0.30, -0.04, sections=64), asphalt, metallic=0.02, roughness=0.92
+    # Solid foundation skirt down to z = -2.5 m (fits cleanly inside r = 15.5 m surround pit)
+    parts["foundation_skirt"] = _paint(
+        _cylinder_z(r_outer, -2.50, -0.05, sections=72), skirt_dark, metallic=0.05, roughness=0.92
     )
+    # Outer pad deck (r = 15.0 m, top flush at z = 0.0 m)
+    parts["pad_outer_deck"] = _paint(
+        _cylinder_z(r_outer, -0.05, 0.0, sections=72), asphalt, metallic=0.02, roughness=0.90
+    )
+    # 10.0 m target concrete zone & safety rings
     parts["concrete_pad"] = _paint(
-        _cylinder_z(r_pad, -0.04, 0.0, sections=64), concrete, metallic=0.02, roughness=0.86
+        _cylinder_z(r_target, -0.02, 0.008, sections=64), concrete, metallic=0.02, roughness=0.86
     )
     parts["outer_safety_ring"] = _paint(
-        _cylinder_z(r_pad - 0.35, 0.0, 0.015, sections=64),
+        _cylinder_z(r_target - 0.35, 0.0, 0.015, sections=64),
         amber_ring,
         metallic=0.05,
         roughness=0.70,
     )
     parts["inner_concrete"] = _paint(
-        _cylinder_z(r_pad - 0.85, 0.0, 0.018, sections=64), concrete, metallic=0.02, roughness=0.86
+        _cylinder_z(r_target - 0.85, 0.0, 0.018, sections=64),
+        concrete,
+        metallic=0.02,
+        roughness=0.86,
     )
     parts["bullseye_ring"] = _paint(
         _cylinder_z(r_bull, 0.0, 0.022, sections=48), white_ring, metallic=0.05, roughness=0.65
@@ -449,6 +518,191 @@ def build_landing_pad_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimes
     )
     parts["cross_y"] = _paint(
         _box((0.22, 1.4, 0.012), (0.0, 0.0, 0.028)), white_ring, metallic=0.05, roughness=0.65
+    )
+    return parts
+
+
+def build_ground_surround_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build horizontal fixed z=0.0 m surround terrain with central r=15.5 m, z=-2.5 m pit.
+
+    CDR §5.2 #3: Never attached to `DM100_LandingPad`. Keeps the 4 km horizon strictly flat at
+    z = 0.0 m while carving a clean circular pit (`r = 15.5 m, z = -2.5 m`) around the finite
+    `r = 15.0 m` sloped landing pad.
+    """
+    _ = cfg
+    r_pit = 15.5
+    z_pit = -2.50
+
+    pit_concrete = (46, 50, 56, 255)
+    apron_asphalt = (62, 66, 72, 255)
+    coastal_terrain = (42, 48, 44, 255)
+    hazard_curb = (212, 158, 30, 255)
+
+    parts: dict[str, trimesh.Trimesh] = {}
+    # Pit floor below the movable 15 m sloped pad
+    parts["pit_floor"] = _paint(
+        _cylinder_z(r_pit + 0.5, z_pit - 0.25, z_pit, sections=72),
+        pit_concrete,
+        metallic=0.02,
+        roughness=0.94,
+    )
+    # Concrete retaining pit collar (r = 15.5..16.2 m, z = -2.5..0.0 m)
+    parts["pit_curb_wall"] = _paint(
+        _annulus_z(r_pit, r_pit + 0.70, z_pit, 0.0, sections=72),
+        pit_concrete,
+        metallic=0.04,
+        roughness=0.88,
+    )
+    # High-vis safety rim just outside pit edge
+    parts["pit_safety_stripe"] = _paint(
+        _annulus_z(r_pit + 0.10, r_pit + 0.55, 0.0, 0.02, sections=72),
+        hazard_curb,
+        metallic=0.05,
+        roughness=0.72,
+    )
+    # Launch complex service apron (r = 16.2..36.0 m, flat z = 0.0 m)
+    parts["service_apron"] = _paint(
+        _annulus_z(r_pit + 0.70, 36.0, -0.30, 0.0, sections=72),
+        apron_asphalt,
+        metallic=0.02,
+        roughness=0.92,
+    )
+    # Extended flat coastal plain out to r = 2000 m (zero horizon tilt!)
+    parts["coastal_plain"] = _paint(
+        _annulus_z(36.0, 2000.0, -0.40, -0.02, sections=72),
+        coastal_terrain,
+        metallic=0.0,
+        roughness=0.96,
+    )
+    return parts
+
+
+def build_launch_tower_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build 36 m steel lattice launch tower placed at r >= 16.5 m outside the finite 15 m pad.
+
+    Local frame:
+      - Origin `(0, 0, 0)` at tower foundation center on horizontal `z = 0.0 m` ground.
+      - `+X` faces the rocket at the pad center (when placed at `(-17.5 m, 0, 0)`).
+    """
+    _ = cfg
+    w = 3.6  # 3.6 m x 3.6 m steel truss footprint
+    hw = 0.5 * w
+    h_tower = 35.0
+    n_bays = 7
+    bay_h = h_tower / n_bays
+
+    steel_dark = (58, 64, 72, 255)
+    steel_light = (142, 148, 156, 255)
+    safety_red = (196, 52, 42, 255)
+    concrete = (110, 114, 120, 255)
+
+    def _beam(p0: np.ndarray, p1: np.ndarray, radius: float) -> trimesh.Trimesh:
+        vec = p1 - p0
+        seg_len = float(np.linalg.norm(vec))
+        cyl = trimesh.creation.cylinder(radius=radius, height=seg_len, sections=10)
+        u = vec / max(seg_len, 1e-9)
+        z_ax = np.array([0.0, 0.0, 1.0])
+        cross = np.cross(z_ax, u)
+        dot = float(np.clip(np.dot(z_ax, u), -1.0, 1.0))
+        if float(np.linalg.norm(cross)) > 1e-9:
+            cyl.apply_transform(
+                trimesh.transformations.rotation_matrix(float(np.arccos(dot)), cross)
+            )
+        elif dot < 0.0:
+            cyl.apply_transform(trimesh.transformations.rotation_matrix(pi, [1.0, 0.0, 0.0]))
+        cyl.apply_translation(0.5 * (p0 + p1))
+        return cyl
+
+    parts: dict[str, trimesh.Trimesh] = {}
+    # Reinforced concrete foundation pedestal (z = -0.5..0.6 m, width 5.2 m)
+    parts["tower_foundation"] = _paint(
+        _box((5.2, 5.2, 1.1), (0.0, 0.0, 0.05)), concrete, metallic=0.04, roughness=0.88
+    )
+
+    # 4 vertical corner columns (z = 0.6..35.0 m)
+    corners = [(-hw, -hw), (hw, -hw), (hw, hw), (-hw, hw)]
+    for idx, (cx, cy) in enumerate(corners):
+        parts[f"tower_col_{idx}"] = _paint(
+            _cylinder_z(0.18, 0.6, h_tower, sections=12, cx=cx, cy=cy),
+            steel_dark,
+            metallic=0.72,
+            roughness=0.40,
+        )
+
+    # Horizontal decks + X-bracing per bay (alternating aerospace red/gray top bays)
+    for b in range(n_bays):
+        z0 = b * bay_h + (0.6 if b == 0 else 0.0)
+        z1 = (b + 1) * bay_h
+        tint = safety_red if b >= n_bays - 2 else steel_light
+        parts[f"tower_deck_{b}"] = _paint(
+            _box((w + 0.25, w + 0.25, 0.16), (0.0, 0.0, z1)),
+            steel_dark,
+            metallic=0.65,
+            roughness=0.45,
+        )
+        for side_i in range(4):
+            c0 = corners[side_i]
+            c1 = corners[(side_i + 1) % 4]
+            p_a = np.array([c0[0], c0[1], z0], dtype=np.float64)
+            p_b = np.array([c1[0], c1[1], z1], dtype=np.float64)
+            parts[f"tower_brace_{b}_{side_i}"] = _paint(
+                _beam(p_a, p_b, 0.075), tint, metallic=0.65, roughness=0.42
+            )
+
+    # Lightning protection mast (35.0..41.5 m)
+    parts["lightning_mast"] = _paint(
+        _frustum_z(0.16, 0.03, h_tower, h_tower + 6.5, sections=12),
+        steel_light,
+        metallic=0.82,
+        roughness=0.30,
+    )
+    return parts
+
+
+def build_umbilical_arm_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build retracting strongback / umbilical swing arm pivoted at tower face `(0, 0, 0)`.
+
+    Extends along `+X` for `14.1 m` (reaches from tower front face at `x = -15.7 m` cleanly
+    to booster interstage outer wall at `x = -1.55 m`), then swings back at T+0 liftoff.
+    """
+    _ = cfg
+    arm_len = 14.15
+    steel_light = (152, 158, 166, 255)
+    steel_dark = (52, 58, 66, 255)
+    cryo_hose = (210, 140, 38, 255)
+
+    parts: dict[str, trimesh.Trimesh] = {}
+    parts["arm_hinge"] = _paint(
+        _cylinder_z(0.32, -0.75, 0.75, sections=16), steel_dark, metallic=0.78, roughness=0.35
+    )
+    parts["arm_boom_top"] = _paint(
+        _box((arm_len, 0.22, 0.22), (0.5 * arm_len, 0.0, 0.42)),
+        steel_light,
+        metallic=0.72,
+        roughness=0.38,
+    )
+    parts["arm_boom_bot"] = _paint(
+        _box((arm_len, 0.22, 0.22), (0.5 * arm_len, 0.0, -0.42)),
+        steel_light,
+        metallic=0.72,
+        roughness=0.38,
+    )
+    for k in range(1, 7):
+        xk = k * (arm_len / 7.0)
+        parts[f"arm_strut_{k}"] = _paint(
+            _box((0.14, 0.18, 0.84), (xk, 0.0, 0.0)), steel_dark, metallic=0.70, roughness=0.40
+        )
+    parts["cryo_umbilical_line"] = _paint(
+        _box((arm_len - 0.3, 0.14, 0.14), (0.5 * arm_len, 0.22, -0.10)),
+        cryo_hose,
+        metallic=0.30,
+        roughness=0.50,
+    )
+    parts["quick_disconnect_clamp"] = _paint(
+        _box((0.35, 0.85, 0.95), (arm_len - 0.15, 0.0, 0.0)),
+        steel_dark,
+        metallic=0.75,
+        roughness=0.36,
     )
     return parts
 
@@ -468,6 +722,9 @@ def generate_all_assets(
         "dm100_grid_fin": build_grid_fin_parts,
         "dm100_landing_leg": build_landing_leg_parts,
         "dm100_landing_pad": build_landing_pad_parts,
+        "dm100_ground_surround": build_ground_surround_parts,
+        "dm100_launch_tower": build_launch_tower_parts,
+        "dm100_umbilical_arm": build_umbilical_arm_parts,
     }
 
     manifest: dict[str, dict[str, object]] = {}

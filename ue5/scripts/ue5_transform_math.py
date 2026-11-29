@@ -14,10 +14,22 @@ Coordinate mapping (identical to `dm100_3d.coords`):
 
 from __future__ import annotations
 
-from math import asin, atan2, degrees, radians, sqrt
+import gzip
+import json
+from math import asin, atan2, cos, degrees, exp, hypot, radians, sin, sqrt
+from pathlib import Path
 from typing import Any
 
 M_TO_CM: float = 100.0
+
+
+def load_replay_dict(path: str | Path) -> dict[str, Any]:
+    """Load a dm100_replay_3d_v1/v2 JSON or `.json.gz` file into a raw dict (zero dm100_3d dep)."""
+    p = Path(path)
+    if p.suffix.lower() == ".gz":
+        with gzip.open(p, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 def enu_pos_to_ue5_cm(
@@ -143,8 +155,130 @@ def compute_plume_scales(throttle: float, active_engines: int) -> list[tuple[flo
     return scales
 
 
-def compute_highlight_windows(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Auto-select dramatic mission highlight segments for 1080p MRQ reel rendering."""
+def compute_altitude_plume_expansion(altitude_m: float) -> float:
+    """Compute realistic Methalox vacuum plume radial expansion factor (1.0x SL -> 4.2x vacuum)."""
+    h = max(0.0, float(altitude_m))
+    p_ratio = exp(-h / 8_500.0)
+    return min(4.2, max(1.0, 1.0 + 3.2 * (1.0 - p_ratio)))
+
+
+def compute_plume_scales_v2(
+    engine_throttles_7: list[float] | tuple[float, ...] | None,
+    altitude_m: float,
+    *,
+    fallback_throttle: float = 0.0,
+    fallback_active_engines: int = 0,
+) -> list[tuple[float, float, float]]:
+    """Compute 7 individual Methalox plume `(sx, sy, sz)` scales with altitude expansion.
+
+    Uses exact per-engine `engine_throttles_7` when available (accurately extinguishing
+    failed engines during 6-engine or 2-engine Engine-Out events), and smoothly expands
+    exhaust cone width from `1.0x` at sea level to `4.2x` in high-altitude near-vacuum.
+    """
+    alt_exp = compute_altitude_plume_expansion(altitude_m)
+    if engine_throttles_7 is None or len(engine_throttles_7) != 7:
+        base = compute_plume_scales(fallback_throttle, fallback_active_engines)
+        out: list[tuple[float, float, float]] = []
+        for sx, sy, sz in base:
+            if sz <= 0.01:
+                out.append((0.001, 0.001, 0.001))
+            else:
+                out.append((sx * alt_exp, sy * alt_exp, sz * (1.0 + 0.35 * (alt_exp - 1.0))))
+        return out
+
+    scales: list[tuple[float, float, float]] = []
+    len_exp = 1.0 + 0.35 * (alt_exp - 1.0)
+    for thr_raw in engine_throttles_7:
+        t_i = max(0.0, min(1.0, float(thr_raw)))
+        if t_i <= 0.01:
+            scales.append((0.001, 0.001, 0.001))
+        else:
+            rad_s = (0.65 + 0.55 * t_i) * alt_exp
+            len_s = (0.45 + 1.65 * t_i) * len_exp
+            scales.append((rad_s, rad_s, len_s))
+    return scales
+
+
+def compute_nozzle_gimbal_pose_ue5(
+    nozzle_pos_cm: tuple[float, float, float],
+    gimbal_rad: tuple[float, float] | list[float],
+    cone_scale_z: float,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Compute local UE5 `(location_cm, rotator_pyr_deg)` for a cone pivoted at the nozzle exit.
+
+    Matches `forces_3d.py` conical TVC vectorization with ENU->UE5 Y-reflection (`S=diag(1,-1,1)`):
+      - `gimbal_rad = (gamma_pitch_y, gamma_yaw_x)`
+      - ENU body thrust:  `t_b = [T * gy * s_g, T * gx * s_g, T * cos(g_mag)]`
+      - ENU exhaust dir:  `d_ex_enu = [-gy * s_g, -gx * s_g, -cos(g_mag)]`
+      - UE5 exhaust dir:  `d_ex_ue5 = S @ d_ex_enu = [-gy * s_g, +gx * s_g, -cos(g_mag)]`
+      - Cone base (`z_local = -50 * sz`) stays pinned at `nozzle_pos_cm`, while cone local `+Z`
+        aligns exactly with `d_ex_ue5`.
+    """
+    gy = float(gimbal_rad[0])
+    gx = float(gimbal_rad[1])
+    g_mag = hypot(gy, gx)
+    if g_mag > 1e-12:
+        s_g = sin(g_mag) / g_mag
+        dx_u = -gy * s_g
+        dy_u = +gx * s_g
+        dz_u = -cos(g_mag)
+    else:
+        dx_u, dy_u, dz_u = 0.0, 0.0, -1.0
+
+    # Exact UE5 (Pitch, Yaw=0, Roll) rotator whose local +Z column equals (dx_u, dy_u, dz_u):
+    #   col_Z = [-cr*sp, sr, cr*cp]  with Pitch = 180 + d_pitch -> [+cr*sin(d_p), sr, -cr*cos(d_p)]
+    d_roll_deg = degrees(asin(max(-1.0, min(1.0, dy_u))))
+    d_pitch_deg = degrees(atan2(dx_u, -dz_u))
+    rot_pyr = (180.0 + d_pitch_deg, 0.0, d_roll_deg)
+
+    half_len_cm = 50.0 * max(0.0, float(cone_scale_z))
+    loc_cm = (
+        float(nozzle_pos_cm[0]) + half_len_cm * dx_u,
+        float(nozzle_pos_cm[1]) + half_len_cm * dy_u,
+        float(nozzle_pos_cm[2]) + half_len_cm * dz_u,
+    )
+    return loc_cm, rot_pyr
+
+
+def compute_rcs_pod_scales(
+    rcs_torque_nm: tuple[float, float, float] | list[float],
+) -> list[tuple[float, float, float]]:
+    """Map body-frame RCS torque `[Tx, Ty, Tz]` [N*m] onto the 4 directional RCS pods.
+
+    Pod azimuths at z = 22.4 m (ENU body frame):
+      - Pod 0 (45 deg):  (+x, +y) -> fires for +Tx, -Ty, +Tz
+      - Pod 1 (135 deg): (-x, +y) -> fires for +Tx, +Ty, -Tz
+      - Pod 2 (225 deg): (-x, -y) -> fires for -Tx, +Ty, +Tz
+      - Pod 3 (315 deg): (+x, -y) -> fires for -Tx, -Ty, -Tz
+    """
+    tx = float(rcs_torque_nm[0])
+    ty = float(rcs_torque_nm[1])
+    tz = float(rcs_torque_nm[2])
+    # Directional pod intensities normalized to typical peak authority
+    inv_xy = 1.0 / 35_000.0
+    inv_z = 1.0 / 5_000.0
+    raw_demands = (
+        max(0.0, tx * inv_xy) + max(0.0, -ty * inv_xy) + max(0.0, tz * inv_z),
+        max(0.0, tx * inv_xy) + max(0.0, ty * inv_xy) + max(0.0, -tz * inv_z),
+        max(0.0, -tx * inv_xy) + max(0.0, ty * inv_xy) + max(0.0, tz * inv_z),
+        max(0.0, -tx * inv_xy) + max(0.0, -ty * inv_xy) + max(0.0, -tz * inv_z),
+    )
+    scales: list[tuple[float, float, float]] = []
+    for dem in raw_demands:
+        if dem <= 0.008:
+            scales.append((0.001, 0.001, 0.001))
+        else:
+            s_val = min(1.85, 0.25 + 1.55 * min(1.0, dem))
+            scales.append((s_val * 0.45, s_val * 0.45, s_val * 2.2))
+    return scales
+
+
+def compute_highlight_windows(
+    frames: list[dict[str, Any]],
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Auto-select dramatic mission highlight segments (including EO/Fin-Jam beats when present)."""
     if not frames:
         return []
     t_end = float(frames[-1]["time_s"])
@@ -167,41 +301,68 @@ def compute_highlight_windows(frames: list[dict[str, Any]]) -> list[dict[str, An
         if t_td is None and ph == "touchdown_settle":
             t_td = t
 
+    pv2_m = (metadata or {}).get("physics_v2_metrics") or {}
+    t_eo = pv2_m.get("engine_out_triggered_time_s")
+    t_fj = pv2_m.get("fin_jam_triggered_time_s")
+
     windows: list[dict[str, Any]] = [
-        {"name": "01_liftoff", "camera": "Cam_LaunchPad", "start_s": 0.0, "end_s": min(14.0, t_end)}
+        {"name": "01_liftoff", "camera": "Cam_LaunchPad", "start_s": 0.0, "end_s": min(12.0, t_end)}
     ]
+    if t_eo is not None and t_sep is not None and 15.0 < float(t_eo) < (t_sep - 6.0):
+        te = float(t_eo)
+        windows.append(
+            {
+                "name": "02_engine_out_ascent",
+                "camera": "Cam_Chase_3D",
+                "start_s": max(12.0, te - 2.0),
+                "end_s": min(t_sep - 3.5, te + 7.0),
+            }
+        )
     if t_sep is not None:
         windows.append(
             {
-                "name": "02_meco_sep_flip",
+                "name": "03_meco_sep_flip",
                 "camera": "Cam_Chase_3D",
                 "start_s": max(0.0, t_sep - 3.0),
-                "end_s": min(t_end, t_sep + 18.0),
+                "end_s": min(t_end, t_sep + 15.0),
             }
         )
     if t_entry is not None:
+        entry_end = min(t_end, t_entry + 12.0)
+        if t_fj is not None and float(t_fj) > entry_end:
+            entry_end = min(float(t_fj) - 2.5, entry_end)
         windows.append(
             {
-                "name": "03_entry_burn_fin_cam",
+                "name": "04_entry_burn_fin_cam",
                 "camera": "Cam_Onboard_Fin",
                 "start_s": max(0.0, t_entry - 2.0),
-                "end_s": min(t_end, t_entry + 14.0),
+                "end_s": max(t_entry + 4.0, entry_end),
+            }
+        )
+    if t_fj is not None and t_land is not None and float(t_fj) < t_land - 3.0:
+        tfj = float(t_fj)
+        windows.append(
+            {
+                "name": "05_fin_jam_glide",
+                "camera": "Cam_Onboard_Fin",
+                "start_s": max(0.0, tfj - 1.5),
+                "end_s": min(t_land - 2.5, tfj + 8.5),
             }
         )
     if t_land is not None:
         td_ref = t_td if t_td is not None else t_end
-        t_cut = max(t_land + 2.0, td_ref - 12.0)
+        t_cut = max(t_land + 2.0, td_ref - 11.0)
         windows.append(
             {
-                "name": "04_hoverslam_approach",
+                "name": "06_hoverslam_approach",
                 "camera": "Cam_Chase_3D",
-                "start_s": max(0.0, t_land - 2.0),
+                "start_s": max(0.0, t_land - 1.5),
                 "end_s": t_cut,
             }
         )
         windows.append(
             {
-                "name": "05_touchdown_settle",
+                "name": "07_touchdown_settle",
                 "camera": "Cam_Pad_Hero",
                 "start_s": t_cut,
                 "end_s": t_end,

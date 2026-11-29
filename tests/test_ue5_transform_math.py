@@ -68,3 +68,60 @@ def test_ue5_pos_and_plume_and_highlight_windows() -> None:
     u = mod.unwrap_euler_deg((10.0, 178.0, -179.0), (11.0, -179.0, 179.0))
     assert u[1] == pytest.approx(181.0, abs=1e-9)
     assert u[2] == pytest.approx(-181.0, abs=1e-9)
+
+
+def test_plume_scales_v2_altitude_expansion_and_engine_out() -> None:
+    mod = _load_math()
+    # 6-engine Engine-Out (engine 2 failed -> 0.0) at sea level vs 70 km vacuum
+    thr_eo6 = (0.9, 0.9, 0.0, 0.9, 0.9, 0.9, 0.9)
+    s_sl = mod.compute_plume_scales_v2(thr_eo6, altitude_m=0.0)
+    s_vac = mod.compute_plume_scales_v2(thr_eo6, altitude_m=70_000.0)
+    assert s_sl[2][2] <= 0.002 and s_vac[2][2] <= 0.002
+    assert sum(1 for s in s_sl if s[2] > 0.1) == 6
+    # Vacuum radial expansion approaches 4.2x sea-level radius
+    ratio_r = s_vac[0][0] / s_sl[0][0]
+    assert 4.0 <= ratio_r <= 4.25
+
+
+def test_nozzle_gimbal_pose_ue5_y_inversion_sign_and_pivot() -> None:
+    """Verify exact ENU->UE5 Y-reflection sign and pinned nozzle-exit pivot (CDR §5.2 #5)."""
+    mod = _load_math()
+    noz = (92.0, -46.0, -25.0)
+    sz = 12.0
+
+    for gy, gx in (
+        (0.0, 0.0),
+        (0.12, 0.0),
+        (-0.12, 0.0),
+        (0.0, 0.12),
+        (0.0, -0.12),
+        (0.09, -0.08),
+        (-0.07, 0.11),
+    ):
+        loc, rot_pyr = mod.compute_nozzle_gimbal_pose_ue5(noz, (gy, gx), sz)
+        r_mat = np.asarray(mod._rotator_to_mat_ue5(rot_pyr[0], rot_pyr[1], rot_pyr[2]))
+        col_z = r_mat[:, 2]
+
+        g_mag = float(np.hypot(gy, gx))
+        s_g = float(np.sin(g_mag) / g_mag) if g_mag > 1e-12 else 1.0
+        # ENU exhaust = -t_body/T = [-gy*s_g, -gx*s_g, -cos(g_mag)]
+        # UE5 reflection S = diag(1, -1, 1) flips Y -> [+gx*s_g]!
+        expected_dir_ue5 = np.array([-gy * s_g, +gx * s_g, -np.cos(g_mag)], dtype=np.float64)
+        assert np.allclose(col_z, expected_dir_ue5, atol=1e-9)
+
+        # Cone base at z_local = -50*sz must stay pinned exactly at nozzle exit
+        base_pt = np.asarray(loc) - 50.0 * sz * col_z
+        assert np.allclose(base_pt, noz, atol=1e-9)
+
+
+def test_directional_rcs_pod_allocation() -> None:
+    mod = _load_math()
+    # Pure +Tx fires pods 0 and 1 (+y_b pods), leaving pods 2 and 3 off
+    s_tx = mod.compute_rcs_pod_scales((20_000.0, 0.0, 0.0))
+    assert s_tx[0][2] > 0.5 and s_tx[1][2] > 0.5
+    assert s_tx[2][2] <= 0.002 and s_tx[3][2] <= 0.002
+
+    # Pure +Tz roll fires diagonal pair 0 and 2
+    s_tz = mod.compute_rcs_pod_scales((0.0, 0.0, 3_000.0))
+    assert s_tz[0][2] > 0.5 and s_tz[2][2] > 0.5
+    assert s_tz[1][2] <= 0.002 and s_tz[3][2] <= 0.002

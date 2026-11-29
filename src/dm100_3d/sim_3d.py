@@ -90,7 +90,9 @@ from dm100_3d.physics import (
     wgs84_coriolis_and_transport_enu,
     wgs84_normal_gravity,
 )
+from dm100_3d.physics.faults_3d import default_engine_mask_for_count
 from dm100_3d.plant_mujoco import MuJoCoRocketBody, fast_gravity
+from dm100_3d.replay import build_nozzle_layout_spec
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +422,22 @@ class MuJoCoPlant3D:
         self._replay_dt_s: float = 1.0 / max(self.config.replay_hz, 1.0)
         self._last_mass_update_s: float = -1.0
         self._last_struts_on: bool = False
+        self._last_applied_rcs_nm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._last_flex_tip_xy_m: tuple[float, float] = (0.0, 0.0)
+        self._last_ge_force_n: float = 0.0
+        self._last_gps_blackout: bool = False
+        self._step_mpc_solve_ms: float = 0.0
+        self._step_mpc_traj_enu: tuple[tuple[float, float, float], ...] | None = None
+
+    def set_step_mpc_telemetry(
+        self,
+        *,
+        solve_ms: float,
+        predicted_traj_enu: tuple[tuple[float, float, float], ...] | None,
+    ) -> None:
+        """Attach passive per-step MPC diagnostics for dm100_replay_3d_v2 export."""
+        self._step_mpc_solve_ms = float(solve_ms)
+        self._step_mpc_traj_enu = predicted_traj_enu
 
     def _total_mass(self) -> float:
         return (
@@ -598,6 +616,7 @@ class MuJoCoPlant3D:
         )
         if self.sensors_v2.gps_blackout_active:
             self.gps_blackout_total_s += self.config.control_dt_s
+        self._last_gps_blackout = bool(self.sensors_v2.gps_blackout_active)
 
         gps_pos = s_out["gps_pos_enu_m"]
         gps_vel = s_out["gps_vel_enu_m_s"]
@@ -1164,6 +1183,7 @@ class MuJoCoPlant3D:
                 if (self.rcs_prop_kg > 0.0 and (self.touchdown_time_s is None or td_rcs_ok))
                 else (0.0, 0.0, 0.0)
             )
+            self._last_applied_rcs_nm = (float(rcs_cmd[0]), float(rcs_cmd[1]), float(rcs_cmd[2]))
 
             extra_wind = (0.0, 0.0, 0.0)
             if self.dryden_turbulence is not None:
@@ -1273,6 +1293,7 @@ class MuJoCoPlant3D:
             f_w_ext = np.asarray(ft.force_world_n, dtype=np.float64)
             if cluster_side_f_b != (0.0, 0.0, 0.0):
                 f_w_ext = f_w_ext + r_wb @ np.asarray(cluster_side_f_b, dtype=np.float64)
+            ge_force_sub = 0.0
             if (
                 pv2.ground_effect
                 and (not self.upper_attached)
@@ -1292,7 +1313,9 @@ class MuJoCoPlant3D:
                 if ge.cushion_force_n > 0.0:
                     f_w_ext = f_w_ext + np.asarray(ge.force_world_n, dtype=np.float64)
                     tau_b = tau_b + np.asarray(ge.torque_body_nm, dtype=np.float64)
+                    ge_force_sub = float(ge.cushion_force_n)
                     self.peak_ground_effect_n = max(self.peak_ground_effect_n, ge.cushion_force_n)
+            self._last_ge_force_n = ge_force_sub
 
             # Multi-rate 500 Hz NASA SP-8003 2-plane x 2-mode flexible-body dynamics (M2)
             flex_samples = None
@@ -1351,7 +1374,10 @@ class MuJoCoPlant3D:
                     self.max_bending_moment_nm = max(
                         self.max_bending_moment_nm, fs.max_bending_moment_nm
                     )
+                self._last_flex_tip_xy_m = flex_samples[-1].tip_deflection_xy_m
                 _ = n_fs
+            else:
+                self._last_flex_tip_xy_m = (0.0, 0.0)
 
             # Slosh response (v2 dual-tank 3x3 coupled vs legacy v1 single-tank)
             # In v2, include the MuJoCo ground normal/friction reaction force in proper
@@ -1723,6 +1749,19 @@ class MuJoCoPlant3D:
             p_base, q_b = self.body.get_base_pose()
             p_com, v_com, _, om_b = self.body.get_com_state()
             up_pos, up_quat = self._upper_stage_pose_at(self.time_s)
+            v2_replay = self.physics_v2.any_enabled() or self.config.gnc_v2.any_enabled()
+            eng_thr_7: tuple[float, float, float, float, float, float, float] | None = None
+            if v2_replay:
+                if self.fault_model is not None:
+                    eng_thr_7 = self._last_engine_throttles_7
+                else:
+                    mask_7 = default_engine_mask_for_count(self.active_engines)
+                    per_e = (
+                        min(1.0, self.engine_throttle * (7.0 / max(self.active_engines, 1)))
+                        if self.active_engines > 0
+                        else 0.0
+                    )
+                    eng_thr_7 = tuple(per_e if m else 0.0 for m in mask_7)  # type: ignore[assignment]
             self.replay_frames.append(
                 ReplayFrame3D(
                     time_s=self.time_s,
@@ -1734,7 +1773,7 @@ class MuJoCoPlant3D:
                     throttle=self.engine_throttle,
                     active_engines=self.active_engines,
                     gimbal_rad=(self.gimbal[0], self.gimbal[1]),
-                    rcs_torque_nm=cmd.rcs_torque_nm,
+                    rcs_torque_nm=self._last_applied_rcs_nm,
                     fin_extension=self.fin_extension,
                     fin_deflection_rad=(
                         self.fin_deflection[0],
@@ -1755,6 +1794,13 @@ class MuJoCoPlant3D:
                     base_pos_enu_m=(float(p_base[0]), float(p_base[1]), float(p_base[2])),
                     cg_station_m=self.body.current_mass_props.cg_station_m,
                     heat_flux_w_m2=last_ft.heat_flux_w_m2,
+                    engine_throttles_7=eng_thr_7,
+                    flex_tip_deflection_m=self._last_flex_tip_xy_m if v2_replay else None,
+                    gps_blackout=self._last_gps_blackout if v2_replay else None,
+                    fdir_state=self.fdir_state if v2_replay else None,
+                    mpc_solve_ms=self._step_mpc_solve_ms if v2_replay else None,
+                    ground_effect_force_n=self._last_ge_force_n if v2_replay else None,
+                    mpc_predicted_traj_enu=self._step_mpc_traj_enu if v2_replay else None,
                 )
             )
             self._next_replay_s += self._replay_dt_s
@@ -1912,6 +1958,17 @@ class MuJoCoPlant3D:
             ),
             "phases": self.phase_stats,
             "replay_frame_count": len(self.replay_frames),
+            **(
+                {
+                    "pad_quat_wxyz": [float(v) for v in self.body.pad_quat_wxyz],
+                    "pad_normal_enu": [float(v) for v in self.body.pad_normal_enu],
+                    "pad_slope_deg": float(self.body.pad_slope_deg),
+                    "nozzle_layout_spec": build_nozzle_layout_spec(),
+                    "separation_time_s": self.separation_time_s,
+                }
+                if (self.physics_v2.any_enabled() or self.config.gnc_v2.any_enabled())
+                else {}
+            ),
         }
 
 
@@ -1938,9 +1995,17 @@ def run_flight_3d(
     )
 
     dt_ctrl = scfg.control_dt_s
+    v2_replay = scfg.record_replay and (scfg.physics_v2.any_enabled() or scfg.gnc_v2.any_enabled())
     while not plant.done:
         pkt = plant.telemetry()
         cmd = ctrl.step(pkt)
+        if v2_replay and isinstance(ctrl, RtlsController3D):
+            plant.set_step_mpc_telemetry(
+                solve_ms=ctrl._last_step_mpc_solve_ms,
+                predicted_traj_enu=(
+                    ctrl._last_step_mpc_traj_enu if ctrl._last_step_mpc_solved else None
+                ),
+            )
         plant.step(cmd, dt_ctrl)
 
     summary = plant.summary()

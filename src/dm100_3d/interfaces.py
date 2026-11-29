@@ -135,6 +135,26 @@ class ReplayFrame3D:
     base_pos_enu_m: tuple[float, float, float] | None = None
     cg_station_m: float | None = None
     heat_flux_w_m2: float | None = None
+    # Optional dm100_replay_3d_v2 fields (omitted from JSON when None for v1 compat)
+    engine_throttles_7: tuple[float, float, float, float, float, float, float] | None = None
+    flex_tip_deflection_m: tuple[float, float] | None = None
+    gps_blackout: bool | None = None
+    fdir_state: str | None = None
+    mpc_solve_ms: float | None = None
+    ground_effect_force_n: float | None = None
+    mpc_predicted_traj_enu: tuple[tuple[float, float, float], ...] | None = None
+
+    def has_v2_fields(self) -> bool:
+        """Return True if any dm100_replay_3d_v2 optional field is populated."""
+        return (
+            self.engine_throttles_7 is not None
+            or self.flex_tip_deflection_m is not None
+            or self.gps_blackout is not None
+            or self.fdir_state is not None
+            or self.mpc_solve_ms is not None
+            or self.ground_effect_force_n is not None
+            or self.mpc_predicted_traj_enu is not None
+        )
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -175,6 +195,22 @@ class ReplayFrame3D:
             payload["cg_station_m"] = float(self.cg_station_m)
         if self.heat_flux_w_m2 is not None:
             payload["heat_flux_w_m2"] = float(self.heat_flux_w_m2)
+        if self.engine_throttles_7 is not None:
+            payload["engine_throttles_7"] = [float(v) for v in self.engine_throttles_7]
+        if self.flex_tip_deflection_m is not None:
+            payload["flex_tip_deflection_m"] = [float(v) for v in self.flex_tip_deflection_m]
+        if self.gps_blackout is not None:
+            payload["gps_blackout"] = bool(self.gps_blackout)
+        if self.fdir_state is not None:
+            payload["fdir_state"] = str(self.fdir_state)
+        if self.mpc_solve_ms is not None:
+            payload["mpc_solve_ms"] = float(self.mpc_solve_ms)
+        if self.ground_effect_force_n is not None:
+            payload["ground_effect_force_n"] = float(self.ground_effect_force_n)
+        if self.mpc_predicted_traj_enu is not None:
+            payload["mpc_predicted_traj_enu"] = [
+                [float(p[0]), float(p[1]), float(p[2])] for p in self.mpc_predicted_traj_enu
+            ]
         return payload
 
     @classmethod
@@ -185,8 +221,22 @@ class ReplayFrame3D:
         def _t4(val: Any) -> tuple[float, float, float, float]:
             return (float(val[0]), float(val[1]), float(val[2]), float(val[3]))
 
+        def _t7(val: Any) -> tuple[float, float, float, float, float, float, float]:
+            return (
+                float(val[0]),
+                float(val[1]),
+                float(val[2]),
+                float(val[3]),
+                float(val[4]),
+                float(val[5]),
+                float(val[6]),
+            )
+
         def _t2(val: Any) -> tuple[float, float]:
             return (float(val[0]), float(val[1]))
+
+        raw_traj = raw.get("mpc_predicted_traj_enu")
+        parsed_traj = tuple(_t3(pt) for pt in raw_traj) if raw_traj is not None else None
 
         return cls(
             time_s=float(raw["time_s"]),
@@ -224,6 +274,21 @@ class ReplayFrame3D:
             heat_flux_w_m2=float(raw["heat_flux_w_m2"])
             if raw.get("heat_flux_w_m2") is not None
             else None,
+            engine_throttles_7=_t7(raw["engine_throttles_7"])
+            if raw.get("engine_throttles_7") is not None
+            else None,
+            flex_tip_deflection_m=_t2(raw["flex_tip_deflection_m"])
+            if raw.get("flex_tip_deflection_m") is not None
+            else None,
+            gps_blackout=bool(raw["gps_blackout"]) if raw.get("gps_blackout") is not None else None,
+            fdir_state=str(raw["fdir_state"]) if raw.get("fdir_state") is not None else None,
+            mpc_solve_ms=float(raw["mpc_solve_ms"])
+            if raw.get("mpc_solve_ms") is not None
+            else None,
+            ground_effect_force_n=float(raw["ground_effect_force_n"])
+            if raw.get("ground_effect_force_n") is not None
+            else None,
+            mpc_predicted_traj_enu=parsed_traj,
         )
 
 
