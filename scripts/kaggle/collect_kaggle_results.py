@@ -18,15 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_SUITES = (
-    "edge-3d",
-    "holdout-3d",
-    "full-3d",
-    "edge-v2",
-    "mc-1000",
-    "fault-mc-160",
-    "envelope-boundary",
-)
+from dm100_3d.validation_suites import SUPPORTED_SUITES
 
 
 def _sanitize_slug(raw: str) -> str:

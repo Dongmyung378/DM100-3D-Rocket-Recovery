@@ -396,6 +396,11 @@ class MuJoCoPlant3D:
         self.max_recovery_g: float = 0.0
         self.max_rate_deg_s: float = 0.0
         self.max_accel_deg_s2: float = 0.0
+        self.max_accel_time_s: float = 0.0
+        self.max_accel_phase: str = "ascent"
+        self.max_accel_q_pa: float = 0.0
+        self.max_accel_alt_m: float = 0.0
+        self.phase_max_accel_deg_s2: dict[str, float] = {}
         self.max_roll_deg: float = 0.0
         self.max_gimbal_deg: float = 0.0
         self.max_fin_hinge_nm: float = 0.0
@@ -1660,7 +1665,15 @@ class MuJoCoPlant3D:
                         self.fault_transient_peak_accel_deg_s2, ang_acc
                     )
                 elif self.separation_time_s is None or self.time_s > self.separation_time_s + 0.20:
-                    self.max_accel_deg_s2 = max(self.max_accel_deg_s2, ang_acc)
+                    prev_ph = self.phase_max_accel_deg_s2.get(self.phase, 0.0)
+                    if ang_acc > prev_ph:
+                        self.phase_max_accel_deg_s2[self.phase] = ang_acc
+                    if ang_acc > self.max_accel_deg_s2:
+                        self.max_accel_deg_s2 = ang_acc
+                        self.max_accel_time_s = self.time_s
+                        self.max_accel_phase = self.phase
+                        self.max_accel_q_pa = float(ft.dynamic_pressure_pa)
+                        self.max_accel_alt_m = float(p_after[2])
             self._prev_omega_b = om_after.copy()
             self.max_gimbal_deg = max(
                 self.max_gimbal_deg, degrees(hypot(self.gimbal[0], self.gimbal[1]))
@@ -1867,7 +1880,7 @@ class MuJoCoPlant3D:
         expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
         passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
         fc = self.first_contact_record or {}
-        _, v_end, q_end, _ = self.body.get_com_state()
+        _, v_end, q_end, om_end = self.body.get_com_state()
         catastrophic = (
             self.outcome
             in {
@@ -1913,6 +1926,13 @@ class MuJoCoPlant3D:
             "peak_recovery_g": self.max_recovery_g,
             "peak_angular_rate_deg_s": self.max_rate_deg_s,
             "peak_angular_acceleration_deg_s2": self.max_accel_deg_s2,
+            "peak_angular_acceleration_info": {
+                "time_s": self.max_accel_time_s,
+                "phase": self.max_accel_phase,
+                "q_pa": self.max_accel_q_pa,
+                "alt_m": self.max_accel_alt_m,
+                "by_phase_deg_s2": self.phase_max_accel_deg_s2,
+            },
             "peak_roll_deg": self.max_roll_deg,
             "peak_fin_hinge_nm": self.max_fin_hinge_nm,
             "post_contact": {
@@ -1922,6 +1942,7 @@ class MuJoCoPlant3D:
                 "max_tilt_deg": self.post_contact_max_tilt_deg,
                 "standing_stable": self.standing_stable,
                 "final_speed_m_s": float(np.linalg.norm(v_end)),
+                "final_rate_deg_s": degrees(float(np.linalg.norm(om_end))),
                 "final_tilt_deg": degrees(tilt_angle_rad(q_end)),
             },
             "upper_stage_orbit": (

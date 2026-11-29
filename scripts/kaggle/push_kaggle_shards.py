@@ -15,17 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parent / "run_shard_template.py"
+from dm100_3d.validation_suites import SUPPORTED_SUITES
 
-SUPPORTED_SUITES = (
-    "edge-3d",
-    "holdout-3d",
-    "full-3d",
-    "edge-v2",
-    "mc-1000",
-    "fault-mc-160",
-    "envelope-boundary",
-)
+TEMPLATE = Path(__file__).resolve().parent / "run_shard_template.py"
 
 
 def sanitize_slug(raw: str) -> str:
@@ -80,6 +72,8 @@ def build_shard_script(
     physics_v2_preset: str = "legacy",
     gnc_v2_preset: str = "legacy",
     replay_cases: str = "",
+    cases: str = "",
+    legacy_shard_seed: bool = False,
     backend: str = "auto",
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
@@ -92,6 +86,8 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_PHYSICS_V2_PRESET'] = {physics_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_GNC_V2_PRESET'] = {gnc_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_REPLAY_CASES'] = {replay_cases!r}\n"
+        f"_dm100_os.environ['DM100_CASES'] = {cases!r}\n"
+        f"_dm100_os.environ['DM100_LEGACY_SHARD_SEED'] = {'1' if legacy_shard_seed else '0'!r}\n"
         f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
@@ -189,6 +185,16 @@ def main() -> None:
         help="Optional comma-separated scenario allowlist for 50 Hz replay export",
     )
     parser.add_argument(
+        "--cases",
+        default="",
+        help="Optional comma-separated scenario name filter (preserves global sensor seeds)",
+    )
+    parser.add_argument(
+        "--legacy-shard-seed",
+        action="store_true",
+        help="Reproduce v2.0.0 shard-local sensor_seed indexing",
+    )
+    parser.add_argument(
         "--backend",
         default="auto",
         choices=["auto", "cpp", "python"],
@@ -228,6 +234,8 @@ def main() -> None:
                 physics_v2_preset=args.physics_v2_preset,
                 gnc_v2_preset=args.gnc_v2_preset,
                 replay_cases=args.replay_cases,
+                cases=args.cases,
+                legacy_shard_seed=args.legacy_shard_seed,
                 backend=args.backend,
             ),
             encoding="utf-8",
