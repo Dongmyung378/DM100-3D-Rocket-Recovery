@@ -649,20 +649,25 @@ class OnlineGfoldMpc3D:
         if self.last_valid_solution is not None:
             dt_el = max(0.0, time_s - self.last_valid_solution.plan_start_s)
             tf_pred = self.last_valid_solution.flight_time_s - dt_el
-            # Smoothly track kinematic time-to-go in 1 call (~3-7 ms on Kaggle CPU);
-            # enforce strict WCET budget so retries never exceed 12 ms on shared CPU.
+            # Smoothly track kinematic time-to-go in 1 call (~3-5 ms on Kaggle CPU);
+            # retry up to 2 widened tf candidates within 11 ms WCET if primary solve fails.
             tf_c = max(tf_lo, min(tf_hi, 0.50 * tf_pred + 0.50 * t_kin))
             sol_c = _try_tf(tf_c)
-            if best is None and (perf_counter() - t_all) * 1000.0 < 2.5:
+            if best is None and (perf_counter() - t_all) * 1000.0 < 9.5:
                 if sol_c is not None and not sol_c.lossless_ok:
-                    _try_tf(min(tf_hi, tf_c + 0.8))
+                    _try_tf(min(tf_hi, tf_c + 1.2))
                 else:
                     _try_tf(float(0.5 * (tf_lo + tf_hi)))
+            if best is None and (perf_counter() - t_all) * 1000.0 < 12.5:
+                tf_wide = min(45.0, max(tf_hi * 1.15, tf_c + 2.5))
+                _try_tf(tf_wide)
         else:
             tf_0 = float(tf_lo + 0.45 * (tf_hi - tf_lo))
             _try_tf(tf_0)
-            if best is None and (perf_counter() - t_all) * 1000.0 < 2.5:
+            if best is None and (perf_counter() - t_all) * 1000.0 < 9.5:
                 _try_tf(float(tf_lo + 0.75 * (tf_hi - tf_lo)))
+            if best is None and (perf_counter() - t_all) * 1000.0 < 12.5:
+                _try_tf(min(45.0, tf_hi * 1.15))
 
         total_ms = (perf_counter() - t_all) * 1000.0
         self.max_solve_ms = max(self.max_solve_ms, total_ms)

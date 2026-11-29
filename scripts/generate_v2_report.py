@@ -35,7 +35,11 @@ import numpy as np  # noqa: E402
 from matplotlib.patches import Ellipse  # noqa: E402
 from scipy import stats  # noqa: E402
 
-from dm100_3d.config import DM100VehicleConfig  # noqa: E402
+from dm100_3d.config import (  # noqa: E402
+    DM100VehicleConfig,
+    FlightSafetyLimits,
+    LandingGearConfig,
+)
 from dm100_3d.gnc.stability_analysis import (  # noqa: E402
     CDR_NINE_REGIMES,
     evaluate_regime_loop_tf,
@@ -161,6 +165,129 @@ def compute_2d_cep_and_ellipses(xy_m: np.ndarray) -> dict[str, Any]:
     }
 
 
+def compute_margin_utilization(results: list[dict[str, Any]]) -> dict[str, dict[str, float | int]]:
+    """Audit safety margin utilization (% of limit, >=80% / >=90% counts) on passed RTLS flights."""
+    lim = FlightSafetyLimits()
+    gear = LandingGearConfig()
+    passed_rtls = [
+        r
+        for r in results
+        if bool(r.get("requirements_passed")) and r.get("mission_mode", "RTLS") == "RTLS"
+    ]
+    specs: list[tuple[str, Any, float]] = [
+        ("position_error_m", lambda r: r.get("position_error_m"), lim.max_position_error_m),
+        (
+            "vertical_foot_speed_m_s",
+            lambda r: r.get("vertical_foot_speed_m_s"),
+            lim.max_vertical_foot_speed_m_s,
+        ),
+        (
+            "horizontal_foot_speed_m_s",
+            lambda r: r.get("horizontal_foot_speed_m_s"),
+            lim.max_horizontal_contact_speed_m_s,
+        ),
+        ("touchdown_tilt_deg", lambda r: r.get("tilt_deg"), lim.max_contact_tilt_deg),
+        (
+            "touchdown_rate_deg_s",
+            lambda r: r.get("contact_rate_deg_s"),
+            lim.max_contact_rate_deg_s,
+        ),
+        (
+            "peak_dynamic_pressure_kpa",
+            lambda r: (
+                float(r["peak_dynamic_pressure_pa"]) / 1000.0
+                if r.get("peak_dynamic_pressure_pa") is not None
+                else None
+            ),
+            lim.max_q_pa / 1000.0,
+        ),
+        (
+            "peak_heat_flux_kw_m2",
+            lambda r: (
+                float(r["peak_heat_flux_w_m2"]) / 1000.0
+                if r.get("peak_heat_flux_w_m2") is not None
+                else None
+            ),
+            lim.max_heat_flux_w_m2 / 1000.0,
+        ),
+        ("peak_ascent_axial_g", lambda r: r.get("peak_ascent_axial_g"), lim.max_ascent_axial_g),
+        ("peak_recovery_g", lambda r: r.get("peak_recovery_g"), lim.max_recovery_flight_g),
+        (
+            "peak_angular_rate_deg_s",
+            lambda r: r.get("peak_angular_rate_deg_s"),
+            lim.max_angular_rate_deg_s,
+        ),
+        (
+            "peak_angular_acceleration_deg_s2",
+            lambda r: r.get("peak_angular_acceleration_deg_s2"),
+            lim.max_angular_acceleration_deg_s2,
+        ),
+        ("peak_roll_deg", lambda r: r.get("peak_roll_deg"), 5.0),
+        ("peak_fin_hinge_nm", lambda r: r.get("peak_fin_hinge_nm"), 7500.0),
+        (
+            "post_final_speed_m_s",
+            lambda r: (r.get("post_contact") or {}).get("final_speed_m_s"),
+            gear.max_standing_speed_m_s,
+        ),
+        (
+            "post_final_tilt_deg",
+            lambda r: (r.get("post_contact") or {}).get("final_tilt_deg"),
+            gear.max_standing_tilt_deg,
+        ),
+        (
+            "post_max_tilt_deg",
+            lambda r: (r.get("post_contact") or {}).get("max_tilt_deg"),
+            gear.max_standing_tilt_deg,
+        ),
+        (
+            "post_max_leg_stroke_m",
+            lambda r: (r.get("post_contact") or {}).get("max_leg_stroke_m"),
+            gear.max_leg_stroke_m,
+        ),
+        (
+            "post_max_contact_load_g",
+            lambda r: (r.get("post_contact") or {}).get("max_contact_load_g"),
+            gear.max_contact_load_g,
+        ),
+        (
+            "max_flex_tip_deflection_m",
+            lambda r: (r.get("physics_v2_metrics") or {}).get("max_flex_tip_deflection_m"),
+            0.18,
+        ),
+        (
+            "orbit_altitude_err_km",
+            lambda r: (
+                abs(float((r.get("upper_stage_orbit") or {})["mean_radius_altitude_km"]) - 700.0)
+                if isinstance(r.get("upper_stage_orbit"), dict)
+                and r["upper_stage_orbit"].get("mean_radius_altitude_km") is not None
+                else None
+            ),
+            15.0,
+        ),
+    ]
+    out: dict[str, dict[str, float | int]] = {}
+    for name, fn, cap in specs:
+        vals = [float(v) for r in passed_rtls if (v := fn(r)) is not None]
+        if not vals or cap <= 0.0:
+            continue
+        arr = np.asarray(vals, dtype=np.float64)
+        mx = float(np.max(arr))
+        p99 = float(np.quantile(arr, 0.99))
+        out[name] = {
+            "count": int(len(vals)),
+            "limit": float(cap),
+            "p50": float(np.quantile(arr, 0.50)),
+            "p95": float(np.quantile(arr, 0.95)),
+            "p99": p99,
+            "max": mx,
+            "p99_pct_of_limit": 100.0 * p99 / cap,
+            "max_pct_of_limit": 100.0 * mx / cap,
+            "count_ge_80pct": int(np.sum(arr >= 0.80 * cap)),
+            "count_ge_90pct": int(np.sum(arr >= 0.90 * cap)),
+        }
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Suite Analyzers
 # ---------------------------------------------------------------------------
@@ -272,6 +399,7 @@ def analyze_mc_1000(data: dict[str, Any]) -> dict[str, Any]:
         "deff_continuous_pos": deff_cont,
         "cep_2d": cep,
         "kpis": kpis,
+        "margin_utilization": compute_margin_utilization(results),
         "gates": gates,
         "all_gates_passed": all(gates.values()),
     }
@@ -332,6 +460,7 @@ def analyze_fault_mc_160(data: dict[str, Any]) -> dict[str, Any]:
         "passed_cases": k_tot,
         "pass_rate": overall_rate,
         "strata": strata_summary,
+        "margin_utilization": compute_margin_utilization(results),
         "gates": {
             "all_strata_ge_90pct": all_strata_ge_90,
             "overall_ge_95pct": overall_rate >= 0.95,
@@ -939,6 +1068,23 @@ def generate_v2_report(
             f"`SURVIVED_OUT_OF_SPEC={tc.get('SURVIVED_OUT_OF_SPEC', 0)}`, "
             f"`DESTROYED={tc.get('DESTROYED', 0)}`"
         )
+    if mc_stats is not None and mc_stats.get("margin_utilization"):
+        mu = mc_stats["margin_utilization"]
+        lines += [
+            "",
+            "### Near-Miss Margin Utilization Audit (`mc-1000` Passed RTLS Cases)",
+            "",
+            "| Metric | Limit | p95 | p99 | Max (% of Limit) | >=80% | >=90% |",
+            "| --- | ---: | ---: | ---: | :---: | ---: | ---: |",
+        ]
+        for m_name, mv in sorted(
+            mu.items(), key=lambda kv: float(kv[1]["max_pct_of_limit"]), reverse=True
+        ):
+            lines.append(
+                f"| `{m_name}` | `{mv['limit']:.3g}` | `{mv['p95']:.3f}` | `{mv['p99']:.3f}` | "
+                f"`{mv['max']:.3f}` ({mv['max_pct_of_limit']:.1f}%) | "
+                f"{mv['count_ge_80pct']} | {mv['count_ge_90pct']} |"
+            )
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report
 

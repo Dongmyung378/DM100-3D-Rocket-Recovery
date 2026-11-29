@@ -890,7 +890,10 @@ class RtlsController3D:
             roll_rate_limit_deg_s if roll_rate_limit_deg_s is not None else s.roll_rate_limit_deg_s
         )
         r_lims = (r_lim_xy, r_lim_xy, r_lim_z)
-        a_lims = (a_lim_xy, a_lim_xy, radians(s.roll_accel_limit_deg_s2))
+        roll_a_deg = s.roll_accel_limit_deg_s2
+        if self.gnc_v2.use_structural_filter and not est.upper_attached and q_pa >= 5_000.0:
+            roll_a_deg = roll_a_deg - 0.55 * _smoothstep((q_pa - 5_000.0) / 7_000.0)
+        a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)
         for ax in range(3):
@@ -1453,7 +1456,7 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         h_c = min(h_vref, h_shape)
         v_td = (
-            0.40
+            0.35
             if self.gnc_v2.use_online_mpc
             else (0.50 if self.gnc_v2.use_strapdown_mekf else s.landing_touchdown_speed_m_s)
         )
@@ -1536,7 +1539,7 @@ class RtlsController3D:
         full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
 
         r_wb = quat_to_rotmat(est.quat_wxyz)
-        bf_w, btau_b_now, _, _, _, _, _ = compute_body_aero_3d(
+        bf_w, btau_b_now, q_land_pa, _, _, _, _ = compute_body_aero_3d(
             altitude_m=est.pos_enu_m[2],
             vel_enu_m_s=est.vel_enu_m_s,
             rot_wb=r_wb,
@@ -1680,10 +1683,10 @@ class RtlsController3D:
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
                 # instead of discontinuously jumping to v1 guidance!
                 r_xy_pre = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
-                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
+                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 16.0:
                     self._mpc_terminal_latched = True
                 if (
-                    h_vref > 22.0
+                    h_vref > 16.0
                     and (not self._mpc_terminal_latched)
                     and est.time_s
                     >= self.online_mpc.last_solve_time_s
@@ -1767,7 +1770,7 @@ class RtlsController3D:
                         and r_xy_now < 4.0
                     )
                     or (h_vref <= 14.0)
-                    or (h_vref <= 36.0 and mpc_ref is None)
+                    or (h_vref <= 36.0 and r_xy_now < 5.0 and mpc_ref is None)
                 )
             else:
                 vb_trigger = h_vref <= 10.0 or (
@@ -1847,7 +1850,7 @@ class RtlsController3D:
                     f_wind_xy = bf0_w[0:2] + 0.5 * mass * self._land_bxy_smooth
                     th_eq_xy = (arm_cp / k_rot) * f_wind_xy
                     eq_nrm = float(np.linalg.norm(th_eq_xy))
-                    eq_cap = radians(1.45)
+                    eq_cap = radians(0.85)
                     if eq_nrm > eq_cap and eq_nrm > 1e-12:
                         th_eq_xy *= eq_cap / eq_nrm
                     vb_dir_xy = (
@@ -2134,9 +2137,9 @@ class RtlsController3D:
         land_rate_lim = 9.0
         if vertical_body and degrees(tilt_angle_rad(est.quat_wxyz)) < 2.9:
             if self.gnc_v2.use_structural_filter:
-                # Clamp body rate down to 0.10 deg/s by h=1.2 m so uphill-leg touchdown on
-                # sloped pads (0-2.5 deg) under surface Dryden gusts stays well below 0.50 deg/s.
-                land_rate_lim = 0.10 + 5.90 * _smoothstep((h_vref - 1.20) / 3.30)
+                # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
+                # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
+                land_rate_lim = 0.06 + 5.94 * _smoothstep((h_vref - 2.00) / 4.50)
             else:
                 land_rate_lim = 0.25 + 5.75 * _smoothstep((h_vref - 0.65) / 3.1)
         vb_blend = (
@@ -2148,10 +2151,11 @@ class RtlsController3D:
         if vertical_body:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
-            ign_acc_ramp = _smoothstep((el_lb - 0.30) / 0.55)
-            # Ramp across 1-engine ignition spool-up [lit_thr -> lit_thr + 0.030] while keeping
-            # the initial 0.30 s 3-engine atmospheric ignition side-load pulse softly guarded.
-            land_acc_lim = 0.85 + 1.95 * ign_acc_ramp * _smoothstep(
+            ign_acc_ramp = _smoothstep((el_lb - 0.35) / 1.00)
+            q_land_scale = 0.45 * _smoothstep((q_land_pa - 4_000.0) / 5_000.0)
+            # Ramp smoothly across 3-engine atmospheric ignition side-load + high-q handover
+            # so peak landing-burn angular acceleration stays well below 4.0 deg/s^2.
+            land_acc_lim = 0.85 + (1.50 - q_land_scale) * ign_acc_ramp * _smoothstep(
                 (est.engine_throttle - lit_thr) / 0.030
             )
         else:
@@ -2328,8 +2332,8 @@ class RtlsController3D:
             dt_td = est.time_s - self._td_started_s
             if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
                 fade_td = 1.0 - _smoothstep((dt_td - 3.0) / 0.5)
-                k_td_damp = 900_000.0 * fade_td
-                td_lim = min(45_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
+                k_td_damp = 1_600_000.0 * fade_td
+                td_lim = min(85_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),
@@ -2808,7 +2812,7 @@ class RtlsController3D:
                 if has_fj_gl and self.fdir is not None and q_pa >= 400.0:
                     hi_q_w = _smoothstep((q_pa - 5_000.0) / 7_000.0)
                     body_lim_deg = 6.5 - 4.0 * hi_q_w
-                    corridor_half_deg = 13.0 - 3.5 * hi_q_w
+                    corridor_half_deg = 13.0 - 2.6 * hi_q_w
                     for j in range(4):
                         if self.fdir.fin_jammed[j]:
                             d_jam_deg = degrees(self.fdir.fin_jam_angles_rad[j])
@@ -2839,25 +2843,26 @@ class RtlsController3D:
                 d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
                 q_des = pointing_dir_to_quat_wxyz(d_des)
 
-                deploy_fins_gl = h > h_ignite + 240.0
+                deploy_fins_gl = h > h_ignite + (
+                    180.0 if self.gnc_v2.use_structural_filter else 240.0
+                )
                 hi_q_gl = (
                     _smoothstep((q_pa - 6_000.0) / 7_000.0)
                     if (self.gnc_v2.use_structural_filter and not has_fj_gl)
                     else 0.0
                 )
                 gl_acc_lim = 1.45 - 0.35 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.2
-                gl_acc_guard = 1.85 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
+                gl_acc_guard = 1.80 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
                 if self.gnc_v2.use_structural_filter and not has_fj_gl:
-                    # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
-                    # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)
-                    # never handicaps roll recovery or fights natural aerodynamic roll damping.
+                    # Smoothly preserve roll braking authority (up to 2.20 deg/s^2) during external
+                    # roll pulses or slosh-CG roll spikes without stacking > 4.0 deg/s^2 at high-q.
                     roll_err_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
                     roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
                     roll_urge = max(
-                        _smoothstep((roll_err_gl - 0.25) / 0.65),
-                        _smoothstep((roll_rate_gl - 0.40) / 0.80),
+                        _smoothstep((roll_err_gl - 0.30) / 0.70),
+                        _smoothstep((roll_rate_gl - 0.45) / 0.85),
                     )
-                    gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
+                    gl_acc_guard = max(gl_acc_guard, 1.35 + 0.85 * roll_urge)
                 if has_fj_gl and (
                     abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
                     or abs(degrees(est.omega_body_rad_s[2])) > 1.5
@@ -2867,7 +2872,16 @@ class RtlsController3D:
                         if (self.fdir is not None and self.fdir.fin_jam_detected_time_s is not None)
                         else 0.0
                     )
-                    gl_acc_guard = max(gl_acc_guard, 2.9 if el_fj_gl > 1.00 else 2.25)
+                    gl_acc_guard = max(gl_acc_guard, 2.50 if el_fj_gl > 1.20 else 2.15)
+                rcs_db_gl = (
+                    3_500.0
+                    if has_fj_gl
+                    else (
+                        5_000.0 * _smoothstep((est.fin_extension - 0.10) / 0.35)
+                        if (self.gnc_v2.use_structural_filter and q_pa > 1_000.0)
+                        else (5_000.0 if (q_pa > 1_000.0 and est.fin_extension >= 0.4) else 0.0)
+                    )
+                )
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
@@ -2875,11 +2889,7 @@ class RtlsController3D:
                     rate_limit_deg_s=9.0,
                     accel_limit_deg_s2=gl_acc_lim,
                     allow_fin=True,
-                    rcs_deadband_nm=(
-                        3_500.0
-                        if has_fj_gl
-                        else (5_000.0 if (q_pa > 1_000.0 and est.fin_extension >= 0.4) else 0.0)
-                    ),
+                    rcs_deadband_nm=rcs_db_gl,
                     accel_guard_deg_s2=gl_acc_guard,
                     use_xy_torque_bias=True,
                 )
