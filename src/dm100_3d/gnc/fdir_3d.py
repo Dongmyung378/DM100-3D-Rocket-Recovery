@@ -322,14 +322,14 @@ class CausalFdir3D:
                         if el_fj <= 1.05 and self._fin_jam_stop_count[j] < 4:
                             pred_p = self._fin_jam_pos_rad[j] + v_cur * dt
                             resid = meas_j - pred_p
-                            pos_new = max(-f_lim, min(f_lim, pred_p + 0.48 * resid))
-                            if abs(v_cur) > radians(1.5) and (resid * v_cur) < 0.0:
-                                # Exponentially cushioned deceleration into mechanical stop
-                                v_cand = 0.62 * v_cur + (0.24 / dt) * resid
+                            pos_new = max(-f_lim, min(f_lim, pred_p + 0.68 * resid))
+                            if abs(v_cur) > radians(2.0) and (resid * v_cur) < 0.0:
+                                # Smoothly brake velocity into viscous-cushioned stop
+                                v_cand = 0.78 * v_cur + (0.38 / dt) * resid
                                 if v_cand * v_cur < 0.0:
                                     v_cand = 0.0
                             else:
-                                v_cand = v_cur + (0.24 / dt) * resid
+                                v_cand = v_cur + (0.38 / dt) * resid
                             if abs(dm_j) < radians(0.08) and abs(dm2_j) < radians(0.16):
                                 self._fin_jam_stop_count[j] += 1
                                 v_cand *= 0.65
@@ -338,12 +338,12 @@ class CausalFdir3D:
                             v_new = max(-f_rate, min(f_rate, v_cand))
                             self._fin_jam_pos_rad[j] = pos_new
                             self._fin_jam_vel_rad_s[j] = v_new
-                            vc_u = max(0.0, min(1.0, (abs(v_new) - radians(2.0)) / radians(7.0)))
+                            vc_u = max(0.0, min(1.0, (abs(v_new) - radians(2.0)) / radians(6.5)))
                             v_conf = vc_u * vc_u * (3.0 - 2.0 * vc_u)
-                            lead_t = min(2.45, 1.65 + 0.80 * self.total_delay_steps) * dt * v_conf
+                            lead_t = min(2.65, 1.80 + 0.85 * self.total_delay_steps) * dt * v_conf
                             ang_tgt = max(-f_lim, min(f_lim, pos_new + v_new * lead_t))
                             prev_ang = self.fin_jam_angles_rad[j]
-                            max_step = 1.15 * f_rate * dt
+                            max_step = 1.25 * f_rate * dt
                             self.fin_jam_angles_rad[j] = prev_ang + max(
                                 -max_step, min(max_step, ang_tgt - prev_ang)
                             )
@@ -405,10 +405,10 @@ class CausalFdir3D:
                             self._fin_jam_pos_rad[j] = meas_j
                             self._fin_jam_lead_scale[j] = 1.0
                             self._fin_jam_stop_count[j] = 0
-                            v0 = (dm_j / dt) if abs(dm_j) > radians(0.18) else 0.0
+                            v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
                             v0 = max(-f_rate, min(f_rate, v0))
                             self._fin_jam_vel_rad_s[j] = v0
-                            lead_t0 = min(2.70, 1.80 + 0.85 * self.total_delay_steps) * dt
+                            lead_t0 = min(2.65, 1.80 + 0.85 * self.total_delay_steps) * dt
                             self.fin_jam_angles_rad[j] = max(
                                 -f_lim, min(f_lim, meas_j + v0 * lead_t0)
                             )
