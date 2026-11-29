@@ -2384,26 +2384,29 @@ class RtlsController3D:
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
             if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                # Two-regime touchdown settling (strictly 0.0 during final 1.5 s passive check):
-                # - Critical baseline damping (850 kN*m*s/rad, 45 kN*m) lets sloped-pad landings
-                #   reach static leg equilibrium rapidly without overdamped creep/release recoil.
-                # - Smooth rate/tilt-triggered impact arrest (up to 2.2 MN*m*s/rad, 95 kN*m,
-                #   fading over 2.3..3.2 s) kills high-rate touchdown bounces & tilt overshoots.
-                fade_base = 1.0 - _smoothstep((dt_td - 2.75) / 0.75)
-                fade_boost = 1.0 - _smoothstep((dt_td - 2.30) / 0.90)
+                # Settle-then-Freeze touchdown damping (strictly 0.0 during final 1.5 s passive):
+                # 1) Early phase (0..1.85 s): critical damping (850 kN*m*s/rad, 45 kN*m) lets
+                #    sloped-pad landings reach static leg equilibrium rapidly without creep-lag
+                #    release recoil, while a smooth rate/tilt guard boosts up to 2.2 MN*m*s/rad
+                #    when |omega| > 0.85 deg/s or tilt > 3.3 deg to cap peak-tilt overshoots.
+                # 2) Freeze phase (1.85..3.25 s, fade 3.25..3.50 s): ramps smoothly to full
+                #    2.2 MN*m*s/rad (95 kN*m) to dead-stop rebound and Dryden-gust velocity
+                #    right before the passive [3.5, 5.0 s] standing check.
+                fade_end = 1.0 - _smoothstep((dt_td - 3.25) / 0.25)
+                ramp_freeze = _smoothstep((dt_td - 1.85) / 0.55)
                 om_xy_deg_s = degrees(
                     hypot(float(est.omega_body_rad_s[0]), float(est.omega_body_rad_s[1]))
                 )
                 tilt_td_deg = degrees(tilt_angle_rad(est.quat_wxyz))
-                w_boost = fade_boost * max(
+                w_guard = max(
+                    ramp_freeze,
                     _smoothstep((om_xy_deg_s - 0.85) / 0.75),
-                    _smoothstep((tilt_td_deg - 3.60) / 0.70)
-                    * _smoothstep((om_xy_deg_s - 0.35) / 0.55),
+                    _smoothstep((tilt_td_deg - 3.30) / 0.70),
                 )
-                k_td_damp = (850_000.0 + 1_350_000.0 * w_boost) * fade_base
+                k_td_damp = (850_000.0 + 1_350_000.0 * w_guard) * fade_end
                 td_lim = (
-                    min(45_000.0 + 50_000.0 * w_boost, self.vehicle.propulsion.rcs_torque_limit_nm)
-                    * fade_base
+                    min(45_000.0 + 50_000.0 * w_guard, self.vehicle.propulsion.rcs_torque_limit_nm)
+                    * fade_end
                 )
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
