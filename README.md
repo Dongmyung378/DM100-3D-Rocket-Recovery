@@ -1,8 +1,8 @@
-# DM100 3D v2.0.0 — High-Fidelity 6DOF Rocket Recovery, Online GFOLD MPC, Causal FDIR & UE 5.4 Cinematics
+# DM100 3D v2.1.0 — C++20 Accelerated 6DOF Rocket Recovery, Online GFOLD MPC, Causal FDIR & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C++20 `nanobind` core — `4.4×–6.2×` faster full-flight CPU throughput, sub-nanometer IEEE-754 parity**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
 | Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km) | Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing |
 | :---: | :---: |
@@ -26,6 +26,20 @@ All 1,260 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replica
 | **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | **96 / 96 (100.0%)** | Median `0.0027 m`, Max `0.135 m`, Stage 2 Orbit `96/96` |
 
 Full V&V report & 6 publication charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md) · [docs/results/v2_charts/](docs/results/v2_charts/)
+
+---
+
+## v2.1.0 C++20 Core Acceleration (`nanobind` + Zero-Dep Stack Linear Algebra)
+
+All hot 6DOF physics & GNC loops (`coords`, `earth_wgs84`, `atmosphere_wind`, `forces_3d`, `flex_3d`, `slosh_3d`, `srp/ground_effect/feed/imu_500hz`, `notch_filter`, 15-state `mekf`, active-set `allocation_3d`, and `trajectory_pred` IIP rollouts — **4,406 LOC of ISO C++20**) run natively in `_dm100_cpp` under strict IEEE-754 `float64` flags (`-O3 -fno-fast-math` / `/O2 /fp:precise`), while preserving frozen Python `v2.0.0` behind `DM100_BACKEND=auto|cpp|python` as a Golden Reference oracle.
+
+| Kaggle CPU Benchmark (4 vCPU) | Pass/Fail Parity | Median Landing Diff | Python Mean | C++20 Mean | Speedup |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **`mc-1000` (150 flights, Shards 0–2/20)** | **`149/150 == 149/150`** (`0` diff) | **`8.07 × 10⁻¹⁰ m`** (0.81 nm) | `459.23 s/flight` | **`90.68 s/flight`** | **`5.06×`** (`6.21×` peak shard) |
+| **`edge-v2` Same-Commit A/B (48 flights)** | **`45/48 == 45/48`** (`0` diff) | **`2.96 × 10⁻¹¹ m`** (29.6 pm) | `80.22 min` wall | **`18.12 min` wall** | **`4.43×` wall** (`4.39×` CPU) |
+| **RTLS IIP Rollout (`predict_rtls_iip_3d`)** | Exact (`0.000e+00`) | **`0.000 m`** | — | — | **`46.9×`** |
+
+Full C++20 architecture & Kaggle benchmark report: [docs/results/v2_1_cpp20_benchmark.md](docs/results/v2_1_cpp20_benchmark.md)
 
 ---
 
@@ -58,11 +72,12 @@ Full V&V report & 6 publication charts: [docs/results/v2_vv_report.md](docs/resu
 ## Quick Start
 
 ```bash
-# 1. Install in editable mode with dev & visualization dependencies
+# 1. Build C++20 extension & install in editable mode with dev & visualization dependencies
 pip install -e ".[dev,viz]"
 
-# 2. Run fast Tier-1 verification suite (Bode CSI, physics v2, MEKF, MPC, FDIR, replay v2, GLB, UE5 math, HUD)
-pytest -m "not slow"
+# 2. Run fast Tier-1 verification suite on BOTH C++20 and Python Golden Reference backends
+DM100_BACKEND=cpp pytest -m "not slow"
+DM100_BACKEND=python pytest -m "not slow"
 ruff check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
 ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
 
@@ -70,17 +85,17 @@ ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Py
 python ue5/scripts/generate_rocket_glb.py --out ue5/assets/meshes
 
 # 4. Offload v2 validation suites to free Kaggle CPU shards (4 vCPU/shard, 0 GPU quota)
-python scripts/kaggle/push_kaggle_shards.py --suite edge-v2 --shards 4 --physics-v2-preset full --gnc-v2-preset full
-python scripts/kaggle/push_kaggle_shards.py --suite mc-1000 --shards 20 --physics-v2-preset full --gnc-v2-preset full
+python scripts/kaggle/push_kaggle_shards.py --suite edge-v2 --shards 4 --backend cpp --physics-v2-preset full --gnc-v2-preset full
+python scripts/kaggle/push_kaggle_shards.py --suite mc-1000 --shards 20 --backend cpp --physics-v2-preset full --gnc-v2-preset full
 
 # 5. Render 1080p 30 fps CFR UE 5.4 + SpaceX HUD showcase videos locally
 python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-dir ue5/renders/v2_showcase
 ```
 
-## Documentation & Roadmap
+## Documentation & Benchmarks
 
+- [v2.1.0 C++20 Core Port & Kaggle CPU Benchmark Report (docs/results/v2_1_cpp20_benchmark.md)](docs/results/v2_1_cpp20_benchmark.md)
 - [v2.0.0 1,260건 대규모 V&V 리포트 (docs/results/v2_vv_report.md)](docs/results/v2_vv_report.md)
 - [시스템 명세서 (docs/spec.ko.md)](docs/spec.ko.md)
 - [v1.0.0 96건 6DOF 검증 리포트 (docs/validation.ko.md)](docs/validation.ko.md)
 - [Unreal Engine 5.4 시네마틱 파이프라인 (docs/ue5_pipeline.ko.md)](docs/ue5_pipeline.ko.md)
-- **Next (`v2.1`)**: Porting the 6DOF physics & GNC core to **C++20 (`nanobind` + `Eigen`)** verified bit-for-bit against the frozen Python `v2.0.0` Golden Reference oracle.
