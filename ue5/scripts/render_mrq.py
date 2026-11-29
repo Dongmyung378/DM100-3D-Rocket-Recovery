@@ -53,6 +53,10 @@ def mux_pngs_to_mp4(frames_dir: Path, output_mp4: Path, *, fps: int = 30) -> Pat
         "0",
         "-i",
         str(list_file),
+        "-fps_mode",
+        "cfr",
+        "-r",
+        str(fps),
         "-c:v",
         "libx264",
         "-pix_fmt",
@@ -112,10 +116,13 @@ def run_mrq_inside_ue5(
     aa_setting.temporal_sample_count = 1
     aa_setting.override_anti_aliasing = True
     aa_setting.anti_aliasing_method = unreal.AntiAliasingMethod.AAM_NONE
+    aa_setting.engine_warm_up_count = 60
+    aa_setting.render_warm_up_count = 4
 
     cvar_setting = cfg.find_or_add_setting_by_class(unreal.MoviePipelineConsoleVariableSetting)
     for k_cvar, v_cvar in (
-        ("r.Streaming.PoolSize", 2048.0),
+        ("r.Streaming.PoolSize", 1024.0),
+        ("r.TranslucencyLightingVolumeDim", 32.0),
         ("r.MotionBlurQuality", 0.0),
         ("r.ToneMapper.Sharpen", 0.5),
         ("r.Shadow.CSM.MaxCascades", 4.0),
