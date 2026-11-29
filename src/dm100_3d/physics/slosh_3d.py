@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import cos, isfinite, pi, sin, sqrt, tanh
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.config import DualTankGeometry, dual_tank_propellant_levels
 
 
@@ -80,6 +82,16 @@ def slosh_body_offset_3d(
     settings: Slosh3DSettings = Slosh3DSettings(),
 ) -> tuple[float, float, float]:
     """Body-frame COM offset (-eta * u_slosh) matching DM100 2D `body_frame_offset`."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.slosh_body_offset_3d(
+            float(total_mass_kg),
+            float(main_propellant_kg),
+            float(state.qx_m),
+            float(state.qy_m),
+            float(settings.modal_mass_fraction),
+            float(settings.pendulum_length_m),
+        )
     if total_mass_kg <= 0.0 or main_propellant_kg <= 0.0:
         return (0.0, 0.0, 0.0)
     eta = settings.modal_mass_fraction * max(main_propellant_kg, 0.0) / total_mass_kg
@@ -105,6 +117,37 @@ def slosh_3d_response(
     MuJoCo's rigid-body rotational acceleration equals the exact coupled pendulum-booster
     angular acceleration (matching DM100 2D `slosh_response` identically in XZ plane).
     """
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        r = cpp.slosh_3d_response(
+            float(total_mass_kg),
+            rigid_inertia_diag_kg_m2,
+            float(main_propellant_kg),
+            float(station_offset_m),
+            proper_accel_body_m_s2,
+            external_torque_body_nm,
+            omega_body_rad_s,
+            float(state.qx_m),
+            float(state.qy_m),
+            float(state.qxd_m_s),
+            float(state.qyd_m_s),
+            float(settings.modal_mass_fraction),
+            float(settings.tank_radius_m),
+            float(settings.tank_length_m),
+            float(settings.pendulum_length_m),
+            float(settings.liquid_density_kg_m3),
+            float(settings.surface_tension_n_m),
+            float(settings.damping_ratio),
+            float(settings.viscous_decay_rate_s_inv),
+            float(settings.maximum_mode_force_n),
+        )
+        return Slosh3DResponse(
+            slosh_torque_body_nm=r[0],
+            qdd_m_s2=r[1],
+            modal_mass_kg=float(r[2]),
+            constraint_force_n=float(r[3]),
+            valid=bool(r[4]),
+        )
     m = settings.modal_mass_fraction * max(main_propellant_kg, 0.0)
     if m <= 1e-9 or total_mass_kg <= 0.0:
         return Slosh3DResponse(
@@ -337,6 +380,45 @@ def _pendulum_kinematics(
     return u, du_dqx, du_dqy, theta
 
 
+_DUAL_SLOSH_CACHE: dict[int, tuple[DualTankSloshSettings, Any]] = {}
+
+
+def _dual_slosh_params_cpp(settings: DualTankSloshSettings) -> Any:
+    key = id(settings)
+    cached = _DUAL_SLOSH_CACHE.get(key)
+    if cached is not None and cached[0] is settings:
+        return cached[1]
+    assert _CPP_MOD is not None
+    p = _CPP_MOD.DualSloshParams()
+    dtg = settings.geometry
+    p.tank_inner_radius_m = float(dtg.tank_inner_radius_m)
+    p.lox_mass_fraction = float(dtg.lox_mass_fraction)
+    p.lox_density_kg_m3 = float(dtg.lox_density_kg_m3)
+    p.ch4_density_kg_m3 = float(dtg.ch4_density_kg_m3)
+    p.lox_bottom_m = float(dtg.lox_bottom_m)
+    p.ch4_bottom_m = float(dtg.ch4_bottom_m)
+    p.ring_baffle_zeta0 = float(dtg.ring_baffle_zeta0)
+    p.ring_baffle_kb = float(dtg.ring_baffle_kb)
+    p.ring_baffle_eps_rad = float(dtg.ring_baffle_eps_rad)
+    p.damping_scale = float(settings.damping_scale)
+    p.surface_tension_lox_n_m = float(settings.surface_tension_lox_n_m)
+    p.surface_tension_ch4_n_m = float(settings.surface_tension_ch4_n_m)
+    p.viscous_decay_rate_s_inv = float(settings.viscous_decay_rate_s_inv)
+    p.zero_g_wall_drag_s_inv = float(settings.zero_g_wall_drag_s_inv)
+    p.wall_confinement_angle_rad = float(settings.wall_confinement_angle_rad)
+    p.wall_confinement_radius_frac = float(settings.wall_confinement_radius_frac)
+    p.wall_stiffness_s_inv2 = float(settings.wall_stiffness_s_inv2)
+    p.wall_damping_s_inv = float(settings.wall_damping_s_inv)
+    p.wall_ramp_width_m = float(settings.wall_ramp_width_m)
+    p.maximum_mode_force_n = float(settings.maximum_mode_force_n)
+    p.min_pendulum_length_m = float(settings.min_pendulum_length_m)
+    p.max_pendulum_length_m = float(settings.max_pendulum_length_m)
+    if len(_DUAL_SLOSH_CACHE) > 64:
+        _DUAL_SLOSH_CACHE.clear()
+    _DUAL_SLOSH_CACHE[key] = (settings, p)
+    return p
+
+
 def dual_slosh_body_offset_3d(
     total_mass_kg: float,
     main_propellant_kg: float,
@@ -344,6 +426,17 @@ def dual_slosh_body_offset_3d(
     settings: DualTankSloshSettings = DualTankSloshSettings(),
 ) -> tuple[float, float, float]:
     """Combined body-frame COM shift `-(m_lox * u_lox + m_ch4 * u_ch4) / M_tot`."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.dual_slosh_body_offset_3d(
+            float(total_mass_kg),
+            float(main_propellant_kg),
+            float(state.lox.qx_m),
+            float(state.lox.qy_m),
+            float(state.ch4.qx_m),
+            float(state.ch4.qy_m),
+            _dual_slosh_params_cpp(settings),
+        )
     if total_mass_kg <= 0.0 or main_propellant_kg <= 0.0:
         return (0.0, 0.0, 0.0)
     dtg = settings.geometry
@@ -373,6 +466,31 @@ def dual_slosh_3d_response(
     settings: DualTankSloshSettings = DualTankSloshSettings(),
 ) -> DualTankSloshResponse:
     """Solve exact 3x3 symmetric coupled dual-tank (LOX + CH4) slosh dynamics per plane."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        r = cpp.dual_slosh_3d_response(
+            float(total_mass_kg),
+            rigid_inertia_diag_kg_m2,
+            float(main_propellant_kg),
+            float(cg_station_m),
+            proper_accel_body_m_s2,
+            external_torque_body_nm,
+            omega_body_rad_s,
+            (state.lox.qx_m, state.lox.qy_m, state.lox.qxd_m_s, state.lox.qyd_m_s),
+            (state.ch4.qx_m, state.ch4.qy_m, state.ch4.qxd_m_s, state.ch4.qyd_m_s),
+            _dual_slosh_params_cpp(settings),
+        )
+        return DualTankSloshResponse(
+            slosh_torque_body_nm=r[0],
+            lox_qdd_m_s2=r[1],
+            ch4_qdd_m_s2=r[2],
+            lox_modal_mass_kg=float(r[3]),
+            ch4_modal_mass_kg=float(r[4]),
+            lox_freq_hz=float(r[5]),
+            ch4_freq_hz=float(r[6]),
+            constraint_force_n=float(r[7]),
+            valid=bool(r[8]),
+        )
     if main_propellant_kg <= 1e-6 or total_mass_kg <= 0.0:
         return DualTankSloshResponse(
             slosh_torque_body_nm=(0.0, 0.0, 0.0),

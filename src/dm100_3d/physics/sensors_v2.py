@@ -24,6 +24,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy import signal
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.coords import axis_angle_to_quat_wxyz, normalize_quat_wxyz, quat_multiply_wxyz
 
 
@@ -169,6 +170,30 @@ class SensorSuiteV2:
             [radians(float(v)) for v in cfg_gyro_bias], dtype=np.float64
         )
         self._accel_bias_m_s2 = np.asarray(cfg_acc_bias, dtype=np.float64)
+        self._bw_scale = sqrt(
+            self.settings.imu_rate_hz / (2.0 * max(self.settings.aa_cutoff_hz, 1.0))
+        )
+        self._g_std = (
+            radians(self._gyro_noise_deg_s) * self.settings.gyro_arw_scale * self._bw_scale
+        )
+        self._a_std = self._accel_noise_m_s2 * self.settings.accel_vrw_scale * self._bw_scale
+        self._cpp_imu = (
+            _CPP_MOD.ImuFilter500HzCpp(
+                self._aa_b0,
+                self._aa_b1,
+                self._aa_b2,
+                self._aa_a1,
+                self._aa_a2,
+                float(self._zi_unit[0, 0]),
+                float(self._zi_unit[0, 1]),
+                self._m_gyro,
+                self._m_accel,
+                self._gyro_bias_rad_s,
+                self._accel_bias_m_s2,
+            )
+            if _CPP_MOD is not None
+            else None
+        )
 
         # GPS blackout timer state
         self._blackout_started_s: float | None = None
@@ -190,6 +215,32 @@ class SensorSuiteV2:
         dt_s: float = 0.002,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Synthesize one 500 Hz IMU sample and advance the 18 Hz Butterworth AA filter."""
+        if get_cpp_backend() is not None and self._cpp_imu is not None:
+            s = self.settings
+            g_noise: ArrayLike = (
+                self._rng.normal(0.0, self._g_std, size=3) if self._g_std > 0.0 else (0.0, 0.0, 0.0)
+            )
+            a_noise: ArrayLike = (
+                self._rng.normal(0.0, self._a_std, size=3) if self._a_std > 0.0 else (0.0, 0.0, 0.0)
+            )
+            if thrust_ratio > 1e-3 and s.thrust_vib_rms_m_s2 > 0.0:
+                v_noise = self._rng.normal(
+                    0.0, s.thrust_vib_rms_m_s2 * min(1.0, thrust_ratio), size=3
+                )
+                a_noise = v_noise if self._a_std <= 0.0 else (a_noise + v_noise)  # type: ignore[operator]
+            om_aa, ac_aa = self._cpp_imu.step(
+                omega_true_body_rad_s,
+                accel_true_body_m_s2,
+                flex_omega_delta_rad_s,
+                flex_accel_delta_m_s2,
+                g_noise,
+                a_noise,
+            )
+            self._last_gyro_aa = om_aa
+            self._last_accel_aa = ac_aa
+            _ = dt_s
+            return om_aa, ac_aa
+
         om = np.asarray(omega_true_body_rad_s, dtype=np.float64).reshape(3) + np.asarray(
             flex_omega_delta_rad_s, dtype=np.float64
         ).reshape(3)
@@ -238,6 +289,72 @@ class SensorSuiteV2:
         self._last_accel_aa = ac_aa
         _ = dt_s
         return om_aa, ac_aa
+
+    def step_imu_500hz_batch(
+        self,
+        *,
+        omega_true_body_rad_s: ArrayLike,
+        accel_true_body_m_s2: ArrayLike,
+        flex_samples: list[Any] | None = None,
+        n_steps: int = 5,
+        thrust_ratio: float = 0.0,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Advance 500 Hz IMU filter by `n_steps` preserving exact per-step PCG64 RNG stream."""
+        n = len(flex_samples) if flex_samples is not None else int(n_steps)
+        if get_cpp_backend() is not None and self._cpp_imu is not None and n > 0:
+            s = self.settings
+            has_g = self._g_std > 0.0
+            has_a = self._a_std > 0.0
+            has_vib = thrust_ratio > 1e-3 and s.thrust_vib_rms_m_s2 > 0.0
+            vib_std = s.thrust_vib_rms_m_s2 * min(1.0, thrust_ratio) if has_vib else 0.0
+            g_arr = np.empty((n, 3), dtype=np.float64) if has_g else None
+            a_arr = np.empty((n, 3), dtype=np.float64) if (has_a or has_vib) else None
+            # Draw noise in EXACT per-step order (g_noise, a_noise, vib_noise) for bit-exact RNG
+            for k in range(n):
+                if has_g:
+                    assert g_arr is not None
+                    g_arr[k] = self._rng.normal(0.0, self._g_std, size=3)
+                if has_a:
+                    assert a_arr is not None
+                    a_arr[k] = self._rng.normal(0.0, self._a_std, size=3)
+                    if has_vib:
+                        a_arr[k] += self._rng.normal(0.0, vib_std, size=3)
+                elif has_vib:
+                    assert a_arr is not None
+                    a_arr[k] = self._rng.normal(0.0, vib_std, size=3)
+            if flex_samples is not None:
+                fl_om = np.ascontiguousarray(
+                    [fs.imu_omega_delta_rad_s for fs in flex_samples], dtype=np.float64
+                )
+                fl_ac = np.ascontiguousarray(
+                    [fs.imu_accel_delta_m_s2 for fs in flex_samples], dtype=np.float64
+                )
+            else:
+                fl_om = None
+                fl_ac = None
+            om_aa, ac_aa = self._cpp_imu.step_batch(
+                omega_true_body_rad_s, accel_true_body_m_s2, fl_om, fl_ac, g_arr, a_arr, n
+            )
+            self._last_gyro_aa = om_aa
+            self._last_accel_aa = ac_aa
+            return om_aa, ac_aa
+        if flex_samples is not None:
+            for fs in flex_samples:
+                self.step_imu_500hz(
+                    omega_true_body_rad_s=omega_true_body_rad_s,
+                    accel_true_body_m_s2=accel_true_body_m_s2,
+                    flex_omega_delta_rad_s=fs.imu_omega_delta_rad_s,
+                    flex_accel_delta_m_s2=fs.imu_accel_delta_m_s2,
+                    thrust_ratio=thrust_ratio,
+                )
+        else:
+            for _ in range(n):
+                self.step_imu_500hz(
+                    omega_true_body_rad_s=omega_true_body_rad_s,
+                    accel_true_body_m_s2=accel_true_body_m_s2,
+                    thrust_ratio=thrust_ratio,
+                )
+        return self._last_gyro_aa, self._last_accel_aa
 
     def update_chamber_pressures(
         self, true_ratios_7: tuple[float, ...], dt_s: float

@@ -22,6 +22,8 @@ WORKERS = os.environ.get("DM100_WORKERS", "4")
 PHYSICS_V2_PRESET = os.environ.get("DM100_PHYSICS_V2_PRESET", "legacy")
 GNC_V2_PRESET = os.environ.get("DM100_GNC_V2_PRESET", "legacy")
 REPLAY_CASES = os.environ.get("DM100_REPLAY_CASES", "")
+BACKEND = os.environ.get("DM100_BACKEND", "auto")
+os.environ["DM100_BACKEND"] = BACKEND
 
 WORK_DIR = Path("/kaggle/working")
 DATASET_SRC = Path("/kaggle/input/dm100-3d-src")
@@ -82,6 +84,7 @@ def main() -> None:
                 "install",
                 "-q",
                 "--no-cache-dir",
+                "--no-build-isolation",
                 "--no-deps",
                 "-e",
                 str(src_root),
@@ -89,6 +92,17 @@ def main() -> None:
         )
     else:
         _run([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "-e", str(src_root)])
+
+    _run(
+        [
+            sys.executable,
+            "-c",
+            "import dm100_3d._backend as b; "
+            "c = b.get_cpp_backend(); "
+            "print('DM100 active backend:', b.active_backend_name(), "
+            "'C++ std:', getattr(c, '__cpp_standard__', None))",
+        ]
+    )
 
     out_dir = WORK_DIR / "dm100_3d_outputs"
     replays_dir = out_dir / "replays"

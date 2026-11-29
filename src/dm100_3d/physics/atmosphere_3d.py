@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import cos, exp, log, pi, sin
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.config import G0, R_AIR
 
 PROFILE_TOP_M = 100_000.0
@@ -85,7 +86,7 @@ def standard_atmosphere(
 class AtmosphereLUT:
     """Fast scalar 100 m piecewise log-pressure atmosphere lookup table."""
 
-    __slots__ = ("_dz", "_inv_dz", "_max_h", "_n", "_t", "_log_p", "_log_rho", "_rho")
+    __slots__ = ("_dz", "_inv_dz", "_max_h", "_n", "_t", "_log_p", "_log_rho", "_rho", "_cpp_lut")
 
     def __init__(
         self,
@@ -108,8 +109,21 @@ class AtmosphereLUT:
             self._log_p[i] = log(max(p_pa, 1e-30))
             self._rho[i] = rho
             self._log_rho[i] = log(max(rho, 1e-30))
+        self._cpp_lut = (
+            _CPP_MOD.AtmosphereLUTCORE(
+                float(s.sea_level_temperature_k),
+                float(s.sea_level_pressure_pa),
+                float(s.density_scale),
+                float(s.upper_air_density_scale),
+                self._dz,
+            )
+            if _CPP_MOD is not None
+            else None
+        )
 
     def at(self, altitude_m: float) -> tuple[float, float, float]:
+        if get_cpp_backend() is not None and self._cpp_lut is not None:
+            return self._cpp_lut.at(float(altitude_m))
         if altitude_m <= 0.0:
             return self._t[0], exp(self._log_p[0]), self._rho[0]
         if altitude_m >= self._max_h:
@@ -172,6 +186,7 @@ class Wind3DLUT:
         "_gust_zc",
         "_gust_zhw",
         "_forecast",
+        "_cpp_lut",
     )
 
     def __init__(self, config: Wind3DConfig | None = None, *, forecast: bool = False) -> None:
@@ -196,6 +211,27 @@ class Wind3DLUT:
         self._gust_end = self._gust_start + self._gust_dur
         self._gust_zc = float(c.gust_altitude_center_m)
         self._gust_zhw = max(float(c.gust_altitude_half_width_m), 1e-3)
+        self._cpp_lut = (
+            _CPP_MOD.Wind3DLUTCORE(
+                list(self._zx),
+                list(self._wx),
+                list(self._zy),
+                list(self._wy),
+                list(self._zz),
+                list(self._wz),
+                bool(forecast),
+                float(c.gust_amplitude_m_s),
+                float(c.gust_azimuth_rad),
+                float(c.gust_period_s),
+                float(c.gust_phase_rad),
+                float(c.gust_start_s),
+                float(c.gust_duration_s),
+                float(c.gust_altitude_center_m),
+                float(c.gust_altitude_half_width_m),
+            )
+            if _CPP_MOD is not None
+            else None
+        )
 
     @staticmethod
     def _interp(zs: tuple[float, ...], vs: tuple[float, ...], z: float) -> float:
@@ -219,6 +255,8 @@ class Wind3DLUT:
         return u * u * (3.0 - 2.0 * u)
 
     def at(self, altitude_m: float, time_s: float) -> tuple[float, float, float]:
+        if get_cpp_backend() is not None and self._cpp_lut is not None:
+            return self._cpp_lut.at(float(altitude_m), float(time_s))
         wx = self._interp(self._zx, self._wx, altitude_m)
         wy = self._interp(self._zy, self._wy, altitude_m)
         wz = 0.0 if self._forecast else self._interp(self._zz, self._wz, altitude_m)

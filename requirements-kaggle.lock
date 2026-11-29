@@ -1,7 +1,10 @@
-# Pinned Kaggle CPU validation runtime dependencies for reproducible DM100 3D v2 shards
+# Pinned Kaggle CPU validation runtime & C++20 build dependencies for DM100 3D v2.1 shards
 # Generated from verified local .venv (Python 3.12/3.13 manylinux wheel compatible)
 clarabel==0.11.1
 mujoco==3.17.0
+nanobind==3.1.0
+ninja==1.11.1.4
 numpy==2.5.5
 PyYAML==6.0.4
+scikit-build-core==1.1.2
 scipy==1.18.1

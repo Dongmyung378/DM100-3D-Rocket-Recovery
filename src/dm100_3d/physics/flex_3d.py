@@ -25,6 +25,7 @@ from math import cos, cosh, exp, hypot, pi, sin, sinh, sqrt
 import numpy as np
 from numpy.typing import NDArray
 
+from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import DM100VehicleConfig, DualTankGeometry, dual_tank_propellant_levels
 
 # Free-free Euler-Bernoulli beam eigenvalues: cos(beta*L)*cosh(beta*L) = 1
@@ -42,6 +43,9 @@ def free_free_mode_eval(z_m: float, length_m: float, mode_idx: int) -> tuple[flo
     Normalized so `|phi_k(0)| = |phi_k(L)| = 1.0`. Stations outside `[0, L]` (such as
     nozzle exit `z_noz = -0.2 m`) use explicit tangent linear extrapolation (CDR §2.1).
     """
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.free_free_mode_eval(float(z_m), float(length_m), int(mode_idx))
     bl = _BETA_L[mode_idx]
     ak = _ALPHA_K[mode_idx]
     beta = bl / max(float(length_m), 1e-6)
@@ -174,6 +178,55 @@ def compute_flex_modal_properties(
     s_cfg = settings or FlexBodySettings()
     dtg = dual_tank_geom or DualTankGeometry()
     g = vehicle.geometry
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        length_m, freq_hz, zeta, gen_m, ei_eff = cpp.compute_flex_modal_properties(
+            float(total_mass_kg),
+            float(main_propellant_kg),
+            float(rcs_propellant_kg),
+            float(gear_extension),
+            bool(upper_attached),
+            float(g.body_length_m),
+            float(g.upper_length_m),
+            float(g.engine_mass_kg),
+            float(g.engine_station_m),
+            float(g.airframe_mass_kg),
+            float(g.gear_mass_kg),
+            float(g.gear_retracted_station_m),
+            float(g.gear_deployed_station_m),
+            float(vehicle.fins.mass_kg),
+            float(vehicle.fins.station_m),
+            float(g.rcs_station_m),
+            float(vehicle.upper_stage.total_mass_kg),
+            float(dtg.tank_inner_radius_m),
+            float(dtg.lox_mass_fraction),
+            float(dtg.lox_density_kg_m3),
+            float(dtg.ch4_density_kg_m3),
+            float(dtg.lox_bottom_m),
+            float(dtg.ch4_bottom_m),
+            float(s_cfg.freq_mode1_scale),
+            float(s_cfg.freq_mode2_scale),
+            float(s_cfg.damping_scale),
+            float(s_cfg.ascent_f1_full_hz),
+            float(s_cfg.ascent_f1_meco_hz),
+            float(s_cfg.ascent_f2_full_hz),
+            float(s_cfg.ascent_f2_meco_hz),
+            float(s_cfg.ascent_zeta1),
+            float(s_cfg.ascent_zeta2),
+            float(s_cfg.booster_f1_sep_hz),
+            float(s_cfg.booster_f1_empty_hz),
+            float(s_cfg.booster_f2_sep_hz),
+            float(s_cfg.booster_f2_empty_hz),
+            float(s_cfg.booster_zeta1),
+            float(s_cfg.booster_zeta2),
+        )
+        return FlexModalProperties(
+            length_m=float(length_m),
+            freq_hz=freq_hz,
+            zeta=zeta,
+            gen_mass_kg=gen_m,
+            ei_eff_nm2=float(ei_eff),
+        )
     length_m = g.body_length_m + g.upper_length_m if upper_attached else g.body_length_m
     m_main = max(0.0, float(main_propellant_kg))
     m_rcs = max(0.0, float(rcs_propellant_kg))
@@ -316,6 +369,49 @@ def step_flex_body_3d(
     Returns the list of 500 Hz `FlexStepSample` records (length 5 for dt_s=0.01 s, 1 for 0.002 s)
     so `sensors_v2.py` can run its 18 Hz 2nd-order Butterworth anti-aliasing filter at true 500 Hz.
     """
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        g = vehicle.geometry
+        raw_list = cpp.step_flex_body_3d(
+            state.eta_x,
+            state.etad_x,
+            state.eta_y,
+            state.etad_y,
+            float(dt_s),
+            float(settings.dt_flex_s),
+            float(settings.imu_station_m),
+            float(modal_props.length_m),
+            modal_props.freq_hz,
+            modal_props.zeta,
+            modal_props.gen_mass_kg,
+            float(modal_props.ei_eff_nm2),
+            float(cg_station_m),
+            float(thrust_axial_n),
+            tvc_lateral_force_body_xy_n,
+            fin_force_body_xy_n,
+            aero_force_body_xy_n,
+            rcs_torque_body_xy_nm,
+            float(cp_station_m),
+            float(g.nozzle_station_m),
+            float(vehicle.fins.station_m),
+            float(g.rcs_station_m),
+            engine_out_torque_body_xy_nm,
+            buffet_torque_body_xy_nm,
+        )
+        return [
+            FlexStepSample(
+                state=FlexBodyState(eta_x=r[0], etad_x=r[1], eta_y=r[2], etad_y=r[3]),
+                rigid_torque_delta_body_nm=r[4],
+                rigid_force_delta_body_n=r[5],
+                imu_omega_delta_rad_s=r[6],
+                imu_accel_delta_m_s2=r[7],
+                tip_deflection_xy_m=r[8],
+                tip_deflection_norm_m=float(r[9]),
+                max_bending_moment_nm=float(r[10]),
+                modal_freq_hz=modal_props.freq_hz,
+            )
+            for r in raw_list
+        ]
     n_sub = max(1, int(round(dt_s / max(settings.dt_flex_s, 1e-4))))
     h = dt_s / n_sub
     length_m = modal_props.length_m

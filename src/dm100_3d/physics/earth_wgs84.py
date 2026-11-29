@@ -21,6 +21,8 @@ from math import cos, radians, sin, sqrt
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import get_cpp_backend
+
 WGS84_A_M = 6_378_137.0
 WGS84_F = 1.0 / 298.257223563
 WGS84_B_M = WGS84_A_M * (1.0 - WGS84_F)
@@ -37,6 +39,9 @@ WGS84_SOMIGLIANA_K = 0.00193185265241
 
 def wgs84_radii_of_curvature(latitude_deg: float) -> tuple[float, float]:
     """Return meridional & prime-vertical curvature radii `(R_M, R_N)` [m] at geodetic latitude."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.wgs84_radii_of_curvature(float(latitude_deg))
     sin_phi = sin(radians(float(latitude_deg)))
     w_sq = 1.0 - WGS84_E2 * sin_phi * sin_phi
     w = sqrt(w_sq)
@@ -47,6 +52,9 @@ def wgs84_radii_of_curvature(latitude_deg: float) -> tuple[float, float]:
 
 def wgs84_normal_gravity(latitude_deg: float, altitude_m: float) -> float:
     """WGS84 Somigliana normal gravity [m/s^2] along local geodetic `-Z_ENU`."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.wgs84_normal_gravity(float(latitude_deg), float(altitude_m)))
     sin_phi = sin(radians(float(latitude_deg)))
     sin2 = sin_phi * sin_phi
     w = sqrt(1.0 - WGS84_E2 * sin2)
@@ -67,6 +75,15 @@ def wgs84_coriolis_and_transport_enu(
     planar_coriolis_only: bool = False,
 ) -> NDArray[np.float64]:
     """Return ENU inertial correction [m/s^2]: directional `(R_N, R_M)` transport + 3D Coriolis."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.wgs84_coriolis_and_transport_enu(
+            float(altitude_m),
+            vel_enu_m_s,
+            float(latitude_deg),
+            bool(coriolis_enabled),
+            bool(planar_coriolis_only),
+        )
     v = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
     vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
     h = float(altitude_m) if altitude_m > 0.0 else 0.0
@@ -142,6 +159,9 @@ def enu_to_eci_state(
 
 def eci_j2_gravity(r_eci_m: ArrayLike) -> NDArray[np.float64]:
     """3D ECI gravitational acceleration [m/s^2] (central potential + WGS84 J2 zonal harmonic)."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.eci_j2_gravity(r_eci_m)
     r_vec = np.asarray(r_eci_m, dtype=np.float64).reshape(3)
     x, y, z = float(r_vec[0]), float(r_vec[1]), float(r_vec[2])
     r2 = x * x + y * y + z * z

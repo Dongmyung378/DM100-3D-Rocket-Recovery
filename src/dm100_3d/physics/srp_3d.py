@@ -15,6 +15,8 @@ from math import pi, sqrt
 
 import numpy as np
 
+from dm100_3d._backend import get_cpp_backend
+
 
 def _smoothstep(u: float) -> float:
     if u <= 0.0:
@@ -102,6 +104,20 @@ def srp_gating_weight(
     settings: Srp3DSettings = Srp3DSettings(),
 ) -> float:
     """Compute C1-smooth SRP activation weight in [0, 1]."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(
+            cpp.srp_gating_weight(
+                float(mach),
+                float(v_air_zb_m_s),
+                float(thrust_n),
+                bool(upper_attached),
+                float(settings.mach_low),
+                float(settings.mach_high),
+                float(settings.retro_speed_low_m_s),
+                float(settings.retro_speed_high_m_s),
+            )
+        )
     if upper_attached or thrust_n <= 1.0:
         return 0.0
     w_m = _smoothstep(
@@ -126,6 +142,19 @@ def srp_nominal_drag_multiplier(
     upper_attached: bool = False,
 ) -> float:
     """Strictly causal nominal SRP axial drag multiplier for GNC entry-burn prediction."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(
+            cpp.srp_nominal_drag_multiplier(
+                float(mach),
+                float(v_air_zb_m_s),
+                float(thrust_n),
+                float(dynamic_pressure_pa),
+                float(body_radius_m),
+                float(eta_nom),
+                bool(upper_attached),
+            )
+        )
     if upper_attached or thrust_n <= 1.0 or dynamic_pressure_pa <= 1.0:
         return 1.0
     w = srp_gating_weight(mach, v_air_zb_m_s, thrust_n, upper_attached=upper_attached)
@@ -149,6 +178,20 @@ def srp_nominal_cp_shift_m(
     upper_attached: bool = False,
 ) -> float:
     """Strictly causal nominal SRP center-of-pressure shift [m] for GNC/MEKF."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(
+            cpp.srp_nominal_cp_shift_m(
+                float(mach),
+                float(v_air_zb_m_s),
+                float(thrust_n),
+                float(dynamic_pressure_pa),
+                float(body_radius_m),
+                float(max_cp_shift_m),
+                float(ct_cp_knee),
+                bool(upper_attached),
+            )
+        )
     if upper_attached or thrust_n <= 1.0 or dynamic_pressure_pa <= 1.0:
         return 0.0
     w = srp_gating_weight(mach, v_air_zb_m_s, thrust_n, upper_attached=upper_attached)

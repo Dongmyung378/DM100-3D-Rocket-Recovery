@@ -296,9 +296,9 @@ class EngineClusterFaultModel3D:
             g_mag = g_lim
         if g_mag > 1e-12:
             s_g = sin(g_mag) / g_mag
-            u_gim = np.array([gy * s_g, gx * s_g, cos(g_mag)], dtype=np.float64)
+            ug0, ug1, ug2 = gy * s_g, gx * s_g, cos(g_mag)
         else:
-            u_gim = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            ug0, ug1, ug2 = 0.0, 0.0, 1.0
 
         total_thrust = 0.0
         total_flow = 0.0
@@ -308,9 +308,9 @@ class EngineClusterFaultModel3D:
 
         # Asymmetric torque = sum_i(r_eng_i x T_i) - center(r_noz x sum T_i),
         # so forces_3d.py computes the standard center TVC torque and we add pure offset moment.
-        asym_tau = np.zeros(3, dtype=np.float64)
-        side_f = np.zeros(3, dtype=np.float64)
-        side_tau = np.zeros(3, dtype=np.float64)
+        at0, at1, at2 = 0.0, 0.0, 0.0
+        sf0, sf1 = 0.0, 0.0
+        st0, st1, st2 = 0.0, 0.0, 0.0
         ratios_7: list[float] = []
 
         p_ratio_amb = max(0.0, min(1.2, ambient_pressure_pa / 101_325.0))
@@ -330,10 +330,12 @@ class EngineClusterFaultModel3D:
             nx_i, ny_i = ENGINE_NOZZLE_XY_M[i]
             if t_i > 1e-3 and (nx_i != 0.0 or ny_i != 0.0):
                 # Pure lateral offset arm dr_i = (nx_i, ny_i, 0) x (t_i * u_gim)
-                t_vec = t_i * u_gim
-                asym_tau[0] += ny_i * t_vec[2]
-                asym_tau[1] += -nx_i * t_vec[2]
-                asym_tau[2] += nx_i * t_vec[1] - ny_i * t_vec[0]
+                tv0 = t_i * ug0
+                tv1 = t_i * ug1
+                tv2 = t_i * ug2
+                at0 += ny_i * tv2
+                at1 += -nx_i * tv2
+                at2 += nx_i * tv1 - ny_i * tv0
 
             # Atmospheric-pressure-scaled ignition nozzle side-load pulse (0.15 s half-sine)
             t_ign0 = self._eng_ign_pulse_start[i]
@@ -355,19 +357,22 @@ class EngineClusterFaultModel3D:
                     az = self._eng_pulse_az[i]
                     fx_sl = f_sl * cos(az)
                     fy_sl = f_sl * sin(az)
-                    side_f[0] += fx_sl
-                    side_f[1] += fy_sl
-                    r_sl = np.array([nx_i + ox, ny_i + oy, z_noz_rel], dtype=np.float64)
-                    side_tau += np.cross(r_sl, np.array([fx_sl, fy_sl, 0.0], dtype=np.float64))
+                    sf0 += fx_sl
+                    sf1 += fy_sl
+                    rx_sl = nx_i + ox
+                    ry_sl = ny_i + oy
+                    st0 += -z_noz_rel * fy_sl
+                    st1 += z_noz_rel * fx_sl
+                    st2 += rx_sl * fy_sl - ry_sl * fx_sl
 
         return ClusterStepOutput3D(
             engine_throttles_7=tuple(float(v) for v in self.engine_throttles),  # type: ignore[arg-type]
             total_throttle_equiv=float(eff_thr_sum / 7.0),
             total_thrust_n=float(total_thrust),
             total_main_flow_kg_s=float(total_flow),
-            asymmetric_torque_body_nm=(float(asym_tau[0]), float(asym_tau[1]), float(asym_tau[2])),
-            side_load_force_body_n=(float(side_f[0]), float(side_f[1]), float(side_f[2])),
-            side_load_torque_body_nm=(float(side_tau[0]), float(side_tau[1]), float(side_tau[2])),
+            asymmetric_torque_body_nm=(at0, at1, at2),
+            side_load_force_body_n=(sf0, sf1, 0.0),
+            side_load_torque_body_nm=(st0, st1, st2),
             chamber_pressure_ratios_7=tuple(ratios_7),  # type: ignore[arg-type]
             engine_failed_7=tuple(self.engine_failed),  # type: ignore[arg-type]
             fin_jammed_4=tuple(self.fin_jammed),  # type: ignore[arg-type]

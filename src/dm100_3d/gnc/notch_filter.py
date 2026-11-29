@@ -19,6 +19,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy import signal
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
+
 
 @dataclass(frozen=True, slots=True)
 class StructuralFilterConfig:
@@ -101,6 +103,17 @@ class StructuralFilter3D:
         self._initialized = False
         self._zi_x = np.zeros_like(self._zi_unit_ascent)
         self._zi_y = np.zeros_like(self._zi_unit_ascent)
+        self._cpp_filt = (
+            _CPP_MOD.StructuralFilter3DCpp(
+                [tuple(float(x) for x in row) for row in self.sos_ascent],
+                [tuple(float(x) for x in row) for row in self.sos_booster],
+                [tuple(float(x) for x in row) for row in self._zi_unit_ascent],
+                [tuple(float(x) for x in row) for row in self._zi_unit_booster],
+                self._upper_attached,
+            )
+            if _CPP_MOD is not None
+            else None
+        )
 
     @property
     def active_sos(self) -> NDArray[np.float64]:
@@ -129,6 +142,12 @@ class StructuralFilter3D:
         self._zi_x = zi_u * float(initial_xy[0])
         self._zi_y = zi_u * float(initial_xy[1])
         self._initialized = True
+        if self._cpp_filt is not None:
+            self._cpp_filt.reset(
+                float(initial_xy[0]),
+                float(initial_xy[1]),
+                -1 if upper_attached is None else (1 if upper_attached else 0),
+            )
 
     def set_regime(
         self, *, upper_attached: bool, bumpless_xy: tuple[float, float] = (0.0, 0.0)
@@ -141,6 +160,8 @@ class StructuralFilter3D:
             self._zi_x = zi_u * float(bumpless_xy[0])
             self._zi_y = zi_u * float(bumpless_xy[1])
             self._initialized = True
+            if self._cpp_filt is not None:
+                self._cpp_filt.set_regime(new_flag, float(bumpless_xy[0]), float(bumpless_xy[1]))
 
     def filter_sample(
         self,
@@ -149,6 +170,14 @@ class StructuralFilter3D:
         upper_attached: bool | None = None,
     ) -> NDArray[np.float64]:
         """Filter 3-vector `(x, y, z)`: apply Elliptic LPF to `(x, y)` and bypass `z` (Roll)."""
+        if get_cpp_backend() is not None and self._cpp_filt is not None:
+            if upper_attached is not None:
+                self._upper_attached = bool(upper_attached)
+            self._initialized = True
+            return self._cpp_filt.filter_sample(
+                vec3,
+                -1 if upper_attached is None else (1 if upper_attached else 0),
+            )
         v = np.asarray(vec3, dtype=np.float64).reshape(3)
         if upper_attached is not None and bool(upper_attached) != self._upper_attached:
             self.set_regime(
