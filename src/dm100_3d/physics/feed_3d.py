@@ -12,6 +12,7 @@ from math import isfinite, pi, radians, sin, sqrt
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import DualTankGeometry
 from dm100_3d.coords import quat_to_rotmat
 
@@ -114,6 +115,47 @@ def feed_rates(
     settings: FeedSettings = FeedSettings(),
 ) -> FeedRates:
     """Continuous feed & closed helium pressurization rates (exact DM100 2D parity)."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        r = cpp.feed_rates(
+            float(main_propellant_kg),
+            float(demanded_flow_kg_s),
+            float(axial_proper_acceleration_m_s2),
+            float(state.buffer_kg),
+            float(state.acquisition),
+            float(state.tank_gas_kg),
+            float(state.bottle_gas_kg),
+            float(settings.main_tank_volume_m3),
+            float(settings.liquid_density_kg_m3),
+            float(settings.buffer_capacity_kg),
+            float(settings.maximum_flow_kg_s),
+            float(settings.buffer_fill_time_s),
+            float(settings.flow_emptying_time_s),
+            float(settings.acquisition_time_s),
+            float(settings.acquisition_loss_time_s),
+            float(settings.settled_acceleration_m_s2),
+            float(settings.regulated_pressure_pa),
+            float(settings.minimum_pressure_pa),
+            float(settings.bottle_volume_m3),
+            float(settings.helium_total_mass_kg),
+            float(settings.gas_temperature_k),
+            float(settings.helium_specific_gas_constant_j_kg_k),
+            float(settings.regulator_time_s),
+            float(settings.regulator_maximum_flow_kg_s),
+            float(settings.regulator_head_pa),
+        )
+        return FeedRates(
+            delivered_flow_kg_s=float(r[0]),
+            pickup_flow_kg_s=float(r[1]),
+            buffer_derivative_kg_s=float(r[2]),
+            acquisition_derivative_s_inv=float(r[3]),
+            tank_gas_derivative_kg_s=float(r[4]),
+            bottle_gas_derivative_kg_s=float(r[5]),
+            tank_pressure_pa=float(r[6]),
+            bottle_pressure_pa=float(r[7]),
+            demand_shortfall_kg_s=float(r[8]),
+            inventory_valid=bool(r[9]),
+        )
     main = max(0.0, main_propellant_kg)
     buf = min(main, max(0.0, state.buffer_kg))
     acq = min(1.0, max(0.0, state.acquisition))

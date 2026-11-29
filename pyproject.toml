@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "dm100-3d"
-version = "2.0.0"
+version = "2.1.0.dev0"
 description = "DM100 3D: 6DOF MuJoCo orbital launch, reusable RTLS GNC, and Unreal Engine 5.4 cinematic pipeline"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -29,18 +29,23 @@ dev = [
     "six>=1.16",
     "Pillow>=10.0,<13",
     "matplotlib>=3.8,<4",
+    "scikit-build-core>=0.10",
+    "nanobind>=2.0",
 ]
 
 [project.urls]
 Repository = "https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.scikit-build]
+wheel.packages = ["src/dm100_3d"]
+cmake.build-type = "Release"
+build-dir = "build/{wheel_tag}"
+editable.mode = "redirect"
+editable.rebuild = false
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
-pythonpath = ["src"]
 markers = ["slow: full closed-loop 6DOF flight tests (offloaded to Kaggle CPU shards)"]
 
 [tool.ruff]

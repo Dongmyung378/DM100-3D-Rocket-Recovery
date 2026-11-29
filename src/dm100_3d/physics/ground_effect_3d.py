@@ -16,6 +16,8 @@ from math import exp, hypot
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import get_cpp_backend
+
 
 def _smoothstep(u: float) -> float:
     if u <= 0.0:
@@ -77,6 +79,31 @@ def compute_ground_effect_3d(
     settings: GroundEffect3DSettings = GroundEffect3DSettings(),
 ) -> GroundEffect3DSample:
     """Evaluate landing exhaust ground-effect world force & body torque."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        r = cpp.compute_ground_effect_3d(
+            pos_com_enu_m,
+            rot_wb,
+            float(cg_station_m),
+            float(nozzle_station_m),
+            float(thrust_n),
+            bool(upper_attached),
+            pad_normal_enu,
+            pad_origin_enu_m,
+            float(settings.c_ge),
+            float(settings.c_lat),
+            float(settings.d_eff_m),
+            float(settings.taper_start_m),
+            float(settings.taper_end_m),
+            float(settings.pad_blend_inner_m),
+            float(settings.pad_blend_outer_m),
+        )
+        return GroundEffect3DSample(
+            force_world_n=r[0],
+            torque_body_nm=r[1],
+            nozzle_height_m=float(r[2]),
+            cushion_force_n=float(r[3]),
+        )
     if upper_attached or thrust_n <= 1.0 or settings.c_ge <= 0.0:
         return GroundEffect3DSample(
             force_world_n=(0.0, 0.0, 0.0),

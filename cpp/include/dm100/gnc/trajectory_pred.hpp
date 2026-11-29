@@ -1,0 +1,295 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include "dm100/atmosphere_wind.hpp"
+#include "dm100/earth_wgs84.hpp"
+#include "dm100/forces_3d.hpp"
+#include "dm100/linalg.hpp"
+#include "dm100/srp_ge_feed.hpp"
+
+namespace dm100::gnc {
+
+struct TrajectoryPredParams {
+    double body_radius_m;
+    double fin_installed_area_m2;
+    double axial_cd_descent;
+    double fin_base_drag_coeff;
+    double transonic_drag_rise;
+    double sea_level_thrust_n;
+    double nozzle_exit_area_m2;
+    double sea_level_isp_s;
+    int engine_count;
+    double min_engine_throttle;
+    double booster_dry_mass_kg;
+    double launch_mass_kg;
+    // Guidance settings
+    double fin_deploy_altitude_m;
+    double boostback_throttle_total;
+    double boostback_max_load_g;
+    double ignition_delay_budget_s;
+    double entry_min_ignite_q_pa;
+    double entry_min_ignite_heat_w_m2;
+    double entry_q_trigger_pa;
+    double entry_heat_trigger_w_m2;
+    double entry_q_cutoff_pa;
+    double entry_heat_cutoff_w_m2;
+    double entry_max_load_g;
+    // Environment & v2 flags
+    double latitude_deg;
+    bool coriolis_enabled;
+    bool planar_coriolis_only;
+    bool use_wgs84_gravity;
+    bool use_srp_iip_feedforward;
+    double srp_nominal_eta;
+    bool use_structural_filter;
+};
+
+[[nodiscard]] inline double quantize_throttle_cpp(
+    double requested_total, int active_engines, int engine_count, double min_engine_throttle
+) noexcept {
+    if (active_engines <= 0 || requested_total <= 1e-6) return 0.0;
+    const double frac =
+        static_cast<double>(std::min(active_engines, engine_count)) / static_cast<double>(engine_count);
+    const double lo = min_engine_throttle * frac;
+    return clamp_val(requested_total, lo, frac);
+}
+
+[[nodiscard]] inline std::pair<double, double> predict_unpowered_peak_q_3d(
+    double z0,
+    double vx0,
+    double vy0,
+    double vz0,
+    double mass0,
+    double time0,
+    double dt,
+    const atmo::AtmosphereLUTCORE& atmo_lut,
+    const atmo::Wind3DLUTCORE& wind_lut,
+    const TrajectoryPredParams& p
+) noexcept {
+    double z = z0, vx = vx0, vy = vy0, vz = vz0, t = time0;
+    double peak_q = 0.0, peak_qdot = 0.0;
+    const double r = p.body_radius_m;
+    const double ax_area = kPi * r * r;
+    const double fin_area_eff = 0.5 * p.fin_installed_area_m2;
+    const double lat = p.latitude_deg * kDegToRad;
+    const double om_y = p.coriolis_enabled ? kOmegaEarth * std::cos(lat) : 0.0;
+    const double om_z =
+        (!p.coriolis_enabled || p.planar_coriolis_only) ? 0.0 : kOmegaEarth * std::sin(lat);
+    const auto [r_m_w, r_n_w] = earth::wgs84_radii_of_curvature(p.latitude_deg);
+    int declining = 0;
+
+    for (int step_i = 0; step_i < 700; ++step_i) {
+        if (z <= 800.0) break;
+        const Vec3 atm = atmo_lut.at(z);
+        const double t_k = atm[0];
+        const double rho = atm[2];
+        const Vec3 w = wind_lut.at(z, t);
+        const double rx = vx - w[0], ry = vy - w[1], rz = vz;
+        const double spd = std::sqrt(rx * rx + ry * ry + rz * rz);
+        const double q = 0.5 * rho * spd * spd;
+        const double qdot = forces::compute_stagnation_heat_flux_w_m2(rho, spd, r);
+        if (q > peak_q) {
+            peak_q = q;
+            declining = 0;
+        } else if (z < 18'000.0 && q < 0.85 * peak_q) {
+            ++declining;
+            if (declining >= 6) break;
+        }
+        if (qdot > peak_qdot) peak_qdot = qdot;
+
+        const double mach = spd > 1.0 ? spd / std::sqrt(1.4 * kRAir * t_k) : 0.0;
+        const double dm = (mach - 1.0) / 0.2;
+        const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
+        const double fin_d =
+            (z < p.fin_deploy_altitude_m && vz < 0.0) ? (fin_area_eff * p.fin_base_drag_coeff) : 0.0;
+        const double drag = q * (corr * p.axial_cd_descent * ax_area + fin_d);
+        const double inv_s = 1.0 / std::max(spd, 1.0);
+        const double h_c = z > 0.0 ? z : 0.0;
+        const double a_cent_z = p.use_wgs84_gravity
+                                    ? ((vx * vx) / (r_n_w + h_c) + (vy * vy) / (r_m_w + h_c))
+                                    : ((vx * vx + vy * vy) / (kEarthRadiusM + h_c));
+        const double g_loc =
+            p.use_wgs84_gravity ? earth::wgs84_normal_gravity(p.latitude_deg, z) : earth::fast_gravity(z);
+        const double ax = -drag * (rx * inv_s) / mass0 - 2.0 * (om_y * vz - om_z * vy);
+        const double ay = -drag * (ry * inv_s) / mass0 - 2.0 * (om_z * vx);
+        const double az = -drag * (rz * inv_s) / mass0 - g_loc + 2.0 * om_y * vx + a_cent_z;
+
+        z += vz * dt + 0.5 * az * dt * dt;
+        vx += ax * dt;
+        vy += ay * dt;
+        vz += az * dt;
+        t += dt;
+    }
+    return {peak_q, peak_qdot};
+}
+
+[[nodiscard]] inline Vec3 predict_rtls_iip_3d(
+    const Vec3& pos0,
+    const Vec3& vel0,
+    double mass0,
+    double time0,
+    double engine_throttle0,
+    double burn_duration_s,
+    const Vec2& boost_dir_xy,
+    bool entry_burn_done_init,
+    bool include_entry_burn,
+    double handoff_z_m,
+    double dt,
+    double bx,
+    double by,
+    double drag_scale_est,
+    const atmo::AtmosphereLUTCORE& atmo_lut,
+    const atmo::Wind3DLUTCORE& wind_lut,
+    const TrajectoryPredParams& p
+) noexcept {
+    double x = pos0[0], y = pos0[1], z = pos0[2];
+    double vx = vel0[0], vy = vel0[1], vz = vel0[2];
+    double mass = mass0;
+    double t = time0;
+    double elapsed = 0.0;
+    double peak_q = 0.0;
+
+    const double r = p.body_radius_m;
+    const double ax_area = kPi * r * r;
+    const double fin_area_eff = 0.5 * p.fin_installed_area_m2;
+    const double lat = p.latitude_deg * kDegToRad;
+    const double om_y = p.coriolis_enabled ? kOmegaEarth * std::cos(lat) : 0.0;
+    const double om_z =
+        (!p.coriolis_enabled || p.planar_coriolis_only) ? 0.0 : kOmegaEarth * std::sin(lat);
+    const auto [r_m_w, r_n_w] = earth::wgs84_radii_of_curvature(p.latitude_deg);
+
+    bool entry_active = false;
+    bool entry_done = entry_burn_done_init || (!include_entry_burn);
+    const double ign_wait =
+        (burn_duration_s > 0.0 && engine_throttle0 < 0.05) ? p.ignition_delay_budget_s : 0.0;
+    const double lo3 =
+        p.min_engine_throttle *
+        (static_cast<double>(std::min(3, p.engine_count)) / static_cast<double>(p.engine_count));
+    const double bias_alt_m = p.use_structural_filter ? 7'000.0 : 14'000.0;
+
+    while (z > handoff_z_m && elapsed < 580.0) {
+        double step = dt;
+        const bool boosting = elapsed < burn_duration_s - 1e-9;
+        if (boosting && elapsed + step > burn_duration_s) {
+            step = std::max(1e-4, burn_duration_s - elapsed);
+        }
+
+        const Vec3 atm = atmo_lut.at(z);
+        const double t_k = atm[0], p_pa = atm[1], rho = atm[2];
+        const Vec3 w = wind_lut.at(z, t);
+        const double rx = vx - w[0], ry = vy - w[1], rz = vz;
+        const double spd = std::sqrt(rx * rx + ry * ry + rz * rz);
+        const double q = 0.5 * rho * spd * spd;
+        if (q > peak_q) peak_q = q;
+        const double qdot = forces::compute_stagnation_heat_flux_w_m2(rho, spd, r);
+        const double mach = spd > 1.0 ? spd / std::sqrt(1.4 * kRAir * t_k) : 0.0;
+        const double dm = (mach - 1.0) / 0.2;
+        const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
+        const double fin_d = (!boosting && z < p.fin_deploy_altitude_m && vz < 0.0)
+                                 ? (fin_area_eff * p.fin_base_drag_coeff)
+                                 : 0.0;
+        const double drag = drag_scale_est * q * (corr * p.axial_cd_descent * ax_area + fin_d);
+        const double inv_s = 1.0 / std::max(spd, 1.0);
+        double fx = -drag * (rx * inv_s);
+        double fy = -drag * (ry * inv_s);
+        double fz = -drag * (rz * inv_s);
+        double flow = 0.0;
+
+        if (boosting) {
+            if (elapsed >= ign_wait) {
+                const double full_t =
+                    p.sea_level_thrust_n + p.nozzle_exit_area_m2 * (101'325.0 - p_pa);
+                const double min_m =
+                    std::max(p.booster_dry_mass_kg - 1'000.0, mass - 0.01 * p.launch_mass_kg);
+                const double max_bb_t = p.boostback_max_load_g * kG0 * min_m / 1.03;
+                const double ramp =
+                    engine_throttle0 < 0.05 ? smoothstep((elapsed - ign_wait) / 2.00) : 1.0;
+                const double bb_req = lo3 + ramp * std::max(0.0, p.boostback_throttle_total - lo3);
+                const double bb_thr = quantize_throttle_cpp(
+                    std::min(bb_req, max_bb_t / std::max(full_t, 1.0)),
+                    3,
+                    p.engine_count,
+                    p.min_engine_throttle
+                );
+                const double thrust = bb_thr * full_t;
+                flow = bb_thr * p.sea_level_thrust_n / (p.sea_level_isp_s * kG0);
+                fx += boost_dir_xy[0] * thrust;
+                fy += boost_dir_xy[1] * thrust;
+            }
+        } else if (!entry_done && vz < 0.0 && z < 68'000.0) {
+            if (!entry_active) {
+                if (q >= p.entry_min_ignite_q_pa || qdot >= p.entry_min_ignite_heat_w_m2) {
+                    const auto [pq, pqd] =
+                        predict_unpowered_peak_q_3d(z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p);
+                    if (pq > p.entry_q_trigger_pa || pqd > p.entry_heat_trigger_w_m2) {
+                        entry_active = true;
+                    }
+                }
+            } else {
+                const auto [pq, pqd] =
+                    predict_unpowered_peak_q_3d(z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p);
+                if ((pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) || z < 11'000.0) {
+                    entry_active = false;
+                    entry_done = true;
+                }
+            }
+            if (entry_active) {
+                const double full_t =
+                    p.sea_level_thrust_n + p.nozzle_exit_area_m2 * (101'325.0 - p_pa);
+                const double min_m =
+                    std::max(p.booster_dry_mass_kg - 1'000.0, mass - 0.01 * p.launch_mass_kg);
+                const double max_t =
+                    std::max(0.0, (p.entry_max_load_g * kG0 * min_m - 1.15 * drag) / 1.03);
+                const double raw_thr = std::max(0.0, max_t / std::max(full_t, 1.0));
+                const int eb_eng = (q > 12'000.0 && raw_thr < lo3) ? 1 : 3;
+                const double e_thr =
+                    quantize_throttle_cpp(raw_thr, eb_eng, p.engine_count, p.min_engine_throttle);
+                const double thrust = e_thr > 0.0 ? (e_thr * full_t) : 0.0;
+                flow = e_thr > 0.0 ? (e_thr * p.sea_level_thrust_n / (p.sea_level_isp_s * kG0)) : 0.0;
+                if (p.use_srp_iip_feedforward) {
+                    const double body_drag_only = drag_scale_est * q * corr * p.axial_cd_descent * ax_area;
+                    const double srp_mult = sys::srp_nominal_drag_multiplier(
+                        mach, -spd, thrust, q, r, p.srp_nominal_eta, false
+                    );
+                    const double delta_drag = body_drag_only * (1.0 - srp_mult);
+                    fx += delta_drag * (rx * inv_s);
+                    fy += delta_drag * (ry * inv_s);
+                    fz += delta_drag * (rz * inv_s);
+                }
+                fx += thrust * (-rx * inv_s);
+                fy += thrust * (-ry * inv_s);
+                fz += thrust * (-rz * inv_s);
+            }
+        }
+
+        const double mid_m = std::max(p.booster_dry_mass_kg, mass - 0.5 * flow * step);
+        const double h_c = z > 0.0 ? z : 0.0;
+        const double a_cent_z = p.use_wgs84_gravity
+                                    ? ((vx * vx) / (r_n_w + h_c) + (vy * vy) / (r_m_w + h_c))
+                                    : ((vx * vx + vy * vy) / (kEarthRadiusM + h_c));
+        const double g_loc =
+            p.use_wgs84_gravity ? earth::wgs84_normal_gravity(p.latitude_deg, z) : earth::fast_gravity(z);
+        const double ax = fx / mid_m - 2.0 * (om_y * vz - om_z * vy) + (z < bias_alt_m ? bx : 0.0);
+        const double ay = fy / mid_m - 2.0 * (om_z * vx) + (z < bias_alt_m ? by : 0.0);
+        const double az = fz / mid_m - g_loc + 2.0 * om_y * vx + a_cent_z;
+
+        x += vx * step + 0.5 * ax * step * step;
+        y += vy * step + 0.5 * ay * step * step;
+        z += vz * step + 0.5 * az * step * step;
+        vx += ax * step;
+        vy += ay * step;
+        vz += az * step;
+        mass = std::max(p.booster_dry_mass_kg, mass - flow * step);
+        t += step;
+        elapsed += step;
+    }
+
+    const double rem_h = std::max(0.0, z);
+    const double scale_rem = (rem_h / std::max(-vz, 30.0)) * 0.55;
+    return {x + vx * scale_rem, y + vy * scale_rem, peak_q};
+}
+
+}  // namespace dm100::gnc

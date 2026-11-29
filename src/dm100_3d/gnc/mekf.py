@@ -16,6 +16,7 @@ from math import acos, cos, degrees, exp, hypot, radians, sin, sqrt, tan
 import numpy as np
 from numpy.typing import NDArray
 
+from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import (
     R_AIR,
     DM100VehicleConfig,
@@ -361,6 +362,22 @@ class CausalEstimator3D:
         ba_clip: float = 0.45,
     ) -> None:
         """Apply Joseph-stabilized MEKF measurement update with optional gain ramp."""
+        cpp = get_cpp_backend()
+        if cpp is not None:
+            self.p, self.v, self.q, self.b_a, self.b_g, self.P = cpp.mekf_joseph_update(
+                self.p,
+                self.v,
+                self.q,
+                self.b_a,
+                self.b_g,
+                self.P,
+                np.ascontiguousarray(h_mat, dtype=np.float64),
+                np.ascontiguousarray(r_mat, dtype=np.float64),
+                np.ascontiguousarray(y_innov, dtype=np.float64),
+                float(gain_scale),
+                float(ba_clip),
+            )
+            return
         s_mat = h_mat @ self.P @ h_mat.T + r_mat
         k_gain = float(gain_scale) * (self.P @ h_mat.T @ np.linalg.inv(s_mat))
         dx = k_gain @ y_innov
@@ -430,38 +447,62 @@ class CausalEstimator3D:
         else:
             dt = pkt.measurement_time_s - self.last_meas_t
             if dt > 1e-9:
-                om_corr = om_meas - self.b_g
-                a_w, r_wb, a_b_corr = self._strapdown_world_accel(pkt, self.q, a_meas)
-                self.p = self.p + self.v * dt + 0.5 * a_w * (dt * dt)
-                self.v = self.v + a_w * dt
-                dq = axis_angle_to_quat_wxyz(om_corr, float(np.linalg.norm(om_corr)) * dt)
-                self.q = normalize_quat_wxyz(quat_multiply_wxyz(self.q, dq), canonical=True)
-
-                # Exact 15x15 Strapdown INS error-state transition Jacobian
-                f_mat = np.eye(15, dtype=np.float64)
-                f_mat[0:3, 3:6] = np.eye(3) * dt
-                a_mag = float(np.linalg.norm(a_b_corr))
-                if not (pkt.on_pad and pkt.upper_attached):
-                    # Couple velocity->attitude only under meaningful specific force (>= 1.5 m/s^2);
-                    # in zero-g vacuum coast attitude is unobservable from GPS velocity.
-                    if a_mag >= 1.5:
-                        f_mat[3:6, 6:9] = -r_wb @ _skew(a_b_corr) * dt
-                    f_mat[3:6, 9:12] = -r_wb * dt
-                f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
-                f_mat[6:9, 12:15] = -np.eye(3) * dt
-
-                # Process noise (with velocity covariance inflation during GPS blackout)
-                if not pkt.gps_valid:
-                    q_v = (0.08**2 + (0.0012 * a_mag) ** 2) * dt
+                cpp = get_cpp_backend()
+                if cpp is not None:
+                    self.p, self.v, self.q, self.P = cpp.mekf_strapdown_propagate(
+                        self.p,
+                        self.v,
+                        self.q,
+                        self.b_a,
+                        self.b_g,
+                        self.P,
+                        om_meas,
+                        a_meas,
+                        float(dt),
+                        float(self.latitude_deg),
+                        bool(self.coriolis_enabled),
+                        bool(self.planar_coriolis_only),
+                        bool(self.gnc_v2.use_wgs84_gravity),
+                        bool(pkt.on_pad and pkt.upper_attached),
+                        bool(pkt.gps_valid),
+                        float(self.sensor_config.gyro_noise_deg_s),
+                    )
+                    self.last_meas_t = pkt.measurement_time_s
                 else:
-                    q_v = (0.04**2 + (0.0005 * a_mag) ** 2) * dt
-                q_g = max(radians(self.sensor_config.gyro_noise_deg_s), radians(0.015)) ** 2 * dt
-                q_proc = np.diag(
-                    [1e-5 * dt] * 3 + [q_v] * 3 + [q_g] * 3 + [2e-5 * dt] * 3 + [2e-9 * dt] * 3
-                )
-                self.P = f_mat @ self.P @ f_mat.T + q_proc
-                self.P = 0.5 * (self.P + self.P.T)
-                self.last_meas_t = pkt.measurement_time_s
+                    om_corr = om_meas - self.b_g
+                    a_w, r_wb, a_b_corr = self._strapdown_world_accel(pkt, self.q, a_meas)
+                    self.p = self.p + self.v * dt + 0.5 * a_w * (dt * dt)
+                    self.v = self.v + a_w * dt
+                    dq = axis_angle_to_quat_wxyz(om_corr, float(np.linalg.norm(om_corr)) * dt)
+                    self.q = normalize_quat_wxyz(quat_multiply_wxyz(self.q, dq), canonical=True)
+
+                    # Exact 15x15 Strapdown INS error-state transition Jacobian
+                    f_mat = np.eye(15, dtype=np.float64)
+                    f_mat[0:3, 3:6] = np.eye(3) * dt
+                    a_mag = float(np.linalg.norm(a_b_corr))
+                    if not (pkt.on_pad and pkt.upper_attached):
+                        # Couple velocity->attitude only under >= 1.5 m/s^2 specific force;
+                        # in zero-g vacuum coast attitude is unobservable from GPS velocity.
+                        if a_mag >= 1.5:
+                            f_mat[3:6, 6:9] = -r_wb @ _skew(a_b_corr) * dt
+                        f_mat[3:6, 9:12] = -r_wb * dt
+                    f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
+                    f_mat[6:9, 12:15] = -np.eye(3) * dt
+
+                    # Process noise (with velocity covariance inflation during GPS blackout)
+                    if not pkt.gps_valid:
+                        q_v = (0.08**2 + (0.0012 * a_mag) ** 2) * dt
+                    else:
+                        q_v = (0.04**2 + (0.0005 * a_mag) ** 2) * dt
+                    q_g = (
+                        max(radians(self.sensor_config.gyro_noise_deg_s), radians(0.015)) ** 2 * dt
+                    )
+                    q_proc = np.diag(
+                        [1e-5 * dt] * 3 + [q_v] * 3 + [q_g] * 3 + [2e-5 * dt] * 3 + [2e-9 * dt] * 3
+                    )
+                    self.P = f_mat @ self.P @ f_mat.T + q_proc
+                    self.P = 0.5 * (self.P + self.P.T)
+                    self.last_meas_t = pkt.measurement_time_s
 
             # 1. GPS measurement update with Innovation 3-Fix Reacquisition Validator (CDR C3)
             if not pkt.packet_dropped:
@@ -691,20 +732,24 @@ class CausalEstimator3D:
                 self.q = normalize_quat_wxyz(quat_multiply_wxyz(self.q, dq), canonical=True)
 
                 # 2. Propagate 15x15 error-state covariance
-                f_mat = np.eye(15, dtype=np.float64)
-                f_mat[0:3, 3:6] = np.eye(3) * dt
-                f_mat[3:6, 9:12] = np.eye(3) * dt
-                f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
-                f_mat[6:9, 12:15] = -np.eye(3) * dt
+                cpp = get_cpp_backend()
+                if cpp is not None:
+                    self.P = cpp.mekf_v1_propagate_cov(self.P, om_corr, float(dt))
+                else:
+                    f_mat = np.eye(15, dtype=np.float64)
+                    f_mat[0:3, 3:6] = np.eye(3) * dt
+                    f_mat[3:6, 9:12] = np.eye(3) * dt
+                    f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
+                    f_mat[6:9, 12:15] = -np.eye(3) * dt
 
-                q_proc = np.diag(
-                    [1e-4 * dt] * 3
-                    + [0.25 * dt] * 3
-                    + [2e-5 * dt] * 3
-                    + [0.8 * dt] * 3
-                    + [1e-6 * dt] * 3
-                )
-                self.P = f_mat @ self.P @ f_mat.T + q_proc
+                    q_proc = np.diag(
+                        [1e-4 * dt] * 3
+                        + [0.25 * dt] * 3
+                        + [2e-5 * dt] * 3
+                        + [0.8 * dt] * 3
+                        + [1e-6 * dt] * 3
+                    )
+                    self.P = f_mat @ self.P @ f_mat.T + q_proc
                 self.last_meas_t = pkt.measurement_time_s
 
             # 3. Measurement update (skipped if packet was dropped)
@@ -716,24 +761,7 @@ class CausalEstimator3D:
                     dq_err = -dq_err
                 dth_innov = 2.0 * dq_err[1:4]
                 y_innov = np.concatenate([dp_innov, dv_innov, dth_innov])
-
-                s_mat = self.H_meas @ self.P @ self.H_meas.T + self.R_meas
-                k_gain = self.P @ self.H_meas.T @ np.linalg.inv(s_mat)
-                dx = k_gain @ y_innov
-
-                # Inject error state into nominal state (multiplicative quaternion update)
-                self.p += dx[0:3]
-                self.v += dx[3:6]
-                dth = dx[6:9]
-                dq_inj = axis_angle_to_quat_wxyz(dth, float(np.linalg.norm(dth)))
-                self.q = normalize_quat_wxyz(quat_multiply_wxyz(self.q, dq_inj), canonical=True)
-                self.b_a = np.clip(self.b_a + dx[9:12], -4.5, 4.5)
-                self.b_g = np.clip(self.b_g + dx[12:15], -radians(0.5), radians(0.5))
-
-                # Joseph stabilized covariance update
-                i_kh = np.eye(15) - k_gain @ self.H_meas
-                self.P = i_kh @ self.P @ i_kh.T + k_gain @ self.R_meas @ k_gain.T
-                self.P = 0.5 * (self.P + self.P.T)
+                self._joseph_update(self.H_meas, self.R_meas, y_innov, gain_scale=1.0, ba_clip=4.5)
 
         # Low-pass filter bias-corrected angular rate for smooth derivative control
         om_now = om_meas - self.b_g
@@ -916,7 +944,23 @@ class CausalEstimator3D:
             )
 
         i_mid = 0.5 * (prev[2] + i_vec)
-        d_l_dt = (i_vec * om_b - prev[2] * prev[1]) / dt + np.cross(om_mid, i_mid * om_mid)
+        om0, om1, om2 = float(om_mid[0]), float(om_mid[1]), float(om_mid[2])
+        im0, im1, im2 = float(i_mid[0]), float(i_mid[1]), float(i_mid[2])
+        # Exact Euler gyroscopic term: om x (I * om) without np.cross overhead
+        gyro_x = (im2 - im1) * om1 * om2
+        gyro_y = (im0 - im2) * om2 * om0
+        gyro_z = (im1 - im0) * om0 * om1
+        d_l_dt = np.array(
+            [
+                (float(i_vec[0]) * float(om_b[0]) - float(prev[2][0]) * float(prev[1][0])) / dt
+                + gyro_x,
+                (float(i_vec[1]) * float(om_b[1]) - float(prev[2][1]) * float(prev[1][1])) / dt
+                + gyro_y,
+                (float(i_vec[2]) * float(om_b[2]) - float(prev[2][2]) * float(prev[1][2])) / dt
+                + gyro_z,
+            ],
+            dtype=np.float64,
+        )
         res_3 = d_l_dt - tau_model
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds

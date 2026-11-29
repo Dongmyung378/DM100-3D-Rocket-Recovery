@@ -1,0 +1,338 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+#include "dm100/linalg.hpp"
+
+namespace dm100::sys {
+
+// --- Feed rates ---
+struct FeedRatesOut {
+    double delivered_flow_kg_s;
+    double pickup_flow_kg_s;
+    double buffer_derivative_kg_s;
+    double acquisition_derivative_s_inv;
+    double tank_gas_derivative_kg_s;
+    double bottle_gas_derivative_kg_s;
+    double tank_pressure_pa;
+    double bottle_pressure_pa;
+    double demand_shortfall_kg_s;
+    bool inventory_valid;
+};
+
+[[nodiscard]] inline FeedRatesOut feed_rates(
+    double main_propellant_kg,
+    double demanded_flow_kg_s,
+    double axial_proper_acceleration_m_s2,
+    double buffer_kg,
+    double acquisition,
+    double tank_gas_kg,
+    double bottle_gas_kg,
+    double main_tank_volume_m3,
+    double liquid_density_kg_m3,
+    double buffer_capacity_kg,
+    double maximum_flow_kg_s,
+    double buffer_fill_time_s,
+    double flow_emptying_time_s,
+    double acquisition_time_s,
+    double acquisition_loss_time_s,
+    double settled_acceleration_m_s2,
+    double regulated_pressure_pa,
+    double minimum_pressure_pa,
+    double bottle_volume_m3,
+    double helium_total_mass_kg,
+    double gas_temperature_k,
+    double helium_r,
+    double regulator_time_s,
+    double regulator_maximum_flow_kg_s,
+    double regulator_head_pa
+) noexcept {
+    const double main = std::max(0.0, main_propellant_kg);
+    const double buf = std::min(main, std::max(0.0, buffer_kg));
+    const double acq = clamp_val(acquisition, 0.0, 1.0);
+    const double ullage = std::max(1e-9, main_tank_volume_m3 - main / liquid_density_kg_m3);
+    const double gas_rt = helium_r * gas_temperature_k;
+    const double tank_p = std::max(0.0, tank_gas_kg) * gas_rt / ullage;
+    const double bottle_p = std::max(0.0, bottle_gas_kg) * gas_rt / bottle_volume_m3;
+
+    const double p_margin = clamp_val(
+        (tank_p - minimum_pressure_pa) / (regulated_pressure_pa - minimum_pressure_pa), 0.0, 1.0
+    );
+    const double p_flow_lim = maximum_flow_kg_s * std::sqrt(p_margin);
+    const double demand = std::max(0.0, demanded_flow_kg_s);
+    const double desired_pickup =
+        demand + std::max(0.0, buffer_capacity_kg - buf) / buffer_fill_time_s;
+    const double pickup = std::min({
+        acq * p_flow_lim,
+        desired_pickup,
+        std::max(0.0, main - buf) / flow_emptying_time_s,
+    });
+    const double delivered = std::min({demand, p_flow_lim, pickup + buf / flow_emptying_time_s});
+    const double settled = clamp_val(axial_proper_acceleration_m_s2 / settled_acceleration_m_s2, 0.0, 1.0);
+    const double acq_tau = settled > acq ? acquisition_time_s : acquisition_loss_time_s;
+
+    const double target_gas = regulated_pressure_pa * ullage / gas_rt;
+    const double gas_ff = regulated_pressure_pa * delivered / (liquid_density_kg_m3 * gas_rt);
+    const double req_gas = std::max(0.0, (target_gas - tank_gas_kg) / regulator_time_s + gas_ff);
+    const double reg_frac = clamp_val((bottle_p - tank_p) / regulator_head_pa, 0.0, 1.0);
+    const double xfer = std::min({
+        req_gas,
+        reg_frac * regulator_maximum_flow_kg_s,
+        std::max(0.0, bottle_gas_kg) / regulator_time_s,
+    });
+
+    const bool valid = std::isfinite(main_propellant_kg) && main_propellant_kg >= -1e-6 &&
+                       buffer_kg >= -1e-6 &&
+                       buffer_kg <= std::min(main, buffer_capacity_kg) + 1e-6 &&
+                       acquisition >= -1e-8 && acquisition <= 1.0 + 1e-8 && tank_gas_kg >= -1e-8 &&
+                       bottle_gas_kg >= -1e-8 &&
+                       std::abs(tank_gas_kg + bottle_gas_kg - helium_total_mass_kg) <= 1e-6;
+    return {
+        delivered,
+        pickup,
+        pickup - delivered,
+        (settled - acq) / acq_tau,
+        xfer,
+        -xfer,
+        tank_p,
+        bottle_p,
+        demand - delivered,
+        valid,
+    };
+}
+
+// --- Ground Effect 3D ---
+struct GroundEffectOut {
+    Vec3 force_world_n;
+    Vec3 torque_body_nm;
+    double nozzle_height_m;
+    double cushion_force_n;
+};
+
+[[nodiscard]] inline GroundEffectOut compute_ground_effect_3d(
+    const Vec3& pos_com_enu_m,
+    const Mat3& rot_wb,
+    double cg_station_m,
+    double nozzle_station_m,
+    double thrust_n,
+    bool upper_attached,
+    const Vec3& pad_normal_enu,
+    const Vec3& pad_origin_enu_m,
+    double c_ge,
+    double c_lat,
+    double d_eff_m,
+    double taper_start_m,
+    double taper_end_m,
+    double pad_blend_inner_m,
+    double pad_blend_outer_m
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0 || c_ge <= 0.0) {
+        return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, std::numeric_limits<double>::infinity(), 0.0};
+    }
+    const double rz = nozzle_station_m - cg_station_m;
+    const Vec3 r_noz_b{0.0, 0.0, rz};
+    const Vec3 zb_w{rot_wb[2], rot_wb[5], rot_wb[8]};
+    const Vec3 p_noz{
+        pos_com_enu_m[0] + rz * zb_w[0],
+        pos_com_enu_m[1] + rz * zb_w[1],
+        pos_com_enu_m[2] + rz * zb_w[2],
+    };
+
+    const double np_norm = v3_norm(pad_normal_enu);
+    const Vec3 n_pad = np_norm > 1e-12 ? v3_scale(pad_normal_enu, 1.0 / np_norm) : Vec3{0.0, 0.0, 1.0};
+    const double r_xy = std::hypot(p_noz[0] - pad_origin_enu_m[0], p_noz[1] - pad_origin_enu_m[1]);
+    const double blend_outer = smoothstep(
+        (r_xy - pad_blend_inner_m) / std::max(pad_blend_outer_m - pad_blend_inner_m, 1e-6)
+    );
+    Vec3 n_eff{
+        (1.0 - blend_outer) * n_pad[0],
+        (1.0 - blend_outer) * n_pad[1],
+        (1.0 - blend_outer) * n_pad[2] + blend_outer,
+    };
+    const double ne_norm = v3_norm(n_eff);
+    n_eff = v3_scale(n_eff, 1.0 / ne_norm);
+
+    const double h_pad = v3_dot(v3_sub(p_noz, pad_origin_enu_m), n_pad);
+    const double h_noz = (1.0 - blend_outer) * h_pad + blend_outer * p_noz[2];
+    if (h_noz >= taper_end_m) {
+        return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, h_noz, 0.0};
+    }
+
+    const double w_ge =
+        1.0 - smoothstep((h_noz - taper_start_m) / std::max(taper_end_m - taper_start_m, 1e-6));
+    const double f_mag = w_ge * thrust_n * c_ge * std::exp(-std::max(0.0, h_noz) / (2.4 * d_eff_m));
+    const double zb_dot_n = v3_dot(zb_w, n_eff);
+    const Vec3 zb_tan = v3_sub(zb_w, v3_scale(n_eff, zb_dot_n));
+    const Vec3 f_world = v3_scale(v3_add(n_eff, v3_scale(zb_tan, c_lat)), f_mag);
+    const Vec3 f_body = m3_tmul_v3(rot_wb, f_world);
+    const Vec3 tau_body = v3_cross(r_noz_b, f_body);
+    return {f_world, tau_body, h_noz, f_mag};
+}
+
+// --- SRP gating & nominal drag/CP ---
+[[nodiscard]] inline double srp_gating_weight(
+    double mach,
+    double v_air_zb_m_s,
+    double thrust_n,
+    bool upper_attached,
+    double mach_low = 0.95,
+    double mach_high = 1.35,
+    double retro_low = 30.0,
+    double retro_high = 80.0
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0) return 0.0;
+    const double w_m = smoothstep((mach - mach_low) / std::max(mach_high - mach_low, 1e-6));
+    const double w_v = smoothstep((-v_air_zb_m_s - retro_low) / std::max(retro_high - retro_low, 1e-6));
+    return w_m * w_v;
+}
+
+[[nodiscard]] inline double srp_nominal_drag_multiplier(
+    double mach,
+    double v_air_zb_m_s,
+    double thrust_n,
+    double dynamic_pressure_pa,
+    double body_radius_m,
+    double eta_nom = 0.40,
+    bool upper_attached = false
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0 || dynamic_pressure_pa <= 1.0) return 1.0;
+    const double w = srp_gating_weight(mach, v_air_zb_m_s, thrust_n, upper_attached);
+    if (w <= 1e-9) return 1.0;
+    const double s_ref = kPi * body_radius_m * body_radius_m;
+    const double c_t = thrust_n / std::max(dynamic_pressure_pa * s_ref, 1.0);
+    return clamp_val(1.0 - w * eta_nom * (c_t / (c_t + 1.4)), 0.15, 1.0);
+}
+
+[[nodiscard]] inline double srp_nominal_cp_shift_m(
+    double mach,
+    double v_air_zb_m_s,
+    double thrust_n,
+    double dynamic_pressure_pa,
+    double body_radius_m,
+    double max_cp_shift_m = -1.4,
+    double ct_cp_knee = 2.0,
+    bool upper_attached = false
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0 || dynamic_pressure_pa <= 1.0) return 0.0;
+    const double w = srp_gating_weight(mach, v_air_zb_m_s, thrust_n, upper_attached);
+    if (w <= 1e-9) return 0.0;
+    const double s_ref = kPi * body_radius_m * body_radius_m;
+    const double c_t = thrust_n / std::max(dynamic_pressure_pa * s_ref, 1.0);
+    return max_cp_shift_m * w * (c_t / (c_t + ct_cp_knee));
+}
+
+// --- 500 Hz IMU 3-axis Calibration + 2nd-Order Butterworth DF-II-T Anti-Aliasing Filter ---
+class ImuFilter500HzCpp {
+public:
+    ImuFilter500HzCpp(
+        double b0,
+        double b1,
+        double b2,
+        double a1,
+        double a2,
+        double zi0,
+        double zi1,
+        const Mat3& m_gyro,
+        const Mat3& m_accel,
+        const Vec3& gyro_bias_rad_s,
+        const Vec3& accel_bias_m_s2
+    ) noexcept
+        : b0_(b0),
+          b1_(b1),
+          b2_(b2),
+          a1_(a1),
+          a2_(a2),
+          zi0_(zi0),
+          zi1_(zi1),
+          m_gyro_(m_gyro),
+          m_accel_(m_accel),
+          gyro_bias_(gyro_bias_rad_s),
+          accel_bias_(accel_bias_m_s2),
+          g_z0_{0.0, 0.0, 0.0},
+          g_z1_{0.0, 0.0, 0.0},
+          a_z0_{0.0, 0.0, 0.0},
+          a_z1_{0.0, 0.0, 0.0},
+          last_g_{0.0, 0.0, 0.0},
+          last_a_{0.0, 0.0, 9.80665},
+          initialized_(false) {}
+
+    std::pair<Vec3, Vec3> step(
+        const Vec3& om_true,
+        const Vec3& ac_true,
+        const Vec3& flex_om,
+        const Vec3& flex_ac,
+        const Vec3& g_noise,
+        const Vec3& a_noise
+    ) noexcept {
+        const Vec3 om = v3_add(om_true, flex_om);
+        const Vec3 ac = v3_add(ac_true, flex_ac);
+        const Vec3 om_raw = v3_add(v3_add(m3_mul_v3(m_gyro_, om), gyro_bias_), g_noise);
+        const Vec3 ac_raw = v3_add(v3_add(m3_mul_v3(m_accel_, ac), accel_bias_), a_noise);
+
+        if (!initialized_) {
+            for (std::size_t i = 0; i < 3; ++i) {
+                g_z0_[i] = zi0_ * om_raw[i];
+                g_z1_[i] = zi1_ * om_raw[i];
+                a_z0_[i] = zi0_ * ac_raw[i];
+                a_z1_[i] = zi1_ * ac_raw[i];
+            }
+            initialized_ = true;
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double gy = b0_ * om_raw[i] + g_z0_[i];
+            g_z0_[i] = b1_ * om_raw[i] - a1_ * gy + g_z1_[i];
+            g_z1_[i] = b2_ * om_raw[i] - a2_ * gy;
+            last_g_[i] = gy;
+
+            const double ay = b0_ * ac_raw[i] + a_z0_[i];
+            a_z0_[i] = b1_ * ac_raw[i] - a1_ * ay + a_z1_[i];
+            a_z1_[i] = b2_ * ac_raw[i] - a2_ * ay;
+            last_a_[i] = ay;
+        }
+        return {last_g_, last_a_};
+    }
+
+    [[nodiscard]] const Vec3& last_gyro() const noexcept { return last_g_; }
+    [[nodiscard]] const Vec3& last_accel() const noexcept { return last_a_; }
+
+    /// Fused N-step 500 Hz IMU biquad batch (zero Python per-substep loop, bit-exact RNG input).
+    std::pair<Vec3, Vec3> step_batch(
+        const Vec3& om_true,
+        const Vec3& ac_true,
+        const double* flex_om_nx3,  // nullptr if no flex
+        const double* flex_ac_nx3,  // nullptr if no flex
+        const double* g_noise_nx3,  // nullptr if zero noise
+        const double* a_noise_nx3,  // nullptr if zero noise
+        int n_steps
+    ) noexcept {
+        for (int k = 0; k < n_steps; ++k) {
+            const Vec3 fl_om = flex_om_nx3
+                                   ? Vec3{flex_om_nx3[3 * k], flex_om_nx3[3 * k + 1], flex_om_nx3[3 * k + 2]}
+                                   : Vec3{0.0, 0.0, 0.0};
+            const Vec3 fl_ac = flex_ac_nx3
+                                   ? Vec3{flex_ac_nx3[3 * k], flex_ac_nx3[3 * k + 1], flex_ac_nx3[3 * k + 2]}
+                                   : Vec3{0.0, 0.0, 0.0};
+            const Vec3 gn = g_noise_nx3
+                                ? Vec3{g_noise_nx3[3 * k], g_noise_nx3[3 * k + 1], g_noise_nx3[3 * k + 2]}
+                                : Vec3{0.0, 0.0, 0.0};
+            const Vec3 an = a_noise_nx3
+                                ? Vec3{a_noise_nx3[3 * k], a_noise_nx3[3 * k + 1], a_noise_nx3[3 * k + 2]}
+                                : Vec3{0.0, 0.0, 0.0};
+            (void)step(om_true, ac_true, fl_om, fl_ac, gn, an);
+        }
+        return {last_g_, last_a_};
+    }
+
+private:
+    double b0_, b1_, b2_, a1_, a2_, zi0_, zi1_;
+    Mat3 m_gyro_, m_accel_;
+    Vec3 gyro_bias_, accel_bias_;
+    Vec3 g_z0_, g_z1_, a_z0_, a_z1_;
+    Vec3 last_g_, last_a_;
+    bool initialized_;
+};
+
+}  // namespace dm100::sys

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from math import acos, degrees, exp, hypot, isfinite, radians, sin
+from math import acos, degrees, exp, hypot, isfinite, radians, sin, sqrt
 from typing import Any
 
 import numpy as np
@@ -453,11 +453,10 @@ class MuJoCoPlant3D:
 
     def telemetry(self) -> TelemetryPacket3D:
         """Build strictly causal noisy/delayed TelemetryPacket3D (zero hidden truth)."""
-        sc = self.scenario.sensors
-        p_com, v_com, q, om_b = self.body.get_com_state()
-
         if self.sensors_v2 is not None:
             return self._telemetry_v2()
+        sc = self.scenario.sensors
+        p_com, v_com, q, om_b = self.body.get_com_state()
 
         dropped = (
             self._last_packet is not None
@@ -1188,11 +1187,10 @@ class MuJoCoPlant3D:
             extra_wind = (0.0, 0.0, 0.0)
             if self.dryden_turbulence is not None:
                 wx0, wy0, wz0 = self.wind_lut.at(float(p_com[2]), self.time_s)
-                v_air0 = float(
-                    np.linalg.norm(
-                        [float(v_com[0]) - wx0, float(v_com[1]) - wy0, float(v_com[2]) - wz0]
-                    )
-                )
+                dvx0 = float(v_com[0]) - wx0
+                dvy0 = float(v_com[1]) - wy0
+                dvz0 = float(v_com[2]) - wz0
+                v_air0 = sqrt(dvx0 * dvx0 + dvy0 * dvy0 + dvz0 * dvz0)
                 extra_wind = self.dryden_turbulence.step(
                     altitude_m=float(p_com[2]), airspeed_m_s=v_air0, dt_s=dt
                 )
@@ -1363,19 +1361,29 @@ class MuJoCoPlant3D:
                 )
                 self.flex_state = flex_samples[-1].state
                 n_fs = float(len(flex_samples))
-                mean_dtau = np.mean([fs.rigid_torque_delta_body_nm for fs in flex_samples], axis=0)
-                mean_df_b = np.mean([fs.rigid_force_delta_body_n for fs in flex_samples], axis=0)
-                tau_b = tau_b + mean_dtau
-                f_w_ext = f_w_ext + r_wb @ mean_df_b
+                sx_t = sy_t = sz_t = 0.0
+                sx_f = sy_f = sz_f = 0.0
                 for fs in flex_samples:
-                    self.max_flex_tip_deflection_m = max(
-                        self.max_flex_tip_deflection_m, fs.tip_deflection_norm_m
-                    )
-                    self.max_bending_moment_nm = max(
-                        self.max_bending_moment_nm, fs.max_bending_moment_nm
-                    )
+                    rt = fs.rigid_torque_delta_body_nm
+                    rf = fs.rigid_force_delta_body_n
+                    sx_t += rt[0]
+                    sy_t += rt[1]
+                    sz_t += rt[2]
+                    sx_f += rf[0]
+                    sy_f += rf[1]
+                    sz_f += rf[2]
+                    if fs.tip_deflection_norm_m > self.max_flex_tip_deflection_m:
+                        self.max_flex_tip_deflection_m = fs.tip_deflection_norm_m
+                    if fs.max_bending_moment_nm > self.max_bending_moment_nm:
+                        self.max_bending_moment_nm = fs.max_bending_moment_nm
+                inv_nfs = 1.0 / n_fs
+                tau_b = tau_b + np.array(
+                    [sx_t * inv_nfs, sy_t * inv_nfs, sz_t * inv_nfs], dtype=np.float64
+                )
+                f_w_ext = f_w_ext + r_wb @ np.array(
+                    [sx_f * inv_nfs, sy_f * inv_nfs, sz_f * inv_nfs], dtype=np.float64
+                )
                 self._last_flex_tip_xy_m = flex_samples[-1].tip_deflection_xy_m
-                _ = n_fs
             else:
                 self._last_flex_tip_xy_m = (0.0, 0.0)
 
@@ -1525,22 +1533,20 @@ class MuJoCoPlant3D:
             # Clock 500 Hz anti-aliased IMU filter (in lockstep with flex_samples when active)
             if self.sensors_v2 is not None:
                 if flex_samples is not None:
-                    for fs in flex_samples:
-                        self.sensors_v2.step_imu_500hz(
-                            omega_true_body_rad_s=om_b,
-                            accel_true_body_m_s2=a_proper_b,
-                            flex_omega_delta_rad_s=fs.imu_omega_delta_rad_s,
-                            flex_accel_delta_m_s2=fs.imu_accel_delta_m_s2,
-                            thrust_ratio=self.engine_throttle,
-                        )
+                    self.sensors_v2.step_imu_500hz_batch(
+                        omega_true_body_rad_s=om_b,
+                        accel_true_body_m_s2=a_proper_b,
+                        flex_samples=flex_samples,
+                        thrust_ratio=self.engine_throttle,
+                    )
                 else:
                     n_imu = max(1, int(round(dt / 0.002)))
-                    for _ in range(n_imu):
-                        self.sensors_v2.step_imu_500hz(
-                            omega_true_body_rad_s=om_b,
-                            accel_true_body_m_s2=a_proper_b,
-                            thrust_ratio=self.engine_throttle,
-                        )
+                    self.sensors_v2.step_imu_500hz_batch(
+                        omega_true_body_rad_s=om_b,
+                        accel_true_body_m_s2=a_proper_b,
+                        n_steps=n_imu,
+                        thrust_ratio=self.engine_throttle,
+                    )
 
             f_tot_w = f_w_ext + tot_m * a_cor
             tau_w = r_wb @ tau_b
@@ -1550,6 +1556,7 @@ class MuJoCoPlant3D:
                 torque_world_nm=tau_w,
                 altitude_for_gravity_m=float(p_com[2]),
                 gravity_m_s2=g_step,
+                p_com_enu_m=p_com,
             )
             self.time_s += dt
 

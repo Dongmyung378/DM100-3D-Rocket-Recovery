@@ -19,6 +19,7 @@ from math import asin, exp, hypot, radians, sin, sqrt
 
 import numpy as np
 
+from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import DM100VehicleConfig
 
 
@@ -81,6 +82,14 @@ class PriorityControlAllocator3D:
         Immune to ill-conditioned H (e.g., cond(H) = 10^6 from 10x inertia-normalized roll
         priority) where coordinate descent stalls; runs in < 0.03 ms.
         """
+        cpp = get_cpp_backend()
+        if cpp is not None and len(g_vec) <= 3:
+            return cpp.solve_small_box_qp(
+                np.ascontiguousarray(h_mat, dtype=np.float64),
+                np.ascontiguousarray(g_vec, dtype=np.float64),
+                np.ascontiguousarray(lo, dtype=np.float64),
+                np.ascontiguousarray(hi, dtype=np.float64),
+            )
         m = len(g_vec)
         try:
             u_unc = np.linalg.solve(h_mat, g_vec)

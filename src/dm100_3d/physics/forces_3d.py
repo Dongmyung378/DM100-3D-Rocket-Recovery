@@ -13,10 +13,12 @@ Exact 2D Plane Equivalence guarantee:
 from __future__ import annotations
 
 from math import atan2, cos, degrees, exp, hypot, pi, radians, sin, sqrt
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.config import (
     EARTH_RADIUS_M,
     G0,
@@ -28,6 +30,52 @@ from dm100_3d.config import (
 from dm100_3d.coords import quat_to_rotmat
 from dm100_3d.interfaces import ForceTorqueSample3D
 from dm100_3d.physics.atmosphere_3d import AtmosphereLUT, Wind3DLUT
+
+_VEHICLE_FORCE_CACHE: dict[int, tuple[DM100VehicleConfig, Any]] = {}
+
+
+def _vehicle_force_params_cpp(vehicle: DM100VehicleConfig) -> Any:
+    key = id(vehicle)
+    cached = _VEHICLE_FORCE_CACHE.get(key)
+    if cached is not None and cached[0] is vehicle:
+        return cached[1]
+    assert _CPP_MOD is not None
+    p = _CPP_MOD.VehicleForceParams()
+    g = vehicle.geometry
+    a = vehicle.aerodynamics
+    pr = vehicle.propulsion
+    f = vehicle.fins
+    p.body_radius_m = float(g.body_radius_m)
+    p.body_length_m = float(g.body_length_m)
+    p.nozzle_station_m = float(g.nozzle_station_m)
+    p.rcs_arm_m = float(g.rcs_arm_m)
+    p.axial_cd_ascent = float(a.axial_cd_ascent)
+    p.axial_cd_descent = float(a.axial_cd_descent)
+    p.normal_cd = float(a.normal_cd)
+    p.transonic_drag_rise = float(a.transonic_drag_rise)
+    p.pressure_center_ascent_m = float(a.pressure_center_ascent_m)
+    p.pressure_center_descent_m = float(a.pressure_center_descent_m)
+    p.slender_lift_slope = float(a.slender_lift_slope)
+    p.rotation_damping = float(a.rotation_damping)
+    p.roll_damping = float(a.roll_damping)
+    p.sea_level_thrust_n = float(pr.sea_level_thrust_n)
+    p.nozzle_exit_area_m2 = float(pr.nozzle_exit_area_m2)
+    p.sea_level_isp_s = float(pr.sea_level_isp_s)
+    p.rcs_isp_s = float(pr.rcs_isp_s)
+    p.gimbal_limit_deg = float(pr.gimbal_limit_deg)
+    p.fin_station_m = float(f.station_m)
+    p.fin_radial_center_m = float(f.radial_center_m)
+    p.fin_per_area_m2 = float(f.per_fin_area_m2)
+    p.fin_control_max_alpha_deg = float(f.control_max_alpha_deg)
+    p.fin_base_drag_coeff = float(f.base_drag_coefficient)
+    p.fin_lift_slope_rad_inv = float(f.lift_slope_rad_inv)
+    p.fin_max_lift_coeff = float(f.max_lift_coefficient)
+    p.fin_induced_drag_factor = float(f.induced_drag_factor)
+    p.fin_hinge_arm_m = float(f.hinge_arm_m)
+    if len(_VEHICLE_FORCE_CACHE) > 64:
+        _VEHICLE_FORCE_CACHE.clear()
+    _VEHICLE_FORCE_CACHE[key] = (vehicle, p)
+    return p
 
 
 def compute_stagnation_heat_flux_w_m2(
@@ -80,6 +128,25 @@ def compute_body_aero_3d(
     extra_wind_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float, float, float, float, float]:
     """Compute 3D body aero (f_world_n, tau_body_nm, q_pa, heat_w_m2, mach, alpha_deg, phi_deg)."""
+    cpp = get_cpp_backend()
+    if cpp is not None and atmo_lut._cpp_lut is not None and wind_lut._cpp_lut is not None:
+        return cpp.compute_body_aero_3d(
+            float(altitude_m),
+            vel_enu_m_s,
+            rot_wb,
+            omega_body_rad_s,
+            float(cg_station_m),
+            atmo_lut._cpp_lut,
+            wind_lut._cpp_lut,
+            float(time_s),
+            _vehicle_force_params_cpp(vehicle),
+            float(drag_scale),
+            bool(upper_attached),
+            body_offset_body_m,
+            float(axial_drag_multiplier),
+            float(cp_shift_m),
+            extra_wind_enu_m_s,
+        )
     t_k, _, rho = atmo_lut.at(altitude_m)
     wx, wy, wz = wind_lut.at(altitude_m, time_s)
     if extra_wind_enu_m_s != (0.0, 0.0, 0.0):
@@ -200,6 +267,25 @@ def compute_fins_aero_3d(
     Collective deflection (0, 0, delta, delta) in XZ plane matches 2D `compute_fin_aero` exactly.
     Differential deflection (+d_r, -d_r, -d_r, +d_r) yields pure roll torque about +z_b.
     """
+    cpp = get_cpp_backend()
+    if cpp is not None and atmo_lut._cpp_lut is not None and wind_lut._cpp_lut is not None:
+        return cpp.compute_fins_aero_3d(
+            float(altitude_m),
+            vel_enu_m_s,
+            rot_wb,
+            omega_body_rad_s,
+            float(cg_station_m),
+            fin_deflection_rad,
+            float(fin_extension),
+            atmo_lut._cpp_lut,
+            wind_lut._cpp_lut,
+            float(time_s),
+            _vehicle_force_params_cpp(vehicle),
+            float(drag_scale),
+            bool(upper_attached),
+            body_offset_body_m,
+            extra_wind_enu_m_s,
+        )
     z3 = np.zeros(3, dtype=np.float64)
     if upper_attached or fin_extension <= 1e-9:
         return z3, z3, (0.0, 0.0, 0.0, 0.0)
@@ -297,6 +383,15 @@ def compute_coriolis_and_centrifugal_3d(
     planar_coriolis_only: bool = False,
 ) -> NDArray[np.float64]:
     """Return inertial correction acceleration [m/s^2] in ENU (Coriolis + spherical centrifugal)."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.compute_coriolis_and_centrifugal_3d(
+            float(altitude_m),
+            vel_enu_m_s,
+            float(latitude_deg),
+            bool(coriolis_enabled),
+            bool(planar_coriolis_only),
+        )
     v = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
     vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
     r_orb = EARTH_RADIUS_M + max(float(altitude_m), 0.0)
@@ -342,6 +437,49 @@ def compute_forces_and_torques_3d(
     extra_wind_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> ForceTorqueSample3D:
     """Evaluate all pure 3D external forces [N] (ENU world) and torques [N*m] (body frame)."""
+    cpp = get_cpp_backend()
+    if cpp is not None and atmo_lut._cpp_lut is not None and wind_lut._cpp_lut is not None:
+        res = cpp.compute_forces_and_torques_3d(
+            float(altitude_m),
+            vel_enu_m_s,
+            quat_wxyz,
+            omega_body_rad_s,
+            float(cg_station_m),
+            float(throttle_actual),
+            gimbal_rad,
+            rcs_torque_body_nm,
+            fin_deflection_rad,
+            float(fin_extension),
+            atmo_lut._cpp_lut,
+            wind_lut._cpp_lut,
+            float(time_s),
+            _vehicle_force_params_cpp(vehicle),
+            bool(upper_attached),
+            float(thrust_scale),
+            float(drag_scale),
+            float(delivered_ratio),
+            body_offset_body_m,
+            float(axial_drag_multiplier),
+            float(cp_shift_m),
+            extra_wind_enu_m_s,
+        )
+        return ForceTorqueSample3D(
+            force_world_n=res[0],
+            torque_body_nm=res[1],
+            aero_force_world_n=res[2],
+            aero_torque_body_nm=res[3],
+            fin_force_world_n=res[4],
+            fin_torque_body_nm=res[5],
+            fin_hinge_nm=res[6],
+            thrust_n=float(res[7]),
+            main_flow_kg_s=float(res[8]),
+            rcs_flow_kg_s=float(res[9]),
+            dynamic_pressure_pa=float(res[10]),
+            heat_flux_w_m2=float(res[11]),
+            mach=float(res[12]),
+            total_alpha_deg=float(res[13]),
+            aero_roll_deg=float(res[14]),
+        )
     rot_wb = quat_to_rotmat(quat_wxyz)
     _, pressure_pa, _ = atmo_lut.at(altitude_m)
     thrust, main_flow = compute_engine_thrust_3d(

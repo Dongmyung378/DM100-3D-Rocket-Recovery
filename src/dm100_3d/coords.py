@@ -19,12 +19,17 @@ from math import acos, atan2, cos, isfinite, sin, sqrt
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import get_cpp_backend
+
 REFLECTION_ENU_TO_UE5 = np.diag([1.0, -1.0, 1.0])
 M_TO_CM = 100.0
 
 
 def normalize_quat_wxyz(q: ArrayLike, *, canonical: bool = False) -> NDArray[np.float64]:
     """Normalize a (w, x, y, z) quaternion to unit length."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.normalize_quat_wxyz(q, canonical)
     arr = np.asarray(q, dtype=np.float64).reshape(4)
     norm = float(np.linalg.norm(arr))
     if not isfinite(norm) or norm < 1e-15:
@@ -37,12 +42,18 @@ def normalize_quat_wxyz(q: ArrayLike, *, canonical: bool = False) -> NDArray[np.
 
 def quat_conjugate_wxyz(q: ArrayLike) -> NDArray[np.float64]:
     """Conjugate (inverse for unit quaternion) of (w, x, y, z)."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.quat_conjugate_wxyz(q)
     arr = np.asarray(q, dtype=np.float64).reshape(4)
     return np.array([arr[0], -arr[1], -arr[2], -arr[3]], dtype=np.float64)
 
 
 def quat_multiply_wxyz(q1: ArrayLike, q2: ArrayLike) -> NDArray[np.float64]:
     """Hamilton product q1 (*) q2 in (w, x, y, z) order."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.quat_multiply_wxyz(q1, q2)
     w1, x1, y1, z1 = np.asarray(q1, dtype=np.float64).reshape(4)
     w2, x2, y2, z2 = np.asarray(q2, dtype=np.float64).reshape(4)
     return np.array(
@@ -58,6 +69,9 @@ def quat_multiply_wxyz(q1: ArrayLike, q2: ArrayLike) -> NDArray[np.float64]:
 
 def axis_angle_to_quat_wxyz(axis: ArrayLike, angle_rad: float) -> NDArray[np.float64]:
     """Construct a unit quaternion (w, x, y, z) from rotation axis and angle."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.axis_angle_to_quat_wxyz(axis, float(angle_rad))
     ax = np.asarray(axis, dtype=np.float64).reshape(3)
     norm = float(np.linalg.norm(ax))
     if norm < 1e-15:
@@ -76,6 +90,9 @@ def pitch_to_quat_wxyz(theta_rad: float) -> tuple[float, float, float, float]:
 
 def quat_to_rotmat(q: ArrayLike) -> NDArray[np.float64]:
     """Convert unit quaternion (w, x, y, z) to 3x3 body-to-world rotation matrix R_wb."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.quat_to_rotmat(q)
     w, x, y, z = normalize_quat_wxyz(q)
     xx, yy, zz = x * x, y * y, z * z
     xy, xz, yz = x * y, x * z, y * z
@@ -92,6 +109,9 @@ def quat_to_rotmat(q: ArrayLike) -> NDArray[np.float64]:
 
 def rotmat_to_quat_wxyz(rot: ArrayLike) -> NDArray[np.float64]:
     """Convert a proper 3x3 rotation matrix to canonical unit quaternion (w, x, y, z)."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.rotmat_to_quat_wxyz(rot)
     r = np.asarray(rot, dtype=np.float64).reshape(3, 3)
     tr = float(r[0, 0] + r[1, 1] + r[2, 2])
     if tr > 0.0:
@@ -143,16 +163,25 @@ def rotmat_to_quat_wxyz(rot: ArrayLike) -> NDArray[np.float64]:
 
 def rotate_body_to_world(q_wxyz: ArrayLike, vec_body: ArrayLike) -> NDArray[np.float64]:
     """Rotate a 3D vector from body frame into ENU world frame."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.rotate_body_to_world(q_wxyz, vec_body)
     return quat_to_rotmat(q_wxyz) @ np.asarray(vec_body, dtype=np.float64).reshape(3)
 
 
 def rotate_world_to_body(q_wxyz: ArrayLike, vec_world: ArrayLike) -> NDArray[np.float64]:
     """Rotate a 3D vector from ENU world frame into body frame."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.rotate_world_to_body(q_wxyz, vec_world)
     return quat_to_rotmat(q_wxyz).T @ np.asarray(vec_world, dtype=np.float64).reshape(3)
 
 
 def tilt_angle_rad(q_wxyz: ArrayLike) -> float:
     """Angle [rad] between body +z_b axis and world vertical +Z."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.tilt_angle_rad(q_wxyz))
     r = quat_to_rotmat(q_wxyz)
     cos_tilt = max(-1.0, min(1.0, float(r[2, 2])))
     return acos(cos_tilt)
@@ -165,6 +194,9 @@ def roll_angle_rad(q_wxyz: ArrayLike) -> float:
     (the projection of world +Y orthogonal to body +z_b), so pitching through +/-90 deg
     during horizontal boostback reports 0 deg roll instead of an atan2 180 deg flip.
     """
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.roll_angle_rad(q_wxyz))
     r = quat_to_rotmat(q_wxyz)
     zb = r[:, 2]
     yb = r[:, 1]
@@ -183,6 +215,9 @@ def com_to_base_pos_enu(
     cg_station_m: float,
 ) -> NDArray[np.float64]:
     """Convert instantaneous COM position in ENU to geometric hull-base (station=0) ENU position."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.com_to_base_pos_enu(pos_com_enu_m, quat_wxyz, float(cg_station_m))
     com = np.asarray(pos_com_enu_m, dtype=np.float64).reshape(3)
     axis_world = quat_to_rotmat(quat_wxyz)[:, 2]
     return com - float(cg_station_m) * axis_world
@@ -194,6 +229,9 @@ def base_to_com_pos_enu(
     cg_station_m: float,
 ) -> NDArray[np.float64]:
     """Convert geometric hull-base (station=0) ENU position to instantaneous COM ENU position."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.base_to_com_pos_enu(pos_base_enu_m, quat_wxyz, float(cg_station_m))
     base = np.asarray(pos_base_enu_m, dtype=np.float64).reshape(3)
     axis_world = quat_to_rotmat(quat_wxyz)[:, 2]
     return base + float(cg_station_m) * axis_world

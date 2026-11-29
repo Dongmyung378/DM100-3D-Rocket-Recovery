@@ -27,11 +27,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+          python -c "import dm100_3d._dm100_cpp as c; print('C++ standard:', c.__cpp_standard__)"
 
       - name: Lint with ruff
         run: |
           ruff check src tests scripts ue5/scripts
           ruff format --check src tests scripts ue5/scripts
 
-      - name: Run fast 6DOF physics, GNC, coordinate, replay, and asset tests
+      - name: Run fast 6DOF unit & equivalence tests (C++20 backend)
+        env:
+          DM100_BACKEND: cpp
+        run: pytest -m "not slow"
+
+      - name: Run fast 6DOF unit tests (Python Golden Reference backend)
+        env:
+          DM100_BACKEND: python
         run: pytest -m "not slow"

@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import brentq
 
+from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.config import (
     EARTH_RADIUS_M,
     G0,
@@ -86,6 +87,9 @@ def pointing_dir_to_quat_wxyz(dir_enu: NDArray[np.float64]) -> NDArray[np.float6
     Keeps body +y_b aligned with North (+Y) projection so planar XZ pitch and 180 deg flips
     produce zero parasitic roll rotation.
     """
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.pointing_dir_to_quat_wxyz(dir_enu)
     nrm = float(np.linalg.norm(dir_enu))
     zb = np.array([0.0, 0.0, 1.0], dtype=np.float64) if nrm < 1e-12 else dir_enu / nrm
     y_ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
@@ -260,6 +264,46 @@ class RtlsController3D:
         self._last_step_mpc_traj_enu: tuple[tuple[float, float, float], ...] | None = None
         self._fin_model_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
         self._fin_cmd_queue: deque[tuple[float, float, float, float]] = deque()
+        self._cpp_traj_params = self._build_cpp_traj_params()
+
+    def _build_cpp_traj_params(self) -> object | None:
+        if _CPP_MOD is None:
+            return None
+        p = _CPP_MOD.TrajectoryPredParams()
+        v = self.vehicle
+        s = self.settings
+        fa = self.forecast_atmo_settings
+        p.body_radius_m = float(v.geometry.body_radius_m)
+        p.fin_installed_area_m2 = float(v.fins.installed_area_m2)
+        p.axial_cd_descent = float(v.aerodynamics.axial_cd_descent)
+        p.fin_base_drag_coeff = float(v.fins.base_drag_coefficient)
+        p.transonic_drag_rise = float(v.aerodynamics.transonic_drag_rise)
+        p.sea_level_thrust_n = float(v.propulsion.sea_level_thrust_n)
+        p.nozzle_exit_area_m2 = float(v.propulsion.nozzle_exit_area_m2)
+        p.sea_level_isp_s = float(v.propulsion.sea_level_isp_s)
+        p.engine_count = int(v.propulsion.engine_count)
+        p.min_engine_throttle = float(v.propulsion.min_engine_throttle)
+        p.booster_dry_mass_kg = float(v.booster_dry_mass_kg)
+        p.launch_mass_kg = float(v.launch_mass_kg)
+        p.fin_deploy_altitude_m = float(s.fin_deploy_altitude_m)
+        p.boostback_throttle_total = float(s.boostback_throttle_total)
+        p.boostback_max_load_g = float(s.boostback_max_load_g)
+        p.ignition_delay_budget_s = float(s.ignition_delay_budget_s)
+        p.entry_min_ignite_q_pa = float(s.entry_min_ignite_q_pa)
+        p.entry_min_ignite_heat_w_m2 = float(s.entry_min_ignite_heat_w_m2)
+        p.entry_q_trigger_pa = float(s.entry_q_trigger_pa)
+        p.entry_heat_trigger_w_m2 = float(s.entry_heat_trigger_w_m2)
+        p.entry_q_cutoff_pa = float(s.entry_q_cutoff_pa)
+        p.entry_heat_cutoff_w_m2 = float(s.entry_heat_cutoff_w_m2)
+        p.entry_max_load_g = float(s.entry_max_load_g)
+        p.latitude_deg = float(fa.latitude_deg)
+        p.coriolis_enabled = bool(fa.coriolis_enabled)
+        p.planar_coriolis_only = bool(fa.planar_coriolis_only)
+        p.use_wgs84_gravity = bool(self.gnc_v2.use_wgs84_gravity)
+        p.use_srp_iip_feedforward = bool(self.gnc_v2.use_srp_iip_feedforward)
+        p.srp_nominal_eta = float(self.gnc_v2.srp_nominal_eta)
+        p.use_structural_filter = bool(self.gnc_v2.use_structural_filter)
+        return p
 
     def _nominal_mass(self, est: EstimatedState3D) -> float:
         return (
@@ -343,6 +387,25 @@ class RtlsController3D:
         *,
         dt: float = 0.30,
     ) -> tuple[float, float]:
+        cpp = get_cpp_backend()
+        if (
+            cpp is not None
+            and self._cpp_traj_params is not None
+            and self.forecast_atmo._cpp_lut is not None
+            and self.forecast_wind._cpp_lut is not None
+        ):
+            return cpp.predict_unpowered_peak_q_3d(
+                float(pos[2]),
+                float(vel[0]),
+                float(vel[1]),
+                float(vel[2]),
+                float(mass0),
+                float(time0),
+                float(dt),
+                self.forecast_atmo._cpp_lut,
+                self.forecast_wind._cpp_lut,
+                self._cpp_traj_params,
+            )
         z = float(pos[2])
         vx, vy, vz = float(vel[0]), float(vel[1]), float(vel[2])
         t = time0
@@ -478,6 +541,33 @@ class RtlsController3D:
                         0.75, min(1.35, 1.0 + est.accel_bias_world_m_s2[2] / a_nom_z)
                     )
                     self.cached_drag_scale = drag_scale_est
+
+        cpp = get_cpp_backend()
+        if (
+            cpp is not None
+            and self._cpp_traj_params is not None
+            and self.forecast_atmo._cpp_lut is not None
+            and self.forecast_wind._cpp_lut is not None
+        ):
+            return cpp.predict_rtls_iip_3d(
+                (float(x), float(y), float(z)),
+                (float(vx), float(vy), float(vz)),
+                float(mass),
+                float(t),
+                float(est.engine_throttle),
+                float(burn_duration_s),
+                boost_dir_xy,
+                bool(self.entry_burn_done),
+                bool(include_entry_burn),
+                float(handoff_z_m),
+                float(dt),
+                float(bx),
+                float(by),
+                float(drag_scale_est),
+                self.forecast_atmo._cpp_lut,
+                self.forecast_wind._cpp_lut,
+                self._cpp_traj_params,
+            )
 
         while z > handoff_z_m and elapsed < 580.0:
             step = dt
@@ -832,7 +922,16 @@ class RtlsController3D:
 
         # Gyroscopic coupling feedforward: omega x (I * omega)
         i_vec = np.asarray(i_low, dtype=np.float64)
-        gyro_ff = np.cross(om_b, i_vec * om_b)
+        om0, om1, om2 = float(om_b[0]), float(om_b[1]), float(om_b[2])
+        il0, il1, il2 = float(i_low[0]), float(i_low[1]), float(i_low[2])
+        gyro_ff = np.array(
+            [
+                (il2 - il1) * om1 * om2,
+                (il0 - il2) * om2 * om0,
+                (il1 - il0) * om0 * om1,
+            ],
+            dtype=np.float64,
+        )
         tb = np.asarray(est.torque_bias_body_nm, dtype=np.float64).copy()
         if not use_xy_torque_bias:
             tb[0] = 0.0

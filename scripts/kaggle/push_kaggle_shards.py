@@ -80,6 +80,7 @@ def build_shard_script(
     physics_v2_preset: str = "legacy",
     gnc_v2_preset: str = "legacy",
     replay_cases: str = "",
+    backend: str = "auto",
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     env_block = (
@@ -91,6 +92,7 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_PHYSICS_V2_PRESET'] = {physics_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_GNC_V2_PRESET'] = {gnc_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_REPLAY_CASES'] = {replay_cases!r}\n"
+        f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
     future_line = "from __future__ import annotations\n"
@@ -186,6 +188,12 @@ def main() -> None:
         default="",
         help="Optional comma-separated scenario allowlist for 50 Hz replay export",
     )
+    parser.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "cpp", "python"],
+        help="Runtime compute backend for DM100 3D v2.1 (auto, cpp, or python)",
+    )
     parser.add_argument("--dataset-source", default=None, help="Optional private dataset slug")
     parser.add_argument("--stage-dir", type=Path, default=Path("artifacts/kaggle_stage"))
     parser.add_argument("--dry-run", action="store_true")
@@ -220,6 +228,7 @@ def main() -> None:
                 physics_v2_preset=args.physics_v2_preset,
                 gnc_v2_preset=args.gnc_v2_preset,
                 replay_cases=args.replay_cases,
+                backend=args.backend,
             ),
             encoding="utf-8",
         )

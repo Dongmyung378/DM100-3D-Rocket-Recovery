@@ -17,6 +17,7 @@ import mujoco
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import (
     EARTH_RADIUS_M,
     G0,
@@ -50,6 +51,9 @@ from dm100_3d.mjcf.builder import (
 
 def fast_gravity(altitude_m: float) -> float:
     """Spherical-Earth altitude-varying gravitational acceleration [m/s^2]."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.fast_gravity(float(altitude_m)))
     h = altitude_m if altitude_m > 0.0 else 0.0
     ratio = EARTH_RADIUS_M / (EARTH_RADIUS_M + h)
     return G0 * ratio * ratio
@@ -354,10 +358,19 @@ class MuJoCoRocketBody:
         self,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         """Return (pos_com_enu_m, vel_com_enu_m_s, quat_wxyz, omega_body_rad_s)."""
+        cg_m = self.current_mass_props.cg_station_m
+        cpp = get_cpp_backend()
+        if cpp is not None:
+            qpos = self.data.qpos
+            qvel = self.data.qvel
+            omega_b = np.array(qvel[3:6], dtype=np.float64)
+            p_com, v_com, q = cpp.com_state_from_base(
+                qpos[0:3], qpos[3:7], qvel[0:3], omega_b, float(cg_m)
+            )
+            return p_com, v_com, q, omega_b
         p_base, q = self.get_base_pose()
         v_base = np.array(self.data.qvel[0:3], dtype=np.float64)
         omega_b = np.array(self.data.qvel[3:6], dtype=np.float64)
-        cg_m = self.current_mass_props.cg_station_m
         p_com = base_to_com_pos_enu(p_base, q, cg_m)
         r_wb = quat_to_rotmat(q)
         v_com = v_base + r_wb @ np.cross(omega_b, np.array([0.0, 0.0, cg_m], dtype=np.float64))
@@ -395,6 +408,19 @@ class MuJoCoRocketBody:
 
     def sample_contact(self) -> ContactSample3D:
         """Read 4-leg ground normal forces, strut strokes, hull collisions, and contact load [g]."""
+        ncon = int(self.data.ncon)
+        if ncon == 0:
+            strokes = tuple(max(0.0, float(self.data.qpos[adr])) for adr in self.leg_qpos_adrs)
+            return ContactSample3D(
+                force_world_n=(0.0, 0.0, 0.0),
+                torque_body_nm=(0.0, 0.0, 0.0),
+                leg_normal_n=(0.0, 0.0, 0.0, 0.0),
+                leg_stroke_m=(strokes[0], strokes[1], strokes[2], strokes[3]),
+                leg_in_contact=(False, False, False, False),
+                any_contact=False,
+                body_ground_collision=False,
+                contact_load_g=0.0,
+            )
         leg_normals = [0.0, 0.0, 0.0, 0.0]
         leg_contact = [False, False, False, False]
         hull_collision = False
@@ -402,7 +428,7 @@ class MuJoCoRocketBody:
         net_torque_world = np.zeros(3, dtype=np.float64)
         p_com, _, q, _ = self.get_com_state()
 
-        for c_idx in range(int(self.data.ncon)):
+        for c_idx in range(ncon):
             con = self.data.contact[c_idx]
             g1, g2 = int(con.geom1), int(con.geom2)
             if g1 in self.ground_gids:
@@ -506,6 +532,7 @@ class MuJoCoRocketBody:
         torque_world_nm: ArrayLike = (0.0, 0.0, 0.0),
         altitude_for_gravity_m: float | None = None,
         gravity_m_s2: float | None = None,
+        p_com_enu_m: ArrayLike | None = None,
     ) -> None:
         """Advance MuJoCo RK4 physics by one step `dt_s` with world force/torque at COM."""
         self.model.opt.timestep = float(dt_s)
@@ -523,15 +550,22 @@ class MuJoCoRocketBody:
         self.model.opt.gravity[2] = -g_mag
 
         self.data.xfrc_applied[:] = 0.0
-        f_w = np.asarray(force_world_n, dtype=np.float64).reshape(3)
-        t_w = np.asarray(torque_world_nm, dtype=np.float64).reshape(3)
+        fx, fy, fz = float(force_world_n[0]), float(force_world_n[1]), float(force_world_n[2])
+        tx, ty, tz = float(torque_world_nm[0]), float(torque_world_nm[1]), float(torque_world_nm[2])
         # Shift wrench from composite COM to booster_bid COM (xipos) so pure COM forces
         # create zero parasitic torque from the small offset between booster_bid and composite COM
-        p_com, _, _, _ = self.get_com_state()
-        p_booster_com = np.asarray(self.data.xipos[self.booster_bid], dtype=np.float64)
-        t_at_xipos = t_w + np.cross(p_com - p_booster_com, f_w)
-        self.data.xfrc_applied[self.booster_bid, 0:3] = f_w
-        self.data.xfrc_applied[self.booster_bid, 3:6] = t_at_xipos
+        p_com = self.get_com_state()[0] if p_com_enu_m is None else p_com_enu_m
+        xipos = self.data.xipos[self.booster_bid]
+        dx = float(p_com[0]) - float(xipos[0])
+        dy = float(p_com[1]) - float(xipos[1])
+        dz = float(p_com[2]) - float(xipos[2])
+        xfrc = self.data.xfrc_applied[self.booster_bid]
+        xfrc[0] = fx
+        xfrc[1] = fy
+        xfrc[2] = fz
+        xfrc[3] = tx + (dy * fz - dz * fy)
+        xfrc[4] = ty + (dz * fx - dx * fz)
+        xfrc[5] = tz + (dx * fy - dy * fx)
 
         mujoco.mj_step(self.model, self.data)
         self.lock_stowed_legs()
