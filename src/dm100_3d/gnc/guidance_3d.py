@@ -2860,19 +2860,16 @@ class RtlsController3D:
                         _smoothstep((roll_rate_gl - 0.45) / 0.85),
                     )
                     gl_acc_guard = max(gl_acc_guard, 1.35 + 0.85 * roll_urge)
-                if has_fj_gl:
+                if has_fj_gl and (
+                    abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
+                    or abs(degrees(est.omega_body_rad_s[2])) > 1.5
+                ):
                     el_fj_gl = (
                         est.time_s - self.fdir.fin_jam_detected_time_s
                         if (self.fdir is not None and self.fdir.fin_jam_detected_time_s is not None)
                         else 0.0
                     )
-                    if el_fj_gl <= 0.85 and q_pa >= 15_000.0:
-                        gl_acc_guard = min(gl_acc_guard, 1.55)
-                    elif (
-                        abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
-                        or abs(degrees(est.omega_body_rad_s[2])) > 1.5
-                    ):
-                        gl_acc_guard = max(gl_acc_guard, 2.35 if el_fj_gl > 1.00 else 1.85)
+                    gl_acc_guard = max(gl_acc_guard, 2.9 if el_fj_gl > 1.00 else 2.25)
                 rcs_db_gl = (
                     3_500.0
                     if has_fj_gl

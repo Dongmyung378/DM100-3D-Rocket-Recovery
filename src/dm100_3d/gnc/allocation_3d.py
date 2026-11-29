@@ -325,14 +325,7 @@ class PriorityControlAllocator3D:
                         lo_j, hi_j = bounds_4[j]
                         if el_j <= 0.70 and abs(df_lead) > radians(0.30):
                             lead_taper = max(0.0, min(1.0, (0.70 - el_j) / 0.18))
-                            # Hydraulic loading slows jammed-fin runaway at high q (1/(1+q/12.5k));
-                            # scale healthy-fin lead gain inversely with q so low-q jams keep full
-                            # 1.60x tracking while peak-q jams (~17 kPa) never overshoot.
-                            q_excess = max(
-                                0.0, min(1.0, (inp.dynamic_pressure_pa - 15_000.0) / 3_500.0)
-                            )
-                            q_smooth = q_excess * q_excess * (3.0 - 2.0 * q_excess)
-                            lead_gain = 1.0 + 0.60 * lead_taper * (1.0 - 0.90 * q_smooth)
+                            lead_gain = 1.0 + 0.60 * lead_taper
                             u_cmd_j = max(lo_j, min(hi_j, cur_j + lead_gain * df_lead))
                             fin_cmd[j] = u_cmd_j
                         else:
