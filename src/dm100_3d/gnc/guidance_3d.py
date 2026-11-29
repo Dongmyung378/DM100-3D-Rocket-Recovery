@@ -1683,10 +1683,10 @@ class RtlsController3D:
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
                 # instead of discontinuously jumping to v1 guidance!
                 r_xy_pre = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
-                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 16.0:
+                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
                     self._mpc_terminal_latched = True
                 if (
-                    h_vref > 16.0
+                    h_vref > 22.0
                     and (not self._mpc_terminal_latched)
                     and est.time_s
                     >= self.online_mpc.last_solve_time_s
@@ -1770,7 +1770,7 @@ class RtlsController3D:
                         and r_xy_now < 4.0
                     )
                     or (h_vref <= 14.0)
-                    or (h_vref <= 36.0 and r_xy_now < 5.0 and mpc_ref is None)
+                    or (h_vref <= 36.0 and mpc_ref is None)
                 )
             else:
                 vb_trigger = h_vref <= 10.0 or (
@@ -2151,11 +2151,11 @@ class RtlsController3D:
         if vertical_body:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
-            ign_acc_ramp = _smoothstep((el_lb - 0.35) / 1.00)
-            q_land_scale = 0.45 * _smoothstep((q_land_pa - 4_000.0) / 5_000.0)
-            # Ramp smoothly across 3-engine atmospheric ignition side-load + high-q handover
-            # so peak landing-burn angular acceleration stays well below 4.0 deg/s^2.
-            land_acc_lim = 0.85 + (1.50 - q_land_scale) * ign_acc_ramp * _smoothstep(
+            ign_acc_ramp = _smoothstep((el_lb - 0.35) / 0.85)
+            q_land_scale = 0.65 * _smoothstep((q_land_pa - 3_500.0) / 4_500.0)
+            # Soft-guard high-q 3-engine ignition pulse while restoring full 2.80 deg/s^2
+            # divert agility during low-q 1-engine GFOLD MPC tracking.
+            land_acc_lim = 0.85 + (1.95 - q_land_scale) * ign_acc_ramp * _smoothstep(
                 (est.engine_throttle - lit_thr) / 0.030
             )
         else:
@@ -2331,9 +2331,9 @@ class RtlsController3D:
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
             if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                fade_td = 1.0 - _smoothstep((dt_td - 3.0) / 0.5)
-                k_td_damp = 1_600_000.0 * fade_td
-                td_lim = min(85_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
+                fade_td = 1.0 - _smoothstep((dt_td - 3.25) / 0.25)
+                k_td_damp = 2_200_000.0 * fade_td
+                td_lim = min(95_000.0, self.vehicle.propulsion.rcs_torque_limit_nm) * fade_td
                 td_rcs = (
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
                     max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),
@@ -2872,7 +2872,7 @@ class RtlsController3D:
                         if (self.fdir is not None and self.fdir.fin_jam_detected_time_s is not None)
                         else 0.0
                     )
-                    gl_acc_guard = max(gl_acc_guard, 2.50 if el_fj_gl > 1.20 else 2.15)
+                    gl_acc_guard = max(gl_acc_guard, 2.35 if el_fj_gl > 1.00 else 1.85)
                 rcs_db_gl = (
                     3_500.0
                     if has_fj_gl
