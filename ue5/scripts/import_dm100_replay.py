@@ -104,7 +104,7 @@ def _log(msg: str) -> None:
     unreal.log(f"[DM100-UE5] {msg}")
 
 
-def _import_glb_meshes(meshes_dir: Path) -> dict[str, list[Any]]:
+def _import_glb_meshes(meshes_dir: Path, *, force_reimport: bool = False) -> dict[str, list[Any]]:
     """Import procedural GLB meshes into per-asset subfolders and return all StaticMesh parts."""
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     mesh_names = [
@@ -119,6 +119,19 @@ def _import_glb_meshes(meshes_dir: Path) -> dict[str, list[Any]]:
     ]
     tasks = []
     for name in mesh_names:
+        sub_dir = f"{MESH_DEST}/{name}"
+        existing = (
+            [
+                p
+                for p in unreal.EditorAssetLibrary.list_assets(sub_dir, recursive=True)
+                if isinstance(unreal.EditorAssetLibrary.load_asset(p), unreal.StaticMesh)
+            ]
+            if unreal.EditorAssetLibrary.does_directory_exist(sub_dir)
+            else []
+        )
+        if existing and not force_reimport:
+            _log(f"Reusing {len(existing)} already-imported StaticMesh parts in {sub_dir}")
+            continue
         src = meshes_dir / f"{name}.glb"
         if not src.exists():
             raise FileNotFoundError(
@@ -126,14 +139,15 @@ def _import_glb_meshes(meshes_dir: Path) -> dict[str, list[Any]]:
             )
         task = unreal.AssetImportTask()
         task.filename = str(src)
-        task.destination_path = f"{MESH_DEST}/{name}"
+        task.destination_path = sub_dir
         task.destination_name = name
         task.replace_existing = True
         task.automated = True
         task.save = True
         tasks.append(task)
 
-    asset_tools.import_asset_tasks(tasks)
+    if tasks:
+        asset_tools.import_asset_tasks(tasks)
 
     loaded: dict[str, list[Any]] = {}
     for name in mesh_names:
@@ -154,11 +168,14 @@ def _import_glb_meshes(meshes_dir: Path) -> dict[str, list[Any]]:
 
 
 def _get_or_create_vfx_mpc() -> Any | None:
-    """Create 100% procedural `MPC_DM100_VFX` MaterialParameterCollection (CDR §5.2 #1)."""
+    """Load or create 100% procedural `MPC_DM100_VFX` MaterialParameterCollection (CDR §5.2 #1)."""
     mpc_name = "MPC_DM100_VFX"
     full_path = f"{MAT_DEST}/{mpc_name}"
     if unreal.EditorAssetLibrary.does_asset_exist(full_path):
-        unreal.EditorAssetLibrary.delete_asset(full_path)
+        existing = unreal.EditorAssetLibrary.load_asset(full_path)
+        if existing is not None:
+            _log(f"Reusing existing MPC asset: {full_path}")
+            return existing
 
     try:
         asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -199,10 +216,12 @@ def _create_volumetric_plume_material(
     mpc_asset: Any | None = None,
     mpc_param_name: str | None = None,
 ) -> Any:
-    """Create translucent additive Mach-diamond + Fresnel volumetric plume shader in Python."""
+    """Load or create translucent additive Mach-diamond + Fresnel volumetric plume shader."""
     full_path = f"{MAT_DEST}/{mat_name}"
     if unreal.EditorAssetLibrary.does_asset_exist(full_path):
-        unreal.EditorAssetLibrary.delete_asset(full_path)
+        existing = unreal.EditorAssetLibrary.load_asset(full_path)
+        if existing is not None:
+            return existing
 
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     mat = asset_tools.create_asset(mat_name, MAT_DEST, unreal.Material, unreal.MaterialFactoryNew())
@@ -581,10 +600,26 @@ def build_dm100_ue5_scene_and_sequence(
     payload = load_replay_dict(replay_path)
     metadata: dict[str, Any] = dict(payload.get("metadata") or {})
     all_frames: list[dict[str, Any]] = payload["frames"]
+    windows = compute_highlight_windows(all_frames, metadata=metadata)
     step_n = max(1, int(downsample))
-    frames = all_frames[::step_n]
-    if frames[-1]["time_s"] != all_frames[-1]["time_s"]:
-        frames.append(all_frames[-1])
+
+    # Key full resolution inside every highlight window (+4.5 s pre-roll / +1.5 s tail)
+    # and 1 Hz anchor frames outside windows -> 10x fewer Sequencer keys, 100x faster import!
+    def _in_any_window(t_val: float) -> bool:
+        return any(
+            (float(w["start_s"]) - 4.5) <= t_val <= (float(w["end_s"]) + 1.5) for w in windows
+        )
+
+    frames: list[dict[str, Any]] = []
+    for i_f, f_raw in enumerate(all_frames):
+        t_val = float(f_raw["time_s"])
+        if i_f == 0 or i_f == len(all_frames) - 1:
+            frames.append(f_raw)
+        elif _in_any_window(t_val):
+            if i_f % step_n == 0:
+                frames.append(f_raw)
+        elif i_f % 50 == 0:
+            frames.append(f_raw)
 
     fps = 50
     end_frame = int(round(float(frames[-1]["time_s"]) * fps)) + 10
@@ -597,15 +632,27 @@ def build_dm100_ue5_scene_and_sequence(
     pad_slope_deg = float(metadata.get("pad_slope_deg") or 0.0)
     pad_quat_wxyz = metadata.get("pad_quat_wxyz") or [1.0, 0.0, 0.0, 0.0]
     pad_rot_pyr = ue5_quat_xyzw_to_rotator_deg(enu_quat_wxyz_to_ue5_xyzw(pad_quat_wxyz))
-    windows = compute_highlight_windows(all_frames, metadata=metadata)
     _log(
         f"Replay '{replay_path.name}' (schema={payload.get('schema_version')}, "
         f"pad_slope={pad_slope_deg:.2f} deg): {len(all_frames)} raw frames, "
-        f"keying {len(frames)} samples (0..{frames[-1]['time_s']:.2f} s, {len(windows)} cuts)"
+        f"keying {len(frames)} window-dense samples (0..{frames[-1]['time_s']:.2f} s, "
+        f"{len(windows)} cuts)"
     )
 
-    # 1. Import all 8 GLB meshes & build 100% Python procedural MPC + volumetric VFX shaders
-    meshes = _import_glb_meshes(meshes_dir)
+    # 1. Create fresh LWC Level FIRST so zero loaded actors lock meshes/materials
+    level_sub = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    for old_actor in list(actor_sub.get_all_level_actors()):
+        actor_sub.destroy_actor(old_actor)
+    if unreal.EditorAssetLibrary.does_asset_exist(LEVEL_PATH):
+        unreal.EditorAssetLibrary.delete_asset(LEVEL_PATH)
+    level_sub.new_level(LEVEL_PATH)
+    for old_actor in list(actor_sub.get_all_level_actors()):
+        actor_sub.destroy_actor(old_actor)
+
+    # 2. Import/load all 8 GLB meshes & 100% Python procedural MPC + volumetric VFX shaders
+    force_reimp = os.environ.get("DM100_REIMPORT_MESHES", "0") == "1"
+    meshes = _import_glb_meshes(meshes_dir, force_reimport=force_reimp)
     engine_cone = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Cone.Cone")
     engine_sphere = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Sphere.Sphere")
     engine_cyl = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Cylinder.Cylinder")
@@ -655,15 +702,6 @@ def build_dm100_ue5_scene_and_sequence(
         mpc_asset=mpc_vfx,
         mpc_param_name="GroundDustIntensity",
     )
-
-    # 2. Create fresh LWC Level (zero ghost actors)
-    level_sub = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
-    actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    if unreal.EditorAssetLibrary.does_asset_exist(LEVEL_PATH):
-        unreal.EditorAssetLibrary.delete_asset(LEVEL_PATH)
-    level_sub.new_level(LEVEL_PATH)
-    for old_actor in list(actor_sub.get_all_level_actors()):
-        actor_sub.destroy_actor(old_actor)
 
     # Atmospheric & planetary lighting (sun over camera shoulder for bright sunlit fuselage)
     sun = actor_sub.spawn_actor_from_class(
@@ -1157,8 +1195,8 @@ def build_dm100_ue5_scene_and_sequence(
             constant=True,
         )
 
-    # Retracting umbilical arm at T+0.2..3.5 s (0 deg -> -68 deg yaw away from booster)
-    for t_arm, yaw_arm in ((0.0, 0.0), (0.2, 0.0), (3.5, -68.0)):
+    # Retracting umbilical arm at T+0.2..3.5 s (0 deg -> +118 deg folded cleanly behind tower)
+    for t_arm, yaw_arm in ((0.0, 0.0), (0.2, 0.0), (3.5, 118.0)):
         _key_vec3(
             ch_umbilical,
             "Rotation",
@@ -1174,9 +1212,56 @@ def build_dm100_ue5_scene_and_sequence(
     sep_time_s: float | None = None
     prev_heat_vis: bool | None = None
 
-    for f in frames:
+    # Sparse hold-dedup state for mostly-idle VFX/MPC channels (eliminates O(N^2) curve bloat)
+    _dedup_vec: dict[str, tuple[int, tuple[float, float, float]]] = {}
+    _dedup_mpc: dict[str, tuple[int, float]] = {}
+
+    def _key_vec3_sparse(
+        tag: str,
+        channels: dict[str, Any],
+        prefix: str,
+        fidx: int,
+        xyz: tuple[float, float, float],
+        tol: float = 1e-3,
+    ) -> None:
+        prev = _dedup_vec.get(tag)
+        if prev is not None:
+            prev_f, prev_v = prev
+            if (
+                abs(xyz[0] - prev_v[0]) <= tol
+                and abs(xyz[1] - prev_v[1]) <= tol
+                and abs(xyz[2] - prev_v[2]) <= tol
+            ):
+                _dedup_vec[tag] = (fidx, prev_v)
+                return
+            if prev_f < fidx - 1:
+                _key_vec3(channels, prefix, unreal.FrameNumber(prev_f), prev_v)
+        _key_vec3(channels, prefix, unreal.FrameNumber(fidx), xyz)
+        _dedup_vec[tag] = (fidx, xyz)
+
+    def _key_mpc_sparse(pname: str, fidx: int, val: float, tol: float = 0.015) -> None:
+        sec_m = mpc_channels.get(pname)
+        if sec_m is None:
+            return
+        prev = _dedup_mpc.get(pname)
+        if prev is not None:
+            prev_f, prev_v = prev
+            if abs(val - prev_v) <= tol:
+                _dedup_mpc[pname] = (fidx, prev_v)
+                return
+            if prev_f < fidx - 1:
+                with contextlib.suppress(Exception):
+                    sec_m.add_scalar_parameter_key(pname, unreal.FrameNumber(prev_f), float(prev_v))
+        with contextlib.suppress(Exception):
+            sec_m.add_scalar_parameter_key(pname, unreal.FrameNumber(fidx), float(val))
+        _dedup_mpc[pname] = (fidx, val)
+
+    for i_key, f in enumerate(frames):
         t_s = float(f["time_s"])
-        fnum = unreal.FrameNumber(int(round(t_s * fps)))
+        fidx = int(round(t_s * fps))
+        fnum = unreal.FrameNumber(fidx)
+        if i_key > 0 and i_key % 1000 == 0:
+            _log(f"Keying progress: {i_key}/{len(frames)} frames (t={t_s:.1f} s)...")
 
         # Booster hull-base pose in UE5 LH cm
         base_enu = resolve_booster_base_pos_enu(f)
@@ -1189,20 +1274,20 @@ def build_dm100_ue5_scene_and_sequence(
         _key_vec3(ch_booster, "Location", fnum, b_pos_cm)
         _key_vec3(ch_booster, "Rotation", fnum, (b_rot[2], b_rot[0], b_rot[1]))
 
-        # Stage 2 upper stage
+        # Stage 2: attached on ascent, 25 s post-sep departure, then parked in orbit
         upper_attached = bool(f.get("upper_attached", True))
         if not upper_attached and sep_time_s is None:
             sep_time_s = t_s
+        q = f["quat_wxyz"]
+        w_q, qx, qy, qz = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+        zb = (
+            2.0 * (qx * qz + w_q * qy),
+            2.0 * (qy * qz - w_q * qx),
+            1.0 - 2.0 * (qx * qx + qy * qy),
+        )
         up_pos_enu = f.get("upper_pos_enu_m")
         up_q_wxyz = f.get("upper_quat_wxyz")
-        if upper_attached or up_pos_enu is None or up_q_wxyz is None:
-            q = f["quat_wxyz"]
-            w, qx, qy, qz = float(q[0]), float(q[1]), float(q[2]), float(q[3])
-            zb = (
-                2.0 * (qx * qz + w * qy),
-                2.0 * (qy * qz - w * qx),
-                1.0 - 2.0 * (qx * qx + qy * qy),
-            )
+        if upper_attached:
             nose_enu = (
                 base_enu[0] + 24.0 * zb[0],
                 base_enu[1] + 24.0 * zb[1],
@@ -1210,17 +1295,26 @@ def build_dm100_ue5_scene_and_sequence(
             )
             u_pos_cm = enu_pos_to_ue5_cm(nose_enu)
             u_rot = b_rot
+            u_scale = (1.0, 1.0, 1.0)
             u_plume_s = (0.001, 0.001, 0.001)
-        else:
+        elif up_pos_enu is not None and up_q_wxyz is not None:
             u_pos_cm = enu_pos_to_ue5_cm(up_pos_enu)
             u_rot_raw = ue5_quat_xyzw_to_rotator_deg(enu_quat_wxyz_to_ue5_xyzw(up_q_wxyz))
             u_rot = unwrap_euler_deg(prev_u_rot, u_rot_raw)
+            u_scale = (1.0, 1.0, 1.0)
             dt_sep = t_s - (sep_time_s or t_s)
             u_plume_s = (3.6, 3.6, 10.5) if dt_sep >= 4.0 else (0.001, 0.001, 0.001)
+        else:
+            # Stage 2 has departed into 700 km orbit -> park & shrink away from returning booster
+            u_pos_cm = (0.0, 0.0, 70_000_000.0)
+            u_rot = prev_u_rot or b_rot
+            u_scale = (0.001, 0.001, 0.001)
+            u_plume_s = (0.001, 0.001, 0.001)
         prev_u_rot = u_rot
         _key_vec3(ch_upper, "Location", fnum, u_pos_cm)
         _key_vec3(ch_upper, "Rotation", fnum, (u_rot[2], u_rot[0], u_rot[1]))
-        _key_vec3(ch_upper_plume, "Scale", fnum, u_plume_s)
+        _key_vec3_sparse("upper_s", ch_upper, "Scale", fidx, u_scale)
+        _key_vec3_sparse("upper_plume_s", ch_upper_plume, "Scale", fidx, u_plume_s)
 
         # 4 Grid fins
         fin_ext = max(0.0, min(1.0, float(f.get("fin_extension", 0.0))))
@@ -1228,7 +1322,9 @@ def build_dm100_ue5_scene_and_sequence(
         fin_defs = f.get("fin_deflection_rad", [0.0, 0.0, 0.0, 0.0])
         for idx, ((_, yaw_deg), ch_f) in enumerate(zip(fin_actors, ch_fins, strict=True)):
             def_deg = math.degrees(float(fin_defs[idx]))
-            _key_vec3(ch_f, "Rotation", fnum, (def_deg, fold_pitch, yaw_deg))
+            _key_vec3_sparse(
+                f"fin_r_{idx}", ch_f, "Rotation", fidx, (def_deg, fold_pitch, yaw_deg), tol=0.05
+            )
 
         # 4 Landing legs
         gear_ext = max(0.0, min(1.0, float(f.get("gear_extension", 0.0))))
@@ -1237,9 +1333,18 @@ def build_dm100_ue5_scene_and_sequence(
         strokes = f.get("leg_stroke_m", [0.0, 0.0, 0.0, 0.0])
         for idx, ((_, loc_cm, yaw_deg), ch_l) in enumerate(zip(leg_actors, ch_legs, strict=True)):
             stroke_cm = float(strokes[idx]) * 100.0
-            _key_vec3(ch_l, "Location", fnum, (loc_cm[0], loc_cm[1], loc_cm[2] + stroke_cm))
-            _key_vec3(ch_l, "Rotation", fnum, (0.0, leg_fold_pitch, yaw_deg))
-            _key_vec3(ch_l, "Scale", fnum, (leg_s, leg_s, leg_s))
+            _key_vec3_sparse(
+                f"leg_l_{idx}",
+                ch_l,
+                "Location",
+                fidx,
+                (loc_cm[0], loc_cm[1], loc_cm[2] + stroke_cm),
+                tol=0.1,
+            )
+            _key_vec3_sparse(
+                f"leg_r_{idx}", ch_l, "Rotation", fidx, (0.0, leg_fold_pitch, yaw_deg), tol=0.05
+            )
+            _key_vec3_sparse(f"leg_s_{idx}", ch_l, "Scale", fidx, (leg_s, leg_s, leg_s), tol=1e-3)
 
         # 7 individual Methalox plumes with altitude expansion (1.0x->4.2x) & nozzle-pivot gimbal
         thr_tot = float(f.get("throttle", 0.0))
@@ -1250,25 +1355,38 @@ def build_dm100_ue5_scene_and_sequence(
             fallback_throttle=thr_tot,
             fallback_active_engines=int(f.get("active_engines", 0)),
         )
-        for noz_cm, ps, ch_p in zip(NOZZLE_POS_CM, plume_scales, ch_plumes, strict=True):
+        for p_idx, (noz_cm, ps, ch_p) in enumerate(
+            zip(NOZZLE_POS_CM, plume_scales, ch_plumes, strict=True)
+        ):
             sz_p = ps[2] * 7.2
             p_loc, p_rot = compute_nozzle_gimbal_pose_ue5(noz_cm, gimbal_rad, sz_p)
-            _key_vec3(ch_p, "Location", fnum, p_loc)
-            _key_vec3(ch_p, "Rotation", fnum, (p_rot[2], p_rot[0], p_rot[1]))
-            _key_vec3(ch_p, "Scale", fnum, (ps[0] * 1.12, ps[1] * 1.12, sz_p))
+            _key_vec3_sparse(f"plume_l_{p_idx}", ch_p, "Location", fidx, p_loc, tol=0.5)
+            _key_vec3_sparse(
+                f"plume_r_{p_idx}", ch_p, "Rotation", fidx, (p_rot[2], p_rot[0], p_rot[1]), tol=0.05
+            )
+            _key_vec3_sparse(
+                f"plume_s_{p_idx}",
+                ch_p,
+                "Scale",
+                fidx,
+                (ps[0] * 1.12, ps[1] * 1.12, sz_p),
+                tol=0.01,
+            )
 
         # 4 directional cold-gas RCS pods driven by [Tx, Ty, Tz]
         rcs_t = f.get("rcs_torque_nm", [0.0, 0.0, 0.0])
         rcs_pod_scales = compute_rcs_pod_scales(rcs_t)
-        for rs_xyz, ch_r in zip(rcs_pod_scales, ch_rcs, strict=True):
-            _key_vec3(ch_r, "Scale", fnum, rs_xyz)
+        for r_idx, (rs_xyz, ch_r) in enumerate(zip(rcs_pod_scales, ch_rcs, strict=True)):
+            _key_vec3_sparse(f"rcs_s_{r_idx}", ch_r, "Scale", fidx, rs_xyz, tol=0.01)
 
         # Reentry thermal glow with explicit MovieSceneVisibilityTrack hide when cold
         qdot = float(f.get("heat_flux_w_m2") or 0.0)
         heat_hot = qdot > 4_000.0
         heat_norm = min(1.0, max(0.0, (qdot - 4_000.0) / 16_000.0)) if heat_hot else 0.0
         heat_s = (0.8 + 3.0 * heat_norm) if heat_hot else 0.001
-        _key_vec3(ch_heat, "Scale", fnum, (heat_s, heat_s, heat_s * 0.45))
+        _key_vec3_sparse(
+            "heat_s", ch_heat, "Scale", fidx, (heat_s, heat_s, heat_s * 0.45), tol=0.01
+        )
         if heat_vis_ch is not None and heat_hot != prev_heat_vis:
             heat_vis_ch.add_key(fnum, bool(heat_hot))
             prev_heat_vis = heat_hot
@@ -1286,50 +1404,54 @@ def build_dm100_ue5_scene_and_sequence(
         )
         if steam_int > 0.01:
             sr = 6.0 + 18.0 * steam_int
-            _key_vec3(ch_steam, "Scale", fnum, (sr, sr, 0.5 + 1.8 * steam_int))
+            steam_xyz = (sr, sr, 0.5 + 1.8 * steam_int)
         else:
-            _key_vec3(ch_steam, "Scale", fnum, (0.001, 0.001, 0.001))
+            steam_xyz = (0.001, 0.001, 0.001)
+        _key_vec3_sparse("steam_s", ch_steam, "Scale", fidx, steam_xyz, tol=0.02)
+
         if dust_int > 0.01:
             dr = 5.0 + 14.0 * dust_int
-            _key_vec3(ch_dust, "Scale", fnum, (dr, dr, 0.4 + 1.4 * dust_int))
+            dust_xyz = (dr, dr, 0.4 + 1.4 * dust_int)
         else:
-            _key_vec3(ch_dust, "Scale", fnum, (0.001, 0.001, 0.001))
+            dust_xyz = (0.001, 0.001, 0.001)
+        _key_vec3_sparse("dust_s", ch_dust, "Scale", fidx, dust_xyz, tol=0.02)
 
-        # Drive optional MPC_DM100_VFX channels
+        # Drive optional MPC_DM100_VFX channels (sparse deduplicated)
         if mpc_channels:
             alt_exp = compute_altitude_plume_expansion(alt_m)
-            for pname, pval in (
-                ("PlumeIntensity", max(0.05, thr_tot)),
-                ("AltitudeExpansion", alt_exp),
-                ("ReentryHeatIntensity", heat_norm),
-                ("LaunchSteamIntensity", steam_int),
-                ("GroundDustIntensity", dust_int),
-            ):
-                sec_m = mpc_channels.get(pname)
-                if sec_m is not None:
-                    with contextlib.suppress(Exception):
-                        sec_m.add_scalar_parameter_key(pname, fnum, float(pval))
+            _key_mpc_sparse("PlumeIntensity", fidx, max(0.05, thr_tot))
+            _key_mpc_sparse("AltitudeExpansion", fidx, alt_exp, tol=0.05)
+            _key_mpc_sparse("ReentryHeatIntensity", fidx, heat_norm)
+            _key_mpc_sparse("LaunchSteamIntensity", fidx, steam_int)
+            _key_mpc_sparse("GroundDustIntensity", fidx, dust_int)
 
         # Drive optional Hybrid Niagara Engine.Owner.Scale channels when .uasset systems exist
         if ch_ns_plume is not None:
             ps_m = max(0.001, thr_tot * compute_altitude_plume_expansion(alt_m))
-            _key_vec3(ch_ns_plume, "Scale", fnum, (ps_m, ps_m, max(0.001, thr_tot)))
+            _key_vec3_sparse(
+                "ns_plume", ch_ns_plume, "Scale", fidx, (ps_m, ps_m, max(0.001, thr_tot))
+            )
         if ch_ns_rcs is not None:
             rcs_m = math.sqrt(sum(float(v) * float(v) for v in rcs_t))
             rs_n = min(1.5, rcs_m / 25_000.0) if rcs_m > 150.0 else 0.001
-            _key_vec3(ch_ns_rcs, "Scale", fnum, (rs_n, rs_n, rs_n))
+            _key_vec3_sparse("ns_rcs", ch_ns_rcs, "Scale", fidx, (rs_n, rs_n, rs_n))
         if ch_ns_reentry is not None:
             hs_n = max(0.001, heat_norm)
-            _key_vec3(ch_ns_reentry, "Scale", fnum, (hs_n, hs_n, hs_n))
+            _key_vec3_sparse("ns_reentry", ch_ns_reentry, "Scale", fidx, (hs_n, hs_n, hs_n))
         if ch_ns_steam is not None:
             ss_n = max(0.001, steam_int)
-            _key_vec3(ch_ns_steam, "Scale", fnum, (ss_n, ss_n, ss_n))
+            _key_vec3_sparse("ns_steam", ch_ns_steam, "Scale", fidx, (ss_n, ss_n, ss_n))
         if ch_ns_dust is not None:
             ds_n = max(0.001, dust_int)
-            _key_vec3(ch_ns_dust, "Scale", fnum, (ds_n, ds_n, ds_n))
+            _key_vec3_sparse("ns_dust", ch_ns_dust, "Scale", fidx, (ds_n, ds_n, ds_n))
 
-        # Smooth camera aim tracking on booster mid-hull (+11 m above base)
-        target_cm = (b_pos_cm[0], b_pos_cm[1], b_pos_cm[2] + 1100.0)
+        # Smooth camera aim tracking on true booster geometric midpoint (tracks horizontal flip!)
+        mid_enu = (
+            base_enu[0] + 12.0 * zb[0],
+            base_enu[1] + 12.0 * zb[1],
+            base_enu[2] + 12.0 * zb[2],
+        )
+        target_cm = enu_pos_to_ue5_cm(mid_enu)
 
         lp_rot = unwrap_euler_deg(prev_lp_rot, _look_at_rotator_deg(cam_lp_pos, target_cm))
         prev_lp_rot = lp_rot
@@ -1339,7 +1461,11 @@ def build_dm100_ue5_scene_and_sequence(
         prev_hero_rot = hero_rot
         _key_vec3(ch_cam_hero, "Rotation", fnum, (hero_rot[2], hero_rot[0], hero_rot[1]))
 
-        chase_pos = (b_pos_cm[0] - 5200.0, b_pos_cm[1] - 4600.0, max(500.0, b_pos_cm[2] + 1600.0))
+        chase_pos = (
+            target_cm[0] - 4800.0,
+            target_cm[1] - 4200.0,
+            max(600.0, target_cm[2] + 900.0),
+        )
         chase_rot = unwrap_euler_deg(prev_chase_rot, _look_at_rotator_deg(chase_pos, target_cm))
         prev_chase_rot = chase_rot
         _key_vec3(ch_cam_chase, "Location", fnum, chase_pos)

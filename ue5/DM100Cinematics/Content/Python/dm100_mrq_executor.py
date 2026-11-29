@@ -14,6 +14,9 @@ from pathlib import Path
 
 import unreal  # type: ignore[import-not-found]
 
+# Module-level queue survives UE 5.4 Python UObject wrapper recreation across delegate callbacks
+_PENDING_JOBS: list[object] = []
+
 
 @unreal.uclass()
 class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
@@ -21,7 +24,6 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
 
     def _post_init(self) -> None:
         self.active_pipeline = None
-        self._pending_jobs: list[object] = []
 
     def _build_job(
         self,
@@ -80,11 +82,11 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
         return job
 
     def _start_next_job(self) -> None:
-        if not self._pending_jobs:
+        if not _PENDING_JOBS:
             self.active_pipeline = None
             self.on_executor_finished_impl()
             return
-        job = self._pending_jobs.pop(0)
+        job = _PENDING_JOBS.pop(0)
         unreal.log(f"[DM100-MRQ] Launching queued job: {job.job_name}")
         self.active_pipeline = unreal.new_object(
             self.target_pipeline_class,
@@ -106,28 +108,30 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
         res_x = int(params.get("ResX", "1920"))
         res_y = int(params.get("ResY", "1080"))
         fps = int(params.get("FPS", "30"))
+        # Custom playback range in UE 5.4 MRQ uses the LevelSequence display rate (50 fps)
+        seq_fps = int(params.get("SeqFPS", "50"))
         samples = int(params.get("Samples", "4"))
         engine_warmup = int(params.get("EngineWarmUp", "60"))
         render_warmup = int(params.get("RenderWarmUp", "4"))
         windows_json = params.get("WindowsJson", "")
 
         self.pipeline_queue = unreal.new_object(unreal.MoviePipelineQueue, outer=self)
-        self._pending_jobs = []
+        _PENDING_JOBS.clear()
 
         if windows_json and Path(windows_json).exists():
             win_specs = json.loads(Path(windows_json).read_text(encoding="utf-8"))
             unreal.log(
                 f"[DM100-MRQ] Batch rendering {len(win_specs)} windows from {windows_json} "
-                f"({res_x}x{res_y}@{fps}fps, samples={samples}, "
+                f"({res_x}x{res_y}@{fps}fps, seq_fps={seq_fps}, samples={samples}, "
                 f"warmup={engine_warmup}/{render_warmup})"
             )
             for w in win_specs:
                 w_prefix = str(w["name"])
-                w_start = int(round(float(w["start_s"]) * fps))
-                w_end = int(round(float(w["end_s"]) * fps))
+                w_start = int(round(float(w["start_s"]) * seq_fps))
+                w_end = int(round(float(w["end_s"]) * seq_fps))
                 if w_end <= w_start:
                     continue
-                self._pending_jobs.append(
+                _PENDING_JOBS.append(
                     self._build_job(
                         seq_path=seq_path,
                         out_dir=out_dir,
@@ -151,7 +155,7 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
                 f"{res_x}x{res_y}@{fps}fps, samples={samples}, "
                 f"warmup={engine_warmup}/{render_warmup} -> {out_dir}"
             )
-            self._pending_jobs.append(
+            _PENDING_JOBS.append(
                 self._build_job(
                     seq_path=seq_path,
                     out_dir=out_dir,
@@ -172,6 +176,8 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
     @unreal.ufunction(override=True)
     def on_begin_frame(self) -> None:
         super().on_begin_frame()
+        if self.active_pipeline is None and _PENDING_JOBS:
+            self._start_next_job()
 
     @unreal.ufunction(override=True)
     def on_map_load(self, in_world) -> None:
@@ -179,14 +185,15 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
 
     @unreal.ufunction(override=True)
     def is_rendering(self) -> bool:
-        return self.active_pipeline is not None or bool(self._pending_jobs)
+        return self.active_pipeline is not None or bool(_PENDING_JOBS)
 
     @unreal.ufunction(ret=None, params=[unreal.MoviePipeline, bool])
-    def on_movie_pipeline_finished(self, in_pipeline, b_success: bool) -> None:
-        unreal.log(f"[DM100-MRQ] Finished offline render job success={b_success}")
+    def on_movie_pipeline_finished(self, in_pipeline, b_fatal_error: bool) -> None:
+        unreal.log(
+            f"[DM100-MRQ] Finished offline render job fatal_error={b_fatal_error} "
+            f"(remaining={len(_PENDING_JOBS)})"
+        )
         self.active_pipeline = None
-        if not b_success:
-            self._pending_jobs.clear()
+        if b_fatal_error or not _PENDING_JOBS:
+            _PENDING_JOBS.clear()
             self.on_executor_finished_impl()
-            return
-        self._start_next_job()

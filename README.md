@@ -1,75 +1,86 @@
-# DM100 3D — 6DOF MuJoCo Rocket Recovery & Unreal Engine 5.4 Cinematics
+# DM100 3D v2.0.0 — High-Fidelity 6DOF Rocket Recovery, Online GFOLD MPC, Causal FDIR & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-6DOF 3D extension of [DM100-2D-Rocket-Recovery](https://github.com/Dongmyung378/DM100-2D-Rocket-Recovery): a 100 t Methalox two-stage launch vehicle placing a 1,800 kg payload into a **700 ± 15 km circular orbit** while returning the 1st-stage booster via **8-phase 6DOF RTLS**, **unpowered 4-grid-fin crossrange aero glide (0% main throttle)**, **3→1 minimum-throttle Hoverslam (Clarabel 3D GFOLD SOCP)**, **4-leg telescoping touchdown with 5 s engine-off upright stability**, and **Unreal Engine 5.4 1080p offline cinematics**.
+High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
-| Liftoff (7 Methalox Engines) | Stage Separation & Exo-Atmospheric Flip |
+| Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km) | Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing |
 | :---: | :---: |
-| ![DM100 3D Liftoff](docs/media/01_liftoff.jpg) | ![DM100 3D Stage Separation](docs/media/02_sep_flip.jpg) |
-| **Onboard Grid-Fin Entry Burn** | **4-Leg Touchdown on 2 m Bullseye** |
-| ![DM100 3D Onboard Entry](docs/media/03_entry_fin.jpg) | ![DM100 3D Touchdown](docs/media/04_touchdown.jpg) |
+| ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
+| **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
+| ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
 
 ---
 
-## Verified 96 / 96 (100.0%) 6DOF Validation Results
+## Verified DM100 3D v2.0.0 Statistical V&V Campaign (1,260 Closed-Loop Kaggle CPU Flights)
 
-All 96 closed-loop `float64` RK4 MuJoCo missions (**32 adversarial `edge-3d` boundary/nightmare scenarios** + **64 unseen Monte Carlo `holdout-3d` scenarios**) were executed on **Kaggle CPU shards (4 parallel kernels × 4 vCPU = 16 vCPU, 0 GPU quota)** with strict plant/controller causality isolation (`TelemetryPacket3D → ActuatorCommand3D`).
+All 1,260 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **100-case 2D `envelope-boundary`**) were executed on **free Kaggle CPU shards (4 vCPU/kernel, 0 GPU quota)** with strict plant/controller causality isolation (`TelemetryPacket3D → ActuatorCommand3D`, zero oracle leaks) and **21 frozen aerospace safety criteria** (including structural tip deflection `≤ 0.18 m`, bending safety factor `≥ 1.25`, and full-flight roll `≤ 5.0°`).
 
-| Metric | Safety Limit | `edge-3d` (32/32) | `holdout-3d` (64/64) | **`full-3d` (96/96)** |
-| --- | --- | :---: | :---: | :---: |
-| **Mission Pass Rate (19 Criteria)** | 100% | **32 / 32 (100.0%)** | **64 / 64 (100.0%)** | **96 / 96 (100.0%)** |
-| **Touchdown Position Error (Median / Max)** | `≤ 2.00 m` | `0.0014 m` / `0.135 m` | `0.0090 m` / `0.122 m` | **`0.0027 m` / `0.135 m`** |
-| **Horizontal / Vertical Contact Speed** | `≤ 0.50` / `≤ 1.50 m/s` | `0.049` / `1.111 m/s` | `0.140` / `0.966 m/s` | **`0.140` / `1.111 m/s`** |
-| **Touchdown Tilt / Contact Rate** | `≤ 3.00°` / `≤ 0.50 deg/s` | `1.97°` / `0.200 deg/s` | `1.97°` / `0.349 deg/s` | **`1.97°` / `0.349 deg/s`** |
-| **Peak Angular Rate / Accel** | `≤ 15.0` / `≤ 5.0 deg/s²` | `11.06` / `4.58 deg/s²` | `11.08` / `4.43 deg/s²` | **`11.08` / `4.58 deg/s²`** |
-| **Peak Roll Excursion** | `≤ 5.00°` | `0.41°` | `0.34°` | **`0.41°`** |
-| **Peak Dynamic Pressure / Heat Flux** | `≤ 42 kPa` / `≤ 80 kW/m²` | `31.76 kPa` / `17.75 kW/m²` | `31.22 kPa` / `19.62 kW/m²` | **`31.76 kPa` / `19.62 kW/m²`** |
-| **Peak Per-Fin Hinge Moment** | `≤ 7,500 N·m` | `1,357.4 N·m` | `1,545.9 N·m` | **`1,545.9 N·m`** |
-| **4-Leg Stroke / Force / Contact Load** | `≤ 0.90 m` / `≤ 250 kN` / `≤ 4.0 g` | `0.404 m` / `41.9 kN` / `1.70 g` | `0.412 m` / `42.5 kN` / `1.70 g` | **`0.412 m` / `42.5 kN` / `1.70 g`** |
-| **Stage 2 700 km Orbit / 5 s Upright Settle** | 100% | **32 / 32** | **64 / 64** | **96 / 96 (100%)** |
+| Campaign | Scope | Result | Key Verified Metrics |
+| --- | --- | :---: | --- |
+| **Tier 1 CI Gates** | Bode CSI + unit/regression | **100% Green** | All 9 flight regimes `GM ≥ 6 dB`, `PM ≥ 35°`, Flex `≤ -10 dB`; v1 bit-exact non-regression (`rtol=0, atol=0`) |
+| **Tier 2 `edge-v2`** | 48 worst-corner & fault cases | **48 / 48** (`v2.0.0-m3`) | 10/10 Engine-Out & Grid-Fin Jam cases pass; `catastrophic = 0`, `FP = 0` |
+| **Tier 3A `mc-1000`** | `10×100` 54-scalar Replicated LHS | **996 / 1,000 (99.60%)** | 1-sided 95% CP LCB = **`99.087%`** (`> 99.0%`), `DEFF_bin = 0.669`, `DEFF_cont(pos) = 1.031`, **`CEP50 = 0.065 m`**, **`CEP95 = 0.156 m`**, **`CEP99 = 0.235 m`**, `cat = 0`, `FP = 0` |
+| **Tier 3B `fault-mc-160`** | `4×40` stratified FDIR faults | **157 / 160 (98.12%)** | S1 Ascent Abort **`40/40`**, S2 Ascent RTLS **`40/40`**, S3 Post-Sep EO **`40/40`**, S4 Fin-Jam **`37/40 (92.5%)`**, `cat = 0`, `FP_fj = 0` |
+| **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | **100 cases** | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
+| **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | **96 / 96 (100.0%)** | Median `0.0027 m`, Max `0.135 m`, Stage 2 Orbit `96/96` |
 
-Full merged dataset: [docs/results/validation_3d_full96.json](docs/results/validation_3d_full96.json) · Detailed Korean report: [docs/validation.ko.md](docs/validation.ko.md)
+Full V&V report & 6 publication charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md) · [docs/results/v2_charts/](docs/results/v2_charts/)
 
 ---
 
-## Architecture Overview
+## Architecture Overview (v2.0.0 Milestones M1–M5)
 
-- **Stage 2 — 6DOF MuJoCo Physics & Strictly Causal GNC** ([docs/spec.ko.md](docs/spec.ko.md)):
-  - **MuJoCo 6DOF Multibody Plant** (`src/dm100_3d/mjcf/builder.py`, `plant_mujoco.py`, `sim_3d.py`): `float64` RK4 integrator, hull-base origin (`station = 0.0 m`), 50 Hz `mj_setConst` dynamic mass/COM/3-axis inertia updates, 4 independent hinged grid fins, and 4 telescoping landing struts (`k = 80 kN/m`, `c = 22.5 kN·s/m` per leg, `dt = 0.002 s` contact zone).
-  - **Pure 3D External Physics** (`src/dm100_3d/physics/`): 3D aerodynamics, 4-fin aero & hinge limits, 7→3→1 Methalox cluster, 2-axis conical TVC (`±6°`), 3-axis RCS, $2\pi$-periodic symplectic 2-DOF spherical-pendulum slosh, closed helium pressurization, 3D Coriolis/centrifugal acceleration, and 3D spherical-Earth Stage 2 orbital insertion + 25 s departure trajectory.
-  - **Strictly Causal 6DOF GNC** (`src/dm100_3d/gnc/`): 15-State MEKF with 3-axis aerodynamic disturbance torque observer, 3×9 priority control allocator (operating-point finite-difference 4-fin linearization → 2-axis conical TVC → 3-axis RCS), and Clarabel 3D GFOLD SOCP with analytic 3D zero-tilt fallback.
-- **Cloud-Native Validation Offload** (`scripts/kaggle/`):
-  - Deterministic `--shard k/N` + JSONL `--resume` checkpointing for free Kaggle CPU multi-kernel execution.
-- **Stage 3 — Unreal Engine 5.4 Offline Cinematics** ([docs/ue5_pipeline.ko.md](docs/ue5_pipeline.ko.md)):
-  - Exact-dimension procedural PBR `.glb` meshes (`ue5/scripts/generate_rocket_glb.py`, 5 assets verified via `tests/test_ue5_assets.py`).
-  - Reflection-matrix ENU RH(m, `wxyz`) → UE5 LH(cm, `FQuat`/`FRotator`) transform math (`ue5/scripts/ue5_transform_math.py`, verified across 3D orientations).
-  - Automated headless `UnrealEditor-Cmd.exe` replay importer (`ue5/scripts/import_dm100_replay.py`) building an LWC (`0–110 km`) Level + 50 fps `LevelSequence` with 4 CineCameras, `7→3→1` Methalox plumes, RCS puffs, reentry heating, and 4-fin/4-leg articulation.
-  - RTX 3060 6 GB VRAM friendly offline 1080p Movie Render Queue executor (`ue5/DM100Cinematics/Content/Python/dm100_mrq_executor.py`) + `ffmpeg` H.264 MP4 muxer (`ue5/scripts/render_mrq.py`).
+- **M1 — High-Fidelity 3D Physics (`src/dm100_3d/physics/`)**:
+  - **WGS84 + $J_2$ Orbital Mechanics** (`earth_wgs84.py`, `orbit_3d.py`): Somigliana normal gravity (`±89°` pole-verified) + 3D ECI $J_2$-compensated Stage 2 circularization.
+  - **Coupled Dual-Tank LOX/CH₄ Slosh** (`slosh_3d.py`, `feed_3d.py`): Common-bulkhead `3×3` coupled spherical-pendulum dynamics, multi-ring baffles (`ζ₀ = 0.080`, `V = 91 m³`), synchronized with 50 Hz `mass_properties_3d()`.
+  - **Supersonic Retropropulsion (SRP) & Terminal Ground Effect** (`srp_3d.py`, `ground_effect_3d.py`): $C^1$ smoothstep drag shielding (`25–58%`), CP shift, `1–6 Hz` buffeting, and pad-normal plume cushion lift.
+- **M2 — Flexible-Body CSI, Strapdown MEKF v2 & Environment (`flex_3d.py`, `sensors_v2.py`, `mekf.py`, `notch_filter.py`)**:
+  - **NASA SP-8003 2-Plane × 2-Mode Flexible Body** (`dt = 0.002 s`, exact $L^2$ projection at stage separation) + **4th-order Elliptic P/Y structural filter** (`1.20 / 2.25 Hz`, `Rs = 42 dB`, Roll bypass) certified across all 9 flight regimes (`stability_analysis.py`).
+  - **Strapdown 15-State MEKF v2 + Multi-Sensor Suite**: 500 Hz `18 Hz` anti-aliased IMU, plasma-triggered **30 s GPS blackout**, Star Tracker, ray-plane Sloped-Pad Radar Altimeter, **Dryden continuous 3D turbulence**, and finite `r = 15.0 m` sloped landing pad (`0–2.5°`).
+- **M3 — Online 2 Hz 3D GFOLD MPC & Causal FDIR (`mpc_gfold_3d.py`, `faults_3d.py`, `fdir_3d.py`, `allocation_3d.py`)**:
+  - **Receding-Horizon 2 Hz `N = 12` Log-Mass GFOLD MPC** (cached Clarabel CSC sparsity, `solver.update()`, `< 5 ms` typical solve time, `k_vert` terminal verticalization, 1.5 s fallback chain).
+  - **Causal FDIR & Control Reconfiguration**: Delayed chamber-pressure Engine-Out isolation (`7→6` TVC trim / Ocean Splashdown Abort / `3→2` & `3→1` symmetric reconfiguration) and `3×4` Jacobian + `3×3` QP Grid-Fin Jam AoA-corridor recovery.
+- **M4 — Statistical V&V & Publication Charts (`scripts/evaluate_3d.py`, `scripts/generate_v2_report.py`, `scripts/kaggle/`)**:
+  - Sharded, crash-safe JSONL Kaggle CPU execution (`mc-1000`, `fault-mc-160`, `envelope-boundary`) with cluster-adjusted `DEFF` and Clopper-Pearson confidence bounds.
+- **M5 — Unreal Engine 5.4 VFX, Sloped Pad Geometry & SpaceX-Style Live HUD (`ue5/`, `scripts/compose_hud_video.py`)**:
+  - **`dm100_replay_3d_v2`** (`replay.py`): backward-compatible v1/v2 schema with transparent `.json.gz`, 7-engine throttles, flex tip deflection, blackout/FDIR/MPC channels, and sparse 2 Hz MPC trajectories.
+  - **8 Exact-Dimension Procedural GLB Assets** (`generate_rocket_glb.py`): booster hull, upper stage, grid fin, landing leg, finite `r = 15.0 m` landing pad with `-2.5 m` foundation skirt, horizontal `z = 0` surround with `r = 15.5 m` pit, `36 m` steel launch tower (`r = 17.5 m`), and retracting umbilical arm.
+  - **UE 5.4 Procedural `MPC_DM100_VFX` & Hybrid Niagara Pipeline** (`import_dm100_replay.py`, `dm100_mrq_executor.py`, `render_mrq.py`): Mach-diamond/Fresnel additive plumes (`1.0× → 4.2×` altitude expansion), exact Y-inverted nozzle-pivot TVC gimbal, directional 4-pod RCS, `PoolSize = 1024` RTX 3060 6 GB VRAM budget, and `30/1` CFR H.264 output.
+  - **SpaceX-Style Live Broadcast HUD** (`compose_hud_video.py`, `render_v2_showcase.py`): frame-exact 50 Hz interpolation, live 7-engine Octaweb cluster (`0..6`), 4 grid-fin bars, 4 landing-leg strokes, structural flex tip gauge, and `FDIR / GPS BLACKOUT / GFOLD MPC` status badges across **4 1080p 30 fps CFR showcase videos**:
+    1. `dm100_v2_01_nominal_full.mp4` (`78.9 s`, `0.0034 m` landing)
+    2. `dm100_v2_02_nightmare_blackout_slope.mp4` (`78.6 s`, Dryden + 30 s blackout + `2.5°` pad, `0.030 m` landing)
+    3. `dm100_v2_03_engine_out_recovery.mp4` (`87.8 s`, T+92 s `7→6` Engine-Out FDIR + RTLS, `0.107 m` landing)
+    4. `dm100_v2_04_fin_jam_mpc_recovery.mp4` (`88.7 s`, Fin #0 `-8°` jam + 2 Hz GFOLD MPC, `0.079 m` landing)
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Install in editable mode with dev & asset dependencies
-pip install -e ".[dev]"
+# 1. Install in editable mode with dev & visualization dependencies
+pip install -e ".[dev,viz]"
 
-# 2. Run fast verification suite (physics, 2D-3D equivalence, MEKF, 3x9 allocator, Clarabel SOCP, replay, GLB, UE5 math)
+# 2. Run fast Tier-1 verification suite (Bode CSI, physics v2, MEKF, MPC, FDIR, replay v2, GLB, UE5 math, HUD)
 pytest -m "not slow"
-ruff check src tests scripts ue5/scripts
-ruff format --check src tests scripts ue5/scripts
+ruff check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
+ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
 
-# 3. Generate exact-dimension DM100 procedural GLB meshes for UE 5.4
+# 3. Generate all 8 exact-dimension DM100 procedural GLB meshes for UE 5.4
 python ue5/scripts/generate_rocket_glb.py --out ue5/assets/meshes
 
-# 4. Offload 96-case 6DOF validation to Kaggle CPU shards
-python scripts/kaggle/push_kaggle_shards.py --suite edge-3d --shards 4
-python scripts/kaggle/push_kaggle_shards.py --suite holdout-3d --shards 4
+# 4. Offload v2 validation suites to free Kaggle CPU shards (4 vCPU/shard, 0 GPU quota)
+python scripts/kaggle/push_kaggle_shards.py --suite edge-v2 --shards 4 --physics-v2-preset full --gnc-v2-preset full
+python scripts/kaggle/push_kaggle_shards.py --suite mc-1000 --shards 20 --physics-v2-preset full --gnc-v2-preset full
+
+# 5. Render 1080p 30 fps CFR UE 5.4 + SpaceX HUD showcase videos locally
+python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-dir ue5/renders/v2_showcase
 ```
 
-## Documentation
+## Documentation & Roadmap
 
+- [v2.0.0 1,260건 대규모 V&V 리포트 (docs/results/v2_vv_report.md)](docs/results/v2_vv_report.md)
 - [시스템 명세서 (docs/spec.ko.md)](docs/spec.ko.md)
-- [96건 대규모 6DOF 검증 리포트 (docs/validation.ko.md)](docs/validation.ko.md)
+- [v1.0.0 96건 6DOF 검증 리포트 (docs/validation.ko.md)](docs/validation.ko.md)
 - [Unreal Engine 5.4 시네마틱 파이프라인 (docs/ue5_pipeline.ko.md)](docs/ue5_pipeline.ko.md)
+- **Next (`v2.1`)**: Porting the 6DOF physics & GNC core to **C++20 (`nanobind` + `Eigen`)** verified bit-for-bit against the frozen Python `v2.0.0` Golden Reference oracle.

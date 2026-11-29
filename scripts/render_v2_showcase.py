@@ -93,8 +93,8 @@ def extract_review_stills(mp4_path: Path, stills_dir: Path, *, stem: str) -> lis
     probe = probe_mp4(mp4_path)
     dur = float(probe["format"]["duration"])
     stills: list[Path] = []
-    # Sample 4 representative moments (Liftoff, Mid-flight/Fault, Approach, Touchdown)
-    for idx, frac in enumerate((0.10, 0.36, 0.68, 0.90), start=1):
+    # Sample 5 representative moments across all cuts (Liftoff, Sep/EO, Entry/Fin, Approach, Pad)
+    for idx, frac in enumerate((0.06, 0.25, 0.48, 0.72, 0.93), start=1):
         ts = max(0.2, min(dur - 0.2, dur * frac))
         out_jpg = stills_dir / f"{stem}_still_{idx:02d}.jpg"
         subprocess.run(
