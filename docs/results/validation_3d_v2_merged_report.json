@@ -1,0 +1,244 @@
+{
+  "schema": "dm100_3d_validation_merged_v2",
+  "suites": {
+    "edge-v2": {
+      "total_cases": 48,
+      "passed_cases": 48,
+      "pass_rate": 1.0
+    },
+    "mc-1000": {
+      "total_cases": 1000,
+      "passed_cases": 996,
+      "pass_rate": 0.996,
+      "clopper_pearson_95_lcb": 0.9908700474361285,
+      "catastrophic_failures": 0,
+      "false_eo_count": 0,
+      "false_fj_count": 0,
+      "mpc_max_solve_ms": 22.4245660001543,
+      "mpc_max_iterations": 16,
+      "deff_binary": {
+        "n_replicates": 10.0,
+        "deff_bin": 0.6693440428380194,
+        "chi2_stat": 6.024096385542174,
+        "p_disp": 0.7375042177959047
+      },
+      "deff_continuous_pos": {
+        "n_replicates": 10.0,
+        "deff_cont": 1.0313487692558798
+      },
+      "cep_2d": {
+        "count": 1000,
+        "mean_xy_m": [
+          -0.017798116110094533,
+          -0.017347443886481285
+        ],
+        "cov_m2": [
+          [
+            0.30179821886966324,
+            0.2811367974421659
+          ],
+          [
+            0.2811367974421659,
+            0.2690378115576167
+          ]
+        ],
+        "sigma_major_m": 0.7530150050895815,
+        "sigma_minor_m": 0.06168008217583304,
+        "angle_deg": -136.667260751728,
+        "ellipses": {
+          "cep50": {
+            "scale_sigma": 1.1774100225154747,
+            "semi_major_m": 0.8866074140970145,
+            "semi_minor_m": 0.07262274694340391
+          },
+          "cep95": {
+            "scale_sigma": 2.447746830680816,
+            "semi_major_m": 1.8431900921631217,
+            "semi_minor_m": 0.15097722566202762
+          },
+          "sigma3_98p89": {
+            "scale_sigma": 3.0,
+            "semi_major_m": 2.2590450152687445,
+            "semi_minor_m": 0.18504024652749912
+          },
+          "cep99": {
+            "scale_sigma": 3.0348542587702925,
+            "semi_major_m": 2.28529079511405,
+            "semi_minor_m": 0.1871900600726285
+          },
+          "cep99p7": {
+            "scale_sigma": 3.408560690471574,
+            "semi_major_m": 2.5666973456836,
+            "semi_minor_m": 0.2102403034896009
+          }
+        },
+        "empirical_cep50_m": 0.06488675107290523,
+        "empirical_cep95_m": 0.15562009745248104,
+        "empirical_cep99_m": 0.23490684928395883,
+        "empirical_cep99p7_m": 0.29023932386658435,
+        "max_pos_error_m": 23.738903397800858,
+        "pct_within_2m": 0.999
+      },
+      "kpis": {
+        "position_error_m": {
+          "p50": 0.06488675107290523,
+          "p95": 0.15562009745248104,
+          "p99": 0.23490684928395883,
+          "max": 23.738903397800858
+        },
+        "peak_angular_acceleration_deg_s2": {
+          "p50": 3.3759926302063183,
+          "p95": 4.138379063006327,
+          "p99": 4.6641876048279824,
+          "max": 7.199622166601176
+        },
+        "peak_roll_deg": {
+          "p50": 1.145242311026563,
+          "p95": 1.9671566734441297,
+          "p99": 2.50020833364997,
+          "max": 3.256620982757984
+        },
+        "peak_fin_hinge_nm": {
+          "p50": 215.52790245891458,
+          "p95": 300.5375520653137,
+          "p99": 359.60018572037126,
+          "max": 529.6991593622583
+        },
+        "max_flex_tip_deflection_m": {
+          "p50": 0.007093137548871375,
+          "p95": 0.010097845544438265,
+          "p99": 0.011256485026274,
+          "max": 0.012921998132831678
+        },
+        "max_leg_stroke_m": {
+          "p50": 0.33445909019734166,
+          "p95": 0.40320056430883305,
+          "p99": 0.4329189867825975,
+          "max": 0.5151278939493183
+        },
+        "main_remaining_kg": {
+          "p50": 2452.7958102237853,
+          "p95": 2538.130133223133,
+          "p99": 2588.6216273644654,
+          "max": 2749.1765110270767
+        }
+      },
+      "gates": {
+        "pass_count_ge_996": true,
+        "clopper_pearson_lcb_gt_99pct": true,
+        "deff_bin_le_1p88": true,
+        "deff_cont_le_1p05": true,
+        "catastrophic_zero": true,
+        "cep99_lt_1p5m": true,
+        "pos_le_2m_ge_99p6pct": true
+      },
+      "all_gates_passed": true
+    },
+    "fault-mc-160": {
+      "total_cases": 160,
+      "passed_cases": 157,
+      "pass_rate": 0.98125,
+      "strata": {
+        "stratum_1_eo_ascent_abort": {
+          "total": 40,
+          "passed": 40,
+          "pass_rate": 1.0,
+          "gate_ge_90pct": true,
+          "abort_count": 40,
+          "catastrophic_count": 0,
+          "max_fdir_latency_s": 0.1899999999999622,
+          "mean_fdir_latency_s": 0.15549999999999048
+        },
+        "stratum_2_eo_ascent_rtls": {
+          "total": 40,
+          "passed": 40,
+          "pass_rate": 1.0,
+          "gate_ge_90pct": true,
+          "abort_count": 10,
+          "catastrophic_count": 0,
+          "max_fdir_latency_s": 0.1900000000000972,
+          "mean_fdir_latency_s": 0.1560000000000798
+        },
+        "stratum_3_eo_postsep_3to2": {
+          "total": 40,
+          "passed": 40,
+          "pass_rate": 1.0,
+          "gate_ge_90pct": true,
+          "abort_count": 0,
+          "catastrophic_count": 0,
+          "max_fdir_latency_s": 0.23999999999978172,
+          "mean_fdir_latency_s": 0.1570270270268842
+        },
+        "stratum_4_fin_jam_glide": {
+          "total": 40,
+          "passed": 37,
+          "pass_rate": 0.925,
+          "gate_ge_90pct": true,
+          "abort_count": 0,
+          "catastrophic_count": 0,
+          "max_fdir_latency_s": 0.10999999999989996,
+          "mean_fdir_latency_s": 0.07474999999993201
+        }
+      },
+      "gates": {
+        "all_strata_ge_90pct": true,
+        "overall_ge_95pct": true
+      },
+      "all_gates_passed": true
+    },
+    "envelope-boundary": {
+      "total_cases": 100,
+      "tier_counts": {
+        "NOMINAL_PASS": 27,
+        "SURVIVED_OUT_OF_SPEC": 45,
+        "DESTROYED": 28
+      },
+      "grids": {
+        "g1_wind_slope": {
+          "count": 25,
+          "tiers": {
+            "NOMINAL_PASS": 1,
+            "SURVIVED_OUT_OF_SPEC": 8,
+            "DESTROYED": 16
+          },
+          "grid_title": "Coupled Wind vs Pad Slope"
+        },
+        "g2_finjam_wind": {
+          "count": 25,
+          "tiers": {
+            "NOMINAL_PASS": 16,
+            "SURVIVED_OUT_OF_SPEC": 8,
+            "DESTROYED": 1
+          },
+          "grid_title": "Fin-Jam Angle vs Glide Crosswind"
+        },
+        "g3_blackout_gyro": {
+          "count": 25,
+          "tiers": {
+            "NOMINAL_PASS": 5,
+            "SURVIVED_OUT_OF_SPEC": 15,
+            "DESTROYED": 5
+          },
+          "grid_title": "GPS Blackout Duration vs Gyro Bias"
+        },
+        "g4_flex_dryden": {
+          "count": 25,
+          "tiers": {
+            "NOMINAL_PASS": 5,
+            "SURVIVED_OUT_OF_SPEC": 14,
+            "DESTROYED": 6
+          },
+          "grid_title": "Flex Frequency Error vs Dryden Turbulence"
+        }
+      }
+    }
+  },
+  "charts": [
+    "docs\\results\\charts\\01_landing_dispersion_ellipses.png",
+    "docs\\results\\charts\\02_bode_nichols_9_regimes.png",
+    "docs\\results\\charts\\03_blackout_mekf_convergence.png",
+    "docs\\results\\charts\\04_fdir_eo_finjam_timeseries.png",
+    "docs\\results\\charts\\05_mc1000_kpi_cdfs.png",
+    "docs\\results\\charts\\06_envelope_boundary_heatmaps.png"
+  ]
+}

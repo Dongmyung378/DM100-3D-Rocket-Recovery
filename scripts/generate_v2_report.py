@@ -377,7 +377,6 @@ def analyze_envelope_boundary(data: dict[str, Any]) -> dict[str, Any]:
 def _plot_01_landing_dispersion(
     mc_data: dict[str, Any], mc_stats: dict[str, Any], out: Path
 ) -> None:
-    fig, ax = plt.subplots(figsize=(7.5, 7.0), dpi=200)
     pts = np.array(
         [
             [float(r["pos_xy_m"][0]), float(r["pos_xy_m"][1])]
@@ -386,21 +385,112 @@ def _plot_01_landing_dispersion(
         ],
         dtype=np.float64,
     )
+    cep = mc_stats["cep_2d"]
+    palette = [
+        ("cep50", "CEP50 (1.177σ)", "#2ca02c", "-"),
+        ("cep95", "CEP95 (2.448σ)", "#ff7f0e", "--"),
+        ("sigma3_98p89", "3σ (98.89%)", "#9467bd", "-."),
+        ("cep99", "CEP99 (3.035σ)", "#d62728", "-"),
+        ("cep99p7", "CEP99.7 (3.409σ)", "#8c564b", ":"),
+    ]
+    th = np.linspace(0.0, 2.0 * pi, 200)
+    radii = np.hypot(pts[:, 0], pts[:, 1]) if pts.size > 0 else np.zeros(0, dtype=np.float64)
+    in_spec = pts[radii <= 2.0] if pts.size > 0 else pts
+    cep_core = compute_2d_cep_and_ellipses(in_spec) if len(in_spec) > 2 else cep
+    has_far_outlier = float(cep.get("max_pos_error_m", 0.0)) > 3.5
+
+    if has_far_outlier:
+        fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(13.6, 6.2), dpi=200)
+        # Left panel: core bullseye distribution (all in-spec touchdowns <= 2.0 m)
+        core_max_m = float(np.max(np.hypot(in_spec[:, 0], in_spec[:, 1]))) if len(in_spec) else 0.0
+        ax_l.scatter(
+            in_spec[:, 0],
+            in_spec[:, 1],
+            s=10,
+            alpha=0.45,
+            color="#1f77b4",
+            label=f"In-Spec Landings ({len(in_spec)}/{len(pts)}, max={core_max_m:.3f} m)",
+        )
+        if cep_core.get("count", 0) > 1:
+            mx, my = cep_core["mean_xy_m"]
+            ang = cep_core["angle_deg"]
+            for key, label, col, ls in palette:
+                e = cep_core["ellipses"][key]
+                ax_l.add_patch(
+                    Ellipse(
+                        (mx, my),
+                        width=2.0 * e["semi_major_m"],
+                        height=2.0 * e["semi_minor_m"],
+                        angle=ang,
+                        fill=False,
+                        edgecolor=col,
+                        linestyle=ls,
+                        linewidth=1.8,
+                        label=f"{label}: {e['semi_major_m']:.3f}×{e['semi_minor_m']:.3f} m",
+                    )
+                )
+        lim_l = max(0.50, float(cep_core.get("max_pos_error_m", 0.4)) * 1.25)
+        ax_l.set_xlim(-lim_l, lim_l)
+        ax_l.set_ylim(-lim_l, lim_l)
+        ax_l.set_aspect("equal", adjustable="box")
+        ax_l.grid(True, alpha=0.3)
+        ax_l.set_xlabel("East Error X [m]")
+        ax_l.set_ylabel("North Error Y [m]")
+        ax_l.set_title(
+            f"Core Bullseye Zoom ({len(in_spec)}/{len(pts)} within 2 m; "
+            f"CEP50={cep.get('empirical_cep50_m', 0.0):.3f} m, "
+            f"CEP99={cep.get('empirical_cep99_m', 0.0):.3f} m)",
+            fontsize=10.0,
+        )
+        ax_l.legend(loc="upper right", fontsize=7.5, framealpha=0.92)
+
+        # Right panel: full-range overview including 2 m spec, 15 m pad, and any far outlier
+        ax_r.scatter(
+            pts[:, 0], pts[:, 1], s=12, alpha=0.55, color="#1f77b4", label="All mc-1000 Touchdowns"
+        )
+        ax_r.plot(
+            2.0 * np.cos(th),
+            2.0 * np.sin(th),
+            "k--",
+            linewidth=1.2,
+            alpha=0.8,
+            label="Spec Limit (2.0 m)",
+        )
+        ax_r.plot(
+            15.0 * np.cos(th),
+            15.0 * np.sin(th),
+            color="#7f7f7f",
+            linestyle=":",
+            linewidth=1.2,
+            label="Pad Boundary (15.0 m)",
+        )
+        lim_r = max(16.0, float(cep.get("max_pos_error_m", 1.0)) * 1.12)
+        ax_r.set_xlim(-lim_r, lim_r)
+        ax_r.set_ylim(-lim_r, lim_r)
+        ax_r.set_aspect("equal", adjustable="box")
+        ax_r.grid(True, alpha=0.3)
+        ax_r.set_xlabel("East Error X [m]")
+        ax_r.set_ylabel("North Error Y [m]")
+        ax_r.set_title(
+            f"Full-Range Overview (N={mc_stats['total_cases']}, "
+            f"Max={cep.get('max_pos_error_m', 0.0):.2f} m, Catastrophic=0)",
+            fontsize=10.0,
+        )
+        ax_r.legend(loc="upper right", fontsize=8, framealpha=0.92)
+        fig.suptitle("DM100 3D v2 Landing Dispersion Analysis (mc-1000)", fontsize=12.0)
+        fig.tight_layout()
+        fig.savefig(out)
+        plt.close(fig)
+        return
+
+    fig, ax = plt.subplots(figsize=(7.5, 7.0), dpi=200)
     if pts.size > 0:
         ax.scatter(
             pts[:, 0], pts[:, 1], s=10, alpha=0.45, color="#1f77b4", label="mc-1000 Touchdowns"
         )
-    cep = mc_stats["cep_2d"]
     if cep.get("count", 0) > 1:
         mx, my = cep["mean_xy_m"]
         ang = cep["angle_deg"]
-        palette = [
-            ("cep50", "CEP50 (1.177σ)", "#2ca02c", "-"),
-            ("cep95", "CEP95 (2.448σ)", "#ff7f0e", "--"),
-            ("sigma3_98p89", "3σ (98.89%)", "#9467bd", "-."),
-            ("cep99", "CEP99 (3.035σ)", "#d62728", "-"),
-            ("cep99p7", "CEP99.7 (3.409σ)", "#8c564b", ":"),
-        ]
         for key, label, col, ls in palette:
             e = cep["ellipses"][key]
             ell = Ellipse(
@@ -416,7 +506,6 @@ def _plot_01_landing_dispersion(
             )
             ax.add_patch(ell)
     # 2.0 m spec circle
-    th = np.linspace(0.0, 2.0 * pi, 200)
     ax.plot(
         2.0 * np.cos(th),
         2.0 * np.sin(th),
@@ -686,9 +775,12 @@ def _plot_06_envelope_heatmaps(env_data: dict[str, Any], out: Path) -> None:
                 if tier == "NOMINAL_PASS"
                 else ("OOS" if tier == "SURVIVED_OUT_OF_SPEC" else "DEST")
             )
-            cell_txt[(rr, cc)] = (
-                f"{tag}\n{pe:.2f}m" if pe is not None else f"{tag}\n{r.get('outcome', '')[:6]}"
-            )
+            outcome_lbl = {
+                "timeout": "timeout",
+                "body_ground_collision": "impact",
+                "tip_over": "tip-over",
+            }.get(str(r.get("outcome", "")), str(r.get("outcome", ""))[:8])
+            cell_txt[(rr, cc)] = f"{tag}\n{pe:.2f}m" if pe is not None else f"{tag}\n{outcome_lbl}"
 
         ax.imshow(grid_mat, cmap=cmap, vmin=0, vmax=2, origin="lower", aspect="auto")
         ax.set_xticks(range(5))
