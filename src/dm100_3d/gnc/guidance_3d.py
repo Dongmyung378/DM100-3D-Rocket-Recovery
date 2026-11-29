@@ -1456,7 +1456,7 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         h_c = min(h_vref, h_shape)
         v_td = (
-            0.35
+            0.38
             if self.gnc_v2.use_online_mpc
             else (0.50 if self.gnc_v2.use_strapdown_mekf else s.landing_touchdown_speed_m_s)
         )
@@ -1539,7 +1539,7 @@ class RtlsController3D:
         full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
 
         r_wb = quat_to_rotmat(est.quat_wxyz)
-        bf_w, btau_b_now, q_land_pa, _, _, _, _ = compute_body_aero_3d(
+        bf_w, btau_b_now, _, _, _, _, _ = compute_body_aero_3d(
             altitude_m=est.pos_enu_m[2],
             vel_enu_m_s=est.vel_enu_m_s,
             rot_wb=r_wb,
@@ -1850,7 +1850,7 @@ class RtlsController3D:
                     f_wind_xy = bf0_w[0:2] + 0.5 * mass * self._land_bxy_smooth
                     th_eq_xy = (arm_cp / k_rot) * f_wind_xy
                     eq_nrm = float(np.linalg.norm(th_eq_xy))
-                    eq_cap = radians(0.85)
+                    eq_cap = radians(1.10)
                     if eq_nrm > eq_cap and eq_nrm > 1e-12:
                         th_eq_xy *= eq_cap / eq_nrm
                     vb_dir_xy = (
@@ -2151,11 +2151,10 @@ class RtlsController3D:
         if vertical_body:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
-            ign_acc_ramp = _smoothstep((el_lb - 0.35) / 0.85)
-            q_land_scale = 0.65 * _smoothstep((q_land_pa - 3_500.0) / 4_500.0)
-            # Soft-guard high-q 3-engine ignition pulse while restoring full 2.80 deg/s^2
-            # divert agility during low-q 1-engine GFOLD MPC tracking.
-            land_acc_lim = 0.85 + (1.95 - q_land_scale) * ign_acc_ramp * _smoothstep(
+            ign_acc_ramp = _smoothstep((el_lb - 0.42) / 0.55)
+            # Soft-guard the initial 0.42 s 3-engine atmospheric ignition side-load pulse, then
+            # restore full 2.80 deg/s^2 divert agility so MPC tracks large blackout/flex diverts.
+            land_acc_lim = 0.85 + 1.95 * ign_acc_ramp * _smoothstep(
                 (est.engine_throttle - lit_thr) / 0.030
             )
         else:
