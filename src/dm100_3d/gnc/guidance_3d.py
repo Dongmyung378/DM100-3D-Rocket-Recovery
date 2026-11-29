@@ -890,7 +890,20 @@ class RtlsController3D:
             roll_rate_limit_deg_s if roll_rate_limit_deg_s is not None else s.roll_rate_limit_deg_s
         )
         r_lims = (r_lim_xy, r_lim_xy, r_lim_z)
-        a_lims = (a_lim_xy, a_lim_xy, radians(s.roll_accel_limit_deg_s2))
+        roll_a_lim_deg = s.roll_accel_limit_deg_s2
+        if (
+            self.fdir is not None
+            and any(self.fdir.fin_jammed)
+            and self.fdir.fin_jam_detected_time_s is not None
+            and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.25
+            and q_pa >= 8_000.0
+        ):
+            # Budget roll-PD acceleration during high-q Fin-Jam reconfiguration so commanded
+            # recovery torque never stacks onto resolver tracking uncertainty above 5.0 deg/s^2,
+            # while smoothly restoring full authority if |roll| grows past 2.0 deg.
+            roll_urge_fj = _smoothstep((abs(degrees(float(err_vec[2]))) - 2.0) / 1.5)
+            roll_a_lim_deg = min(roll_a_lim_deg, 1.45 + 0.95 * roll_urge_fj)
+        a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)
         for ax in range(3):
@@ -994,6 +1007,7 @@ class RtlsController3D:
         fin_ref_tau: tuple[float, float, float] | None = None
         fin_jam_mask: tuple[bool, bool, bool, bool] | None = None
         fin_jam_ang: tuple[float, float, float, float] | None = None
+        h_fin_start: list[float] | None = None
         has_fin_jam = self.fdir is not None and any(self.fdir.fin_jammed)
         if (
             not est.upper_attached
@@ -1022,14 +1036,35 @@ class RtlsController3D:
 
             if has_fin_jam and self.fdir is not None:
                 # Exact per-column 3x4 Jacobian around ACTUAL operating fin angles (eliminates
-                # 14-deg linearization roll drift when healthy fins deflect far from feather!)
+                # 14-deg linearization roll drift when healthy fins deflect far from feather!).
+                # For healthy fins, use the noise-free causal commanded-fin model rolled forward
+                # through any pending action-delay commands so resolver noise never pollutes J.
                 jam_m = tuple(self.fdir.fin_jammed)
                 jam_a = tuple(self.fdir.fin_jam_angles_rad)
                 f_lim_op = radians(self.vehicle.fins.deflection_limit_deg)
+                if self.gnc_v2.use_structural_filter:
+                    h_fin_start = list(self._fin_model_rad)
+                    if self._fin_cmd_queue:
+                        dt_h = 0.5 * s.control_dt_s
+                        a_h = 1.0 - exp(-dt_h / self.vehicle.fins.actuator_time_constant_s)
+                        max_h = radians(self.vehicle.fins.deflection_rate_deg_s) * dt_h
+                        for u_pend in self._fin_cmd_queue:
+                            for j_h in range(4):
+                                if jam_m[j_h]:
+                                    continue
+                                v_h = h_fin_start[j_h]
+                                for _ in range(2):
+                                    step_h = max(-max_h, min(max_h, (u_pend[j_h] - v_h) * a_h))
+                                    v_h = max(-f_lim_op, min(f_lim_op, v_h + step_h))
+                                h_fin_start[j_h] = v_h
                 d_base = [
                     jam_a[j]
                     if jam_m[j]
-                    else max(-f_lim_op, min(f_lim_op, float(est.fin_deflection_rad[j])))
+                    else (
+                        h_fin_start[j]
+                        if h_fin_start is not None
+                        else max(-f_lim_op, min(f_lim_op, float(est.fin_deflection_rad[j])))
+                    )
                     for j in range(4)
                 ]
                 d_ref_t = (d_base[0], d_base[1], d_base[2], d_base[3])
@@ -1097,13 +1132,22 @@ class RtlsController3D:
                 current_fin_deflection_rad=(est.fin_deflection_rad if has_fin_jam else None),
                 nominal_fin_deflection_rad=(
                     (
-                        self._fin_model_rad[0],
-                        self._fin_model_rad[1],
-                        self._fin_model_rad[2],
-                        self._fin_model_rad[3],
+                        h_fin_start[0],
+                        h_fin_start[1],
+                        h_fin_start[2],
+                        h_fin_start[3],
                     )
-                    if (self.gnc_v2.use_structural_filter and not has_fin_jam)
-                    else None
+                    if (has_fin_jam and h_fin_start is not None)
+                    else (
+                        (
+                            self._fin_model_rad[0],
+                            self._fin_model_rad[1],
+                            self._fin_model_rad[2],
+                            self._fin_model_rad[3],
+                        )
+                        if (self.gnc_v2.use_structural_filter and not has_fin_jam)
+                        else None
+                    )
                 ),
                 fin_jam_elapsed_s=(
                     max(0.0, est.time_s - self.fdir.fin_jam_detected_time_s)
@@ -2304,13 +2348,26 @@ class RtlsController3D:
                     f_tau = self.vehicle.fins.actuator_time_constant_s
                     f_rate = radians(self.vehicle.fins.deflection_rate_deg_s)
                     f_lim = radians(self.vehicle.fins.deflection_limit_deg)
-                    a_f = 1.0 - exp(-dt_f / f_tau)
-                    max_df = f_rate * dt_f
-                    for j in range(4):
-                        df = max(-max_df, min(max_df, (u_exec[j] - self._fin_model_rad[j]) * a_f))
-                        self._fin_model_rad[j] = max(
-                            -f_lim, min(f_lim, self._fin_model_rad[j] + df)
-                        )
+                    if self.fdir is not None and any(self.fdir.fin_jammed):
+                        dt_sub = 0.5 * dt_f
+                        a_sub = 1.0 - exp(-dt_sub / f_tau)
+                        max_sub = f_rate * dt_sub
+                        for j in range(4):
+                            v_m = self._fin_model_rad[j]
+                            for _ in range(2):
+                                df = max(-max_sub, min(max_sub, (u_exec[j] - v_m) * a_sub))
+                                v_m = max(-f_lim, min(f_lim, v_m + df))
+                            self._fin_model_rad[j] = v_m
+                    else:
+                        a_f = 1.0 - exp(-dt_f / f_tau)
+                        max_df = f_rate * dt_f
+                        for j in range(4):
+                            df = max(
+                                -max_df, min(max_df, (u_exec[j] - self._fin_model_rad[j]) * a_f)
+                            )
+                            self._fin_model_rad[j] = max(
+                                -f_lim, min(f_lim, self._fin_model_rad[j] + df)
+                            )
             return cmd_out
 
         m_mode = self.fdir.mission_mode if self.fdir is not None else "RTLS"

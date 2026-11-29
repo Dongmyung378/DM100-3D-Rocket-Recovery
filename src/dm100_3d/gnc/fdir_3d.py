@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from math import cos, exp, hypot, radians, sin
+from math import cos, exp, hypot, radians, sin, sqrt
 
 import numpy as np
 
@@ -106,6 +106,13 @@ class CausalFdir3D:
         self._prev2_fin_meas_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
         self._prev_fin_meas_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
         self._prev_fin_dm_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
+        # Per-fin 2-Model Causal IMM: Model 1 = CV runaway [x, v], Model 2 = EXP stop [x, x_stop]
+        self._imm_init: list[bool] = [False, False, False, False]
+        self._imm_x1: list[list[float]] = [[0.0, 0.0] for _ in range(4)]
+        self._imm_p1: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(4)]
+        self._imm_x2: list[list[float]] = [[0.0, 0.0] for _ in range(4)]
+        self._imm_p2: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(4)]
+        self._imm_mu: list[list[float]] = [[0.70, 0.30] for _ in range(4)]
         self.mission_mode: str = "RTLS"
         self.engine_out_detected_time_s: float | None = None
         self.fin_jam_detected_time_s: float | None = None
@@ -123,6 +130,152 @@ class CausalFdir3D:
         if idx < 0:
             return None
         return self._cmd_fifo[idx]
+
+    def _init_fin_jam_imm(self, j: int, x0: float, v0: float, f_lim: float) -> None:
+        self._imm_init[j] = True
+        self._imm_x1[j] = [x0, v0]
+        p00 = radians(0.15) ** 2
+        self._imm_p1[j] = [p00, 0.0, radians(10.0) ** 2]
+        x_stop0 = max(-f_lim, min(f_lim, x0 + v0 * 0.14))
+        self._imm_x2[j] = [x0, x_stop0]
+        self._imm_p2[j] = [p00, 0.0, radians(4.0) ** 2]
+        self._imm_mu[j] = [0.70, 0.30]
+
+    def _step_fin_jam_imm(
+        self,
+        j: int,
+        meas: float,
+        dt: float,
+        q_pa: float,
+        f_rate: float,
+        f_tau: float,
+        f_lim: float,
+        lead_s: float,
+    ) -> float:
+        """2-Model Causal IMM tracker (CV runaway + Exponential viscous stop) in scalar 2x2 math."""
+        q_pos = max(0.0, float(q_pa))
+        v_rate_q = f_rate / (1.0 + q_pos / 12_500.0)
+        tau_jam = max(f_tau * (0.25 + 1.75 * min(1.0, q_pos / 12_500.0)), 1e-3)
+        inv_tau = 1.0 / tau_jam
+        a_exp = exp(-dt * inv_tau)
+        r_var = radians(0.10) ** 2
+
+        mu0, mu1 = self._imm_mu[j]
+        pi00, pi01 = 0.88, 0.12
+        pi10, pi11 = 0.03, 0.97
+        c0 = max(1e-6, pi00 * mu0 + pi10 * mu1)
+        c1 = max(1e-6, pi01 * mu0 + pi11 * mu1)
+        w11 = pi00 * mu0 / c0
+        w21 = pi10 * mu1 / c0
+        w12 = pi01 * mu0 / c1
+        w22 = pi11 * mu1 / c1
+
+        x1_0, x1_1 = self._imm_x1[j]
+        p1_00, p1_01, p1_11 = self._imm_p1[j]
+        x2_0, x2_1 = self._imm_x2[j]
+        p2_00, p2_01, p2_11 = self._imm_p2[j]
+
+        # Map Model 2 [x, x_stop] -> Model 1 [x, v_eq] with J21 = [[1, 0], [-1/tau, 1/tau]]
+        x21_0 = x2_0
+        x21_1 = max(-v_rate_q, min(v_rate_q, (x2_1 - x2_0) * inv_tau))
+        p21_00 = p2_00
+        p21_01 = (-p2_00 + p2_01) * inv_tau
+        p21_11 = (p2_00 - 2.0 * p2_01 + p2_11) * (inv_tau * inv_tau)
+
+        # Map Model 1 [x, v] -> Model 2 [x, x + v*tau] with J12 = [[1, 0], [1, tau]]
+        x12_0 = x1_0
+        x12_1 = max(-f_lim, min(f_lim, x1_0 + x1_1 * tau_jam))
+        p12_00 = p1_00
+        p12_01 = p1_00 + tau_jam * p1_01
+        p12_11 = p1_00 + 2.0 * tau_jam * p1_01 + (tau_jam * tau_jam) * p1_11
+
+        # IMM Mixing for Model 1
+        xm1_0 = w11 * x1_0 + w21 * x21_0
+        xm1_1 = w11 * x1_1 + w21 * x21_1
+        d11_0, d11_1 = x1_0 - xm1_0, x1_1 - xm1_1
+        d21_0, d21_1 = x21_0 - xm1_0, x21_1 - xm1_1
+        pm1_00 = w11 * (p1_00 + d11_0 * d11_0) + w21 * (p21_00 + d21_0 * d21_0)
+        pm1_01 = w11 * (p1_01 + d11_0 * d11_1) + w21 * (p21_01 + d21_0 * d21_1)
+        pm1_11 = w11 * (p1_11 + d11_1 * d11_1) + w21 * (p21_11 + d21_1 * d21_1)
+
+        # IMM Mixing for Model 2
+        xm2_0 = w12 * x12_0 + w22 * x2_0
+        xm2_1 = w12 * x12_1 + w22 * x2_1
+        d12_0, d12_1 = x12_0 - xm2_0, x12_1 - xm2_1
+        d22_0, d22_1 = x2_0 - xm2_0, x2_1 - xm2_1
+        pm2_00 = w12 * (p12_00 + d12_0 * d12_0) + w22 * (p2_00 + d22_0 * d22_0)
+        pm2_01 = w12 * (p12_01 + d12_0 * d12_1) + w22 * (p2_01 + d22_0 * d22_1)
+        pm2_11 = w12 * (p12_11 + d12_1 * d12_1) + w22 * (p2_11 + d22_1 * d22_1)
+
+        # Model 1 (CV): F1 = [[1, dt], [0, 1]]
+        qv1 = radians(1.5) ** 2
+        x1p_0 = xm1_0 + dt * xm1_1
+        x1p_1 = xm1_1
+        p1p_00 = pm1_00 + 2.0 * dt * pm1_01 + (dt * dt) * pm1_11 + 0.25 * (dt * dt) * qv1
+        p1p_01 = pm1_01 + dt * pm1_11 + 0.5 * dt * qv1
+        p1p_11 = pm1_11 + qv1
+        y1 = meas - x1p_0
+        s1 = max(1e-12, p1p_00 + r_var)
+        k1_0 = p1p_00 / s1
+        k1_1 = p1p_01 / s1
+        nx1_0 = max(-f_lim, min(f_lim, x1p_0 + k1_0 * y1))
+        nx1_1 = max(-1.02 * v_rate_q, min(1.02 * v_rate_q, x1p_1 + k1_1 * y1))
+        self._imm_x1[j] = [nx1_0, nx1_1]
+        self._imm_p1[j] = [
+            max(1e-12, p1p_00 - k1_0 * p1p_00),
+            p1p_01 - k1_0 * p1p_01,
+            max(1e-12, p1p_11 - k1_1 * p1p_01),
+        ]
+
+        # Model 2 (EXP): F2 = [[a_exp, 1 - a_exp], [0, 1]]
+        b_exp = 1.0 - a_exp
+        qs2 = radians(0.08) ** 2
+        x2p_0 = a_exp * xm2_0 + b_exp * xm2_1
+        x2p_1 = xm2_1
+        p2p_00 = (
+            a_exp * a_exp * pm2_00
+            + 2.0 * a_exp * b_exp * pm2_01
+            + b_exp * b_exp * pm2_11
+            + radians(0.02) ** 2
+        )
+        p2p_01 = a_exp * pm2_01 + b_exp * pm2_11
+        p2p_11 = pm2_11 + qs2
+        y2 = meas - x2p_0
+        s2 = max(1e-12, p2p_00 + r_var)
+        k2_0 = p2p_00 / s2
+        k2_1 = p2p_01 / s2
+        nx2_0 = max(-f_lim, min(f_lim, x2p_0 + k2_0 * y2))
+        nx2_1 = max(-f_lim, min(f_lim, x2p_1 + k2_1 * y2))
+        self._imm_x2[j] = [nx2_0, nx2_1]
+        self._imm_p2[j] = [
+            max(1e-12, p2p_00 - k2_0 * p2p_00),
+            p2p_01 - k2_0 * p2p_01,
+            max(1e-12, p2p_11 - k2_1 * p2p_01),
+        ]
+
+        # Bayesian mode probability update
+        ll1 = exp(-0.5 * min(20.0, (y1 * y1) / s1)) / sqrt(s1)
+        ll2 = exp(-0.5 * min(20.0, (y2 * y2) / s2)) / sqrt(s2)
+        pr0 = c0 * ll1
+        pr1 = c1 * ll2
+        pr_sum = pr0 + pr1
+        if pr_sum > 1e-18:
+            nm0 = max(0.02, min(0.98, pr0 / pr_sum))
+            nm1 = max(0.02, min(0.98, pr1 / pr_sum))
+            inv_s = 1.0 / (nm0 + nm1)
+            nm0 *= inv_s
+            nm1 *= inv_s
+            self._imm_mu[j] = [nm0, nm1]
+        else:
+            nm0, nm1 = mu0, mu1
+
+        # Physics-matched forward prediction over lead_s
+        pred1 = max(-f_lim, min(f_lim, nx1_0 + nx1_1 * lead_s))
+        a_lead = exp(-lead_s * inv_tau)
+        pred2 = max(-f_lim, min(f_lim, a_lead * nx2_0 + (1.0 - a_lead) * nx2_1))
+        self._fin_jam_pos_rad[j] = nm0 * nx1_0 + nm1 * nx2_0
+        self._fin_jam_vel_rad_s[j] = nm0 * nx1_1 + nm1 * ((nx2_1 - nx2_0) * inv_tau)
+        return nm0 * pred1 + nm1 * pred2
 
     def update(
         self,
@@ -310,58 +463,16 @@ class CausalFdir3D:
                     self._prev_fin_meas_rad[j] = meas_j
                     self._prev_fin_dm_rad[j] = dm_j
                     if self.fin_jammed[j]:
-                        # Smooth, cliff-free causal alpha-beta tracker with continuous velocity-
-                        # confidence lead taper (eliminates single-tick resolver noise cliffs
-                        # during 0.35-0.55 s high-q viscous-cushioned stop deceleration!).
-                        el_fj = (
-                            pkt.time_s - self.fin_jam_detected_time_s
-                            if self.fin_jam_detected_time_s is not None
-                            else 0.0
+                        # 2-Model Causal IMM tracker (CV runaway + Exponential viscous stop)
+                        # eliminates single-tick noise cliffs and deceleration-corner overshoot.
+                        if not self._imm_init[j]:
+                            v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
+                            v0 = max(-f_rate, min(f_rate, v0))
+                            self._init_fin_jam_imm(j, meas_j, v0, f_lim)
+                        lead_s = min(2.75, 1.50 + 0.90 * self.total_delay_steps) * dt
+                        self.fin_jam_angles_rad[j] = self._step_fin_jam_imm(
+                            j, meas_j, dt, q_pa, f_rate, f_tau, f_lim, lead_s
                         )
-                        v_cur = self._fin_jam_vel_rad_s[j]
-                        if el_fj <= 1.05 and self._fin_jam_stop_count[j] < 4:
-                            pred_p = self._fin_jam_pos_rad[j] + v_cur * dt
-                            resid = meas_j - pred_p
-                            pos_new = max(-f_lim, min(f_lim, pred_p + 0.48 * resid))
-                            if abs(v_cur) > radians(1.5) and (resid * v_cur) < 0.0:
-                                # Exponentially cushioned deceleration into mechanical stop
-                                v_cand = 0.62 * v_cur + (0.24 / dt) * resid
-                                if v_cand * v_cur < 0.0:
-                                    v_cand = 0.0
-                            else:
-                                v_cand = v_cur + (0.24 / dt) * resid
-                            if abs(dm_j) < radians(0.08) and abs(dm2_j) < radians(0.16):
-                                self._fin_jam_stop_count[j] += 1
-                                v_cand *= 0.65
-                            else:
-                                self._fin_jam_stop_count[j] = 0
-                            v_new = max(-f_rate, min(f_rate, v_cand))
-                            self._fin_jam_pos_rad[j] = pos_new
-                            self._fin_jam_vel_rad_s[j] = v_new
-                            vc_u = max(0.0, min(1.0, (abs(v_new) - radians(2.0)) / radians(7.0)))
-                            v_conf = vc_u * vc_u * (3.0 - 2.0 * vc_u)
-                            lead_t = min(2.45, 1.65 + 0.80 * self.total_delay_steps) * dt * v_conf
-                            ang_tgt = max(-f_lim, min(f_lim, pos_new + v_new * lead_t))
-                            prev_ang = self.fin_jam_angles_rad[j]
-                            max_step = 1.15 * f_rate * dt
-                            self.fin_jam_angles_rad[j] = prev_ang + max(
-                                -max_step, min(max_step, ang_tgt - prev_ang)
-                            )
-                        else:
-                            self._fin_jam_vel_rad_s[j] = 0.0
-                            self._fin_jam_lead_scale[j] = 0.0
-                            alpha_p = 0.28 if el_fj <= 1.35 else 0.16
-                            pos_new = max(
-                                -f_lim,
-                                min(
-                                    f_lim,
-                                    self._fin_jam_pos_rad[j]
-                                    + alpha_p * (meas_j - self._fin_jam_pos_rad[j]),
-                                ),
-                            )
-                            self._fin_jam_pos_rad[j] = pos_new
-                            prev_ang = self.fin_jam_angles_rad[j]
-                            self.fin_jam_angles_rad[j] = prev_ang + 0.35 * (pos_new - prev_ang)
                         continue
                     slew_step_j = max(
                         abs(float(self._fin_hat[j]) - float(prev_pred[j])),
@@ -405,10 +516,11 @@ class CausalFdir3D:
                             self._fin_jam_pos_rad[j] = meas_j
                             self._fin_jam_lead_scale[j] = 1.0
                             self._fin_jam_stop_count[j] = 0
-                            v0 = (dm_j / dt) if abs(dm_j) > radians(0.18) else 0.0
+                            v0 = (0.5 * dm2_j / dt) if abs(dm2_j) > radians(0.24) else 0.0
                             v0 = max(-f_rate, min(f_rate, v0))
                             self._fin_jam_vel_rad_s[j] = v0
-                            lead_t0 = min(2.70, 1.80 + 0.85 * self.total_delay_steps) * dt
+                            self._init_fin_jam_imm(j, meas_j, v0, f_lim)
+                            lead_t0 = min(2.75, 1.50 + 0.90 * self.total_delay_steps) * dt
                             self.fin_jam_angles_rad[j] = max(
                                 -f_lim, min(f_lim, meas_j + v0 * lead_t0)
                             )
