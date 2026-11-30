@@ -355,7 +355,7 @@ public:
     std::size_t count_{0};
 
     void init(
-        int seed,
+        std::uint64_t seed,
         int delay_steps_in = 3,
         double pos_noise_m_in = 0.02,
         double vel_noise_m_s_in = 0.015,

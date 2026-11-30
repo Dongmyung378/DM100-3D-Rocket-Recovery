@@ -51,6 +51,16 @@ SHOWCASE_SPECS: list[dict[str, str]] = [
         "title": "DM100 3D v2.0 | GRID-FIN JAM (-8 DEG) + GFOLD MPC",
         "subtitle": "HYPERSONIC FIN #0 JAM | AoA CORRIDOR FDIR | 2 Hz ONLINE 3D MPC",
     },
+    {
+        "id": "dm100_v23_01_asds_ss3_nominal",
+        "title": "DM100 3D v2.3 | ASDS DRONE SHIP SEA STATE 3",
+        "subtitle": "358 km DOWNRANGE | 6DOF JONSWAP WAVES | MOVING-DECK GFOLD MPC",
+    },
+    {
+        "id": "dm100_v23_02_asds_ss4_rough_blackout",
+        "title": "DM100 3D v2.3 | ASDS SEA STATE 4 + 30s BLACKOUT",
+        "subtitle": "Hs 2.2m QUARTERING SEAS | CAUSAL WAVE PREDICTOR | DECK-PLANE MEKF",
+    },
 ]
 
 

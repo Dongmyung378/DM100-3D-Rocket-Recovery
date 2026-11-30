@@ -116,7 +116,10 @@ def _import_glb_meshes(meshes_dir: Path, *, force_reimport: bool = False) -> dic
         "dm100_ground_surround",
         "dm100_launch_tower",
         "dm100_umbilical_arm",
+        "dm100_asds_barge",
+        "dm100_ocean_surface",
     ]
+    optional_meshes = {"dm100_asds_barge", "dm100_ocean_surface"}
     tasks = []
     for name in mesh_names:
         sub_dir = f"{MESH_DEST}/{name}"
@@ -134,6 +137,9 @@ def _import_glb_meshes(meshes_dir: Path, *, force_reimport: bool = False) -> dic
             continue
         src = meshes_dir / f"{name}.glb"
         if not src.exists():
+            if name in optional_meshes:
+                _log(f"Optional mesh {src} not found; skipping.")
+                continue
             raise FileNotFoundError(
                 f"Missing mesh {src}. Run `python ue5/scripts/generate_rocket_glb.py` first."
             )
@@ -784,6 +790,33 @@ def build_dm100_ue5_scene_and_sequence(
         False,
     )
 
+    # v2.3.0 ASDS ocean surface & 6DOF moving drone ship (when deck_pos_enu_m is present)
+    first_deck_enu = next(
+        (f["deck_pos_enu_m"] for f in all_frames if f.get("deck_pos_enu_m") is not None),
+        None,
+    )
+    is_asds_replay = first_deck_enu is not None and bool(meshes.get("dm100_asds_barge"))
+    asds_barge = None
+    asds_anchor_cm = (0.0, 0.0, 0.0)
+    if is_asds_replay:
+        assert first_deck_enu is not None
+        asds_anchor_cm = enu_pos_to_ue5_cm((first_deck_enu[0], first_deck_enu[1], 0.0))
+        if meshes.get("dm100_ocean_surface"):
+            _spawn_assembly_actor(
+                actor_sub,
+                "DM100_Ocean_Surface",
+                meshes["dm100_ocean_surface"],
+                loc_cm=asds_anchor_cm,
+                movable=False,
+            )
+        asds_barge = _spawn_assembly_actor(
+            actor_sub,
+            "DM100_ASDS_Barge",
+            meshes["dm100_asds_barge"],
+            loc_cm=enu_pos_to_ue5_cm(first_deck_enu),
+            movable=True,
+        )
+
     # 3. Spawn DM100 1st-Stage Booster & articulated children
     booster = _spawn_assembly_actor(
         actor_sub,
@@ -964,12 +997,22 @@ def build_dm100_ue5_scene_and_sequence(
         return cam
 
     cam_lp_pos = (6200.0, 7200.0, 950.0)
-    cam_hero_pos = (4400.0, 3800.0, 1050.0)
+    if is_asds_replay:
+        # Stabilized ocean-side hero camera framing the full 90x52m heaving barge + landing booster
+        cam_hero_pos = (
+            asds_anchor_cm[0] + 5200.0,
+            asds_anchor_cm[1] + 4200.0,
+            1350.0,
+        )
+        cam_hero_target0 = (asds_anchor_cm[0], asds_anchor_cm[1], 1100.0)
+    else:
+        cam_hero_pos = (4400.0, 3800.0, 1050.0)
+        cam_hero_target0 = (0.0, 0.0, 1100.0)
     cam_launchpad = _spawn_cine_cam(
         "Cam_LaunchPad", cam_lp_pos, _look_at_rotator_deg(cam_lp_pos, (0.0, 0.0, 1200.0)), 22.0
     )
     cam_pad_hero = _spawn_cine_cam(
-        "Cam_Pad_Hero", cam_hero_pos, _look_at_rotator_deg(cam_hero_pos, (0.0, 0.0, 1100.0)), 22.0
+        "Cam_Pad_Hero", cam_hero_pos, _look_at_rotator_deg(cam_hero_pos, cam_hero_target0), 22.0
     )
     cam_chase = _spawn_cine_cam(
         "Cam_Chase_3D", (-5200.0, -4600.0, 2600.0), (-15.0, 40.0, 0.0), 24.0
@@ -1002,6 +1045,11 @@ def build_dm100_ue5_scene_and_sequence(
     seq.set_playback_end(end_frame)
 
     _, ch_booster = _add_transform_section(seq, booster, end_frame, use_quat=True)
+    ch_barge = (
+        _add_transform_section(seq, asds_barge, end_frame, use_quat=True)[1]
+        if asds_barge is not None
+        else None
+    )
     _, ch_pad = _add_transform_section(
         seq, landing_pad, end_frame, use_quat=False, init_loc=(0.0, 0.0, 0.0)
     )
@@ -1205,6 +1253,7 @@ def build_dm100_ue5_scene_and_sequence(
         )
 
     prev_b_rot: tuple[float, float, float] | None = None
+    prev_dk_rot: tuple[float, float, float] | None = None
     prev_u_rot: tuple[float, float, float] | None = None
     prev_lp_rot: tuple[float, float, float] | None = None
     prev_hero_rot: tuple[float, float, float] | None = None
@@ -1273,6 +1322,17 @@ def build_dm100_ue5_scene_and_sequence(
         prev_b_rot = b_rot
         _key_vec3(ch_booster, "Location", fnum, b_pos_cm)
         _key_vec3(ch_booster, "Rotation", fnum, (b_rot[2], b_rot[0], b_rot[1]))
+
+        # v2.3.0 50 Hz 6DOF ASDS barge pose
+        dk_pos_enu = f.get("deck_pos_enu_m")
+        dk_q_wxyz = f.get("deck_quat_wxyz")
+        if ch_barge is not None and dk_pos_enu is not None and dk_q_wxyz is not None:
+            dk_pos_cm = enu_pos_to_ue5_cm(dk_pos_enu)
+            dk_rot_raw = ue5_quat_xyzw_to_rotator_deg(enu_quat_wxyz_to_ue5_xyzw(dk_q_wxyz))
+            dk_rot = unwrap_euler_deg(prev_dk_rot, dk_rot_raw)
+            prev_dk_rot = dk_rot
+            _key_vec3(ch_barge, "Location", fnum, dk_pos_cm)
+            _key_vec3(ch_barge, "Rotation", fnum, (dk_rot[2], dk_rot[0], dk_rot[1]))
 
         # Stage 2: attached on ascent, 25 s post-sep departure, then parked in orbit
         upper_attached = bool(f.get("upper_attached", True))
@@ -1397,11 +1457,34 @@ def build_dm100_ue5_scene_and_sequence(
             if (upper_attached and thr_tot > 0.05 and alt_m < 35.0)
             else 0.0
         )
+        alt_dust_m = (
+            max(0.0, float(base_enu[2]) - float(dk_pos_enu[2]))
+            if (is_asds_replay and dk_pos_enu is not None)
+            else alt_m
+        )
         dust_int = (
-            min(1.0, thr_tot * 3.5 * max(0.0, 1.0 - alt_m / 24.0))
-            if ((not upper_attached) and thr_tot > 0.02 and alt_m < 24.0)
+            min(1.0, thr_tot * 3.5 * max(0.0, 1.0 - alt_dust_m / 24.0))
+            if ((not upper_attached) and thr_tot > 0.02 and alt_dust_m < 24.0)
             else 0.0
         )
+        if (
+            is_asds_replay
+            and dk_pos_enu is not None
+            and prev_dk_rot is not None
+            and dust_int > 0.01
+        ):
+            dk_dust_cm = enu_pos_to_ue5_cm(
+                (float(dk_pos_enu[0]), float(dk_pos_enu[1]), float(dk_pos_enu[2]) + 0.55)
+            )
+            _key_vec3_sparse("dust_l", ch_dust, "Location", fidx, dk_dust_cm, tol=1.0)
+            _key_vec3_sparse(
+                "dust_r",
+                ch_dust,
+                "Rotation",
+                fidx,
+                (prev_dk_rot[2], prev_dk_rot[0], prev_dk_rot[1]),
+                tol=0.1,
+            )
         if steam_int > 0.01:
             sr = 6.0 + 18.0 * steam_int
             steam_xyz = (sr, sr, 0.5 + 1.8 * steam_int)

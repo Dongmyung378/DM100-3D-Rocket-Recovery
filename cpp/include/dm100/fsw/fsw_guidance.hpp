@@ -855,7 +855,7 @@ public:
                 const Vec3 d_ret = retro_dir(v_air, 20.0);
                 if (est.time_s >= last_iip_time_s + 0.40 - 1e-9) {
                     const Vec3 iip3 = predict_rtls_iip_3d(
-                        est, 0.0, boost_dir_xy, false, 100.0, 0.35, false
+                        est, 0.0, boost_dir_xy, asds_mode_active_, 100.0, 0.35, false
                     );
                     const double dt_iip = est.time_s - last_iip_time_s;
                     if (dt_iip >= 0.05 && dt_iip <= 2.0) {
@@ -1000,7 +1000,10 @@ public:
                 const double h_above = std::max(h - h_ignite, 150.0);
                 const double k_gl =
                     clamp_val(0.11 * (5'000.0 / std::max(h_above, 1'500.0)), 0.07, 0.28);
-                const double pre_taper = smoothstep((h - (h_ignite + 280.0)) / 420.0);
+                const double pre_taper =
+                    asds_mode_active_
+                        ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
+                        : smoothstep((h - (h_ignite + 280.0)) / 420.0);
                 const double hi_z_cap =
                     6.0 + (s.glide_max_alpha_deg - 6.0) *
                               (1.0 - smoothstep((est.pos_enu_m[2] - 19'000.0) / 8'000.0));
@@ -1346,7 +1349,7 @@ private:
 
     void plan_boostback_3d(const abi::EstimatedState3DCpp& est) noexcept {
         const Vec2 target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{-150.0, 0.0};
-        const double miss_tol = asds_mode_active_ ? 2'500.0 : settings.boostback_miss_tolerance_m;
+        const double miss_tol = asds_mode_active_ ? 1'200.0 : settings.boostback_miss_tolerance_m;
         const Vec3 iip0 = predict_rtls_iip_3d(
             est, 0.0, boost_dir_xy, true, settings.glide_handoff_altitude_m, 0.40, false
         );
@@ -1827,7 +1830,7 @@ private:
         const double m_b = std::max(vehicle.booster_dry_mass_kg(), m - 700.0);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), m_b - 0.011 * vehicle.launch_mass_kg());
-        const double a_min_1 = std::max(0.5, t_min_1 / m_b - g_loc);
+        const double a_min_1 = std::max(asds_mode_active_ ? 2.2 : 0.5, t_min_1 / m_b - g_loc);
         const double a_min_w = std::max(a_min_1, 1.04 * t_min_1 / m_light - g_loc);
         const double a_max_1 = std::max(a_min_w + 2.5, t_max_1 / m_b - g_loc);
         const double a_lo = std::min(a_max_1 - 3.0, a_min_w + 0.45);
@@ -2175,7 +2178,7 @@ private:
         const double t_max_1 = engine_thrust_n(hi1, p_pa);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), mass - 0.01 * vehicle.launch_mass_kg());
-        const double a_min_1_chk = std::max(0.5, t_min_1 / mass - g_loc);
+        const double a_min_1_chk = std::max(asds_mode_active_ ? 2.2 : 0.5, t_min_1 / mass - g_loc);
         const double a_min_1_w = std::max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc);
         const double a_min_1_eff = a_min_1_w + 0.25;
         const double a_max_1_net = std::max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc);

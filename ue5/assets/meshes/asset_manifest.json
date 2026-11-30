@@ -190,5 +190,53 @@
         1.5
       ]
     }
+  },
+  "dm100_asds_barge": {
+    "path": "ue5\\assets\\meshes\\dm100_asds_barge.glb",
+    "bytes": 43044,
+    "part_count": 68,
+    "vertex_count": 720,
+    "face_count": 1168,
+    "bounds_zup_m": {
+      "min": [
+        -45.0,
+        -26.0,
+        -5.0
+      ],
+      "max": [
+        45.0,
+        26.0,
+        6.375
+      ],
+      "extents": [
+        90.0,
+        52.0,
+        11.375
+      ]
+    }
+  },
+  "dm100_ocean_surface": {
+    "path": "ue5\\assets\\meshes\\dm100_ocean_surface.glb",
+    "bytes": 1200,
+    "part_count": 1,
+    "vertex_count": 8,
+    "face_count": 12,
+    "bounds_zup_m": {
+      "min": [
+        -6000.0,
+        -6000.0,
+        -2.0
+      ],
+      "max": [
+        6000.0,
+        6000.0,
+        0.0
+      ],
+      "extents": [
+        12000.0,
+        12000.0,
+        2.0
+      ]
+    }
   }
 }

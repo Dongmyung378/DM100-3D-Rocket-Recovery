@@ -152,11 +152,23 @@ def interpolate_frame_at_time(
         "base_pos_enu_m",
         "engine_throttles_7",
         "flex_tip_deflection_m",
+        "deck_pos_enu_m",
+        "deck_vel_enu_m_s",
+        "deck_omega_enu_rad_s",
     ):
         v0 = f0.get(vec_key)
         v1 = f1.get(vec_key)
         if v0 is not None or v1 is not None:
             out[vec_key] = _lerp_vec(v0, v1, u)
+
+    dq0 = f0.get("deck_quat_wxyz")
+    dq1 = f1.get("deck_quat_wxyz")
+    if dq0 is not None and dq1 is not None and len(dq0) == 4 and len(dq1) == 4:
+        dot_q = sum(float(a) * float(b) for a, b in zip(dq0, dq1, strict=True))
+        sgn = -1.0 if dot_q < 0.0 else 1.0
+        q_blend = [_lerp(float(a), sgn * float(b), u) for a, b in zip(dq0, dq1, strict=True)]
+        q_nrm = math.sqrt(sum(c * c for c in q_blend))
+        out["deck_quat_wxyz"] = [c / q_nrm for c in q_blend] if q_nrm > 1e-12 else list(dq0)
 
     # Estimate total kinematic acceleration magnitude [g] from finite difference of velocity
     dt_v = max(t1 - t0, 1e-3)
@@ -293,11 +305,33 @@ def render_hud_overlay(
     pos = frame["pos_enu_m"]
     vel = frame["vel_enu_m_s"]
     base_p = frame.get("base_pos_enu_m") or pos
-    alt_m = max(0.0, float(base_p[2]))
+    deck_p = frame.get("deck_pos_enu_m")
+    deck_v = frame.get("deck_vel_enu_m_s")
+    deck_q = frame.get("deck_quat_wxyz")
+    is_asds_frame = deck_p is not None and len(deck_p) == 3
+    asds_meta = metadata.get("asds_metrics") or {}
+    deck_mean_z = float(asds_meta.get("deck_mean_z_m") or 4.0)
+    if is_asds_frame and not bool(frame.get("upper_attached", True)):
+        pad_dist_m = math.hypot(float(pos[0]) - float(deck_p[0]), float(pos[1]) - float(deck_p[1]))
+        alt_m = (
+            max(0.0, float(base_p[2]) - float(deck_p[2]))
+            if pad_dist_m < 2_500.0
+            else max(0.0, float(base_p[2]))
+        )
+    else:
+        pad_dist_m = math.hypot(float(pos[0]), float(pos[1]))
+        alt_m = max(0.0, float(base_p[2]))
     speed_m_s = math.sqrt(float(vel[0]) ** 2 + float(vel[1]) ** 2 + float(vel[2]) ** 2)
     speed_kmh = speed_m_s * 3.6
     vz_m_s = float(vel[2])
-    pad_dist_m = math.hypot(float(pos[0]), float(pos[1]))
+    deck_heave_m = (float(deck_p[2]) - deck_mean_z) if is_asds_frame else 0.0
+    deck_vz_m_s = float(deck_v[2]) if (is_asds_frame and deck_v is not None) else 0.0
+    deck_tilt_deg = 0.0
+    if is_asds_frame and deck_q is not None and len(deck_q) == 4:
+        qx, qy = float(deck_q[1]), float(deck_q[2])
+        r22 = max(-1.0, min(1.0, 1.0 - 2.0 * (qx * qx + qy * qy)))
+        deck_tilt_deg = math.degrees(math.acos(r22))
+    rel_vz_m_s = vz_m_s - deck_vz_m_s
     q_kpa = float(frame.get("dynamic_pressure_pa", 0.0)) / 1_000.0
     mach = float(frame.get("mach", 0.0))
     load_g = float(frame.get("_load_g", 1.0))
@@ -321,7 +355,35 @@ def render_hud_overlay(
     d.rectangle((26, 30, 32, 82), fill=accent_cyan)
     d.text((44, 28), mission_title, font=fp.title, fill=txt_white)
     d.text((44, 58), mission_subtitle, font=fp.subtitle, fill=txt_muted)
-    if pad_slope_deg > 0.05:
+    if is_asds_frame:
+        ss_val = int(asds_meta.get("sea_state") or 3)
+        hs_val = float(asds_meta.get("hs_m") or 1.25)
+        d.rounded_rectangle(
+            (hdr_x1 + 12, 20, hdr_x1 + 356, 92),
+            radius=8,
+            fill=(10, 36, 58, 224),
+            outline=accent_cyan,
+            width=2,
+        )
+        d.text(
+            (hdr_x1 + 24, 28),
+            f"ASDS BARGE  SS{ss_val} (Hs {hs_val:.2f} m)",
+            font=fp.small,
+            fill=accent_cyan,
+        )
+        d.text(
+            (hdr_x1 + 24, 50),
+            f"HEAVE {deck_heave_m:+5.2f} m   TILT {deck_tilt_deg:4.1f} deg",
+            font=fp.small,
+            fill=txt_white,
+        )
+        d.text(
+            (hdr_x1 + 24, 70),
+            f"DECK Vz {deck_vz_m_s:+5.2f} m/s   REL Vz {rel_vz_m_s:+6.1f} m/s",
+            font=fp.micro,
+            fill=accent_amber if abs(deck_vz_m_s) > 0.7 else txt_muted,
+        )
+    elif pad_slope_deg > 0.05:
         d.rounded_rectangle(
             (hdr_x1 + 12, 20, hdr_x1 + 166, 56),
             radius=8,
@@ -415,7 +477,7 @@ def render_hud_overlay(
         ("DYN PRESS", f"{q_kpa:4.1f} kPa", accent_amber if q_kpa > 24.0 else txt_white),
         ("LOAD", f"{load_g:4.2f} g", txt_white),
         (
-            "PAD DIST",
+            "DECK DIST" if is_asds_frame else "PAD DIST",
             f"{pad_dist_m:6.1f} m" if pad_dist_m < 1000.0 else f"{pad_dist_m / 1000.0:5.2f} km",
             accent_green if pad_dist_m <= 2.0 else txt_white,
         ),

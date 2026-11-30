@@ -515,7 +515,7 @@ def test_short_asds_episode_triple_backend_parity() -> None:
         deadline_s=2.0,
         record_replay=True,
         seed=23099,
-        sensor_seed=24099,
+        sensor_seed=3_500_024_099,  # > INT32_MAX to guard uint32 SeedSequence parity
         physics_v2=PhysicsV2Config.asds_v23(sea_state=3, wave_seed=23099),
         gnc_v2=GncV2Config.asds_v23(),
     )
@@ -572,3 +572,77 @@ def test_asds_validation_suites_integrity_and_correlation() -> None:
     env = get_validation_suite("asds-envelope")
     assert len(env) == 50
     assert len({c.name for c in env}) == 50
+
+
+def test_asds_ue5_glb_watertight_and_hud_overlay() -> None:
+    """Verify ASDS barge/ocean GLBs are 100% watertight and ASDS HUD compositor renders cleanly."""
+    import sys
+
+    from PIL import Image
+
+    repo_root = Path(__file__).resolve().parents[1]
+    ue5_scripts = str(repo_root / "ue5" / "scripts")
+    scripts_dir = str(repo_root / "scripts")
+    for p in (ue5_scripts, scripts_dir):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    import compose_hud_video as hud_mod
+    import generate_rocket_glb as glb_mod
+
+    cfg = DM100VehicleConfig()
+    barge_parts = glb_mod.build_asds_barge_parts(cfg)
+    assert len(barge_parts) >= 20
+    for pname, mesh in barge_parts.items():
+        assert mesh.is_watertight, f"ASDS barge part {pname!r} is not watertight!"
+    hull = barge_parts["barge_hull_upper"]
+    assert abs(float(hull.bounds[1][2]) - 0.0) < 1e-9
+    assert abs(float(hull.extents[0]) - 90.0) < 1e-6
+    assert abs(float(hull.extents[1]) - 52.0) < 1e-6
+
+    ocean_parts = glb_mod.build_ocean_surface_parts(cfg)
+    for pname, mesh in ocean_parts.items():
+        assert mesh.is_watertight, f"ASDS ocean part {pname!r} is not watertight!"
+        assert abs(float(mesh.bounds[1][2]) - 0.0) < 1e-9
+
+    # Verify HUD interpolation & overlay on ASDS frame
+    f0 = {
+        "time_s": 460.0,
+        "phase": "landing_burn",
+        "pos_enu_m": [358_002.0, -5_601.0, 52.0],
+        "base_pos_enu_m": [358_002.0, -5_601.0, 44.0],
+        "vel_enu_m_s": [-0.5, 0.2, -12.0],
+        "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+        "omega_body_rad_s": [0.0, 0.0, 0.0],
+        "throttle": 0.42,
+        "active_engines": 3,
+        "gimbal_rad": [0.02, -0.01],
+        "rcs_torque_nm": [0.0, 0.0, 0.0],
+        "fin_extension": 1.0,
+        "fin_deflection_rad": [0.0, 0.0, 0.0, 0.0],
+        "gear_extension": 1.0,
+        "leg_stroke_m": [0.0, 0.0, 0.0, 0.0],
+        "dynamic_pressure_pa": 120.0,
+        "mach": 0.04,
+        "alpha_deg": 1.0,
+        "main_propellant_kg": 4_200.0,
+        "rcs_propellant_kg": 180.0,
+        "upper_attached": False,
+        "deck_pos_enu_m": [358_000.0, -5_600.0, 4.4],
+        "deck_quat_wxyz": [0.9994, 0.03, -0.01, 0.0],
+        "deck_vel_enu_m_s": [0.1, -0.05, 0.45],
+        "deck_omega_enu_rad_s": [0.02, -0.01, 0.0],
+        "mpc_solve_ms": 2.4,
+    }
+    f1 = dict(f0, time_s=460.02, deck_pos_enu_m=[358_000.0, -5_600.0, 4.41])
+    interp = hud_mod.interpolate_frame_at_time([f0, f1], [460.0, 460.02], 460.01)
+    assert abs(interp["deck_pos_enu_m"][2] - 4.405) < 1e-9
+    img = Image.new("RGB", (1920, 1080), (16, 32, 54))
+    out = hud_mod.render_hud_overlay(
+        img,
+        interp,
+        metadata={"asds_metrics": {"sea_state": 4, "hs_m": 2.2, "deck_mean_z_m": 4.0}},
+        mission_title="DM100 3D v2.3 | ASDS TEST",
+        mission_subtitle="6DOF JONSWAP WAVES",
+    )
+    assert out.size == (1920, 1080)

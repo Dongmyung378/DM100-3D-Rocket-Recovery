@@ -707,6 +707,172 @@ def build_umbilical_arm_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trim
     return parts
 
 
+def build_asds_barge_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build exact 90.0 m x 52.0 m Marmac-304 ASDS drone ship with top deck at z = 0.0 m.
+
+    Matches MuJoCo `asds_deck` physics collision box (`half_x=45 m, half_y=26 m`) to the
+    millimeter: top landing deck sits flush at `z = 0.0 m`, watertight steel hull extends
+    downward to `z = -5.0 m` so deep wave troughs never expose an air gap above the ocean.
+    """
+    _ = cfg
+    deck_len = 90.0
+    deck_wid = 52.0
+    hull_depth = 5.0
+    hull_dark = (34, 40, 48, 255)
+    deck_slate = (48, 54, 62, 255)
+    rust_red = (132, 46, 36, 255)
+    paint_white = (236, 240, 244, 255)
+    hazard_yellow = (232, 182, 34, 255)
+    steel_light = (145, 152, 162, 255)
+    container_blue = (36, 86, 134, 255)
+
+    parts: dict[str, trimesh.Trimesh] = {}
+
+    # Main watertight barge hull (top at z = 0.0, bottom at z = -5.0 m)
+    parts["barge_hull_upper"] = _paint(
+        _box((deck_len, deck_wid, 2.2), (0.0, 0.0, -1.1)),
+        deck_slate,
+        metallic=0.45,
+        roughness=0.68,
+    )
+    parts["barge_hull_lower"] = _paint(
+        _box((deck_len - 0.8, deck_wid - 0.8, hull_depth - 2.2), (0.0, 0.0, -2.2 - 1.4)),
+        rust_red,
+        metallic=0.35,
+        roughness=0.72,
+    )
+
+    # Raised perimeter steel coaming / safety curb along port/starboard & bow/stern edges
+    curb_h = 0.45
+    parts["coaming_north"] = _paint(
+        _box((deck_len, 0.65, curb_h), (0.0, 0.5 * deck_wid - 0.325, 0.5 * curb_h)),
+        hull_dark,
+        metallic=0.65,
+        roughness=0.50,
+    )
+    parts["coaming_south"] = _paint(
+        _box((deck_len, 0.65, curb_h), (0.0, -0.5 * deck_wid + 0.325, 0.5 * curb_h)),
+        hull_dark,
+        metallic=0.65,
+        roughness=0.50,
+    )
+    parts["coaming_bow"] = _paint(
+        _box((0.65, deck_wid - 1.3, curb_h), (0.5 * deck_len - 0.325, 0.0, 0.5 * curb_h)),
+        hull_dark,
+        metallic=0.65,
+        roughness=0.50,
+    )
+    parts["coaming_stern"] = _paint(
+        _box((0.65, deck_wid - 1.3, curb_h), (-0.5 * deck_len + 0.325, 0.0, 0.5 * curb_h)),
+        hull_dark,
+        metallic=0.65,
+        roughness=0.50,
+    )
+
+    # Yellow hazard boundary stripes inset 1.6 m from deck perimeter
+    parts["hazard_strip_n"] = _paint(
+        _box((deck_len - 4.0, 0.55, 0.03), (0.0, 0.5 * deck_wid - 1.6, 0.015)),
+        hazard_yellow,
+        metallic=0.10,
+        roughness=0.60,
+    )
+    parts["hazard_strip_s"] = _paint(
+        _box((deck_len - 4.0, 0.55, 0.03), (0.0, -0.5 * deck_wid + 1.6, 0.015)),
+        hazard_yellow,
+        metallic=0.10,
+        roughness=0.60,
+    )
+
+    # Target landing circle (r = 14.0 m) built as segmented ring + bold SpaceX-style 'X'
+    n_seg = 36
+    r_ring = 14.0
+    seg_len = 2.0 * pi * r_ring / n_seg + 0.12
+    for k in range(n_seg):
+        th = 2.0 * pi * k / n_seg
+        seg = _box((0.85, seg_len, 0.03), (0.0, 0.0, 0.015))
+        seg.apply_transform(trimesh.transformations.rotation_matrix(th, [0.0, 0.0, 1.0]))
+        seg.apply_translation([r_ring * cos(th), r_ring * sin(th), 0.0])
+        parts[f"target_ring_{k}"] = _paint(seg, paint_white, metallic=0.08, roughness=0.55)
+
+    # Bold center 'X' landing mark (2 diagonal bars, 17.5 m length)
+    for idx_x, ang_deg in enumerate((45.0, -45.0)):
+        bar = _box((17.5, 1.35, 0.035), (0.0, 0.0, 0.0175))
+        bar.apply_transform(
+            trimesh.transformations.rotation_matrix(radians(ang_deg), [0.0, 0.0, 1.0])
+        )
+        parts[f"target_x_{idx_x}"] = _paint(bar, paint_white, metallic=0.08, roughness=0.55)
+
+    # 4 corner station-keeping azimuth thruster housings (well outside r=15 m landing zone)
+    for ti, (sx, sy) in enumerate(((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))):
+        tx, ty = sx * 40.5, sy * 22.0
+        parts[f"thruster_pod_{ti}"] = _paint(
+            _box((5.2, 3.4, 2.4), (tx, ty, 1.2)),
+            hazard_yellow,
+            metallic=0.50,
+            roughness=0.45,
+        )
+        parts[f"thruster_stack_{ti}"] = _paint(
+            _cylinder_z(0.55, 2.4, 3.6, sections=16, cx=tx, cy=ty),
+            hull_dark,
+            metallic=0.72,
+            roughness=0.40,
+        )
+
+    # Bow & stern blast walls + electronics/generator ISO containers (x = +/-37..43 m)
+    for bi, sx in enumerate((1.0, -1.0)):
+        parts[f"blast_wall_{bi}"] = _paint(
+            _box((0.9, 26.0, 4.2), (sx * 34.5, 0.0, 2.1)),
+            steel_light,
+            metallic=0.65,
+            roughness=0.48,
+        )
+        parts[f"iso_container_{bi}_a"] = _paint(
+            _box((6.2, 2.6, 2.7), (sx * 39.2, 6.5, 1.35)),
+            container_blue,
+            metallic=0.35,
+            roughness=0.58,
+        )
+        parts[f"iso_container_{bi}_b"] = _paint(
+            _box((6.2, 2.6, 2.7), (sx * 39.2, -6.5, 1.35)),
+            paint_white,
+            metallic=0.25,
+            roughness=0.55,
+        )
+
+    # 4 corner telemetry/floodlight masts (height 6.0 m, x=+/-35 m, y=+/-21 m)
+    for mi, (sx, sy) in enumerate(((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))):
+        mx, my = sx * 35.0, sy * 21.0
+        parts[f"deck_mast_{mi}"] = _paint(
+            _cylinder_z(0.18, 0.0, 6.0, sections=12, cx=mx, cy=my),
+            steel_light,
+            metallic=0.78,
+            roughness=0.34,
+        )
+        parts[f"deck_light_{mi}"] = _paint(
+            _box((0.9, 0.9, 0.45), (mx, my, 6.15)),
+            paint_white,
+            metallic=0.20,
+            roughness=0.25,
+        )
+
+    return parts
+
+
+def build_ocean_surface_parts(cfg: DM100VehicleConfig) -> dict[str, trimesh.Trimesh]:
+    """Build closed deep-Atlantic ocean surface slab (12 km x 12 km, top flush at z = 0.0 m)."""
+    _ = cfg
+    ocean_blue = (12, 42, 78, 255)
+    parts: dict[str, trimesh.Trimesh] = {
+        "atlantic_ocean_slab": _paint(
+            _box((12_000.0, 12_000.0, 2.0), (0.0, 0.0, -1.0)),
+            ocean_blue,
+            metallic=0.14,
+            roughness=0.18,
+        )
+    }
+    return parts
+
+
 def generate_all_assets(
     output_dir: str | Path,
     vehicle: DM100VehicleConfig | None = None,
@@ -725,6 +891,8 @@ def generate_all_assets(
         "dm100_ground_surround": build_ground_surround_parts,
         "dm100_launch_tower": build_launch_tower_parts,
         "dm100_umbilical_arm": build_umbilical_arm_parts,
+        "dm100_asds_barge": build_asds_barge_parts,
+        "dm100_ocean_surface": build_ocean_surface_parts,
     }
 
     manifest: dict[str, dict[str, object]] = {}

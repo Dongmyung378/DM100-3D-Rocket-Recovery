@@ -1967,14 +1967,30 @@ class MuJoCoPlant3D:
                         >= self.vehicle.landing_gear.settle_duration_s
                     ):
                         gear = self.vehicle.landing_gear
+                        spd_lim = gear.max_standing_speed_m_s
+                        rate_lim = gear.max_standing_rate_deg_s
                         if deck_chk is not None and r_wb_chk is not None:
                             p_dk = np.asarray(deck_chk.pos_enu_m, dtype=np.float64)
                             v_dk = np.asarray(deck_chk.vel_enu_m_s, dtype=np.float64)
                             om_dk = np.asarray(deck_chk.omega_world_rad_s, dtype=np.float64)
-                            v_dk_com = v_dk + np.cross(om_dk, p_after - p_dk)
+                            dp_dk = p_after - p_dk
+                            dp_loc = deck_chk.rot_wb.T @ dp_dk
+                            v_dk_com = v_dk + np.cross(om_dk, dp_dk)
                             spd = float(np.linalg.norm(v_after - v_dk_com))
                             rate = degrees(float(np.linalg.norm(om_after - r_wb_chk.T @ om_dk)))
-                            on_deck_ok = cs.asds_deck_contact and (not cs.ocean_ground_contact)
+                            inside_deck = (
+                                abs(float(dp_loc[0])) <= self.physics_v2.asds_deck_half_x_m - 1.5
+                                and abs(float(dp_loc[1]))
+                                <= self.physics_v2.asds_deck_half_y_m - 1.5
+                            )
+                            on_deck_ok = (
+                                cs.asds_deck_contact
+                                and (not cs.ocean_ground_contact)
+                                and inside_deck
+                            )
+                            # Moving 6DOF ocean ship elastic-strut wave-heave standing envelope
+                            spd_lim = 0.45
+                            rate_lim = 1.80
                         else:
                             spd = float(np.linalg.norm(v_after))
                             rate = degrees(float(np.linalg.norm(om_after)))
@@ -1985,8 +2001,8 @@ class MuJoCoPlant3D:
                             and on_deck_ok
                             and self.engine_throttle <= 1e-3
                             and tilt_now <= gear.max_standing_tilt_deg
-                            and spd <= gear.max_standing_speed_m_s
-                            and rate <= gear.max_standing_rate_deg_s
+                            and spd <= spd_lim
+                            and rate <= rate_lim
                             and legs_down == 4
                         )
                         self.outcome = "landed" if self.standing_stable else "standing_unstable"

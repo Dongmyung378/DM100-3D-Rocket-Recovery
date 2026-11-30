@@ -750,7 +750,7 @@ class RtlsController3D:
             target_xy = np.array(
                 [self._asds_target_xy[0], self._asds_target_xy[1]], dtype=np.float64
             )
-            miss_tol = 2_500.0
+            miss_tol = 1_200.0
         else:
             target_xy = np.array([-150.0, 0.0], dtype=np.float64)
             miss_tol = self.settings.boostback_miss_tolerance_m
@@ -1273,7 +1273,7 @@ class RtlsController3D:
 
         m_b = max(self.vehicle.booster_dry_mass_kg, m - 700.0)
         m_light = max(self.vehicle.booster_dry_mass_kg, m_b - 0.011 * self.vehicle.launch_mass_kg)
-        a_min_1 = max(0.5, t_min_1 / m_b - g_loc)
+        a_min_1 = max(2.2 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
         a_min_w = max(a_min_1, 1.04 * t_min_1 / m_light - g_loc)
         a_max_1 = max(a_min_w + 2.5, t_max_1 / m_b - g_loc)
         a_lo = min(a_max_1 - 3.0, a_min_w + 0.45)
@@ -1557,7 +1557,7 @@ class RtlsController3D:
             self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle
         )
         m_light = max(self.vehicle.booster_dry_mass_kg, mass - 0.01 * self.vehicle.launch_mass_kg)
-        a_min_1_chk = max(0.5, t_min_1 / mass - g_loc)
+        a_min_1_chk = max(2.2 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
         a_min_1_w = max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc)
         a_min_1_eff = a_min_1_w + 0.25
         a_max_1_net = max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc)
@@ -2863,7 +2863,7 @@ class RtlsController3D:
                         est,
                         0.0,
                         self.boost_dir_xy,
-                        include_entry_burn=False,
+                        include_entry_burn=self._asds_mode_active,
                         handoff_z_m=100.0,
                         dt=0.35,
                     )
@@ -3021,7 +3021,11 @@ class RtlsController3D:
                 d_ret = self._retro_dir(v_air, 20.0)
                 h_above = max(h - h_ignite, 150.0)
                 k_gl = max(0.07, min(0.28, 0.11 * (5_000.0 / max(h_above, 1_500.0))))
-                pre_taper = _smoothstep((h - (h_ignite + 280.0)) / 420.0)
+                pre_taper = (
+                    _smoothstep((h - (h_ignite + 120.0)) / 280.0)
+                    if self._asds_mode_active
+                    else _smoothstep((h - (h_ignite + 280.0)) / 420.0)
+                )
                 hi_z_cap = 6.0 + (s.glide_max_alpha_deg - 6.0) * (
                     1.0 - _smoothstep((est.pos_enu_m[2] - 19_000.0) / 8_000.0)
                 )

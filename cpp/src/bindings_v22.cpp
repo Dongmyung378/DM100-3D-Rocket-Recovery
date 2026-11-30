@@ -508,17 +508,19 @@ public:
             out.plan_start_s = nb::cast<double>(sol.attr("plan_start_s"));
             out.flight_time_s = nb::cast<double>(sol.attr("flight_time_s"));
             out.dt_s = nb::cast<double>(sol.attr("dt_s"));
-            nb::sequence pos_seq = nb::cast<nb::sequence>(sol.attr("pos_enu_m"));
-            nb::sequence vel_seq = nb::cast<nb::sequence>(sol.attr("vel_enu_m_s"));
-            nb::sequence acc_seq = nb::cast<nb::sequence>(sol.attr("accel_enu_m_s2"));
-            const int n_acc = std::min<int>(static_cast<int>(nb::len(acc_seq)), 16);
-            out.n_steps = n_acc;
-            for (int k = 0; k <= n_acc; ++k) {
-                out.pos_enu_m[static_cast<std::size_t>(k)] = read_vec_v22<3>(pos_seq[k]);
-                out.vel_enu_m_s[static_cast<std::size_t>(k)] = read_vec_v22<3>(vel_seq[k]);
-            }
-            for (int k = 0; k < n_acc; ++k) {
-                out.accel_enu_m_s2[static_cast<std::size_t>(k)] = read_vec_v22<3>(acc_seq[k]);
+            if (out.feasible) {
+                nb::sequence pos_seq = nb::cast<nb::sequence>(sol.attr("pos_enu_m"));
+                nb::sequence vel_seq = nb::cast<nb::sequence>(sol.attr("vel_enu_m_s"));
+                nb::sequence acc_seq = nb::cast<nb::sequence>(sol.attr("accel_enu_m_s2"));
+                const int n_acc = std::min<int>(static_cast<int>(nb::len(acc_seq)), 16);
+                out.n_steps = n_acc;
+                for (int k = 0; k <= n_acc; ++k) {
+                    out.pos_enu_m[static_cast<std::size_t>(k)] = read_vec_v22<3>(pos_seq[k]);
+                    out.vel_enu_m_s[static_cast<std::size_t>(k)] = read_vec_v22<3>(vel_seq[k]);
+                }
+                for (int k = 0; k < n_acc; ++k) {
+                    out.accel_enu_m_s2[static_cast<std::size_t>(k)] = read_vec_v22<3>(acc_seq[k]);
+                }
             }
         }
         return out;
@@ -692,11 +694,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         wc.deck_half_x_m = nb::cast<double>(pv2.attr("asds_deck_half_x_m"));
         wc.deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));
         wc.deck_half_thickness_m = nb::cast<double>(pv2.attr("asds_deck_half_thickness_m"));
-        wc.seed = nb::cast<int>(pv2.attr("asds_wave_seed"));
+        wc.seed = static_cast<std::uint64_t>(nb::cast<std::int64_t>(pv2.attr("asds_wave_seed")));
         wc.rao_scale = nb::cast<double>(pv2.attr("asds_rao_scale"));
         runner.asds_wave.init(wc);
         runner.asds_datalink.init(
-            nb::cast<int>(scfg.attr("sensor_seed")),
+            static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed"))),
             nb::cast<int>(pv2.attr("asds_datalink_delay_steps")),
             nb::cast<double>(pv2.attr("asds_datalink_pos_noise_m")),
             nb::cast<double>(pv2.attr("asds_datalink_vel_noise_m_s")),

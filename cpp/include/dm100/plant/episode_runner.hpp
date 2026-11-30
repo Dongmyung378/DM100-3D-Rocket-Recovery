@@ -1876,13 +1876,25 @@ private:
                         double spd = norm3(v_after);
                         double rate = rad2deg(norm3(om_after));
                         bool on_deck_ok = true;
+                        double spd_lim = timing.max_standing_speed_m_s;
+                        double rate_lim = timing.max_standing_rate_deg_s;
                         if (is_asds_td) {
+                            const Vec3 dp_dk = p_after - deck_chk.pos_enu_m;
+                            const Vec3 dp_loc = mat3_t_vec(deck_chk.rot_wb, dp_dk);
                             const Vec3 v_dk_com =
-                                deck_chk.vel_enu_m_s +
-                                cross3(deck_chk.omega_world_rad_s, p_after - deck_chk.pos_enu_m);
+                                deck_chk.vel_enu_m_s + cross3(deck_chk.omega_world_rad_s, dp_dk);
                             spd = norm3(v_after - v_dk_com);
-                            rate = rad2deg(norm3(om_after - mat3_t_vec(r_wb_chk, deck_chk.omega_world_rad_s)));
-                            on_deck_ok = cs.asds_deck_contact && (!cs.ocean_ground_contact);
+                            rate = rad2deg(
+                                norm3(om_after - mat3_t_vec(r_wb_chk, deck_chk.omega_world_rad_s))
+                            );
+                            const bool inside_deck =
+                                (std::abs(dp_loc[0]) <= flags.asds_deck_half_x_m - 1.5) &&
+                                (std::abs(dp_loc[1]) <= flags.asds_deck_half_y_m - 1.5);
+                            on_deck_ok =
+                                cs.asds_deck_contact && (!cs.ocean_ground_contact) && inside_deck;
+                            // Moving 6DOF ocean ship elastic-strut wave-heave standing envelope
+                            spd_lim = 0.45;
+                            rate_lim = 1.80;
                         }
                         int legs_down = 0;
                         for (bool lc : cs.leg_in_contact) {
@@ -1892,8 +1904,7 @@ private:
                             (!res.body_ground_collision) && on_deck_ok &&
                             (engine_throttle <= 1e-3) &&
                             (tilt_now <= timing.max_standing_tilt_deg) &&
-                            (spd <= timing.max_standing_speed_m_s) &&
-                            (rate <= timing.max_standing_rate_deg_s) && (legs_down == 4);
+                            (spd <= spd_lim) && (rate <= rate_lim) && (legs_down == 4);
                         res.standing_stable = stable ? 1 : 0;
                         outcome = stable ? "landed" : "standing_unstable";
                         return;
