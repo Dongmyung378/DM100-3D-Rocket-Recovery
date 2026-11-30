@@ -587,6 +587,21 @@ class RtlsController3D:
                     )
                     self.cached_drag_scale = drag_scale_est
 
+        eff_q_cut = (
+            min(self.settings.entry_q_cutoff_pa, 18_000.0)
+            if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
+            else self.settings.entry_q_cutoff_pa
+        )
+        eff_q_trig = (
+            eff_q_cut
+            if (self._asds_mode_active and self.phase == "entry_burn")
+            else self.settings.entry_q_trigger_pa
+        )
+        eff_heat_trig = (
+            self.settings.entry_heat_cutoff_w_m2
+            if (self._asds_mode_active and self.phase == "entry_burn")
+            else self.settings.entry_heat_trigger_w_m2
+        )
         cpp = get_cpp_backend()
         if (
             cpp is not None
@@ -594,25 +609,36 @@ class RtlsController3D:
             and self.forecast_atmo._cpp_lut is not None
             and self.forecast_wind._cpp_lut is not None
         ):
-            return cpp.predict_rtls_iip_3d(
-                (float(x), float(y), float(z)),
-                (float(vx), float(vy), float(vz)),
-                float(mass),
-                float(t),
-                float(est.engine_throttle),
-                float(burn_duration_s),
-                boost_dir_xy,
-                bool(self.entry_burn_done),
-                bool(include_entry_burn),
-                float(handoff_z_m),
-                float(dt),
-                float(bx),
-                float(by),
-                float(drag_scale_est),
-                self.forecast_atmo._cpp_lut,
-                self.forecast_wind._cpp_lut,
-                self._cpp_traj_params,
-            )
+            orig_q_cut = self._cpp_traj_params.entry_q_cutoff_pa
+            orig_q_trig = self._cpp_traj_params.entry_q_trigger_pa
+            orig_h_trig = self._cpp_traj_params.entry_heat_trigger_w_m2
+            self._cpp_traj_params.entry_q_cutoff_pa = float(eff_q_cut)
+            self._cpp_traj_params.entry_q_trigger_pa = float(eff_q_trig)
+            self._cpp_traj_params.entry_heat_trigger_w_m2 = float(eff_heat_trig)
+            try:
+                return cpp.predict_rtls_iip_3d(
+                    (float(x), float(y), float(z)),
+                    (float(vx), float(vy), float(vz)),
+                    float(mass),
+                    float(t),
+                    float(est.engine_throttle),
+                    float(burn_duration_s),
+                    boost_dir_xy,
+                    bool(self.entry_burn_done),
+                    bool(include_entry_burn),
+                    float(handoff_z_m),
+                    float(dt),
+                    float(bx),
+                    float(by),
+                    float(drag_scale_est),
+                    self.forecast_atmo._cpp_lut,
+                    self.forecast_wind._cpp_lut,
+                    self._cpp_traj_params,
+                )
+            finally:
+                self._cpp_traj_params.entry_q_cutoff_pa = orig_q_cut
+                self._cpp_traj_params.entry_q_trigger_pa = orig_q_trig
+                self._cpp_traj_params.entry_heat_trigger_w_m2 = orig_h_trig
 
         while z > handoff_z_m and elapsed < 580.0:
             step = dt
@@ -671,18 +697,14 @@ class RtlsController3D:
                         pq, pqd = self._predict_unpowered_peak_q_3d(
                             (x, y, z), (vx, vy, vz), mass, t, dt=0.45
                         )
-                        if (
-                            pq > self.settings.entry_q_trigger_pa
-                            or pqd > self.settings.entry_heat_trigger_w_m2
-                        ):
+                        if pq > eff_q_trig or pqd > eff_heat_trig:
                             entry_active = True
                 else:
                     pq, pqd = self._predict_unpowered_peak_q_3d(
                         (x, y, z), (vx, vy, vz), mass, t, dt=0.45
                     )
                     if (
-                        pq <= self.settings.entry_q_cutoff_pa
-                        and pqd <= self.settings.entry_heat_cutoff_w_m2
+                        pq <= eff_q_cut and pqd <= self.settings.entry_heat_cutoff_w_m2
                     ) or z < 11_000.0:
                         entry_active = False
                         entry_done = True
@@ -918,6 +940,7 @@ class RtlsController3D:
         throttle_cmd: float,
         *,
         rate_limit_deg_s: float | None = None,
+        fb_rate_limit_deg_s: float | None = None,
         roll_rate_limit_deg_s: float | None = None,
         accel_limit_deg_s2: float | None = None,
         allow_fin: bool = False,
@@ -1030,6 +1053,12 @@ class RtlsController3D:
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)
+        fb_lim_xy = (
+            min(r_lim_xy, radians(fb_rate_limit_deg_s))
+            if fb_rate_limit_deg_s is not None
+            else r_lim_xy
+        )
+        fb_lims = (fb_lim_xy, fb_lim_xy, r_lim_z)
         for ax in range(3):
             e = float(err_vec[ax])
             stop_r = sqrt(2.0 * 0.78 * a_lims[ax] * abs(e))
@@ -1044,7 +1073,7 @@ class RtlsController3D:
             else:
                 kp = 3.2 if ax == 2 else 1.8
                 kd = 5.5 if ax == 2 else 4.2
-            fb_r = (1.0 if e >= 0.0 else -1.0) * min(r_lims[ax], kp * abs(e), stop_r)
+            fb_r = (1.0 if e >= 0.0 else -1.0) * min(fb_lims[ax], kp * abs(e), stop_r)
             des_r = max(
                 -r_lims[ax],
                 min(r_lims[ax], float(target_omega_body_rad_s[ax]) + fb_r),
@@ -1349,7 +1378,7 @@ class RtlsController3D:
 
         m_b = max(self.vehicle.booster_dry_mass_kg, m - 700.0)
         m_light = max(self.vehicle.booster_dry_mass_kg, m_b - 0.011 * self.vehicle.launch_mass_kg)
-        a_min_1 = max(1.85 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
+        a_min_1 = max(1.35 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
         a_min_w = max(a_min_1, 1.04 * t_min_1 / m_light - g_loc)
         a_max_1 = max(a_min_w + 2.5, t_max_1 / m_b - g_loc)
         a_lo = min(a_max_1 - 3.0, a_min_w + 0.45)
@@ -1485,7 +1514,10 @@ class RtlsController3D:
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
-            ang_budget = 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+            if self._asds_mode_active and est.pos_enu_m[2] < 8_500.0 and q_pa >= 6_000.0:
+                ang_budget = 16.0 - 14.6 * _smoothstep((q_pa - 2_500.0) / 5_000.0)
+            else:
+                ang_budget = 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             allow = radians(
                 min(ang_budget, 0.55 * self.vehicle.safety.max_q_alpha_kpa_deg * 1_000.0 / q_pa)
             )
@@ -1595,11 +1627,10 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
-            deck_lead_n = self._current_deck_pred(est.time_s + 0.20)
-            deck_lead_om = self._current_deck_pred(est.time_s + 0.55)
+            deck_lead_om = self._current_deck_pred(est.time_s + 0.28)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
-            n_d = deck_lead_n.normal_enu
+            n_d = deck_now.normal_enu
             om_d_w = deck_lead_om.omega_world_rad_s
             w_dvel = _smoothstep((35.0 - h_vref) / 20.0)
             p_rel_xy = (est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1])
@@ -1637,7 +1668,7 @@ class RtlsController3D:
             self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle
         )
         m_light = max(self.vehicle.booster_dry_mass_kg, mass - 0.01 * self.vehicle.launch_mass_kg)
-        a_min_1_chk = max(1.85 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
+        a_min_1_chk = max(1.35 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
         a_min_1_w = max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc)
         a_min_1_eff = a_min_1_w + 0.25
         a_max_1_net = max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc)
@@ -1806,7 +1837,11 @@ class RtlsController3D:
                     radians(2.8),
                     x_horizon_cap_s=2.4,
                 )
-                t_align = max(3.2, t_go - 2.8)
+                t_align = (
+                    max(4.5, min(11.5, t_go - 6.0))
+                    if self._asds_mode_active
+                    else max(3.2, t_go - 2.8)
+                )
                 a_xy_cmd = np.array(
                     [
                         -6.5 * p_lead[0] / (t_align * t_align) - 5.5 * v_lead[0] / t_align,
@@ -1919,11 +1954,15 @@ class RtlsController3D:
                             / (max(-est.vel_enu_m_s[2], 0.5) + max(v_tgt_mpc, 0.2))
                         )
                         t_vb_est = 2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td)
+                        sync_sc = _smoothstep((h_vref - 65.0) / 110.0)
                         probes = []
                         for dt_off in (-1.5, -0.75, 0.0, 0.75, 1.5):
-                            tf_c = max(1.2, t_kin_m + dt_off)
+                            tf_c = max(1.2, t_kin_m + sync_sc * dt_off)
                             pr_c = self.wave_predictor.predict(est.time_s + tf_c + t_vb_est)
                             probes.append((tf_c, pr_c.pos_enu_m, pr_c.vel_enu_m_s, pr_c.normal_enu))
+                        t_min_asds_mpc = min(
+                            t_max_mpc - 15_000.0, max(t_min_1, mass * (g_loc + 1.05))
+                        )
                         mpc_sol = self.online_mpc.solve(
                             time_s=est.time_s,
                             pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref + p_d[2]),
@@ -1934,7 +1973,7 @@ class RtlsController3D:
                             ),
                             mass0_kg=mass,
                             dry_mass_kg=self.vehicle.booster_dry_mass_kg,
-                            t_min_n=t_min_1,
+                            t_min_n=t_min_asds_mpc,
                             t_max_n=t_max_mpc,
                             isp_eff_s=self.vehicle.propulsion.sea_level_isp_s,
                             gravity_m_s2=g_loc,
@@ -1954,7 +1993,7 @@ class RtlsController3D:
                             v_target_enu_m_s=v_d,
                             n_target_enu=n_d,
                             deck_probes=probes,
-                            wave_sync_weight=self.gnc_v2.asds_wave_sync_weight,
+                            wave_sync_weight=self.gnc_v2.asds_wave_sync_weight * sync_sc,
                         )
                     else:
                         mpc_sol = self.online_mpc.solve(
@@ -2264,8 +2303,9 @@ class RtlsController3D:
             u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1
             fz_req = max(t_min * 0.9, mass * u_z)
             r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]))
+            mpc_tilt_span_deg = 11.5 if self._asds_mode_active else 9.5
             max_tilt = max(
-                radians(2.0) + radians(9.5) * _smoothstep((h_vref - 32.0) / 55.0),
+                radians(2.0) + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - 32.0) / 55.0),
                 radians(2.0)
                 + radians(5.5)
                 * _smoothstep((r_err_mpc - 2.5) / 8.0)
@@ -2396,11 +2436,13 @@ class RtlsController3D:
             q_des = pointing_dir_to_quat_wxyz(dir_des)
 
         land_rate_lim = 9.0
+        land_fb_rate_lim: float | None = None
         if vertical_body and degrees(tilt_angle_rad(est.quat_wxyz)) < (
             4.5 if self._asds_mode_active else 2.9
         ):
             if self._asds_mode_active:
                 land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
+                land_fb_rate_lim = 0.14 + 3.86 * _smoothstep((h_vref - 2.00) / 4.50)
             elif self.gnc_v2.use_structural_filter:
                 # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
                 # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
@@ -2429,12 +2471,18 @@ class RtlsController3D:
         if self._asds_mode_active and vertical_body:
             w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
             om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
-            om_ff_b = (float(om_dk_b[0]) * w_om_ff, float(om_dk_b[1]) * w_om_ff, 0.0)
+            om_ff_lim = radians(1.60)
+            om_ff_b = (
+                max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[0]) * w_om_ff)),
+                max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[1]) * w_om_ff)),
+                0.0,
+            )
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
             throttle,
             rate_limit_deg_s=land_rate_lim,
+            fb_rate_limit_deg_s=land_fb_rate_lim,
             roll_rate_limit_deg_s=(
                 min(s.roll_rate_limit_deg_s, land_rate_lim)
                 if (self.gnc_v2.use_structural_filter and vertical_body)
@@ -3039,7 +3087,12 @@ class RtlsController3D:
                 self.last_peak_q_time_s = est.time_s
             pq = self.cached_unpowered_q_pa
             pqd = self.cached_unpowered_qdot_w_m2
-            if (pq <= s.entry_q_cutoff_pa and pqd <= s.entry_heat_cutoff_w_m2) or est.pos_enu_m[
+            eff_entry_q_cutoff = (
+                min(s.entry_q_cutoff_pa, 18_000.0)
+                if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
+                else s.entry_q_cutoff_pa
+            )
+            if (pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2) or est.pos_enu_m[
                 2
             ] <= 11_000.0:
                 self.entry_burn_done = True
@@ -3095,12 +3148,21 @@ class RtlsController3D:
                     tau_eb_st = 0.70
                 elif self.gnc_v2.use_structural_filter:
                     # CSI-certified softer booster loop (kp=0.55, kd=1.65) has ~3 s settling lag;
-                    # use causal PD phase-lead on IIP velocity + circular 6 deg cap + earlier cutoff
+                    # use causal PD phase-lead on IIP velocity + circular cap + earlier cutoff
                     # taper to eliminate entry-burn coning & slosh wall rebound at MECO-2.
-                    eb_lim_v2 = min(eb_lim, 6.0)
-                    q_taper = _smoothstep((pq - (s.entry_q_cutoff_pa + 1_500.0)) / 7_500.0)
+                    eb_lim_v2 = (
+                        min(eb_lim, 9.0 - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0))
+                        if self._asds_mode_active
+                        else min(eb_lim, 6.0)
+                    )
+                    q_taper = (
+                        _smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5_500.0)
+                        if self._asds_mode_active
+                        else _smoothstep((pq - (s.entry_q_cutoff_pa + 1_500.0)) / 7_500.0)
+                    )
                     err_lead = err_xy + 3.2 * self._eb_iip_vel_xy_m_s
-                    raw_st = -0.012 * err_lead * q_taper * eb_ramp
+                    k_eb = -0.022 if self._asds_mode_active else -0.012
+                    raw_st = k_eb * err_lead * q_taper * eb_ramp
                     st_nrm = float(np.linalg.norm(raw_st))
                     if st_nrm > eb_lim_v2 and st_nrm > 1e-9:
                         raw_st *= eb_lim_v2 / st_nrm
@@ -3231,9 +3293,17 @@ class RtlsController3D:
                     # - High-q transonic/supersonic (q >= 11.0 kPa): 4.0 deg cap.
                     q_cap = min(
                         hi_z_cap,
-                        11.0
-                        - 6.2 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
-                        - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0),
+                        (
+                            11.0
+                            - 5.6 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
+                            - 1.0 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
+                        )
+                        if self._asds_mode_active
+                        else (
+                            11.0
+                            - 6.2 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
+                            - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
+                        ),
                     )
                 else:
                     q_cap = min(
@@ -3313,8 +3383,16 @@ class RtlsController3D:
                     if (self.gnc_v2.use_structural_filter and not has_fj_gl)
                     else 0.0
                 )
-                gl_acc_lim = 1.45 - 0.35 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.2
-                gl_acc_guard = 1.85 - 0.45 * hi_q_gl if self.gnc_v2.use_structural_filter else 2.3
+                gl_acc_lim = (
+                    (2.00 - 0.15 * hi_q_gl if self._asds_mode_active else 1.45 - 0.35 * hi_q_gl)
+                    if self.gnc_v2.use_structural_filter
+                    else 2.2
+                )
+                gl_acc_guard = (
+                    (2.65 - 0.15 * hi_q_gl if self._asds_mode_active else 1.85 - 0.45 * hi_q_gl)
+                    if self.gnc_v2.use_structural_filter
+                    else 2.3
+                )
                 if self.gnc_v2.use_structural_filter and not has_fj_gl:
                     # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
                     # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)

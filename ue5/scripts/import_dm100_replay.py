@@ -645,14 +645,13 @@ def build_dm100_ue5_scene_and_sequence(
         f"{len(windows)} cuts)"
     )
 
-    # 1. Create fresh LWC Level FIRST so zero loaded actors lock meshes/materials
+    # 1. Prepare fresh LWC Level without deleting an actively open UWorld (avoids NullRHI GC assert)
     level_sub = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    for old_actor in list(actor_sub.get_all_level_actors()):
-        actor_sub.destroy_actor(old_actor)
     if unreal.EditorAssetLibrary.does_asset_exist(LEVEL_PATH):
-        unreal.EditorAssetLibrary.delete_asset(LEVEL_PATH)
-    level_sub.new_level(LEVEL_PATH)
+        level_sub.load_level(LEVEL_PATH)
+    else:
+        level_sub.new_level(LEVEL_PATH)
     for old_actor in list(actor_sub.get_all_level_actors()):
         actor_sub.destroy_actor(old_actor)
 

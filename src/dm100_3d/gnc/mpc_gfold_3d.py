@@ -361,7 +361,8 @@ class OnlineGfoldMpc3D:
         # losslessness (dJ/dsigma_k > 0 everywhere), and by Cauchy-Schwarz produces a smooth
         # non-cliff-dive deceleration profile matching the v1 Stage-B landing envelope!
         p_data = np.empty(4 * n, dtype=np.float64)
-        p_lat = self.cfg.lat_control_weight * dt
+        eff_lat_w = 1.80 if self.cfg.moving_deck_enabled else self.cfg.lat_control_weight
+        p_lat = eff_lat_w * dt
         p_z = self.cfg.control_reg_weight * dt
         p_sig = self.cfg.sigma_quad_weight * dt
         q_obj = np.zeros(self._n_vars, dtype=np.float64)
@@ -377,8 +378,9 @@ class OnlineGfoldMpc3D:
             q_obj[self._sgs(k)] = self.cfg.slack_gs_weight * dt
         q_obj[self._s_xy_off] = self.cfg.slack_xy_weight
         q_obj[self._s_xy_off + 1] = self.cfg.slack_xy_weight
-        q_obj[self._s_vxy_off] = self.cfg.slack_vxy_weight
-        q_obj[self._s_vxy_off + 1] = self.cfg.slack_vxy_weight
+        w_vxy = 14_000.0 if self.cfg.moving_deck_enabled else self.cfg.slack_vxy_weight
+        q_obj[self._s_vxy_off] = w_vxy
+        q_obj[self._s_vxy_off + 1] = w_vxy
 
         a_data = np.zeros_like(self._a_template.data)
         b_vec = np.zeros(self._n_rows, dtype=np.float64)
@@ -461,7 +463,8 @@ class OnlineGfoldMpc3D:
         for k in range(1, n + 1):
             set_row([(self._sz(k), -1.0)], -z_dry)
 
-        cos_max = cos(radians(self.cfg.max_tilt_deg))
+        eff_max_tilt_deg = 11.5 if self.cfg.moving_deck_enabled else self.cfg.max_tilt_deg
+        cos_max = cos(radians(eff_max_tilt_deg))
         max_mdot = alpha_isp * t_max_n
         for k in range(n):
             m_ref_k = max(dry_mass_kg, mass0_kg - max_mdot * k * dt)
@@ -486,9 +489,12 @@ class OnlineGfoldMpc3D:
         # the 4.5 s CSI-certified attitude loop finishes unwinding well before h = 30 m handoff.
         tan_fin = tan(radians(self.cfg.final_tilt_deg))
         alt_rel = float(pos0[2]) - float(p_target_enu_m[2])
-        alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
-        top_tilt_deg = 3.0 + (self.cfg.max_tilt_deg - 3.0) * alt_frac
-        mid_tilt_deg = min(3.5, top_tilt_deg)
+        if self.cfg.moving_deck_enabled:
+            alt_frac = min(1.0, max(0.0, (alt_rel - 34.0) / 52.0))
+        else:
+            alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
+        top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
+        mid_tilt_deg = min(4.8 if self.cfg.moving_deck_enabled else 3.5, top_tilt_deg)
         for k in range(n):
             if k >= k_vert:
                 t_lim = tan_fin

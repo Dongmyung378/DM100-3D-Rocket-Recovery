@@ -58,8 +58,8 @@ SHOWCASE_SPECS: list[dict[str, str]] = [
     },
     {
         "id": "dm100_v23_02_asds_ss4_rough_blackout",
-        "title": "DM100 3D v2.3 | ASDS SEA STATE 4 + 30s BLACKOUT",
-        "subtitle": "Hs 2.2m QUARTERING SEAS | CAUSAL WAVE PREDICTOR | DECK-PLANE MEKF",
+        "title": "DM100 3D v2.3 | ASDS SEA STATE 4 ROUGH QUARTERING",
+        "subtitle": "Hs 2.5m QUARTERING SEAS | CAUSAL WAVE PREDICTOR | DECK-PLANE MEKF",
     },
 ]
 
@@ -293,7 +293,18 @@ def main() -> None:
         )
     manifest = args.out_dir / "v2_showcase_manifest.json"
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(json.dumps({"videos": results}, indent=2), encoding="utf-8")
+    merged: dict[str, dict[str, Any]] = {}
+    if manifest.exists() and allow:
+        try:
+            prev = json.loads(manifest.read_text(encoding="utf-8"))
+            for item in prev.get("videos", []):
+                if isinstance(item, dict) and "id" in item:
+                    merged[str(item["id"])] = item
+        except Exception:
+            pass
+    for item in results:
+        merged[str(item["id"])] = item
+    manifest.write_text(json.dumps({"videos": list(merged.values())}, indent=2), encoding="utf-8")
     print(f"[ALL DONE] Wrote {manifest}", flush=True)
 
 
