@@ -1195,7 +1195,10 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
 
 void register_v22_bindings(nb::module_& m) {
     m.def("fsw_abi_version", &fsw::fsw_abi_version);
-    m.def("mujoco_bridge_version", []() { return plant::MuJoCoApi::instance().mj_version(); });
+    m.def("mujoco_bridge_version", []() {
+        nb::module_::import_("mujoco");
+        return plant::MuJoCoApi::instance().mj_version();
+    });
 
     m.def(
         "run_episode_cpp",

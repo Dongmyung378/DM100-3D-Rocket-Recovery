@@ -79,31 +79,32 @@ private:
         }
         return sym;
 #else
-        static void* mj_handle = []() -> void* {
-            void* h = dlopen("libmujoco.so", RTLD_NOLOAD | RTLD_NOW);
-            if (h) return h;
+        static void* mj_handle = nullptr;
+        if (!mj_handle) {
+            mj_handle = dlopen("libmujoco.so", RTLD_NOLOAD | RTLD_NOW);
 #ifdef __linux__
-            std::string found_path;
-            dl_iterate_phdr(
-                [](struct dl_phdr_info* info, std::size_t, void* data) -> int {
-                    if (info->dlpi_name && std::strstr(info->dlpi_name, "libmujoco.so") != nullptr) {
-                        *static_cast<std::string*>(data) = info->dlpi_name;
-                        return 1;
-                    }
-                    return 0;
-                },
-                &found_path
-            );
-            if (!found_path.empty()) {
-                h = dlopen(found_path.c_str(), RTLD_NOLOAD | RTLD_NOW);
-                if (h) return h;
+            if (!mj_handle) {
+                std::string found_path;
+                dl_iterate_phdr(
+                    [](struct dl_phdr_info* info, std::size_t, void* data) -> int {
+                        if (info->dlpi_name && std::strstr(info->dlpi_name, "libmujoco") != nullptr) {
+                            *static_cast<std::string*>(data) = info->dlpi_name;
+                            return 1;
+                        }
+                        return 0;
+                    },
+                    &found_path
+                );
+                if (!found_path.empty()) {
+                    mj_handle = dlopen(found_path.c_str(), RTLD_NOLOAD | RTLD_NOW);
+                }
             }
 #elif defined(__APPLE__)
-            h = dlopen("libmujoco.dylib", RTLD_NOLOAD | RTLD_NOW);
-            if (h) return h;
+            if (!mj_handle) {
+                mj_handle = dlopen("libmujoco.dylib", RTLD_NOLOAD | RTLD_NOW);
+            }
 #endif
-            return nullptr;
-        }();
+        }
         void* sym = dlsym(RTLD_DEFAULT, name);
         if (!sym && mj_handle) {
             sym = dlsym(mj_handle, name);

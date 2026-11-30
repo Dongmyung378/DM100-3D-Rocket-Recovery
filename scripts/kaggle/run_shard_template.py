@@ -99,7 +99,7 @@ def main() -> None:
         [
             sys.executable,
             "-c",
-            "import dm100_3d._backend as b; "
+            "import mujoco, dm100_3d._backend as b; "
             "c = b.get_cpp_backend(); "
             "print('DM100 active backend:', b.active_backend_name(), "
             "'cpp_full:', b.use_cpp_full_engine(), "
