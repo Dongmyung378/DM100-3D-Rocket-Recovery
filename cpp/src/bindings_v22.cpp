@@ -1,0 +1,1303 @@
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "dm100/abi/mass_properties.hpp"
+#include "dm100/abi/wire_types.hpp"
+#include "dm100/atmosphere_wind.hpp"
+#include "dm100/fsw/fsw_allocator.hpp"
+#include "dm100/fsw/fsw_estimator.hpp"
+#include "dm100/fsw/fsw_fdir.hpp"
+#include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/plant/episode_runner.hpp"
+#include "dm100/plant/mujoco_c_bridge.hpp"
+#include "dm100/plant/plant_physics_v2.hpp"
+#include "dm100/slosh_3d.hpp"
+#include "dm100/srp_ge_feed.hpp"
+
+namespace nb = nanobind;
+using namespace dm100;
+
+namespace dm100::fsw {
+int fsw_abi_version() noexcept;
+}
+
+namespace {
+
+template <std::size_t N>
+std::array<double, N> read_vec_v22(nb::handle obj) {
+    nb::ndarray<const double, nb::c_contig, nb::device::cpu> arr;
+    if (nb::try_cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(obj, arr) &&
+        arr.size() == N) {
+        std::array<double, N> out{};
+        const double* ptr = arr.data();
+        for (std::size_t i = 0; i < N; ++i) out[i] = ptr[i];
+        return out;
+    }
+    nb::sequence seq = nb::cast<nb::sequence>(obj);
+    std::array<double, N> out{};
+    for (std::size_t i = 0; i < N; ++i) out[i] = nb::cast<double>(seq[i]);
+    return out;
+}
+
+const char* phase_to_str(abi::PhaseId ph) noexcept {
+    switch (ph) {
+        case abi::PhaseId::Ascent: return "ascent";
+        case abi::PhaseId::Flip: return "flip";
+        case abi::PhaseId::Boostback: return "boostback";
+        case abi::PhaseId::Coast: return "coast";
+        case abi::PhaseId::EntryBurn: return "entry_burn";
+        case abi::PhaseId::AeroGlide: return "aero_glide";
+        case abi::PhaseId::LandingBurn: return "landing_burn";
+        case abi::PhaseId::TouchdownSettle: return "touchdown_settle";
+    }
+    return "ascent";
+}
+
+abi::PhaseId str_to_phase(const std::string& s) noexcept {
+    if (s == "ascent") return abi::PhaseId::Ascent;
+    if (s == "flip") return abi::PhaseId::Flip;
+    if (s == "boostback") return abi::PhaseId::Boostback;
+    if (s == "coast") return abi::PhaseId::Coast;
+    if (s == "entry_burn") return abi::PhaseId::EntryBurn;
+    if (s == "aero_glide") return abi::PhaseId::AeroGlide;
+    if (s == "landing_burn") return abi::PhaseId::LandingBurn;
+    if (s == "touchdown_settle") return abi::PhaseId::TouchdownSettle;
+    return abi::PhaseId::Ascent;
+}
+
+const char* mission_mode_to_str(abi::MissionModeId m) noexcept {
+    return (m == abi::MissionModeId::DownrangeSplashdownAbort) ? "DOWNRANGE_SPLASHDOWN_ABORT" : "RTLS";
+}
+
+const char* fdir_state_to_str(abi::FdirStateId st) noexcept {
+    switch (st) {
+        case abi::FdirStateId::Nominal: return "NOMINAL";
+        case abi::FdirStateId::EngineOutRtls: return "ENGINE_OUT_RTLS";
+        case abi::FdirStateId::EngineOutAbort: return "ENGINE_OUT_ABORT";
+        case abi::FdirStateId::FinJam: return "FIN_JAM";
+        case abi::FdirStateId::MultiFault: return "MULTI_FAULT";
+    }
+    return "NOMINAL";
+}
+
+abi::DualTankGeomCpp extract_dual_tank_geom(nb::handle dtg_obj) {
+    abi::DualTankGeomCpp d{};
+    d.tank_inner_radius_m = nb::cast<double>(dtg_obj.attr("tank_inner_radius_m"));
+    d.of_ratio = nb::cast<double>(dtg_obj.attr("of_ratio"));
+    d.lox_density_kg_m3 = nb::cast<double>(dtg_obj.attr("lox_density_kg_m3"));
+    d.ch4_density_kg_m3 = nb::cast<double>(dtg_obj.attr("ch4_density_kg_m3"));
+    d.ch4_bottom_m = nb::cast<double>(dtg_obj.attr("ch4_bottom_m"));
+    d.lox_bottom_m = nb::cast<double>(dtg_obj.attr("lox_bottom_m"));
+    d.ch4_tank_volume_m3 = nb::cast<double>(dtg_obj.attr("ch4_tank_volume_m3"));
+    d.lox_tank_volume_m3 = nb::cast<double>(dtg_obj.attr("lox_tank_volume_m3"));
+    d.common_bulkhead_dome_depth_m = nb::cast<double>(dtg_obj.attr("common_bulkhead_dome_depth_m"));
+    d.ring_baffle_zeta0 = nb::cast<double>(dtg_obj.attr("ring_baffle_zeta0"));
+    d.ring_baffle_kb = nb::cast<double>(dtg_obj.attr("ring_baffle_kb"));
+    d.ring_baffle_eps_rad = nb::cast<double>(dtg_obj.attr("ring_baffle_eps_rad"));
+    return d;
+}
+
+abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_override = nb::none()) {
+    abi::VehicleConfigCpp v{};
+    nb::object g = v_obj.attr("geometry");
+    v.body_length_m = nb::cast<double>(g.attr("body_length_m"));
+    v.body_radius_m = nb::cast<double>(g.attr("body_radius_m"));
+    v.nozzle_radius_m = nb::cast<double>(g.attr("nozzle_radius_m"));
+    v.nozzle_station_m = nb::cast<double>(g.attr("nozzle_station_m"));
+    v.engine_station_m = nb::cast<double>(g.attr("engine_station_m"));
+    v.engine_mass_kg = nb::cast<double>(g.attr("engine_mass_kg"));
+    v.airframe_mass_kg = nb::cast<double>(g.attr("airframe_mass_kg"));
+    v.airframe_station_m = nb::cast<double>(g.attr("airframe_station_m"));
+    v.gear_mass_kg = nb::cast<double>(g.attr("gear_mass_kg"));
+    v.gear_retracted_station_m = nb::cast<double>(g.attr("gear_retracted_station_m"));
+    v.gear_deployed_station_m = nb::cast<double>(g.attr("gear_deployed_station_m"));
+    v.tank_bottom_m = nb::cast<double>(g.attr("tank_bottom_m"));
+    v.propellant_density_kg_m3 = nb::cast<double>(g.attr("propellant_density_kg_m3"));
+    v.rcs_station_m = nb::cast<double>(g.attr("rcs_station_m"));
+    v.rcs_arm_m = nb::cast<double>(g.attr("rcs_arm_m"));
+    v.upper_station_m = nb::cast<double>(g.attr("upper_station_m"));
+    v.upper_length_m = nb::cast<double>(g.attr("upper_length_m"));
+
+    nb::object prop = v_obj.attr("propellant");
+    v.main_propellant_kg = nb::cast<double>(prop.attr("main_propellant_kg"));
+    v.rcs_propellant_kg = nb::cast<double>(prop.attr("rcs_propellant_kg"));
+
+    nb::object up = v_obj.attr("upper_stage");
+    v.upper_total_mass_kg = nb::cast<double>(up.attr("total_mass_kg"));
+
+    nb::object eng = v_obj.attr("propulsion");
+    v.total_engines = nb::cast<int>(eng.attr("engine_count"));
+    v.sea_level_thrust_n = nb::cast<double>(eng.attr("sea_level_thrust_n"));
+    v.nozzle_exit_area_m2 = nb::cast<double>(eng.attr("nozzle_exit_area_m2"));
+    v.sea_level_isp_s = nb::cast<double>(eng.attr("sea_level_isp_s"));
+    v.single_engine_min_throttle = nb::cast<double>(eng.attr("min_engine_throttle"));
+    v.nominal_engine_tau_s = nb::cast<double>(eng.attr("nominal_engine_tau_s"));
+    v.gimbal_limit_deg = nb::cast<double>(eng.attr("gimbal_limit_deg"));
+    v.gimbal_rate_deg_s = nb::cast<double>(eng.attr("gimbal_rate_deg_s"));
+    v.gimbal_tau_s = nb::cast<double>(eng.attr("gimbal_tau_s"));
+    v.rcs_torque_limit_nm = nb::cast<double>(eng.attr("rcs_torque_limit_nm"));
+    v.rcs_roll_torque_limit_nm = nb::cast<double>(eng.attr("rcs_roll_torque_limit_nm"));
+    v.rcs_isp_s = nb::cast<double>(eng.attr("rcs_isp_s"));
+
+    nb::object aero = v_obj.attr("aerodynamics");
+    v.axial_cd_ascent = nb::cast<double>(aero.attr("axial_cd_ascent"));
+    v.axial_cd_descent = nb::cast<double>(aero.attr("axial_cd_descent"));
+    v.normal_cd = nb::cast<double>(aero.attr("normal_cd"));
+    v.transonic_drag_rise = nb::cast<double>(aero.attr("transonic_drag_rise"));
+    v.pressure_center_ascent_m = nb::cast<double>(aero.attr("pressure_center_ascent_m"));
+    v.pressure_center_descent_m = nb::cast<double>(aero.attr("pressure_center_descent_m"));
+    v.slender_lift_slope = nb::cast<double>(aero.attr("slender_lift_slope"));
+    v.rotation_damping = nb::cast<double>(aero.attr("rotation_damping"));
+    v.roll_damping = nb::cast<double>(aero.attr("roll_damping"));
+
+    nb::object fins = v_obj.attr("fins");
+    v.fin_mass_kg = nb::cast<double>(fins.attr("mass_kg"));
+    v.fin_station_m = nb::cast<double>(fins.attr("station_m"));
+    v.fin_mean_mass_radius_m = nb::cast<double>(fins.attr("mean_mass_radius_m"));
+    v.fin_radial_center_m = nb::cast<double>(fins.attr("radial_center_m"));
+    v.fin_installed_area_m2 = nb::cast<double>(fins.attr("installed_area_m2"));
+    v.fin_per_area_m2 = nb::cast<double>(fins.attr("per_fin_area_m2"));
+    v.fin_lift_slope_rad_inv = nb::cast<double>(fins.attr("lift_slope_rad_inv"));
+    v.fin_max_cl = nb::cast<double>(fins.attr("max_lift_coefficient"));
+    v.fin_base_cd = nb::cast<double>(fins.attr("base_drag_coefficient"));
+    v.fin_induced_drag_factor = nb::cast<double>(fins.attr("induced_drag_factor"));
+    v.fin_deflection_limit_deg = nb::cast<double>(fins.attr("deflection_limit_deg"));
+    v.fin_deflection_rate_deg_s = nb::cast<double>(fins.attr("deflection_rate_deg_s"));
+    v.fin_actuator_tau_s = nb::cast<double>(fins.attr("actuator_time_constant_s"));
+    v.fin_deployment_time_s = nb::cast<double>(fins.attr("deployment_time_s"));
+    v.fin_retraction_time_s = nb::cast<double>(fins.attr("retraction_time_s"));
+    v.fin_control_min_q_pa = nb::cast<double>(fins.attr("control_min_q_pa"));
+    v.fin_control_max_alpha_deg = nb::cast<double>(fins.attr("control_max_alpha_deg"));
+    v.fin_hinge_arm_m = nb::cast<double>(fins.attr("hinge_arm_m"));
+    v.fin_per_hinge_limit_nm = nb::cast<double>(fins.attr("per_fin_hinge_limit_nm"));
+
+    nb::object gear = v_obj.attr("landing_gear");
+    v.gear_half_span_m = nb::cast<double>(gear.attr("half_span_m"));
+    v.gear_foot_station_m = nb::cast<double>(gear.attr("foot_station_m"));
+    v.gear_anchor_station_m = nb::cast<double>(gear.attr("anchor_station_m"));
+    v.gear_deployment_time_s = nb::cast<double>(gear.attr("deployment_time_s"));
+    v.gear_per_leg_stiffness_n_m = nb::cast<double>(gear.attr("per_leg_stiffness_n_m"));
+    v.gear_per_leg_damping_n_s_m = nb::cast<double>(gear.attr("per_leg_damping_n_s_m"));
+    v.gear_max_leg_stroke_m = nb::cast<double>(gear.attr("max_leg_stroke_m"));
+    v.gear_max_leg_force_n = nb::cast<double>(gear.attr("max_leg_force_n"));
+    v.gear_settle_duration_s = nb::cast<double>(gear.attr("settle_duration_s"));
+
+    nb::object saf = v_obj.attr("safety");
+    v.safety_max_q_pa = nb::cast<double>(saf.attr("max_q_pa"));
+    v.safety_max_q_alpha_kpa_deg = nb::cast<double>(saf.attr("max_q_alpha_kpa_deg"));
+
+    nb::object ag = v_obj.attr("ascent_gate");
+    v.ascent_separation_altitude_m = nb::cast<double>(ag.attr("separation_altitude_m"));
+    v.ascent_separation_tolerance_m = nb::cast<double>(ag.attr("separation_tolerance_m"));
+    v.ascent_separation_min_main_propellant_kg =
+        nb::cast<double>(ag.attr("separation_min_main_propellant_kg"));
+
+    if (!dtg_override.is_none()) {
+        v.dual_tank_geom = extract_dual_tank_geom(dtg_override);
+    }
+    return v;
+}
+
+abi::SensorConfig3DCpp extract_sensor_config(nb::handle sc_obj) {
+    abi::SensorConfig3DCpp sc{};
+    sc.position_noise_m = nb::cast<double>(sc_obj.attr("position_noise_m"));
+    sc.velocity_noise_m_s = nb::cast<double>(sc_obj.attr("velocity_noise_m_s"));
+    sc.attitude_noise_deg = nb::cast<double>(sc_obj.attr("attitude_noise_deg"));
+    sc.gyro_noise_deg_s = nb::cast<double>(sc_obj.attr("gyro_noise_deg_s"));
+    sc.accel_noise_m_s2 = nb::cast<double>(sc_obj.attr("accel_noise_m_s2"));
+    sc.gyro_bias_deg_s = read_vec_v22<3>(sc_obj.attr("gyro_bias_deg_s"));
+    sc.accel_bias_m_s2 = read_vec_v22<3>(sc_obj.attr("accel_bias_m_s2"));
+    sc.dropout_rate = nb::cast<double>(sc_obj.attr("dropout_rate"));
+    sc.observation_delay_steps = nb::cast<int>(sc_obj.attr("observation_delay_steps"));
+    sc.action_delay_steps = nb::cast<int>(sc_obj.attr("action_delay_steps"));
+    return sc;
+}
+
+abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
+    abi::GncV2ConfigCpp g{};
+    g.use_wgs84_gravity = nb::cast<bool>(gv2_obj.attr("use_wgs84_gravity"));
+    g.use_dual_tank_mass_props = nb::cast<bool>(gv2_obj.attr("use_dual_tank_mass_props"));
+    g.use_srp_iip_feedforward = nb::cast<bool>(gv2_obj.attr("use_srp_iip_feedforward"));
+    g.use_ground_effect_feedforward = nb::cast<bool>(gv2_obj.attr("use_ground_effect_feedforward"));
+    g.use_structural_filter = nb::cast<bool>(gv2_obj.attr("use_structural_filter"));
+    g.use_strapdown_mekf = nb::cast<bool>(gv2_obj.attr("use_strapdown_mekf"));
+    g.use_online_mpc = nb::cast<bool>(gv2_obj.attr("use_online_mpc"));
+    g.use_fdir_v2 = nb::cast<bool>(gv2_obj.attr("use_fdir_v2"));
+    g.srp_nominal_eta = nb::cast<double>(gv2_obj.attr("srp_nominal_eta"));
+    g.ground_effect_nominal_coeff = nb::cast<double>(gv2_obj.attr("ground_effect_nominal_coeff"));
+    g.dual_tank_geometry = extract_dual_tank_geom(gv2_obj.attr("dual_tank_geometry"));
+    g.strict_fsw_isolation = strict_isolation;
+    return g;
+}
+
+abi::Guidance3DSettingsCpp extract_guidance_settings(nb::handle gs_obj) {
+    abi::Guidance3DSettingsCpp s{};
+    s.control_dt_s = nb::cast<double>(gs_obj.attr("control_dt_s"));
+    s.pitch_start_s = nb::cast<double>(gs_obj.attr("pitch_start_s"));
+    s.pitch_duration_s = nb::cast<double>(gs_obj.attr("pitch_duration_s"));
+    s.final_pitch_deg = nb::cast<double>(gs_obj.attr("final_pitch_deg"));
+    s.separation_alignment_preview_s = nb::cast<double>(gs_obj.attr("separation_alignment_preview_s"));
+    s.separation_alignment_blend_s = nb::cast<double>(gs_obj.attr("separation_alignment_blend_s"));
+    s.flip_max_q_pa = nb::cast<double>(gs_obj.attr("flip_max_q_pa"));
+    s.flip_rate_limit_deg_s = nb::cast<double>(gs_obj.attr("flip_rate_limit_deg_s"));
+    s.flip_accel_limit_deg_s2 = nb::cast<double>(gs_obj.attr("flip_accel_limit_deg_s2"));
+    s.attitude_rate_limit_deg_s = nb::cast<double>(gs_obj.attr("attitude_rate_limit_deg_s"));
+    s.attitude_accel_limit_deg_s2 = nb::cast<double>(gs_obj.attr("attitude_accel_limit_deg_s2"));
+    s.high_q_accel_limit_deg_s2 = nb::cast<double>(gs_obj.attr("high_q_accel_limit_deg_s2"));
+    s.high_q_threshold_pa = nb::cast<double>(gs_obj.attr("high_q_threshold_pa"));
+    s.roll_rate_limit_deg_s = nb::cast<double>(gs_obj.attr("roll_rate_limit_deg_s"));
+    s.roll_accel_limit_deg_s2 = nb::cast<double>(gs_obj.attr("roll_accel_limit_deg_s2"));
+    s.boostback_throttle_total = nb::cast<double>(gs_obj.attr("boostback_throttle_total"));
+    s.boostback_max_load_g = nb::cast<double>(gs_obj.attr("boostback_max_load_g"));
+    s.boostback_replan_period_s = nb::cast<double>(gs_obj.attr("boostback_replan_period_s"));
+    s.boostback_miss_tolerance_m = nb::cast<double>(gs_obj.attr("boostback_miss_tolerance_m"));
+    s.entry_q_trigger_pa = nb::cast<double>(gs_obj.attr("entry_q_trigger_pa"));
+    s.entry_q_cutoff_pa = nb::cast<double>(gs_obj.attr("entry_q_cutoff_pa"));
+    s.entry_heat_trigger_w_m2 = nb::cast<double>(gs_obj.attr("entry_heat_trigger_w_m2"));
+    s.entry_heat_cutoff_w_m2 = nb::cast<double>(gs_obj.attr("entry_heat_cutoff_w_m2"));
+    s.entry_min_ignite_q_pa = nb::cast<double>(gs_obj.attr("entry_min_ignite_q_pa"));
+    s.entry_min_ignite_heat_w_m2 = nb::cast<double>(gs_obj.attr("entry_min_ignite_heat_w_m2"));
+    s.entry_max_load_g = nb::cast<double>(gs_obj.attr("entry_max_load_g"));
+    s.fin_deploy_altitude_m = nb::cast<double>(gs_obj.attr("fin_deploy_altitude_m"));
+    s.glide_iip_period_s = nb::cast<double>(gs_obj.attr("glide_iip_period_s"));
+    s.glide_max_alpha_deg = nb::cast<double>(gs_obj.attr("glide_max_alpha_deg"));
+    s.glide_handoff_altitude_m = nb::cast<double>(gs_obj.attr("glide_handoff_altitude_m"));
+    s.landing_v_switch_m_s = nb::cast<double>(gs_obj.attr("landing_v_switch_m_s"));
+    s.landing_touchdown_speed_m_s = nb::cast<double>(gs_obj.attr("landing_touchdown_speed_m_s"));
+    s.landing_divert_max_tilt_deg = nb::cast<double>(gs_obj.attr("landing_divert_max_tilt_deg"));
+    s.landing_vertical_align_height_m = nb::cast<double>(gs_obj.attr("landing_vertical_align_height_m"));
+    s.landing_vertical_body_height_m = nb::cast<double>(gs_obj.attr("landing_vertical_body_height_m"));
+    s.gear_deploy_height_m = nb::cast<double>(gs_obj.attr("gear_deploy_height_m"));
+    s.use_socp_reference = nb::cast<bool>(gs_obj.attr("use_socp_reference"));
+    s.ignition_delay_budget_s = nb::cast<double>(gs_obj.attr("ignition_delay_budget_s"));
+    s.ignition_height_margin_m = nb::cast<double>(gs_obj.attr("ignition_height_margin_m"));
+    return s;
+}
+
+void bind_body_bridge_from_python(
+    plant::MuJoCoBodyBridge& br, nb::handle body_obj, nb::handle dtg_override = nb::none()
+) {
+    br.vehicle = extract_vehicle_config(body_obj.attr("vehicle"), dtg_override);
+    br.booster_bid = nb::cast<int>(body_obj.attr("booster_bid"));
+    br.ground_gid = nb::cast<int>(body_obj.attr("ground_gid"));
+    br.sloped_pad_gid = nb::cast<int>(body_obj.attr("sloped_pad_gid"));
+    br.sloped_pad_enabled = nb::cast<bool>(body_obj.attr("sloped_pad_enabled"));
+    br.pad_radius_m = nb::cast<double>(body_obj.attr("pad_radius_m"));
+    br.pad_normal_enu = read_vec_v22<3>(body_obj.attr("pad_normal_enu"));
+    br.leg_stiffness_scale_4 = read_vec_v22<4>(body_obj.attr("leg_stiffness_scale_4"));
+    br.upper_vis_gid = nb::cast<int>(body_obj.attr("upper_vis_gid"));
+
+    nb::object hull_set = body_obj.attr("hull_gids");
+    int hi = 0;
+    for (nb::handle item : hull_set) {
+        if (hi == 0) br.hull_gid_0 = nb::cast<int>(item);
+        else if (hi == 1) br.hull_gid_1 = nb::cast<int>(item);
+        ++hi;
+    }
+    auto read_i4 = [](nb::handle obj) {
+        nb::sequence seq = nb::cast<nb::sequence>(obj);
+        return std::array<int, 4>{
+            nb::cast<int>(seq[0]), nb::cast<int>(seq[1]), nb::cast<int>(seq[2]), nb::cast<int>(seq[3])
+        };
+    };
+    br.leg_bids = read_i4(body_obj.attr("leg_bids"));
+    br.leg_gids = read_i4(body_obj.attr("leg_gids"));
+    br.leg_jids = read_i4(body_obj.attr("leg_jids"));
+    br.leg_qpos_adrs = read_i4(body_obj.attr("leg_qpos_adrs"));
+    br.leg_dof_adrs = read_i4(body_obj.attr("leg_dof_adrs"));
+    br.fin_bids = read_i4(body_obj.attr("fin_bids"));
+    br.fin_qpos_adrs = read_i4(body_obj.attr("fin_qpos_adrs"));
+    br.fin_dof_adrs = read_i4(body_obj.attr("fin_dof_adrs"));
+    br.gear_extension = nb::cast<double>(body_obj.attr("gear_extension"));
+    br.upper_attached = nb::cast<bool>(body_obj.attr("upper_attached"));
+    br.struts_active = nb::cast<bool>(body_obj.attr("struts_active"));
+
+    nb::object mp_obj = body_obj.attr("current_mass_props");
+    br.current_mp.total_mass_kg = nb::cast<double>(mp_obj.attr("total_mass_kg"));
+    br.current_mp.cg_station_m = nb::cast<double>(mp_obj.attr("cg_station_m"));
+    br.current_mp.inertia_diag_kg_m2 = read_vec_v22<3>(mp_obj.attr("inertia_diag_kg_m2"));
+    br.current_mp.fuel_height_m = nb::cast<double>(mp_obj.attr("fuel_height_m"));
+
+    const auto m_addr = nb::cast<std::uintptr_t>(body_obj.attr("model").attr("_address"));
+    const auto d_addr = nb::cast<std::uintptr_t>(body_obj.attr("data").attr("_address"));
+    const auto cd_addr = nb::cast<std::uintptr_t>(body_obj.attr("_const_data").attr("_address"));
+    br.bind(m_addr, d_addr, cd_addr);
+    const int jnt_adr = br.m->body_jntadr[br.booster_bid];
+    if (jnt_adr >= 0) {
+        br.booster_qpos_adr = br.m->jnt_qposadr[jnt_adr];
+        br.booster_dof_adr = br.m->jnt_dofadr[jnt_adr];
+    }
+}
+
+/// Bit-exact NumPy PCG64 RNG stream using 4096-double chunk refills (or direct mode for mixed v1).
+class ChunkedNumpyRng final : public plant::IRngStream {
+public:
+    ChunkedNumpyRng(nb::object rng_obj, bool mixed_direct = false)
+        : rng_(std::move(rng_obj)), direct_(mixed_direct) {}
+
+    double next_normal() override {
+        if (direct_) {
+            return nb::cast<double>(rng_.attr("standard_normal")());
+        }
+        if (n_pos_ >= n_buf_.size()) {
+            nb::object arr_obj = rng_.attr("standard_normal")(kChunk);
+            auto arr = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(arr_obj);
+            n_buf_.assign(arr.data(), arr.data() + arr.size());
+            n_pos_ = 0;
+        }
+        return n_buf_[n_pos_++];
+    }
+
+    double next_uniform() override {
+        if (direct_) {
+            return nb::cast<double>(rng_.attr("random")());
+        }
+        if (u_pos_ >= u_buf_.size()) {
+            nb::object arr_obj = rng_.attr("random")(kChunk);
+            auto arr = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(arr_obj);
+            u_buf_.assign(arr.data(), arr.data() + arr.size());
+            u_pos_ = 0;
+        }
+        return u_buf_[u_pos_++];
+    }
+
+private:
+    static constexpr int kChunk = 4096;
+    nb::object rng_;
+    bool direct_{false};
+    std::vector<double> n_buf_;
+    std::size_t n_pos_{0};
+    std::vector<double> u_buf_;
+    std::size_t u_pos_{0};
+};
+
+/// Bridges C++20 FSW to Python Clarabel 2 Hz OnlineGfoldMpc3D + 1-shot solve_gfold_3d_socp.
+class PythonMpcSolverAdapter final : public abi::IMpcSolver {
+public:
+    PythonMpcSolverAdapter(nb::object ctrl_obj) : ctrl_(std::move(ctrl_obj)) {
+        online_mpc_ = ctrl_.attr("online_mpc");
+        socp_mod_ = nb::module_::import_("dm100_3d.gnc.socp_gfold");
+    }
+
+    abi::MpcSolutionCpp solve_online_mpc(const abi::MpcRequestCpp& req) override {
+        abi::MpcSolutionCpp out{};
+        if (online_mpc_.is_none()) return out;
+        nb::object sol = online_mpc_.attr("solve")(
+            nb::arg("time_s") = req.time_s,
+            nb::arg("pos0_enu_m") = std::make_tuple(req.pos0_enu_m[0], req.pos0_enu_m[1], req.pos0_enu_m[2]),
+            nb::arg("vel0_enu_m_s") = std::make_tuple(req.vel0_enu_m_s[0], req.vel0_enu_m_s[1], req.vel0_enu_m_s[2]),
+            nb::arg("mass0_kg") = req.mass0_kg,
+            nb::arg("dry_mass_kg") = req.dry_mass_kg,
+            nb::arg("t_min_n") = req.t_min_n,
+            nb::arg("t_max_n") = req.t_max_n,
+            nb::arg("isp_eff_s") = req.isp_eff_s,
+            nb::arg("gravity_m_s2") = req.gravity_m_s2,
+            nb::arg("v_touchdown_m_s") = req.v_touchdown_m_s,
+            nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(
+                req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1], req.a_aero_now_enu_m_s2[2]
+            ),
+            nb::arg("ground_effect_coeff") = req.ground_effect_coeff,
+            nb::arg("z_target_m") = req.z_target_m
+        );
+        out.total_solves = nb::cast<int>(online_mpc_.attr("total_solves"));
+        out.total_valid_solves = nb::cast<int>(online_mpc_.attr("total_valid_solves"));
+        out.max_iterations = nb::cast<int>(online_mpc_.attr("max_iterations"));
+        out.max_solve_ms = nb::cast<double>(online_mpc_.attr("max_solve_ms"));
+        if (!sol.is_none()) {
+            out.feasible = nb::cast<bool>(sol.attr("feasible"));
+            out.solve_ms = nb::cast<double>(sol.attr("solve_ms"));
+            out.iterations = nb::cast<int>(sol.attr("iterations"));
+            out.plan_start_s = nb::cast<double>(sol.attr("plan_start_s"));
+            out.flight_time_s = nb::cast<double>(sol.attr("flight_time_s"));
+            out.dt_s = nb::cast<double>(sol.attr("dt_s"));
+            nb::sequence pos_seq = nb::cast<nb::sequence>(sol.attr("pos_enu_m"));
+            nb::sequence vel_seq = nb::cast<nb::sequence>(sol.attr("vel_enu_m_s"));
+            nb::sequence acc_seq = nb::cast<nb::sequence>(sol.attr("accel_enu_m_s2"));
+            const int n_acc = std::min<int>(static_cast<int>(nb::len(acc_seq)), 16);
+            out.n_steps = n_acc;
+            for (int k = 0; k <= n_acc; ++k) {
+                out.pos_enu_m[static_cast<std::size_t>(k)] = read_vec_v22<3>(pos_seq[k]);
+                out.vel_enu_m_s[static_cast<std::size_t>(k)] = read_vec_v22<3>(vel_seq[k]);
+            }
+            for (int k = 0; k < n_acc; ++k) {
+                out.accel_enu_m_s2[static_cast<std::size_t>(k)] = read_vec_v22<3>(acc_seq[k]);
+            }
+        }
+        return out;
+    }
+
+    abi::SocpOneShotResultCpp solve_oneshot_socp(const abi::SocpOneShotRequestCpp& req) override {
+        nb::object prob = socp_mod_.attr("Gfold3DProblem")(
+            nb::arg("pos0_enu_m") = std::make_tuple(req.pos0_enu_m[0], req.pos0_enu_m[1], req.pos0_enu_m[2]),
+            nb::arg("vel0_enu_m_s") = std::make_tuple(req.vel0_enu_m_s[0], req.vel0_enu_m_s[1], req.vel0_enu_m_s[2]),
+            nb::arg("a_min_m_s2") = req.a_min_m_s2,
+            nb::arg("a_max_m_s2") = req.a_max_m_s2,
+            nb::arg("gravity_m_s2") = req.gravity_m_s2,
+            nb::arg("v_touchdown_m_s") = req.v_touchdown_m_s,
+            nb::arg("max_tilt_deg") = req.max_tilt_deg
+        );
+        nb::object sol = socp_mod_.attr("solve_gfold_3d_socp")(prob);
+        ctrl_.attr("socp_solution") = sol;
+        abi::SocpOneShotResultCpp out{};
+        out.feasible = nb::cast<bool>(sol.attr("feasible"));
+        out.solve_ms = nb::cast<double>(sol.attr("solve_ms"));
+        const std::string st = nb::cast<std::string>(sol.attr("status"));
+        out.status_code = (st == "optimal") ? 1 : (st == "infeasible" ? 2 : 0);
+        return out;
+    }
+
+private:
+    nb::object ctrl_;
+    nb::object online_mpc_;
+    nb::object socp_mod_;
+};
+
+/// Bridges 1-shot Stage-2 orbit integration at stage separation back to Python.
+class PythonSepOrbitAdapter final : public plant::ISeparationOrbitCallback {
+public:
+    PythonSepOrbitAdapter(nb::object plant_obj) : plant_(std::move(plant_obj)) {
+        phys_mod_ = nb::module_::import_("dm100_3d.physics");
+    }
+
+    void on_separation(
+        double sep_time_s, const Vec3& up_pos, const Vec3& up_vel
+    ) override {
+        nb::object orb = phys_mod_.attr("evaluate_upper_stage_orbit_3d")(
+            nb::arg("pos_sep_enu_m") = std::make_tuple(up_pos[0], up_pos[1], up_pos[2]),
+            nb::arg("vel_sep_enu_m_s") = std::make_tuple(up_vel[0], up_vel[1], up_vel[2]),
+            nb::arg("latitude_deg") = plant_.attr("scenario").attr("atmosphere").attr("latitude_deg"),
+            nb::arg("settings") = plant_.attr("vehicle").attr("upper_stage"),
+            nb::arg("replay_hz") = plant_.attr("config").attr("replay_hz"),
+            nb::arg("use_wgs84_j2") = plant_.attr("physics_v2").attr("earth_wgs84_j2")
+        );
+        plant_.attr("separation_time_s") = sep_time_s;
+        plant_.attr("upper_orbit_result") = orb;
+    }
+
+private:
+    nb::object plant_;
+    nb::object phys_mod_;
+};
+
+void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict_fsw_isolation) {
+    nb::object pv2 = plant_obj.attr("physics_v2");
+    nb::object scfg = plant_obj.attr("config");
+    nb::object scen = plant_obj.attr("scenario");
+    nb::object veh_obj = plant_obj.attr("vehicle");
+    nb::object dist_obj = scen.attr("disturbances");
+    nb::object atmo_s = scen.attr("atmosphere");
+    nb::object gv2_obj = ctrl_obj.attr("gnc_v2");
+
+    const abi::VehicleConfigCpp veh =
+        extract_vehicle_config(veh_obj, pv2.attr("dual_tank_geometry"));
+
+    // 1. Setup C++20 FSW controller (dm100_fsw)
+    const abi::GncV2ConfigCpp gnc_v2 = extract_gnc_v2(gv2_obj, strict_fsw_isolation);
+    const abi::Guidance3DSettingsCpp gs = extract_guidance_settings(ctrl_obj.attr("settings"));
+    abi::SensorConfig3DCpp fsw_sc = extract_sensor_config(ctrl_obj.attr("sensor_config"));
+    if (strict_fsw_isolation) {
+        // Phase B strict SIL isolation: FSW uses fixed nominal sensor specs (never perturbed plant specs)
+        // while preserving known communication latency & nominal noise floors.
+        fsw_sc.gyro_bias_deg_s = {0.0, 0.0, 0.0};
+        fsw_sc.accel_bias_m_s2 = {0.0, 0.0, 0.0};
+    }
+
+    const auto* fsw_atmo =
+        nb::cast<const atmo::AtmosphereLUTCORE*>(ctrl_obj.attr("forecast_atmo").attr("_cpp_lut"));
+    const auto* fsw_wind =
+        nb::cast<const atmo::Wind3DLUTCORE*>(ctrl_obj.attr("forecast_wind").attr("_cpp_lut"));
+
+    std::vector<std::array<double, 6>> sos_asc, sos_bst;
+    std::vector<std::array<double, 2>> zi_asc, zi_bst;
+    nb::object csi_obj = ctrl_obj.attr("estimator").attr("_csi_omega_filter");
+    if (!csi_obj.is_none()) {
+        auto read_mat6 = [](nb::handle m) {
+            std::vector<std::array<double, 6>> out;
+            nb::sequence rows = nb::cast<nb::sequence>(m);
+            for (std::size_t r = 0; r < nb::len(rows); ++r) {
+                out.push_back(read_vec_v22<6>(rows[r]));
+            }
+            return out;
+        };
+        auto read_mat2 = [](nb::handle m) {
+            std::vector<std::array<double, 2>> out;
+            nb::sequence rows = nb::cast<nb::sequence>(m);
+            for (std::size_t r = 0; r < nb::len(rows); ++r) {
+                out.push_back(read_vec_v22<2>(rows[r]));
+            }
+            return out;
+        };
+        sos_asc = read_mat6(csi_obj.attr("sos_ascent"));
+        sos_bst = read_mat6(csi_obj.attr("sos_booster"));
+        zi_asc = read_mat2(csi_obj.attr("_zi_unit_ascent"));
+        zi_bst = read_mat2(csi_obj.attr("_zi_unit_booster"));
+    }
+
+    PythonMpcSolverAdapter mpc_adapter(ctrl_obj);
+    nb::object fsw_fa = ctrl_obj.attr("forecast_atmo_settings");
+
+    fsw::RtlsController3DCpp cpp_ctrl{};
+    cpp_ctrl.init(
+        veh,
+        fsw_atmo,
+        fsw_wind,
+        nb::cast<double>(fsw_fa.attr("latitude_deg")),
+        nb::cast<bool>(fsw_fa.attr("coriolis_enabled")),
+        nb::cast<bool>(fsw_fa.attr("planar_coriolis_only")),
+        fsw_sc,
+        gs,
+        gnc_v2,
+        sos_asc,
+        sos_bst,
+        zi_asc,
+        zi_bst,
+        &mpc_adapter
+    );
+
+    // 2. Setup C++20 Plant episode runner (dm100_plant)
+    plant::EpisodeRunnerCpp runner{};
+    runner.vehicle = veh;
+    bind_body_bridge_from_python(runner.body, plant_obj.attr("body"), pv2.attr("dual_tank_geometry"));
+    runner.plant_atmo =
+        nb::cast<const atmo::AtmosphereLUTCORE*>(plant_obj.attr("atmo_lut").attr("_cpp_lut"));
+    runner.plant_wind =
+        nb::cast<const atmo::Wind3DLUTCORE*>(plant_obj.attr("wind_lut").attr("_cpp_lut"));
+    runner.ctrl = &cpp_ctrl;
+
+    runner.flags.earth_wgs84_j2 = nb::cast<bool>(pv2.attr("earth_wgs84_j2"));
+    runner.flags.dual_tank_slosh = nb::cast<bool>(pv2.attr("dual_tank_slosh"));
+    runner.flags.srp_interference = nb::cast<bool>(pv2.attr("srp_interference"));
+    runner.flags.ground_effect = nb::cast<bool>(pv2.attr("ground_effect"));
+    runner.flags.flex_body = nb::cast<bool>(pv2.attr("flex_body"));
+    runner.flags.dryden_turbulence = nb::cast<bool>(pv2.attr("dryden_turbulence"));
+    runner.flags.sloped_pad = nb::cast<bool>(pv2.attr("sloped_pad"));
+    runner.flags.sensors_v2 = nb::cast<bool>(pv2.attr("sensors_v2"));
+    runner.flags.faults_v2 = nb::cast<bool>(pv2.attr("faults_v2"));
+    runner.flags.gnc_v2_any = nb::cast<bool>(gv2_obj.attr("any_enabled")());
+    runner.flags.strict_fsw_isolation = strict_fsw_isolation;
+
+    nb::object ge_s = plant_obj.attr("ground_effect_settings");
+    runner.flags.ground_effect_coeff = nb::cast<double>(ge_s.attr("c_ge"));
+    runner.flags.ground_effect_lat_coeff = nb::cast<double>(ge_s.attr("c_lat"));
+    runner.flags.ground_effect_d_eff_m = nb::cast<double>(ge_s.attr("d_eff_m"));
+    runner.flags.ground_effect_taper_start_m = nb::cast<double>(ge_s.attr("taper_start_m"));
+    runner.flags.ground_effect_taper_end_m = nb::cast<double>(ge_s.attr("taper_end_m"));
+    runner.flags.ground_effect_blend_inner_m = nb::cast<double>(ge_s.attr("pad_blend_inner_m"));
+    runner.flags.ground_effect_blend_outer_m = nb::cast<double>(ge_s.attr("pad_blend_outer_m"));
+
+    runner.timing.integration_dt_s = nb::cast<double>(scfg.attr("integration_dt_s"));
+    runner.timing.control_dt_s = nb::cast<double>(scfg.attr("control_dt_s"));
+    runner.timing.contact_dt_s = nb::cast<double>(scfg.attr("contact_dt_s"));
+    runner.timing.deadline_s = nb::cast<double>(scfg.attr("deadline_s"));
+    runner.timing.replay_hz = nb::cast<double>(scfg.attr("replay_hz"));
+    runner.timing.record_replay = nb::cast<bool>(scfg.attr("record_replay"));
+    runner.timing.latitude_deg = nb::cast<double>(atmo_s.attr("latitude_deg"));
+    runner.timing.coriolis_enabled = nb::cast<bool>(atmo_s.attr("coriolis_enabled"));
+    runner.timing.planar_coriolis_only = nb::cast<bool>(atmo_s.attr("planar_coriolis_only"));
+    runner.timing.max_restarts = nb::cast<int>(veh_obj.attr("propulsion").attr("max_restarts"));
+
+    nb::object ign_s = plant_obj.attr("ignition_settings");
+    runner.timing.ign_delay_s = nb::cast<double>(ign_s.attr("delay_s"));
+    runner.timing.ign_min_buffer_kg = nb::cast<double>(ign_s.attr("minimum_buffer_kg"));
+    runner.timing.ign_min_pressure_pa = nb::cast<double>(ign_s.attr("minimum_pressure_pa"));
+
+    nb::object gear = veh_obj.attr("landing_gear");
+    runner.timing.pad_radius_gear_m = nb::cast<double>(gear.attr("pad_radius_m"));
+    runner.timing.max_standing_tilt_deg = nb::cast<double>(gear.attr("max_standing_tilt_deg"));
+    runner.timing.max_standing_speed_m_s = nb::cast<double>(gear.attr("max_standing_speed_m_s"));
+    runner.timing.max_standing_rate_deg_s = nb::cast<double>(gear.attr("max_standing_rate_deg_s"));
+
+    nb::object ag = veh_obj.attr("ascent_gate");
+    runner.timing.sep_min_speed_m_s = nb::cast<double>(ag.attr("separation_min_speed_m_s"));
+    runner.timing.sep_max_q_pa = nb::cast<double>(ag.attr("separation_max_q_pa"));
+    runner.timing.sep_max_rate_deg_s = nb::cast<double>(ag.attr("separation_max_rate_deg_s"));
+    runner.timing.sep_max_alpha_deg = nb::cast<double>(ag.attr("separation_max_alpha_deg"));
+
+    nb::object saf = veh_obj.attr("safety");
+    runner.timing.max_position_error_m = nb::cast<double>(saf.attr("max_position_error_m"));
+    runner.timing.max_horizontal_contact_speed_m_s =
+        nb::cast<double>(saf.attr("max_horizontal_contact_speed_m_s"));
+    runner.timing.max_vertical_foot_speed_m_s =
+        nb::cast<double>(saf.attr("max_vertical_foot_speed_m_s"));
+    runner.timing.max_contact_tilt_deg = nb::cast<double>(saf.attr("max_contact_tilt_deg"));
+    runner.timing.max_contact_rate_deg_s = nb::cast<double>(saf.attr("max_contact_rate_deg_s"));
+
+    runner.dist.thrust_scale = nb::cast<double>(dist_obj.attr("thrust_scale"));
+    runner.dist.drag_scale = nb::cast<double>(dist_obj.attr("drag_scale"));
+    runner.dist.inertia_scale = nb::cast<double>(dist_obj.attr("inertia_scale"));
+    nb::object irs = dist_obj.attr("inertia_roll_scale");
+    runner.dist.inertia_roll_scale = irs.is_none() ? -1.0 : nb::cast<double>(irs);
+    runner.dist.roll_disturbance_torque_nm =
+        nb::cast<double>(dist_obj.attr("roll_disturbance_torque_nm"));
+    runner.dist.roll_disturbance_start_s =
+        nb::cast<double>(dist_obj.attr("roll_disturbance_start_s"));
+    runner.dist.roll_disturbance_duration_s =
+        nb::cast<double>(dist_obj.attr("roll_disturbance_duration_s"));
+
+    runner.plant_sensor_cfg = extract_sensor_config(scen.attr("sensors"));
+
+    nb::object fs_obj = plant_obj.attr("feed_settings");
+    runner.feed_settings.main_tank_volume_m3 = nb::cast<double>(fs_obj.attr("main_tank_volume_m3"));
+    runner.feed_settings.liquid_density_kg_m3 = nb::cast<double>(fs_obj.attr("liquid_density_kg_m3"));
+    runner.feed_settings.buffer_capacity_kg = nb::cast<double>(fs_obj.attr("buffer_capacity_kg"));
+    runner.feed_settings.maximum_flow_kg_s = nb::cast<double>(fs_obj.attr("maximum_flow_kg_s"));
+    runner.feed_settings.buffer_fill_time_s = nb::cast<double>(fs_obj.attr("buffer_fill_time_s"));
+    runner.feed_settings.flow_emptying_time_s = nb::cast<double>(fs_obj.attr("flow_emptying_time_s"));
+    runner.feed_settings.acquisition_time_s = nb::cast<double>(fs_obj.attr("acquisition_time_s"));
+    runner.feed_settings.acquisition_loss_time_s =
+        nb::cast<double>(fs_obj.attr("acquisition_loss_time_s"));
+    runner.feed_settings.settled_acceleration_m_s2 =
+        nb::cast<double>(fs_obj.attr("settled_acceleration_m_s2"));
+    runner.feed_settings.regulated_pressure_pa =
+        nb::cast<double>(fs_obj.attr("regulated_pressure_pa"));
+    runner.feed_settings.minimum_pressure_pa = nb::cast<double>(fs_obj.attr("minimum_pressure_pa"));
+    runner.feed_settings.bottle_volume_m3 = nb::cast<double>(fs_obj.attr("bottle_volume_m3"));
+    runner.feed_settings.helium_total_mass_kg = nb::cast<double>(fs_obj.attr("helium_total_mass_kg"));
+    runner.feed_settings.gas_temperature_k = nb::cast<double>(fs_obj.attr("gas_temperature_k"));
+    runner.feed_settings.helium_specific_gas_constant_j_kg_k =
+        nb::cast<double>(fs_obj.attr("helium_specific_gas_constant_j_kg_k"));
+    runner.feed_settings.regulator_time_s = nb::cast<double>(fs_obj.attr("regulator_time_s"));
+    runner.feed_settings.regulator_maximum_flow_kg_s =
+        nb::cast<double>(fs_obj.attr("regulator_maximum_flow_kg_s"));
+    runner.feed_settings.regulator_head_pa = nb::cast<double>(fs_obj.attr("regulator_head_pa"));
+
+    nb::object fst_obj = plant_obj.attr("feed_state");
+    runner.feed_state.buffer_kg = nb::cast<double>(fst_obj.attr("buffer_kg"));
+    runner.feed_state.acquisition = nb::cast<double>(fst_obj.attr("acquisition"));
+    runner.feed_state.tank_gas_kg = nb::cast<double>(fst_obj.attr("tank_gas_kg"));
+    runner.feed_state.bottle_gas_kg = nb::cast<double>(fst_obj.attr("bottle_gas_kg"));
+
+    nb::object sl1 = plant_obj.attr("slosh_settings");
+    runner.slosh_v1_settings.modal_mass_fraction = nb::cast<double>(sl1.attr("modal_mass_fraction"));
+    runner.slosh_v1_settings.tank_radius_m = nb::cast<double>(sl1.attr("tank_radius_m"));
+    runner.slosh_v1_settings.tank_length_m = nb::cast<double>(sl1.attr("tank_length_m"));
+    runner.slosh_v1_settings.pendulum_length_m = nb::cast<double>(sl1.attr("pendulum_length_m"));
+    runner.slosh_v1_settings.liquid_density_kg_m3 = nb::cast<double>(sl1.attr("liquid_density_kg_m3"));
+    runner.slosh_v1_settings.surface_tension_n_m = nb::cast<double>(sl1.attr("surface_tension_n_m"));
+    runner.slosh_v1_settings.damping_ratio = nb::cast<double>(sl1.attr("damping_ratio"));
+    runner.slosh_v1_settings.viscous_decay_rate_s_inv =
+        nb::cast<double>(sl1.attr("viscous_decay_rate_s_inv"));
+    runner.slosh_v1_settings.maximum_mode_force_n =
+        nb::cast<double>(sl1.attr("maximum_mode_force_n"));
+
+    nb::object dsl = plant_obj.attr("dual_slosh_settings");
+    const auto& dtg = veh.dual_tank_geom;
+    runner.dual_slosh_params.tank_inner_radius_m = dtg.tank_inner_radius_m;
+    runner.dual_slosh_params.lox_mass_fraction = dtg.lox_mass_fraction();
+    runner.dual_slosh_params.lox_density_kg_m3 = dtg.lox_density_kg_m3;
+    runner.dual_slosh_params.ch4_density_kg_m3 = dtg.ch4_density_kg_m3;
+    runner.dual_slosh_params.lox_bottom_m = dtg.lox_bottom_m;
+    runner.dual_slosh_params.ch4_bottom_m = dtg.ch4_bottom_m;
+    runner.dual_slosh_params.ring_baffle_zeta0 = dtg.ring_baffle_zeta0;
+    runner.dual_slosh_params.ring_baffle_kb = dtg.ring_baffle_kb;
+    runner.dual_slosh_params.ring_baffle_eps_rad = dtg.ring_baffle_eps_rad;
+    runner.dual_slosh_params.damping_scale = nb::cast<double>(dsl.attr("damping_scale"));
+    runner.dual_slosh_params.surface_tension_lox_n_m =
+        nb::cast<double>(dsl.attr("surface_tension_lox_n_m"));
+    runner.dual_slosh_params.surface_tension_ch4_n_m =
+        nb::cast<double>(dsl.attr("surface_tension_ch4_n_m"));
+    runner.dual_slosh_params.viscous_decay_rate_s_inv =
+        nb::cast<double>(dsl.attr("viscous_decay_rate_s_inv"));
+    runner.dual_slosh_params.zero_g_wall_drag_s_inv =
+        nb::cast<double>(dsl.attr("zero_g_wall_drag_s_inv"));
+    runner.dual_slosh_params.wall_confinement_angle_rad =
+        nb::cast<double>(dsl.attr("wall_confinement_angle_rad"));
+    runner.dual_slosh_params.wall_confinement_radius_frac =
+        nb::cast<double>(dsl.attr("wall_confinement_radius_frac"));
+    runner.dual_slosh_params.wall_stiffness_s_inv2 =
+        nb::cast<double>(dsl.attr("wall_stiffness_s_inv2"));
+    runner.dual_slosh_params.wall_damping_s_inv = nb::cast<double>(dsl.attr("wall_damping_s_inv"));
+    runner.dual_slosh_params.wall_ramp_width_m = nb::cast<double>(dsl.attr("wall_ramp_width_m"));
+    runner.dual_slosh_params.maximum_mode_force_n =
+        nb::cast<double>(dsl.attr("maximum_mode_force_n"));
+    runner.dual_slosh_params.min_pendulum_length_m =
+        nb::cast<double>(dsl.attr("min_pendulum_length_m"));
+    runner.dual_slosh_params.max_pendulum_length_m =
+        nb::cast<double>(dsl.attr("max_pendulum_length_m"));
+
+    nb::object srp_s = plant_obj.attr("srp_settings");
+    runner.srp_settings.mach_low = nb::cast<double>(srp_s.attr("mach_low"));
+    runner.srp_settings.mach_high = nb::cast<double>(srp_s.attr("mach_high"));
+    runner.srp_settings.retro_speed_low_m_s = nb::cast<double>(srp_s.attr("retro_speed_low_m_s"));
+    runner.srp_settings.retro_speed_high_m_s = nb::cast<double>(srp_s.attr("retro_speed_high_m_s"));
+    runner.srp_settings.eta_min = nb::cast<double>(srp_s.attr("eta_min"));
+    runner.srp_settings.eta_max = nb::cast<double>(srp_s.attr("eta_max"));
+    runner.srp_settings.ct_drag_knee = nb::cast<double>(srp_s.attr("ct_drag_knee"));
+    runner.srp_settings.ct_cp_knee = nb::cast<double>(srp_s.attr("ct_cp_knee"));
+    runner.srp_settings.max_cp_shift_m = nb::cast<double>(srp_s.attr("max_cp_shift_m"));
+    runner.srp_settings.shield_scale = nb::cast<double>(srp_s.attr("shield_scale"));
+    runner.srp_settings.buffet_enabled = nb::cast<bool>(srp_s.attr("buffet_enabled"));
+    runner.srp_settings.cm_rms_peak = nb::cast<double>(srp_s.attr("cm_rms_peak"));
+    runner.srp_settings.buffet_f_low_hz = nb::cast<double>(srp_s.attr("buffet_f_low_hz"));
+    runner.srp_settings.buffet_f_high_hz = nb::cast<double>(srp_s.attr("buffet_f_high_hz"));
+
+    nb::object flex_s = plant_obj.attr("flex_settings");
+    runner.flex_settings.dt_flex_s = nb::cast<double>(flex_s.attr("dt_flex_s"));
+    runner.flex_settings.imu_station_m = nb::cast<double>(flex_s.attr("imu_station_m"));
+    runner.flex_settings.freq_mode1_scale = nb::cast<double>(flex_s.attr("freq_mode1_scale"));
+    runner.flex_settings.freq_mode2_scale = nb::cast<double>(flex_s.attr("freq_mode2_scale"));
+    runner.flex_settings.damping_scale = nb::cast<double>(flex_s.attr("damping_scale"));
+    runner.flex_settings.ascent_f1_full_hz = nb::cast<double>(flex_s.attr("ascent_f1_full_hz"));
+    runner.flex_settings.ascent_f1_meco_hz = nb::cast<double>(flex_s.attr("ascent_f1_meco_hz"));
+    runner.flex_settings.ascent_f2_full_hz = nb::cast<double>(flex_s.attr("ascent_f2_full_hz"));
+    runner.flex_settings.ascent_f2_meco_hz = nb::cast<double>(flex_s.attr("ascent_f2_meco_hz"));
+    runner.flex_settings.ascent_zeta1 = nb::cast<double>(flex_s.attr("ascent_zeta1"));
+    runner.flex_settings.ascent_zeta2 = nb::cast<double>(flex_s.attr("ascent_zeta2"));
+    runner.flex_settings.booster_f1_sep_hz = nb::cast<double>(flex_s.attr("booster_f1_sep_hz"));
+    runner.flex_settings.booster_f1_empty_hz = nb::cast<double>(flex_s.attr("booster_f1_empty_hz"));
+    runner.flex_settings.booster_f2_sep_hz = nb::cast<double>(flex_s.attr("booster_f2_sep_hz"));
+    runner.flex_settings.booster_f2_empty_hz = nb::cast<double>(flex_s.attr("booster_f2_empty_hz"));
+    runner.flex_settings.booster_zeta1 = nb::cast<double>(flex_s.attr("booster_zeta1"));
+    runner.flex_settings.booster_zeta2 = nb::cast<double>(flex_s.attr("booster_zeta2"));
+    if (runner.flags.flex_body) {
+        nb::object flex_mod = nb::module_::import_("dm100_3d.physics.flex_3d");
+        auto pmat = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
+            flex_mod.attr("_SEP_PROJ_33_TO_24")
+        );
+        const double* pp = pmat.data();
+        runner.flex_settings.sep_proj_33_to_24 = {pp[0], pp[1], pp[2], pp[3]};
+    }
+
+    // Bind chunked NumPy PCG64 RNG streams
+    const bool v1_mixed = (!runner.flags.sensors_v2) && (runner.plant_sensor_cfg.dropout_rate > 0.0);
+    ChunkedNumpyRng sensor_rng_stream(plant_obj.attr("sensor_rng"), v1_mixed);
+    runner.sensor_rng = &sensor_rng_stream;
+
+    std::unique_ptr<ChunkedNumpyRng> dryden_rng_stream;
+    nb::object dry_obj = plant_obj.attr("dryden_turbulence");
+    if (!dry_obj.is_none()) {
+        runner.has_dryden = true;
+        dryden_rng_stream = std::make_unique<ChunkedNumpyRng>(dry_obj.attr("_rng"), false);
+        nb::object ds = dry_obj.attr("settings");
+        plant::DrydenSettingsCpp dsc{};
+        dsc.sigma_m_s = nb::cast<double>(ds.attr("sigma_m_s"));
+        dsc.min_altitude_m = nb::cast<double>(ds.attr("min_altitude_m"));
+        dsc.min_airspeed_m_s = nb::cast<double>(ds.attr("min_airspeed_m_s"));
+        dsc.taper_start_alt_m = nb::cast<double>(ds.attr("taper_start_alt_m"));
+        dsc.taper_end_alt_m = nb::cast<double>(ds.attr("taper_end_alt_m"));
+        dsc.sigma_clip_mult = nb::cast<double>(ds.attr("sigma_clip_mult"));
+        dsc.jet_shear_peak_m_s = nb::cast<double>(ds.attr("jet_shear_peak_m_s"));
+        dsc.jet_shear_azimuth_deg = nb::cast<double>(ds.attr("jet_shear_azimuth_deg"));
+        dsc.jet_shear_alt_m = nb::cast<double>(ds.attr("jet_shear_alt_m"));
+        dsc.jet_shear_thickness_m = nb::cast<double>(ds.attr("jet_shear_thickness_m"));
+        runner.dryden.init(dsc, dryden_rng_stream.get());
+    }
+
+    std::unique_ptr<ChunkedNumpyRng> srp_rng_stream;
+    nb::object srp_buf_obj = plant_obj.attr("srp_buffet_filter");
+    if (!srp_buf_obj.is_none()) {
+        runner.has_srp_buffet = true;
+        srp_rng_stream = std::make_unique<ChunkedNumpyRng>(srp_buf_obj.attr("_rng"), false);
+        runner.srp_buffet.init(
+            srp_rng_stream.get(),
+            runner.srp_settings.buffet_f_low_hz,
+            runner.srp_settings.buffet_f_high_hz
+        );
+    }
+
+    nb::object fm_obj = plant_obj.attr("fault_model");
+    if (!fm_obj.is_none()) {
+        runner.has_fault_model = true;
+        nb::object fms = fm_obj.attr("settings");
+        plant::FaultSettingsCpp fsc{};
+        fsc.engine_thrust_bias_7 = read_vec_v22<7>(fms.attr("engine_thrust_bias_7"));
+        fsc.engine_ign_delay_s_7 = read_vec_v22<7>(fms.attr("engine_ign_delay_s_7"));
+        fsc.side_load_peak_n = nb::cast<double>(fms.attr("side_load_peak_n"));
+        fsc.side_load_duration_s = nb::cast<double>(fms.attr("side_load_duration_s"));
+        if (!fms.attr("engine_out_index").is_none()) {
+            fsc.engine_out_index = nb::cast<int>(fms.attr("engine_out_index"));
+        }
+        if (!fms.attr("engine_out_time_s").is_none()) {
+            fsc.has_engine_out_time = true;
+            fsc.engine_out_time_s = nb::cast<double>(fms.attr("engine_out_time_s"));
+        }
+        if (!fms.attr("engine_out_phase").is_none()) {
+            fsc.has_engine_out_phase = true;
+            fsc.engine_out_phase = str_to_phase(nb::cast<std::string>(fms.attr("engine_out_phase")));
+        }
+        fsc.engine_out_phase_elapsed_s = nb::cast<double>(fms.attr("engine_out_phase_elapsed_s"));
+        fsc.engine_out_spindown_tau_s = nb::cast<double>(fms.attr("engine_out_spindown_tau_s"));
+        if (!fms.attr("fin_jam_index").is_none()) {
+            fsc.fin_jam_index = nb::cast<int>(fms.attr("fin_jam_index"));
+        }
+        if (!fms.attr("fin_jam_time_s").is_none()) {
+            fsc.has_fin_jam_time = true;
+            fsc.fin_jam_time_s = nb::cast<double>(fms.attr("fin_jam_time_s"));
+        }
+        if (!fms.attr("fin_jam_phase").is_none()) {
+            fsc.has_fin_jam_phase = true;
+            fsc.fin_jam_phase = str_to_phase(nb::cast<std::string>(fms.attr("fin_jam_phase")));
+        }
+        fsc.fin_jam_phase_elapsed_s = nb::cast<double>(fms.attr("fin_jam_phase_elapsed_s"));
+        if (!fms.attr("fin_jam_angle_deg").is_none()) {
+            fsc.has_fin_jam_angle = true;
+            fsc.fin_jam_angle_deg = nb::cast<double>(fms.attr("fin_jam_angle_deg"));
+        }
+        const auto az7 = read_vec_v22<7>(fm_obj.attr("_eng_pulse_az"));
+        runner.fault_model.init(veh, fsc, az7);
+    }
+
+    std::unique_ptr<ChunkedNumpyRng> sv2_rng_stream;
+    nb::object sv2_obj = plant_obj.attr("sensors_v2");
+    if (!sv2_obj.is_none()) {
+        runner.has_sensors_v2 = true;
+        sv2_rng_stream = std::make_unique<ChunkedNumpyRng>(sv2_obj.attr("_rng"), false);
+        nb::object ss = sv2_obj.attr("settings");
+        plant::SensorV2SettingsCpp svs{};
+        svs.imu_rate_hz = nb::cast<double>(ss.attr("imu_rate_hz"));
+        svs.aa_cutoff_hz = nb::cast<double>(ss.attr("aa_cutoff_hz"));
+        svs.gyro_arw_scale = nb::cast<double>(ss.attr("gyro_arw_scale"));
+        svs.accel_vrw_scale = nb::cast<double>(ss.attr("accel_vrw_scale"));
+        svs.thrust_vib_rms_m_s2 = nb::cast<double>(ss.attr("thrust_vib_rms_m_s2"));
+        svs.gps_blackout_duration_s = nb::cast<double>(ss.attr("gps_blackout_duration_s"));
+        svs.gps_blackout_heat_flux_w_m2 = nb::cast<double>(ss.attr("gps_blackout_heat_flux_w_m2"));
+        svs.gps_blackout_alt_min_m = nb::cast<double>(ss.attr("gps_blackout_alt_min_m"));
+        svs.gps_blackout_alt_max_m = nb::cast<double>(ss.attr("gps_blackout_alt_max_m"));
+        svs.star_tracker_noise_deg = nb::cast<double>(ss.attr("star_tracker_noise_deg"));
+        svs.radar_max_alt_m = nb::cast<double>(ss.attr("radar_max_alt_m"));
+        svs.radar_max_tilt_deg = nb::cast<double>(ss.attr("radar_max_tilt_deg"));
+        svs.radar_sigma_m = nb::cast<double>(ss.attr("radar_sigma_m"));
+        svs.radar_alt_noise_scale = nb::cast<double>(ss.attr("radar_alt_noise_scale"));
+        svs.chamber_p_tau_s = nb::cast<double>(ss.attr("chamber_p_tau_s"));
+        svs.chamber_p_noise_std = nb::cast<double>(ss.attr("chamber_p_noise_std"));
+        svs.fin_resolver_noise_deg = nb::cast<double>(ss.attr("fin_resolver_noise_deg"));
+        svs.prop_gauge_noise_kg = nb::cast<double>(ss.attr("prop_gauge_noise_kg"));
+        svs.pad_radius_m = nb::cast<double>(ss.attr("pad_radius_m"));
+        const auto* imu_cpp = nb::cast<const sys::ImuFilter500HzCpp*>(sv2_obj.attr("_cpp_imu"));
+        runner.sensors_v2.init(svs, runner.plant_sensor_cfg, *imu_cpp, sv2_rng_stream.get());
+    }
+
+    runner.airframe_mass_offset_kg = nb::cast<double>(plant_obj.attr("airframe_mass_offset_kg"));
+    runner.actual_dry_mass_kg = nb::cast<double>(plant_obj.attr("actual_dry_mass_kg"));
+    runner.engine_tau_s = nb::cast<double>(plant_obj.attr("engine_tau_s"));
+    runner.main_prop_kg = nb::cast<double>(plant_obj.attr("main_prop_kg"));
+    runner.rcs_prop_kg = nb::cast<double>(plant_obj.attr("rcs_prop_kg"));
+
+    PythonSepOrbitAdapter orbit_adapter(plant_obj);
+    runner.orbit_cb = &orbit_adapter;
+
+    const Vec3 p0_com = read_vec_v22<3>(plant_obj.attr("_last_gps_pos"));
+    const Vec3 acc0 = read_vec_v22<3>(plant_obj.attr("_last_accel_body"));
+    runner.prepare_queues_and_init_state(p0_com, acc0[2]);
+
+    // 3. Execute entire 50 Hz closed-loop mission in pure C++20!
+    const plant::EpisodeResultCpp r = runner.run();
+
+    // 4. Sync final state back to Python `plant_obj`, `plant_obj.body`, and `ctrl_obj`
+    nb::object cfg_mod = nb::module_::import_("dm100_3d.config");
+    nb::object body_obj = plant_obj.attr("body");
+    body_obj.attr("gear_extension") = runner.body.gear_extension;
+    body_obj.attr("upper_attached") = runner.body.upper_attached;
+    body_obj.attr("struts_active") = runner.body.struts_active;
+    body_obj.attr("current_mass_props") = cfg_mod.attr("MassProperties3D")(
+        nb::arg("total_mass_kg") = runner.body.current_mp.total_mass_kg,
+        nb::arg("cg_station_m") = runner.body.current_mp.cg_station_m,
+        nb::arg("inertia_diag_kg_m2") = std::make_tuple(
+            runner.body.current_mp.inertia_diag_kg_m2[0],
+            runner.body.current_mp.inertia_diag_kg_m2[1],
+            runner.body.current_mp.inertia_diag_kg_m2[2]
+        ),
+        nb::arg("fuel_height_m") = runner.body.current_mp.fuel_height_m
+    );
+
+    plant_obj.attr("outcome") = r.outcome;
+    plant_obj.attr("phase") = phase_to_str(r.phase);
+    plant_obj.attr("mission_mode") = mission_mode_to_str(r.mission_mode);
+    plant_obj.attr("fdir_state") = fdir_state_to_str(r.fdir_state);
+    plant_obj.attr("time_s") = r.time_s;
+    plant_obj.attr("upper_attached") = r.upper_attached;
+    plant_obj.attr("on_pad") = r.on_pad;
+    plant_obj.attr("main_prop_kg") = r.main_prop_kg;
+    plant_obj.attr("rcs_prop_kg") = r.rcs_prop_kg;
+    plant_obj.attr("gear_extension") = r.gear_extension;
+    plant_obj.attr("fin_extension") = r.fin_extension;
+    plant_obj.attr("fin_deflection") =
+        std::vector<double>{r.fin_deflection[0], r.fin_deflection[1], r.fin_deflection[2], r.fin_deflection[3]};
+    plant_obj.attr("gimbal") = std::vector<double>{r.gimbal[0], r.gimbal[1]};
+    plant_obj.attr("engine_throttle") = r.engine_throttle;
+    plant_obj.attr("active_engines") = r.active_engines;
+    plant_obj.attr("restarts_used") = r.restarts_used;
+
+    plant_obj.attr("max_q_pa") = r.max_q_pa;
+    plant_obj.attr("max_heat_flux_w_m2") = r.max_heat_flux_w_m2;
+    plant_obj.attr("max_q_alpha_kpa_deg") = r.max_q_alpha_kpa_deg;
+    plant_obj.attr("max_ascent_high_q_alpha_deg") = r.max_ascent_high_q_alpha_deg;
+    plant_obj.attr("max_ascent_axial_g") = r.max_ascent_axial_g;
+    plant_obj.attr("max_recovery_g") = r.max_recovery_g;
+    plant_obj.attr("max_rate_deg_s") = r.max_rate_deg_s;
+    plant_obj.attr("max_accel_deg_s2") = r.max_accel_deg_s2;
+    plant_obj.attr("max_accel_time_s") = r.max_accel_time_s;
+    plant_obj.attr("max_accel_phase") = phase_to_str(r.max_accel_phase);
+    plant_obj.attr("max_accel_q_pa") = r.max_accel_q_pa;
+    plant_obj.attr("max_accel_alt_m") = r.max_accel_alt_m;
+    plant_obj.attr("max_accel_axes_deg_s2") = std::make_tuple(
+        r.max_accel_axes_deg_s2[0], r.max_accel_axes_deg_s2[1], r.max_accel_axes_deg_s2[2]
+    );
+    plant_obj.attr("max_accel_omega_deg_s") = std::make_tuple(
+        r.max_accel_omega_deg_s[0], r.max_accel_omega_deg_s[1], r.max_accel_omega_deg_s[2]
+    );
+    plant_obj.attr("max_accel_tau_total_nm") = std::make_tuple(
+        r.max_accel_tau_total_nm[0], r.max_accel_tau_total_nm[1], r.max_accel_tau_total_nm[2]
+    );
+    plant_obj.attr("max_accel_tau_fin_nm") = std::make_tuple(
+        r.max_accel_tau_fin_nm[0], r.max_accel_tau_fin_nm[1], r.max_accel_tau_fin_nm[2]
+    );
+    plant_obj.attr("max_accel_tau_rcs_nm") = std::make_tuple(
+        r.max_accel_tau_rcs_nm[0], r.max_accel_tau_rcs_nm[1], r.max_accel_tau_rcs_nm[2]
+    );
+    plant_obj.attr("max_accel_fin_deg") = std::make_tuple(
+        r.max_accel_fin_deg[0], r.max_accel_fin_deg[1], r.max_accel_fin_deg[2], r.max_accel_fin_deg[3]
+    );
+    plant_obj.attr("max_accel_cmd_fin_deg") = std::make_tuple(
+        r.max_accel_cmd_fin_deg[0],
+        r.max_accel_cmd_fin_deg[1],
+        r.max_accel_cmd_fin_deg[2],
+        r.max_accel_cmd_fin_deg[3]
+    );
+    plant_obj.attr("max_accel_roll_deg") = r.max_accel_roll_deg;
+    nb::dict ph_acc;
+    for (int i = 0; i < 8; ++i) {
+        if (r.phase_max_accel_seen[static_cast<std::size_t>(i)]) {
+            ph_acc[phase_to_str(static_cast<abi::PhaseId>(i))] =
+                r.phase_max_accel_deg_s2[static_cast<std::size_t>(i)];
+        }
+    }
+    plant_obj.attr("phase_max_accel_deg_s2") = ph_acc;
+
+    plant_obj.attr("max_roll_deg") = r.max_roll_deg;
+    plant_obj.attr("max_gimbal_deg") = r.max_gimbal_deg;
+    plant_obj.attr("max_fin_hinge_nm") = r.max_fin_hinge_nm;
+    plant_obj.attr("max_leg_stroke_m") = r.max_leg_stroke_m;
+    plant_obj.attr("max_leg_force_n") = r.max_leg_force_n;
+    plant_obj.attr("max_contact_load_g") = r.max_contact_load_g;
+    plant_obj.attr("body_ground_collision") = r.body_ground_collision;
+    plant_obj.attr("post_contact_max_tilt_deg") = r.post_contact_max_tilt_deg;
+    if (r.standing_stable < 0) {
+        plant_obj.attr("standing_stable") = nb::none();
+    } else {
+        plant_obj.attr("standing_stable") = (r.standing_stable != 0);
+    }
+    plant_obj.attr("feed_inventory_ok") = r.feed_inventory_ok;
+    plant_obj.attr("slosh_domain_ok") = r.slosh_domain_ok;
+
+    plant_obj.attr("peak_srp_drag_reduction") = r.peak_srp_drag_reduction;
+    plant_obj.attr("peak_ground_effect_n") = r.peak_ground_effect_n;
+    plant_obj.attr("peak_dual_slosh_force_n") = r.peak_dual_slosh_force_n;
+    plant_obj.attr("max_flex_tip_deflection_m") = r.max_flex_tip_deflection_m;
+    plant_obj.attr("max_bending_moment_nm") = r.max_bending_moment_nm;
+    plant_obj.attr("gps_blackout_total_s") = r.gps_blackout_total_s;
+    plant_obj.attr("fault_transient_peak_accel_deg_s2") = r.fault_transient_peak_accel_deg_s2;
+
+    if (!fm_obj.is_none()) {
+        if (r.has_eo_triggered) fm_obj.attr("engine_out_triggered_time_s") = r.engine_out_triggered_time_s;
+        if (r.has_fj_triggered) fm_obj.attr("fin_jam_triggered_time_s") = r.fin_jam_triggered_time_s;
+    }
+
+    if (r.separation_record.occurred) {
+        nb::dict ch;
+        ch["altitude"] = r.separation_record.checks[0];
+        ch["speed"] = r.separation_record.checks[1];
+        ch["dynamic_pressure"] = r.separation_record.checks[2];
+        ch["angular_rate"] = r.separation_record.checks[3];
+        ch["alpha"] = r.separation_record.checks[4];
+        ch["main_reserve"] = r.separation_record.checks[5];
+        ch["main_engine_off"] = r.separation_record.checks[6];
+        ch["after_observed_max_q"] = r.separation_record.checks[7];
+        nb::dict sr;
+        sr["time_s"] = r.separation_record.time_s;
+        sr["altitude_m"] = r.separation_record.altitude_m;
+        sr["speed_m_s"] = r.separation_record.speed_m_s;
+        sr["main_propellant_kg"] = r.separation_record.main_propellant_kg;
+        sr["checks_before_separation"] = ch;
+        sr["linear_momentum_residual_kg_m_s"] = r.separation_record.linear_momentum_residual_kg_m_s;
+        plant_obj.attr("separation_record") = sr;
+        plant_obj.attr("separation_time_s") = r.separation_time_s;
+    }
+
+    if (r.has_touchdown_time) {
+        plant_obj.attr("touchdown_time_s") = r.touchdown_time_s;
+    }
+    if (r.first_contact_record.occurred) {
+        const auto& fc = r.first_contact_record;
+        nb::dict crit;
+        if (fc.is_abort_criteria) {
+            crit["vertical_foot_speed"] = fc.criteria[1];
+            crit["horizontal_foot_speed"] = fc.criteria[2];
+            crit["tilt"] = fc.criteria[3];
+            crit["angular_rate"] = fc.criteria[4];
+            crit["main_propellant"] = fc.criteria[5];
+            crit["rcs_propellant"] = fc.criteria[6];
+            crit["gear_deployed"] = fc.criteria[7];
+        } else {
+            crit["position"] = fc.criteria[0];
+            crit["vertical_foot_speed"] = fc.criteria[1];
+            crit["horizontal_foot_speed"] = fc.criteria[2];
+            crit["tilt"] = fc.criteria[3];
+            crit["angular_rate"] = fc.criteria[4];
+            crit["main_propellant"] = fc.criteria[5];
+            crit["rcs_propellant"] = fc.criteria[6];
+            crit["gear_deployed"] = fc.criteria[7];
+            crit["feet_on_pad"] = fc.criteria[8];
+        }
+        nb::dict fcd;
+        fcd["time_s"] = fc.time_s;
+        fcd["pos_xy_m"] = std::make_tuple(fc.pos_xy_m[0], fc.pos_xy_m[1]);
+        fcd["position_error_m"] = fc.position_error_m;
+        fcd["vertical_foot_speed_m_s"] = fc.vertical_foot_speed_m_s;
+        fcd["horizontal_foot_speed_m_s"] = fc.horizontal_foot_speed_m_s;
+        fcd["pad_normal_speed_m_s"] = fc.pad_normal_speed_m_s;
+        fcd["pad_tangent_speed_m_s"] = fc.pad_tangent_speed_m_s;
+        fcd["tilt_deg"] = fc.tilt_deg;
+        fcd["tilt_pad_deg"] = fc.tilt_pad_deg;
+        fcd["contact_rate_deg_s"] = fc.contact_rate_deg_s;
+        fcd["criteria"] = crit;
+        plant_obj.attr("first_contact_record") = fcd;
+    }
+
+    nb::dict pstats;
+    for (int i = 0; i < 8; ++i) {
+        const auto& ps = r.phase_stats[static_cast<std::size_t>(i)];
+        if (ps.seen) {
+            nb::dict d;
+            d["start_s"] = ps.start_s;
+            d["end_s"] = ps.end_s;
+            d["max_throttle"] = ps.max_throttle;
+            d["max_throttle_cmd"] = ps.max_throttle_cmd;
+            d["steps"] = ps.steps;
+            pstats[phase_to_str(static_cast<abi::PhaseId>(i))] = d;
+        }
+    }
+    plant_obj.attr("phase_stats") = pstats;
+
+    // Optional 50 Hz replay frames
+    if (!r.replay_frames.empty()) {
+        nb::object iface_mod = nb::module_::import_("dm100_3d.interfaces");
+        nb::object rf_cls = iface_mod.attr("ReplayFrame3D");
+        nb::list frames;
+        const bool v2_replay = runner.flags.any_physics_v2() || runner.flags.gnc_v2_any;
+        nb::object upper_pose_fn = plant_obj.attr("_upper_stage_pose_at");
+        for (const auto& rf : r.replay_frames) {
+            nb::tuple up_pair = nb::cast<nb::tuple>(upper_pose_fn(rf.time_s));
+            nb::object eng_t7 = nb::none();
+            nb::object flex_tip = nb::none();
+            nb::object gps_blk = nb::none();
+            nb::object fdir_st = nb::none();
+            nb::object mpc_ms = nb::none();
+            nb::object ge_f = nb::none();
+            nb::object mpc_traj = nb::none();
+            if (v2_replay) {
+                eng_t7 = nb::cast(std::make_tuple(
+                    rf.engine_throttles_7[0], rf.engine_throttles_7[1], rf.engine_throttles_7[2],
+                    rf.engine_throttles_7[3], rf.engine_throttles_7[4], rf.engine_throttles_7[5],
+                    rf.engine_throttles_7[6]
+                ));
+                flex_tip = nb::cast(std::make_tuple(rf.flex_tip_deflection_m[0], rf.flex_tip_deflection_m[1]));
+                gps_blk = nb::cast(rf.gps_blackout);
+                fdir_st = nb::cast(fdir_state_to_str(rf.fdir_state));
+                mpc_ms = nb::cast(rf.mpc_solve_ms);
+                ge_f = nb::cast(rf.ground_effect_force_n);
+                if (rf.has_mpc_traj && rf.mpc_traj_len > 0) {
+                    nb::list tlist;
+                    for (int k = 0; k < rf.mpc_traj_len; ++k) {
+                        const auto& pt = rf.mpc_traj_enu[static_cast<std::size_t>(k)];
+                        tlist.append(std::make_tuple(pt[0], pt[1], pt[2]));
+                    }
+                    mpc_traj = nb::tuple(tlist);
+                }
+            }
+            frames.append(rf_cls(
+                nb::arg("time_s") = rf.time_s,
+                nb::arg("phase") = phase_to_str(rf.phase),
+                nb::arg("pos_enu_m") = std::make_tuple(rf.pos_enu_m[0], rf.pos_enu_m[1], rf.pos_enu_m[2]),
+                nb::arg("quat_wxyz") = std::make_tuple(rf.quat_wxyz[0], rf.quat_wxyz[1], rf.quat_wxyz[2], rf.quat_wxyz[3]),
+                nb::arg("vel_enu_m_s") = std::make_tuple(rf.vel_enu_m_s[0], rf.vel_enu_m_s[1], rf.vel_enu_m_s[2]),
+                nb::arg("omega_body_rad_s") = std::make_tuple(rf.omega_body_rad_s[0], rf.omega_body_rad_s[1], rf.omega_body_rad_s[2]),
+                nb::arg("throttle") = rf.throttle,
+                nb::arg("active_engines") = rf.active_engines,
+                nb::arg("gimbal_rad") = std::make_tuple(rf.gimbal_rad[0], rf.gimbal_rad[1]),
+                nb::arg("rcs_torque_nm") = std::make_tuple(rf.rcs_torque_nm[0], rf.rcs_torque_nm[1], rf.rcs_torque_nm[2]),
+                nb::arg("fin_extension") = rf.fin_extension,
+                nb::arg("fin_deflection_rad") = std::make_tuple(
+                    rf.fin_deflection_rad[0], rf.fin_deflection_rad[1], rf.fin_deflection_rad[2], rf.fin_deflection_rad[3]
+                ),
+                nb::arg("gear_extension") = rf.gear_extension,
+                nb::arg("leg_stroke_m") = std::make_tuple(
+                    rf.leg_stroke_m[0], rf.leg_stroke_m[1], rf.leg_stroke_m[2], rf.leg_stroke_m[3]
+                ),
+                nb::arg("dynamic_pressure_pa") = rf.dynamic_pressure_pa,
+                nb::arg("mach") = rf.mach,
+                nb::arg("alpha_deg") = rf.alpha_deg,
+                nb::arg("main_propellant_kg") = rf.main_propellant_kg,
+                nb::arg("rcs_propellant_kg") = rf.rcs_propellant_kg,
+                nb::arg("upper_attached") = rf.upper_attached,
+                nb::arg("upper_pos_enu_m") = up_pair[0],
+                nb::arg("upper_quat_wxyz") = up_pair[1],
+                nb::arg("base_pos_enu_m") = std::make_tuple(rf.base_pos_enu_m[0], rf.base_pos_enu_m[1], rf.base_pos_enu_m[2]),
+                nb::arg("cg_station_m") = rf.cg_station_m,
+                nb::arg("heat_flux_w_m2") = rf.heat_flux_w_m2,
+                nb::arg("engine_throttles_7") = eng_t7,
+                nb::arg("flex_tip_deflection_m") = flex_tip,
+                nb::arg("gps_blackout") = gps_blk,
+                nb::arg("fdir_state") = fdir_st,
+                nb::arg("mpc_solve_ms") = mpc_ms,
+                nb::arg("ground_effect_force_n") = ge_f,
+                nb::arg("mpc_predicted_traj_enu") = mpc_traj
+            ));
+        }
+        plant_obj.attr("replay_frames") = frames;
+    }
+
+    // Sync FSW diagnostics channel & FDIR metrics back to `ctrl_obj`
+    nb::object iface_mod = nb::module_::import_("dm100_3d.interfaces");
+    const bool mpc_used = gnc_v2.use_online_mpc && r.fsw_diag.mpc_valid_solves > 0;
+    const char* socp_st_str =
+        mpc_used ? "mpc_optimal"
+                 : (r.socp_has_solution ? (r.socp_status_code == 1 ? "optimal" : "infeasible")
+                                        : "unused");
+    ctrl_obj.attr("last_diag") = iface_mod.attr("GuidanceDiagnostics3D")(
+        nb::arg("phase") = phase_to_str(r.fsw_diag.phase),
+        nb::arg("roll_deg") = r.fsw_diag.roll_deg,
+        nb::arg("socp_solver_used") = r.fsw_diag.socp_solver_used,
+        nb::arg("socp_solver_status") = socp_st_str,
+        nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
+    );
+    nb::object fdir_obj = ctrl_obj.attr("fdir");
+    if (!fdir_obj.is_none()) {
+        fdir_obj.attr("engine_out_detected_time_s") =
+            r.fdir_has_eo_detect ? nb::cast(r.fdir_eo_detect_time_s) : nb::none();
+        fdir_obj.attr("fin_jam_detected_time_s") =
+            r.fdir_has_fj_detect ? nb::cast(r.fdir_fj_detect_time_s) : nb::none();
+        fdir_obj.attr("abort_triggered_time_s") =
+            r.fdir_has_abort ? nb::cast(r.fdir_abort_time_s) : nb::none();
+        fdir_obj.attr("engine_failed") = std::vector<bool>(
+            r.fdir_engine_failed_7.begin(), r.fdir_engine_failed_7.end()
+        );
+        fdir_obj.attr("fin_jammed") = std::vector<bool>(
+            r.fdir_fin_jammed_4.begin(), r.fdir_fin_jammed_4.end()
+        );
+        fdir_obj.attr("mission_mode") = mission_mode_to_str(r.mission_mode);
+    }
+}
+
+}  // namespace
+
+void register_v22_bindings(nb::module_& m) {
+    m.def("fsw_abi_version", &fsw::fsw_abi_version);
+    m.def("mujoco_bridge_version", []() {
+        nb::module_::import_("mujoco");
+        return plant::MuJoCoApi::instance().mj_version();
+    });
+
+    m.def(
+        "run_episode_cpp",
+        &run_episode_cpp_impl,
+        nb::arg("plant"),
+        nb::arg("controller"),
+        nb::arg("strict_fsw_isolation") = false
+    );
+
+    m.def(
+        "mass_properties_3d_cpp",
+        [](double total_mass_kg,
+           double gear_extension,
+           nb::handle vehicle_obj,
+           bool upper_attached,
+           double airframe_mass_offset_kg,
+           double inertia_scale,
+           nb::object inertia_roll_scale_obj,
+           bool dual_tank,
+           nb::object rcs_prop_obj) {
+            const auto v = extract_vehicle_config(vehicle_obj);
+            const double roll_sc =
+                inertia_roll_scale_obj.is_none() ? -1.0 : nb::cast<double>(inertia_roll_scale_obj);
+            const double rcs_kg = rcs_prop_obj.is_none() ? -1.0 : nb::cast<double>(rcs_prop_obj);
+            const auto mp = abi::mass_properties_3d(
+                total_mass_kg,
+                gear_extension,
+                v,
+                upper_attached,
+                airframe_mass_offset_kg,
+                inertia_scale,
+                roll_sc,
+                dual_tank,
+                rcs_kg
+            );
+            return std::make_tuple(
+                mp.total_mass_kg,
+                mp.cg_station_m,
+                std::make_tuple(
+                    mp.inertia_diag_kg_m2[0], mp.inertia_diag_kg_m2[1], mp.inertia_diag_kg_m2[2]
+                ),
+                mp.fuel_height_m
+            );
+        },
+        nb::arg("total_mass_kg"),
+        nb::arg("gear_extension"),
+        nb::arg("vehicle"),
+        nb::arg("upper_attached") = false,
+        nb::arg("airframe_mass_offset_kg") = 0.0,
+        nb::arg("inertia_scale") = 1.0,
+        nb::arg("inertia_roll_scale") = nb::none(),
+        nb::arg("dual_tank") = false,
+        nb::arg("rcs_propellant_kg") = nb::none()
+    );
+
+    nb::class_<plant::MuJoCoBodyBridge>(m, "MuJoCoBodyBridgeCpp")
+        .def(nb::init<>())
+        .def("bind_from_body", [](plant::MuJoCoBodyBridge& self, nb::handle body_obj) {
+            bind_body_bridge_from_python(self, body_obj);
+        })
+        .def(
+            "step_physics",
+            [](plant::MuJoCoBodyBridge& self,
+               double dt_s,
+               nb::handle force_w,
+               nb::handle torque_w,
+               bool has_g,
+               double g_mag,
+               nb::handle p_com) {
+                self.step_physics(
+                    dt_s,
+                    read_vec_v22<3>(force_w),
+                    read_vec_v22<3>(torque_w),
+                    has_g,
+                    g_mag,
+                    read_vec_v22<3>(p_com)
+                );
+            }
+        )
+        .def(
+            "sample_contact_tuple",
+            [](const plant::MuJoCoBodyBridge& self) {
+                const auto c = self.sample_contact();
+                return std::make_tuple(
+                    c.force_world_n,
+                    c.torque_body_nm,
+                    c.leg_normal_n,
+                    c.leg_stroke_m,
+                    c.leg_in_contact,
+                    c.any_contact,
+                    c.body_ground_collision,
+                    c.contact_load_g
+                );
+            }
+        )
+        .def("get_com_state_tuple", [](const plant::MuJoCoBodyBridge& self) {
+            Vec3 p{}, v{}, om{};
+            Vec4 q{};
+            self.get_com_state(p, v, q, om);
+            return std::make_tuple(p, v, q, om);
+        });
+}

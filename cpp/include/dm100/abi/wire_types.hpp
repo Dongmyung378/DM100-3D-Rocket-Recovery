@@ -1,0 +1,472 @@
+#pragma once
+
+/// Pure C++20 POD wire ABI bridging DM100 3D Plant and Flight Software (FSW).
+///
+/// Architectural invariant (SIL/HIL isolation):
+///   - ZERO dependency on <mujoco/mujoco.h> or any dm100/plant/* header.
+///   - TelemetryPacket3DCpp carries strictly sensor-observable, delayed, noisy values.
+///   - ActuatorCommand3DCpp carries strictly controller outputs.
+
+#include <array>
+#include <cstdint>
+#include <cmath>
+
+#include "dm100/linalg.hpp"
+
+namespace dm100::abi {
+
+/// Canonical 8-phase RTLS mission state machine enumeration.
+enum class PhaseId : std::uint8_t {
+    Ascent = 0,
+    Flip = 1,
+    Boostback = 2,
+    Coast = 3,
+    EntryBurn = 4,
+    AeroGlide = 5,
+    LandingBurn = 6,
+    TouchdownSettle = 7,
+};
+
+enum class MissionModeId : std::uint8_t {
+    Rtls = 0,
+    DownrangeSplashdownAbort = 1,
+    Asds = 2,
+};
+
+enum class FdirStateId : std::uint8_t {
+    Nominal = 0,
+    EngineOutRtls = 1,
+    EngineOutAbort = 2,
+    FinJam = 3,
+    MultiFault = 4,
+};
+
+/// Exact body-frame (x_b, y_b) nozzle centers [m]: 0=center, 1..6=60 deg*(i-1) @ r=0.92 m.
+inline constexpr double kEngineRingRadiusM = 0.92;
+inline constexpr std::array<std::array<double, 2>, 7> kEngineNozzleXyM{{
+    {0.0, 0.0},
+    {0.92, 0.0},
+    {0.46, 0.7967433714816835},    // 0.92 * cos/sin(60 deg)
+    {-0.46, 0.7967433714816835},   // 0.92 * cos/sin(120 deg)
+    {-0.92, 0.0},                  // 0.92 * cos/sin(180 deg)
+    {-0.46, -0.7967433714816835},  // 0.92 * cos/sin(240 deg)
+    {0.46, -0.7967433714816835},   // 0.92 * cos/sin(300 deg)
+}};
+
+inline constexpr std::array<std::array<bool, 7>, 3> kSymmetric3EngMasks{{
+    {true, true, false, false, true, false, false},  // [0, 1, 4]
+    {true, false, true, false, false, true, false},  // [0, 2, 5]
+    {true, false, false, true, false, false, true},  // [0, 3, 6]
+}};
+
+inline constexpr std::array<std::array<double, 2>, 4> kLegUnitDirs{{
+    {1.0, 0.0},
+    {-1.0, 0.0},
+    {0.0, 1.0},
+    {0.0, -1.0},
+}};
+
+inline constexpr std::array<std::array<double, 2>, 4> kFinUnitDirs{{
+    {1.0, 0.0},
+    {-1.0, 0.0},
+    {0.0, 1.0},
+    {0.0, -1.0},
+}};
+
+[[nodiscard]] inline std::array<bool, 7> default_engine_mask_for_count(int active_engines) noexcept {
+    if (active_engines >= 7) return {true, true, true, true, true, true, true};
+    if (active_engines >= 3) return kSymmetric3EngMasks[0];
+    if (active_engines >= 1) return {true, false, false, false, false, false, false};
+    return {false, false, false, false, false, false, false};
+}
+
+/// Strictly causal 6DOF telemetry delivered from Plant/Sensors to FSW.
+struct TelemetryPacket3DCpp {
+    double time_s{0.0};
+    double measurement_time_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec4 quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 omega_body_rad_s{0.0, 0.0, 0.0};
+    Vec3 accel_body_m_s2{0.0, 0.0, 0.0};
+    double main_propellant_kg{0.0};
+    double rcs_propellant_kg{0.0};
+    double gear_extension{0.0};
+    Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
+    double fin_extension{0.0};
+    Vec2 gimbal_rad{0.0, 0.0};
+    double engine_throttle{0.0};
+    bool upper_attached{true};
+    bool on_pad{true};
+    bool touchdown_detected{false};
+    int active_engines{0};
+    int restarts_used{0};
+    bool packet_dropped{false};
+
+    // DM100 3D v2 causal multi-sensor telemetry channels
+    bool gps_valid{true};
+    bool has_gps_pos{false};
+    Vec3 gps_pos_enu_m{0.0, 0.0, 0.0};
+    bool has_gps_vel{false};
+    Vec3 gps_vel_enu_m_s{0.0, 0.0, 0.0};
+    bool attitude_valid{true};
+    bool star_tracker_valid{false};
+    bool has_star_tracker_quat{false};
+    Vec4 star_tracker_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    bool radar_alt_valid{false};
+    double radar_range_m{0.0};
+    bool has_chamber_p_7{false};
+    std::array<double, 7> engine_chamber_pressure_ratio_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+};
+
+/// 6DOF actuator commands issued by FSW to the Plant.
+struct ActuatorCommand3DCpp {
+    double throttle_cmd{0.0};
+    int active_engines{0};
+    Vec2 gimbal_rad{0.0, 0.0};
+    Vec3 rcs_torque_nm{0.0, 0.0, 0.0};
+    Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
+    bool deploy_fins{false};
+    bool deploy_gear{false};
+    PhaseId phase{PhaseId::Ascent};
+    bool has_engine_mask_7{false};
+    std::array<bool, 7> engine_mask_7{false, false, false, false, false, false, false};
+    bool has_engine_throttles_7{false};
+    std::array<double, 7> engine_throttles_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    MissionModeId mission_mode{MissionModeId::Rtls};
+    FdirStateId fdir_state{FdirStateId::Nominal};
+};
+
+/// Estimated 6DOF state produced by CausalEstimator3DCpp for FSW consumption.
+struct EstimatedState3DCpp {
+    double time_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec4 quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 omega_body_rad_s{0.0, 0.0, 0.0};
+    Vec3 accel_bias_world_m_s2{0.0, 0.0, 0.0};
+    Vec3 gyro_bias_body_rad_s{0.0, 0.0, 0.0};
+    Vec3 torque_bias_body_nm{0.0, 0.0, 0.0};
+    double main_propellant_kg{0.0};
+    double rcs_propellant_kg{0.0};
+    double gear_extension{0.0};
+    Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
+    double fin_extension{0.0};
+    Vec2 gimbal_rad{0.0, 0.0};
+    double engine_throttle{0.0};
+    bool upper_attached{true};
+    bool on_pad{true};
+    bool touchdown_detected{false};
+    int active_engines{0};
+    int restarts_used{0};
+    bool gps_blackout{false};
+    bool has_radar_foot_height{false};
+    double radar_foot_height_m{0.0};
+};
+
+/// Pure POD FDIR status snapshot.
+struct FdirStatus3DCpp {
+    FdirStateId fdir_state{FdirStateId::Nominal};
+    MissionModeId mission_mode{MissionModeId::Rtls};
+    std::array<bool, 7> engine_failed_7{false, false, false, false, false, false, false};
+    std::array<bool, 4> fin_jammed_4{false, false, false, false};
+    Vec4 fin_jam_angles_rad_4{0.0, 0.0, 0.0, 0.0};
+    bool has_eo_time{false};
+    double engine_out_detected_time_s{0.0};
+    bool has_fj_time{false};
+    double fin_jam_detected_time_s{0.0};
+    bool has_abort_time{false};
+    double abort_triggered_time_s{0.0};
+};
+
+/// Online 2 Hz GFOLD MPC solve request (FSW -> external Clarabel or native solver).
+struct MpcRequestCpp {
+    double time_s{0.0};
+    Vec3 pos0_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel0_enu_m_s{0.0, 0.0, 0.0};
+    double mass0_kg{0.0};
+    double dry_mass_kg{0.0};
+    double t_min_n{0.0};
+    double t_max_n{0.0};
+    double isp_eff_s{325.0};
+    double gravity_m_s2{9.80665};
+    double v_touchdown_m_s{0.38};
+    Vec3 a_aero_now_enu_m_s2{0.0, 0.0, 0.0};
+    double ground_effect_coeff{0.0};
+    double z_target_m{30.0};
+};
+
+/// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
+struct MpcSolutionCpp {
+    bool feasible{false};
+    double solve_ms{0.0};
+    int iterations{0};
+    double plan_start_s{0.0};
+    double flight_time_s{0.0};
+    double dt_s{0.0};
+    int n_steps{0};  // number of control intervals (pos/vel have n_steps + 1)
+    std::array<Vec3, 17> pos_enu_m{};
+    std::array<Vec3, 17> vel_enu_m_s{};
+    std::array<Vec3, 16> accel_enu_m_s2{};
+    int total_solves{0};
+    int total_valid_solves{0};
+    int max_iterations{0};
+    double max_solve_ms{0.0};
+};
+
+/// One-shot 3->1 switch 3D GFOLD SOCP request (for v1/v2 diagnostics parity).
+struct SocpOneShotRequestCpp {
+    Vec3 pos0_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel0_enu_m_s{0.0, 0.0, 0.0};
+    double a_min_m_s2{0.0};
+    double a_max_m_s2{0.0};
+    double gravity_m_s2{9.80665};
+    double v_touchdown_m_s{0.65};
+    double max_tilt_deg{20.0};
+};
+
+struct SocpOneShotResultCpp {
+    bool feasible{false};
+    double solve_ms{0.0};
+    int status_code{0};  // 0=unused, 1=optimal, 2=infeasible
+};
+
+/// Abstract MPC solver callback injected into FSW (keeps Clarabel out of dm100_fsw).
+class IMpcSolver {
+public:
+    virtual ~IMpcSolver() = default;
+    [[nodiscard]] virtual MpcSolutionCpp solve_online_mpc(const MpcRequestCpp& req) = 0;
+    [[nodiscard]] virtual SocpOneShotResultCpp solve_oneshot_socp(
+        const SocpOneShotRequestCpp& req
+    ) = 0;
+};
+
+/// Separate FSW diagnostics channel (eliminates Plant peeking at private FSW attributes).
+struct FswDiagnosticsCpp {
+    PhaseId phase{PhaseId::Ascent};
+    double roll_deg{0.0};
+    bool socp_solver_used{false};
+    double socp_solve_ms{0.0};
+    int active_engines{0};
+    bool vertical_body{false};
+    int mpc_solves{0};
+    int mpc_valid_solves{0};
+    int mpc_max_iter{0};
+    bool last_step_mpc_solved{false};
+    double last_step_mpc_solve_ms{0.0};
+    bool has_mpc_traj{false};
+    int mpc_traj_len{0};
+    std::array<Vec3, 16> mpc_traj_enu{};
+};
+
+/// Dual-tank geometry parameters matching config.py:DualTankGeometry.
+struct DualTankGeomCpp {
+    double tank_inner_radius_m{1.50};
+    double of_ratio{3.6};
+    double lox_density_kg_m3{1141.0};
+    double ch4_density_kg_m3{422.0};
+    double ch4_bottom_m{2.60};
+    double lox_bottom_m{9.20};
+    double ch4_tank_volume_m3{39.0};
+    double lox_tank_volume_m3{52.0};
+    double common_bulkhead_dome_depth_m{1.061};
+    double ring_baffle_zeta0{0.080};
+    double ring_baffle_kb{0.08};
+    double ring_baffle_eps_rad{1e-3};
+
+    [[nodiscard]] double lox_mass_fraction() const noexcept {
+        return of_ratio / (1.0 + of_ratio);
+    }
+};
+
+/// Complete immutable vehicle physical/geometry specification shared by ABI.
+struct VehicleConfigCpp {
+    // Geometry
+    double body_length_m{24.0};
+    double body_radius_m{1.55};
+    double nozzle_radius_m{0.78};
+    double nozzle_station_m{-0.2};
+    double engine_station_m{0.8};
+    double engine_mass_kg{1050.0};
+    double airframe_mass_kg{3750.0};
+    double airframe_station_m{11.5};
+    double gear_mass_kg{800.0};
+    double gear_retracted_station_m{2.0};
+    double gear_deployed_station_m{0.3};
+    double tank_bottom_m{3.0};
+    double propellant_density_kg_m3{830.0};
+    double rcs_station_m{22.4};
+    double rcs_arm_m{9.5};
+    double upper_station_m{28.0};
+    double upper_length_m{9.0};
+
+    // Propellant
+    double main_propellant_kg{69500.0};
+    double rcs_propellant_kg{300.0};
+    double upper_total_mass_kg{24000.0};
+
+    // Propulsion
+    int total_engines{7};
+    double sea_level_thrust_n{1550000.0};
+    double nozzle_exit_area_m2{1.4113};
+    double sea_level_isp_s{325.0};
+    double single_engine_min_throttle{0.36};
+    double nominal_engine_tau_s{0.04};
+    double gimbal_limit_deg{6.0};
+    double gimbal_rate_deg_s{60.0};
+    double gimbal_tau_s{0.06};
+    double rcs_torque_limit_nm{100000.0};
+    double rcs_roll_torque_limit_nm{18000.0};
+    double rcs_isp_s{260.0};
+
+    // Aerodynamics
+    double axial_cd_ascent{0.40};
+    double axial_cd_descent{1.65};
+    double normal_cd{0.80};
+    double transonic_drag_rise{0.20};
+    double pressure_center_ascent_m{11.5};
+    double pressure_center_descent_m{11.0};
+    double slender_lift_slope{2.0};
+    double rotation_damping{0.30};
+    double roll_damping{0.08};
+
+    // Fins
+    double fin_mass_kg{600.0};
+    double fin_station_m{22.4};
+    double fin_mean_mass_radius_m{1.55};
+    double fin_radial_center_m{2.15};
+    double fin_installed_area_m2{6.0};
+    double fin_per_area_m2{1.5};
+    double fin_lift_slope_rad_inv{2.8};
+    double fin_max_cl{1.0};
+    double fin_base_cd{0.35};
+    double fin_induced_drag_factor{0.50};
+    double fin_deflection_limit_deg{20.0};
+    double fin_deflection_rate_deg_s{60.0};
+    double fin_actuator_tau_s{0.08};
+    double fin_deployment_time_s{2.0};
+    double fin_retraction_time_s{2.0};
+    double fin_control_min_q_pa{80.0};
+    double fin_control_max_alpha_deg{25.0};
+    double fin_hinge_arm_m{0.12};
+    double fin_per_hinge_limit_nm{7500.0};
+
+    // Landing gear
+    double gear_half_span_m{4.0};
+    double gear_foot_station_m{-1.0};
+    double gear_anchor_station_m{1.2};
+    double gear_deployment_time_s{2.0};
+    double gear_per_leg_stiffness_n_m{80000.0};
+    double gear_per_leg_damping_n_s_m{22500.0};
+    double gear_max_leg_stroke_m{0.90};
+    double gear_max_leg_force_n{250000.0};
+    double gear_settle_duration_s{5.0};
+
+    // Flight safety & ascent gate limits (read-only vehicle spec)
+    double safety_max_q_pa{42000.0};
+    double safety_max_q_alpha_kpa_deg{150.0};
+    double ascent_separation_altitude_m{60000.0};
+    double ascent_separation_tolerance_m{16000.0};
+    double ascent_separation_min_main_propellant_kg{12300.0};
+
+    // Dual tank geometry
+    DualTankGeomCpp dual_tank_geom{};
+
+    [[nodiscard]] double booster_dry_mass_kg() const noexcept {
+        return engine_mass_kg + airframe_mass_kg + gear_mass_kg + fin_mass_kg;
+    }
+    [[nodiscard]] double booster_wet_mass_kg() const noexcept {
+        return booster_dry_mass_kg() + main_propellant_kg + rcs_propellant_kg;
+    }
+    [[nodiscard]] double launch_mass_kg() const noexcept {
+        return booster_wet_mass_kg() + upper_total_mass_kg;
+    }
+    [[nodiscard]] std::pair<double, double> throttle_bounds(int active_engines) const noexcept {
+        if (active_engines <= 0) return {0.0, 0.0};
+        const double frac = static_cast<double>(std::min(active_engines, total_engines)) /
+                            static_cast<double>(total_engines);
+        return {single_engine_min_throttle * frac, frac};
+    }
+    [[nodiscard]] double quantize_throttle(
+        double requested_total, int active_engines
+    ) const noexcept {
+        if (active_engines <= 0 || requested_total <= 1e-6) return 0.0;
+        const auto [lo, hi] = throttle_bounds(active_engines);
+        return clamp_val(requested_total, lo, hi);
+    }
+};
+
+/// Guidance settings matching guidance_3d.py:Guidance3DSettings.
+struct Guidance3DSettingsCpp {
+    double control_dt_s{0.02};
+    double pitch_start_s{8.0};
+    double pitch_duration_s{10.0};
+    double final_pitch_deg{6.4};
+    double separation_alignment_preview_s{8.0};
+    double separation_alignment_blend_s{4.0};
+    double flip_max_q_pa{250.0};
+    double flip_rate_limit_deg_s{11.0};
+    double flip_accel_limit_deg_s2{2.8};
+    double attitude_rate_limit_deg_s{10.0};
+    double attitude_accel_limit_deg_s2{2.8};
+    double high_q_accel_limit_deg_s2{1.5};
+    double high_q_threshold_pa{5000.0};
+    double roll_rate_limit_deg_s{8.0};
+    double roll_accel_limit_deg_s2{2.4};
+    double boostback_throttle_total{3.0 / 7.0};
+    double boostback_max_load_g{3.85};
+    double boostback_replan_period_s{0.40};
+    double boostback_miss_tolerance_m{70.0};
+    double entry_q_trigger_pa{26500.0};
+    double entry_q_cutoff_pa{25500.0};
+    double entry_heat_trigger_w_m2{62000.0};
+    double entry_heat_cutoff_w_m2{58000.0};
+    double entry_min_ignite_q_pa{350.0};
+    double entry_min_ignite_heat_w_m2{10000.0};
+    double entry_max_load_g{4.10};
+    double fin_deploy_altitude_m{58000.0};
+    double glide_iip_period_s{0.25};
+    double glide_max_alpha_deg{16.0};
+    double glide_handoff_altitude_m{950.0};
+    double landing_v_switch_m_s{100.0};
+    double landing_touchdown_speed_m_s{0.65};
+    double landing_divert_max_tilt_deg{20.0};
+    double landing_vertical_align_height_m{48.0};
+    double landing_vertical_body_height_m{20.0};
+    double gear_deploy_height_m{400.0};
+    bool use_socp_reference{true};
+    double ignition_delay_budget_s{0.28};
+    double ignition_height_margin_m{80.0};
+};
+
+/// GNC v2 feature toggles & strictly causal nominal feedforward constants (config.py:GncV2Config).
+struct GncV2ConfigCpp {
+    bool use_wgs84_gravity{false};
+    bool use_dual_tank_mass_props{false};
+    bool use_srp_iip_feedforward{false};
+    bool use_ground_effect_feedforward{false};
+    bool use_structural_filter{false};
+    bool use_strapdown_mekf{false};
+    bool use_online_mpc{false};
+    bool use_fdir_v2{false};
+    double srp_nominal_eta{0.40};
+    double ground_effect_nominal_coeff{0.06};
+    DualTankGeomCpp dual_tank_geometry{};
+    bool strict_fsw_isolation{false};
+};
+
+/// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.
+struct SensorConfig3DCpp {
+    double position_noise_m{0.0};
+    double velocity_noise_m_s{0.0};
+    double attitude_noise_deg{0.0};
+    double gyro_noise_deg_s{0.0};
+    double accel_noise_m_s2{0.0};
+    Vec3 gyro_bias_deg_s{0.0, 0.0, 0.0};
+    Vec3 accel_bias_m_s2{0.0, 0.0, 0.0};
+    double dropout_rate{0.0};
+    int observation_delay_steps{0};
+    int action_delay_steps{0};
+};
+
+}  // namespace dm100::abi

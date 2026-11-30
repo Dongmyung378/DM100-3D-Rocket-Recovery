@@ -27,6 +27,7 @@ for _env_var in (
 
 import numpy as np  # noqa: E402
 
+from dm100_3d._backend import active_backend_name, use_cpp_full_engine  # noqa: E402
 from dm100_3d.config import GncV2Config, PhysicsV2Config  # noqa: E402
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
@@ -76,9 +77,17 @@ def _derive_sensor_seed(case_seed: int, *, physics_preset: str, case_index: int)
 
 
 def _run_one(
-    payload: tuple[Scenario3D, int, str | None, frozenset[str], str, str],
+    payload: tuple[Scenario3D, int, str | None, frozenset[str], str, str, bool],
 ) -> dict[str, Any]:
-    scen, case_idx, replay_dir_str, replay_allowlist, phys_preset, gnc_preset = payload
+    (
+        scen,
+        case_idx,
+        replay_dir_str,
+        replay_allowlist,
+        phys_preset,
+        gnc_preset,
+        strict_fsw_isolation,
+    ) = payload
     want_replay = replay_dir_str is not None and scen.name in replay_allowlist
     t0 = perf_counter()
     try:
@@ -99,11 +108,15 @@ def _run_one(
                 sensor_seed=sensor_seed,
                 physics_v2=phys_v2,
                 gnc_v2=gnc_v2,
+                strict_fsw_isolation=strict_fsw_isolation,
             ),
         )
         summary["wall_time_s"] = perf_counter() - t0
         summary["physics_v2_preset"] = phys_preset
         summary["gnc_v2_preset"] = gnc_preset
+        summary["strict_fsw_isolation"] = strict_fsw_isolation
+        summary["backend"] = active_backend_name()
+        summary["cpp_full_engine"] = use_cpp_full_engine()
         if want_replay and replay_dir_str is not None:
             out_path = Path(replay_dir_str) / f"{scen.name}_50hz.json"
             export_replay_json(frames, out_path, metadata=summary)
@@ -241,6 +254,12 @@ def main() -> None:
         help="GncV2Config preset ('legacy', 'm1', 'm2', or 'full')",
     )
     parser.add_argument(
+        "--strict-fsw-isolation",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enforce v2.2 strict SIL isolation (use --no-strict-fsw-isolation for v2.1.1 parity)",
+    )
+    parser.add_argument(
         "--case-timeout-s",
         type=float,
         default=900.0,
@@ -295,6 +314,7 @@ def main() -> None:
                         replay_allowlist,
                         args.physics_v2_preset,
                         args.gnc_v2_preset,
+                        args.strict_fsw_isolation,
                     ),
                 ): c.name
                 for idx, c in pending

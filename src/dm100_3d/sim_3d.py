@@ -12,12 +12,13 @@ Couples:
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import acos, degrees, exp, hypot, isfinite, radians, sin, sqrt
 from typing import Any
 
 import numpy as np
 
+from dm100_3d._backend import get_cpp_backend, use_cpp_full_engine
 from dm100_3d.config import (
     G0,
     R_AIR,
@@ -123,6 +124,7 @@ class SimConfig3D:
     sensor_seed: int = 1378
     physics_v2: PhysicsV2Config = field(default_factory=PhysicsV2Config)
     gnc_v2: GncV2Config = field(default_factory=GncV2Config)
+    strict_fsw_isolation: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -636,6 +638,11 @@ class MuJoCoPlant3D:
             self._last_gps_pos = gps_pos  # type: ignore[assignment]
             self._last_gps_vel = gps_vel  # type: ignore[assignment]
 
+        sensed_throttle = self.engine_throttle
+        if self.config.strict_fsw_isolation:
+            pc_7 = s_out["engine_chamber_pressure_ratio_7"]
+            sensed_throttle = max(0.0, min(1.0, sum(float(v) for v in pc_7) / 7.0))  # type: ignore[union-attr]
+
         dropped = (
             self._last_packet is not None
             and sc.dropout_rate > 0.0
@@ -656,7 +663,7 @@ class MuJoCoPlant3D:
                 fin_deflection_rad=s_out["fin_deflection_rad"],  # type: ignore[arg-type]
                 fin_extension=self.fin_extension,
                 gimbal_rad=(self.gimbal[0], self.gimbal[1]),
-                engine_throttle=self.engine_throttle,
+                engine_throttle=sensed_throttle,
                 upper_attached=self.upper_attached,
                 on_pad=self.on_pad,
                 touchdown_detected=self.touchdown_time_s is not None,
@@ -688,7 +695,7 @@ class MuJoCoPlant3D:
                 fin_deflection_rad=s_out["fin_deflection_rad"],  # type: ignore[arg-type]
                 fin_extension=self.fin_extension,
                 gimbal_rad=(self.gimbal[0], self.gimbal[1]),
-                engine_throttle=self.engine_throttle,
+                engine_throttle=sensed_throttle,
                 upper_attached=self.upper_attached,
                 on_pad=self.on_pad,
                 touchdown_detected=self.touchdown_time_s is not None,
@@ -2068,28 +2075,48 @@ def run_flight_3d(
     scen = scenario or Scenario3D()
     scfg = sim_config or SimConfig3D(seed=scen.seed, sensor_seed=scen.seed + 1000)
     plant = MuJoCoPlant3D(vehicle=cfg, scenario=scen, sim_config=scfg)
+    fsw_sensor_cfg = (
+        replace(
+            scen.sensors,
+            gyro_bias_deg_s=(0.0, 0.0, 0.0),
+            accel_bias_m_s2=(0.0, 0.0, 0.0),
+        )
+        if scfg.strict_fsw_isolation
+        else scen.sensors
+    )
     ctrl: ControllerProtocol3D = controller or RtlsController3D(
         vehicle=cfg,
         atmo_settings=scen.atmosphere,
         wind_config=scen.wind,
-        sensor_config=scen.sensors,
+        sensor_config=fsw_sensor_cfg,
         guidance_settings=guidance_settings,
         gnc_v2=scfg.gnc_v2,
     )
 
-    dt_ctrl = scfg.control_dt_s
-    v2_replay = scfg.record_replay and (scfg.physics_v2.any_enabled() or scfg.gnc_v2.any_enabled())
-    while not plant.done:
-        pkt = plant.telemetry()
-        cmd = ctrl.step(pkt)
-        if v2_replay and isinstance(ctrl, RtlsController3D):
-            plant.set_step_mpc_telemetry(
-                solve_ms=ctrl._last_step_mpc_solve_ms,
-                predicted_traj_enu=(
-                    ctrl._last_step_mpc_traj_enu if ctrl._last_step_mpc_solved else None
-                ),
-            )
-        plant.step(cmd, dt_ctrl)
+    cpp = get_cpp_backend()
+    if (
+        cpp is not None
+        and use_cpp_full_engine()
+        and controller is None
+        and isinstance(ctrl, RtlsController3D)
+    ):
+        cpp.run_episode_cpp(plant, ctrl, strict_fsw_isolation=scfg.strict_fsw_isolation)
+    else:
+        dt_ctrl = scfg.control_dt_s
+        v2_replay = scfg.record_replay and (
+            scfg.physics_v2.any_enabled() or scfg.gnc_v2.any_enabled()
+        )
+        while not plant.done:
+            pkt = plant.telemetry()
+            cmd = ctrl.step(pkt)
+            if v2_replay and isinstance(ctrl, RtlsController3D):
+                plant.set_step_mpc_telemetry(
+                    solve_ms=ctrl._last_step_mpc_solve_ms,
+                    predicted_traj_enu=(
+                        ctrl._last_step_mpc_traj_enu if ctrl._last_step_mpc_solved else None
+                    ),
+                )
+            plant.step(cmd, dt_ctrl)
 
     summary = plant.summary()
     diag = ctrl.diagnostics()

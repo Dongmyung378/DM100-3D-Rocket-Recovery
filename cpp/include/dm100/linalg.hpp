@@ -190,4 +190,33 @@ struct Mat {
     }
 };
 
+// Convenience math operators & aliases shared across dm100::abi / dm100::fsw / dm100::plant
+[[nodiscard]] constexpr double deg2rad(double deg) noexcept { return deg * kDegToRad; }
+[[nodiscard]] constexpr double rad2deg(double rad) noexcept { return rad * kRadToDeg; }
+[[nodiscard]] inline double norm3(const Vec3& v) noexcept { return v3_norm(v); }
+[[nodiscard]] constexpr Vec3 cross3(const Vec3& a, const Vec3& b) noexcept {
+    return v3_cross(a, b);
+}
+[[nodiscard]] constexpr Vec3 mat3_vec(const Mat3& m, const Vec3& v) noexcept {
+    return m3_mul_v3(m, v);
+}
+[[nodiscard]] constexpr Vec3 mat3_t_vec(const Mat3& m, const Vec3& v) noexcept {
+    return m3_tmul_v3(m, v);
+}
+
+[[nodiscard]] constexpr Vec3 operator+(const Vec3& a, const Vec3& b) noexcept {
+    return v3_add(a, b);
+}
+[[nodiscard]] constexpr Vec3 operator-(const Vec3& a, const Vec3& b) noexcept {
+    return v3_sub(a, b);
+}
+[[nodiscard]] constexpr Vec3 operator*(const Vec3& a, double s) noexcept { return v3_scale(a, s); }
+[[nodiscard]] constexpr Vec3 operator*(double s, const Vec3& a) noexcept { return v3_scale(a, s); }
+[[nodiscard]] constexpr Vec4 operator+(const Vec4& a, const Vec4& b) noexcept {
+    return {a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]};
+}
+[[nodiscard]] constexpr Vec4 operator-(const Vec4& a, const Vec4& b) noexcept {
+    return {a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]};
+}
+
 }  // namespace dm100

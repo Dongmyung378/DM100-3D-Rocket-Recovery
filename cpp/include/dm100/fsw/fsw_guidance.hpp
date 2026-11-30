@@ -1,0 +1,2852 @@
+#pragma once
+
+/// Pure C++20 8-Phase Causal 6DOF RTLS Guidance & Control Core (`RtlsController3DCpp`).
+///
+/// Strictly belongs to `dm100_fsw` — ZERO <mujoco/mujoco.h> or dm100/plant/* dependencies.
+/// Exact IEEE-754 float64 mirror of `src/dm100_3d/gnc/guidance_3d.py:RtlsController3D` (v2.1.1).
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <utility>
+#include <vector>
+
+#include "dm100/abi/mass_properties.hpp"
+#include "dm100/abi/wire_types.hpp"
+#include "dm100/atmosphere_wind.hpp"
+#include "dm100/coords.hpp"
+#include "dm100/earth_wgs84.hpp"
+#include "dm100/forces_3d.hpp"
+#include "dm100/fsw/fsw_allocator.hpp"
+#include "dm100/fsw/fsw_estimator.hpp"
+#include "dm100/fsw/fsw_fdir.hpp"
+#include "dm100/gnc/trajectory_pred.hpp"
+#include "dm100/linalg.hpp"
+#include "dm100/srp_ge_feed.hpp"
+
+namespace dm100::fsw {
+
+/// Exact C++20 mirror of `ground_effect_3d.py:ground_effect_nominal_lift_n`.
+[[nodiscard]] inline double ground_effect_nominal_lift_n(
+    double nozzle_height_m,
+    double thrust_n,
+    double c_ge_nom = 0.06,
+    double d_eff_m = 1.56,
+    double taper_start_m = 12.0,
+    double taper_end_m = 15.0
+) noexcept {
+    if (thrust_n <= 1.0 || nozzle_height_m >= taper_end_m) return 0.0;
+    const double w_ge =
+        1.0 - smoothstep((nozzle_height_m - taper_start_m) / std::max(taper_end_m - taper_start_m, 1e-6));
+    if (w_ge <= 1e-9) return 0.0;
+    const double h_clamped = std::max(0.0, nozzle_height_m);
+    return w_ge * thrust_n * c_ge_nom * std::exp(-h_clamped / (2.4 * d_eff_m));
+}
+
+/// Exact C++20 mirror of `socp_gfold.py:_predict_zero_tilt_1d`.
+[[nodiscard]] inline std::pair<double, double> predict_zero_tilt_1d(
+    double pos,
+    double vel,
+    double theta,
+    double omega,
+    double g_eff,
+    double a_att,
+    double x_horizon_cap_s = 3.2
+) noexcept {
+    const double a_eff = std::max(a_att * 0.88, 1e-4);
+    double t_tot = 0.0;
+    double dv = 0.0;
+    if (theta * omega > 0.0) {
+        const double t1 = std::abs(omega) / a_eff;
+        const double th_pk = theta + 0.5 * omega * t1;
+        const double dv1 = g_eff * std::sin(0.5 * (theta + th_pk)) * t1;
+        const double t2 = 2.0 * std::sqrt(std::abs(th_pk) / a_eff);
+        const double dv2 = g_eff * std::sin(0.5 * th_pk) * t2;
+        t_tot = t1 + t2;
+        dv = dv1 + dv2;
+    } else {
+        const double stop_ang = 0.5 * omega * omega / a_eff;
+        if (stop_ang <= std::abs(theta)) {
+            const double v_mid = std::sqrt(0.5 * omega * omega + a_eff * std::abs(theta));
+            t_tot = std::max(0.0, (2.0 * v_mid - std::abs(omega)) / a_eff);
+            dv = g_eff * std::sin(0.45 * theta) * t_tot;
+        } else {
+            const double t1 = std::abs(omega) / a_eff;
+            const double th_over = theta + 0.5 * omega * t1;
+            const double dv1 = g_eff * std::sin(0.5 * (theta + th_over)) * t1;
+            const double t2 = 2.0 * std::sqrt(std::abs(th_over) / a_eff);
+            const double dv2 = g_eff * std::sin(0.5 * th_over) * t2;
+            t_tot = t1 + t2;
+            dv = dv1 + dv2;
+        }
+    }
+    const double v_zero = vel + dv;
+    const double p_zero = pos + 0.45 * vel + 0.5 * dv * std::min(t_tot, x_horizon_cap_s);
+    return {p_zero, v_zero};
+}
+
+/// Exact C++20 mirror of `socp_gfold.py:predict_zero_tilt_state_3d`.
+[[nodiscard]] inline std::pair<Vec2, Vec2> predict_zero_tilt_state_3d(
+    const Vec2& pos_xy_m,
+    const Vec2& vel_xy_m_s,
+    const Vec2& tilt_xy_rad,
+    const Vec2& tilt_rate_xy_rad_s,
+    double thrust_accel_m_s2,
+    double att_accel_rad_s2,
+    double x_horizon_cap_s = 3.2
+) noexcept {
+    const auto [xz, vxz] = predict_zero_tilt_1d(
+        pos_xy_m[0], vel_xy_m_s[0], tilt_xy_rad[0], tilt_rate_xy_rad_s[0],
+        thrust_accel_m_s2, att_accel_rad_s2, x_horizon_cap_s
+    );
+    const auto [yz, vyz] = predict_zero_tilt_1d(
+        pos_xy_m[1], vel_xy_m_s[1], tilt_xy_rad[1], tilt_rate_xy_rad_s[1],
+        thrust_accel_m_s2, att_accel_rad_s2, x_horizon_cap_s
+    );
+    return {{xz, yz}, {vxz, vyz}};
+}
+
+/// Classic Brent-Dekker root finder mirroring `scipy.optimize.brentq(f, a, b, xtol, maxiter)`.
+template <typename Func>
+[[nodiscard]] inline double brentq_cpp(
+    Func&& f, double a, double b, double fa, double fb, double xtol = 0.02, int maxiter = 20
+) noexcept {
+    constexpr double rtol = 8.881784197001252e-16;  // 4 * eps
+    double xpre = a, xcur = b;
+    double fpre = fa, fcur = fb;
+    if (fpre == 0.0) return xpre;
+    if (fcur == 0.0) return xcur;
+    double xblk = 0.0, fblk = 0.0, spre = 0.0, scur = 0.0;
+    for (int i = 0; i < maxiter; ++i) {
+        if (fpre != 0.0 && fcur != 0.0 &&
+            ((fpre < 0.0 && fcur > 0.0) || (fpre > 0.0 && fcur < 0.0))) {
+            xblk = xpre;
+            fblk = fpre;
+            spre = scur = xcur - xpre;
+        }
+        if (std::abs(fblk) < std::abs(fcur)) {
+            xpre = xcur;
+            xcur = xblk;
+            xblk = xpre;
+            fpre = fcur;
+            fcur = fblk;
+            fblk = fpre;
+        }
+        const double delta = (xtol + rtol * std::abs(xcur)) * 0.5;
+        const double sbis = (xblk - xcur) * 0.5;
+        if (fcur == 0.0 || std::abs(sbis) < delta) {
+            return xcur;
+        }
+        if (std::abs(spre) > delta && std::abs(fcur) < std::abs(fpre)) {
+            double stry = 0.0;
+            if (xpre == xblk) {
+                stry = -fcur * (xcur - xpre) / (fcur - fpre);
+            } else {
+                const double dpre = (fpre - fcur) / (xpre - xcur);
+                const double dblk = (fblk - fcur) / (xblk - xcur);
+                stry = -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre));
+            }
+            if (2.0 * std::abs(stry) < std::min(std::abs(spre), 3.0 * std::abs(sbis) - delta)) {
+                spre = scur;
+                scur = stry;
+            } else {
+                spre = sbis;
+                scur = sbis;
+            }
+        } else {
+            spre = sbis;
+            scur = sbis;
+        }
+        xpre = xcur;
+        fpre = fcur;
+        if (std::abs(scur) > delta) {
+            xcur += scur;
+        } else {
+            xcur += (sbis > 0.0) ? delta : -delta;
+        }
+        fcur = f(xcur);
+    }
+    return xcur;
+}
+
+struct AttAllocOpts {
+    bool has_rate_limit{false};
+    double rate_limit_deg_s{10.0};
+    bool has_roll_rate_limit{false};
+    double roll_rate_limit_deg_s{8.0};
+    bool has_accel_limit{false};
+    double accel_limit_deg_s2{2.8};
+    bool allow_fin{false};
+    bool has_thrust_tilt{false};
+    Vec2 thrust_tilt_cmd_body_xy{0.0, 0.0};
+    double rcs_deadband_nm{0.0};
+    bool high_q_guard{true};
+    double accel_guard_deg_s2{3.5};
+    bool use_xy_torque_bias{false};
+    bool has_engine_mask_7{false};
+    std::array<bool, 7> engine_mask_7{};
+};
+
+class RtlsController3DCpp {
+public:
+    abi::VehicleConfigCpp vehicle{};
+    forces::VehicleForceParams force_params{};
+    abi::GncV2ConfigCpp gnc_v2{};
+    abi::Guidance3DSettingsCpp settings{};
+    abi::SensorConfig3DCpp sensor_config{};
+
+    const atmo::AtmosphereLUTCORE* forecast_atmo{nullptr};
+    const atmo::Wind3DLUTCORE* forecast_wind{nullptr};
+    double latitude_deg{37.0};
+    bool coriolis_enabled{true};
+    bool planar_coriolis_only{false};
+    gnc::TrajectoryPredParams traj_params{};
+
+    PriorityControlAllocator3DCpp allocator{};
+    CausalEstimator3DCpp estimator{};
+    bool fdir_enabled{false};
+    CausalFdir3DCpp fdir{};
+    abi::IMpcSolver* mpc_solver{nullptr};
+
+    // Mission phase state
+    abi::PhaseId phase{abi::PhaseId::Ascent};
+    bool cutoff_pending{false};
+    bool has_sep_align_started{false};
+    double sep_align_started_s{0.0};
+    bool has_flip_started{false};
+    double flip_started_s{0.0};
+    bool has_boost_started{false};
+    double boost_started_s{0.0};
+    Vec2 boost_dir_xy{-1.0, 0.0};
+    double boost_end_s{0.0};
+    double next_replan_s{0.0};
+    bool entry_burn_done{false};
+    bool entry_single_engine{false};
+    bool has_entry_burn_started{false};
+    double entry_burn_started_s{0.0};
+    bool has_glide_started{false};
+    double glide_started_s{0.0};
+    bool has_landing_started{false};
+    double landing_started_s{0.0};
+    bool landing_single_engine{false};
+    bool in_vertical_body{false};
+    bool has_vb_started{false};
+    double vb_started_s{0.0};
+
+    Vec2 land_bxy_smooth_{0.0, 0.0};
+    double land_bz_smooth_{0.0};
+    Vec2 vb_wind_trim_xy_{0.0, 0.0};
+    Vec2 eb_steer_xy_deg_{0.0, 0.0};
+    Vec2 eb_iip_vel_xy_m_s_{0.0, 0.0};
+    Vec2 glide_alpha_xy_deg_{0.0, 0.0};
+    double cached_drag_scale{1.0};
+    double last_iip_time_s{-1e9};
+    double last_peak_q_time_s{-1e9};
+    Vec2 cached_iip_xy_m{0.0, 0.0};
+    bool has_cached_unpowered_q{false};
+    double cached_unpowered_q_pa{0.0};
+    double cached_unpowered_qdot_w_m2{0.0};
+
+    // One-shot SOCP & Online 2 Hz MPC cache
+    bool has_socp_solution{false};
+    abi::SocpOneShotResultCpp socp_solution{};
+    double socp_plan_start_s{0.0};
+
+    bool has_mpc_valid_sol{false};
+    abi::MpcSolutionCpp mpc_last_valid_sol{};
+    double mpc_last_solve_time_s{-1e9};
+    double mpc_last_valid_solve_time_s{-1e9};
+    int mpc_total_solves{0};
+    int mpc_total_valid_solves{0};
+    int mpc_max_iterations{0};
+    double mpc_max_solve_ms{0.0};
+    static constexpr double kMpcReplanPeriodS = 0.50;
+    static constexpr double kMpcLeadTimeS = 0.02;
+    static constexpr double kMpcMaxFallbackHoldS = 1.50;
+
+    bool was_upper_attached_{true};
+    bool has_fdir_status_{false};
+    abi::FdirStatus3DCpp fdir_status_{};
+    bool has_land_mask_7_{false};
+    std::array<bool, 7> land_mask_7_{};
+    bool has_td_started_{false};
+    double td_started_s_{0.0};
+    int prev_eo_count_{0};
+    int prev_fj_count_{0};
+    bool mpc_terminal_latched_{false};
+
+    // Healthy-fin causal command delay model
+    Vec4 fin_model_rad_{0.0, 0.0, 0.0, 0.0};
+    static constexpr std::size_t kFinQueueCap = 16;
+    std::array<Vec4, kFinQueueCap> fin_cmd_queue_{};
+    std::size_t fin_q_head_{0};
+    std::size_t fin_q_count_{0};
+
+    // Latest diagnostics snapshot (strictly separate channel)
+    abi::FswDiagnosticsCpp last_diag{};
+
+    void init(
+        const abi::VehicleConfigCpp& veh,
+        const atmo::AtmosphereLUTCORE* atmo_ptr,
+        const atmo::Wind3DLUTCORE* wind_ptr,
+        double lat_deg,
+        bool coriolis,
+        bool planar_coriolis,
+        const abi::SensorConfig3DCpp& sc,
+        const abi::Guidance3DSettingsCpp& gs,
+        const abi::GncV2ConfigCpp& gv2,
+        const std::vector<std::array<double, 6>>& sos_ascent,
+        const std::vector<std::array<double, 6>>& sos_booster,
+        const std::vector<std::array<double, 2>>& zi_unit_ascent,
+        const std::vector<std::array<double, 2>>& zi_unit_booster,
+        abi::IMpcSolver* mpc_ptr
+    ) {
+        *this = RtlsController3DCpp{};
+        vehicle = veh;
+        force_params = make_force_params(veh);
+        gnc_v2 = gv2;
+        settings = gs;
+        sensor_config = sc;
+        forecast_atmo = atmo_ptr;
+        forecast_wind = wind_ptr;
+        latitude_deg = lat_deg;
+        coriolis_enabled = coriolis;
+        planar_coriolis_only = planar_coriolis;
+        mpc_solver = (gv2.use_online_mpc || gs.use_socp_reference) ? mpc_ptr : nullptr;
+
+        allocator.init(veh);
+        estimator.init(
+            veh,
+            atmo_ptr,
+            wind_ptr,
+            lat_deg,
+            coriolis,
+            planar_coriolis,
+            sc,
+            gs.control_dt_s,
+            gv2,
+            sos_ascent,
+            sos_booster,
+            zi_unit_ascent,
+            zi_unit_booster
+        );
+        fdir_enabled = gv2.use_fdir_v2;
+        if (fdir_enabled) {
+            fdir.reset(
+                veh, gs.control_dt_s, sc.observation_delay_steps, sc.action_delay_steps
+            );
+        }
+
+        // Build TrajectoryPredParams once
+        traj_params.body_radius_m = veh.body_radius_m;
+        traj_params.fin_installed_area_m2 = veh.fin_installed_area_m2;
+        traj_params.axial_cd_descent = veh.axial_cd_descent;
+        traj_params.fin_base_drag_coeff = veh.fin_base_cd;
+        traj_params.transonic_drag_rise = veh.transonic_drag_rise;
+        traj_params.sea_level_thrust_n = veh.sea_level_thrust_n;
+        traj_params.nozzle_exit_area_m2 = veh.nozzle_exit_area_m2;
+        traj_params.sea_level_isp_s = veh.sea_level_isp_s;
+        traj_params.engine_count = veh.total_engines;
+        traj_params.min_engine_throttle = veh.single_engine_min_throttle;
+        traj_params.booster_dry_mass_kg = veh.booster_dry_mass_kg();
+        traj_params.launch_mass_kg = veh.launch_mass_kg();
+        traj_params.fin_deploy_altitude_m = gs.fin_deploy_altitude_m;
+        traj_params.boostback_throttle_total = gs.boostback_throttle_total;
+        traj_params.boostback_max_load_g = gs.boostback_max_load_g;
+        traj_params.ignition_delay_budget_s = gs.ignition_delay_budget_s;
+        traj_params.entry_min_ignite_q_pa = gs.entry_min_ignite_q_pa;
+        traj_params.entry_min_ignite_heat_w_m2 = gs.entry_min_ignite_heat_w_m2;
+        traj_params.entry_q_trigger_pa = gs.entry_q_trigger_pa;
+        traj_params.entry_heat_trigger_w_m2 = gs.entry_heat_trigger_w_m2;
+        traj_params.entry_q_cutoff_pa = gs.entry_q_cutoff_pa;
+        traj_params.entry_heat_cutoff_w_m2 = gs.entry_heat_cutoff_w_m2;
+        traj_params.entry_max_load_g = gs.entry_max_load_g;
+        traj_params.latitude_deg = lat_deg;
+        traj_params.coriolis_enabled = coriolis;
+        traj_params.planar_coriolis_only = planar_coriolis;
+        traj_params.use_wgs84_gravity = gv2.use_wgs84_gravity;
+        traj_params.use_srp_iip_feedforward = gv2.use_srp_iip_feedforward;
+        traj_params.srp_nominal_eta = gv2.srp_nominal_eta;
+        traj_params.use_structural_filter = gv2.use_structural_filter;
+    }
+
+    [[nodiscard]] abi::ActuatorCommand3DCpp step(const abi::TelemetryPacket3DCpp& pkt) {
+        last_diag.last_step_mpc_solved = false;
+        last_diag.last_step_mpc_solve_ms = 0.0;
+        last_diag.has_mpc_traj = false;
+        last_diag.mpc_traj_len = 0;
+
+        if (was_upper_attached_ && !pkt.upper_attached) {
+            estimator.reset_for_separation(pkt.pos_enu_m, pkt.vel_enu_m_s, pkt.time_s);
+            was_upper_attached_ = false;
+        }
+
+        abi::EstimatedState3DCpp est = estimator.observe(pkt);
+
+        if (fdir_enabled) {
+            const double mass_f = nominal_mass(est);
+            const double rho_f = forecast_atmo->at(est.pos_enu_m[2])[2];
+            const Vec3 v_air_f = air_vel(est);
+            const double q_f = 0.5 * rho_f * v3_dot(v_air_f, v_air_f);
+            fdir_status_ = fdir.update(
+                pkt,
+                q_f,
+                est.vel_enu_m_s,
+                est.pos_enu_m,
+                est.accel_bias_world_m_s2,
+                est.torque_bias_body_nm,
+                mass_f
+            );
+            has_fdir_status_ = true;
+
+            int eo_cnt = 0;
+            for (bool b : fdir.engine_failed) {
+                if (b) ++eo_cnt;
+            }
+            if (eo_cnt > prev_eo_count_) {
+                estimator.reset_torque_bias_on_reconfig(est.upper_attached, false);
+                est.torque_bias_body_nm[0] = 0.0;
+                est.torque_bias_body_nm[1] = 0.0;
+                prev_eo_count_ = eo_cnt;
+            }
+            int fj_cnt = 0;
+            for (bool b : fdir.fin_jammed) {
+                if (b) ++fj_cnt;
+            }
+            if (fj_cnt > prev_fj_count_ ||
+                (fj_cnt > 0 && fdir.has_fj_time &&
+                 (est.time_s - fdir.fin_jam_detected_time_s) <= 0.75)) {
+                estimator.reset_torque_bias_on_reconfig(est.upper_attached, true);
+                est.torque_bias_body_nm[2] = 0.0;
+                prev_fj_count_ = fj_cnt;
+            }
+        }
+
+        auto finish = [&](abi::ActuatorCommand3DCpp cmd_out) noexcept {
+            estimator.record_command(est.time_s, cmd_out);
+            if (fdir_enabled) {
+                fdir.record_command(cmd_out);
+            }
+            if (gnc_v2.use_structural_filter) {
+                if (est.fin_extension < 0.05) {
+                    fin_model_rad_ = {0.0, 0.0, 0.0, 0.0};
+                    fin_q_head_ = 0;
+                    fin_q_count_ = 0;
+                } else {
+                    if (fin_q_count_ < kFinQueueCap) {
+                        fin_cmd_queue_[(fin_q_head_ + fin_q_count_) % kFinQueueCap] =
+                            cmd_out.fin_deflection_rad;
+                        ++fin_q_count_;
+                    } else {
+                        fin_cmd_queue_[fin_q_head_] = cmd_out.fin_deflection_rad;
+                        fin_q_head_ = (fin_q_head_ + 1) % kFinQueueCap;
+                    }
+                    Vec4 u_exec{0.0, 0.0, 0.0, 0.0};
+                    if (static_cast<int>(fin_q_count_) > sensor_config.action_delay_steps) {
+                        u_exec = fin_cmd_queue_[fin_q_head_];
+                        fin_q_head_ = (fin_q_head_ + 1) % kFinQueueCap;
+                        --fin_q_count_;
+                    }
+                    const double dt_f = settings.control_dt_s;
+                    const double f_tau = vehicle.fin_actuator_tau_s;
+                    const double f_rate = deg2rad(vehicle.fin_deflection_rate_deg_s);
+                    const double f_lim = deg2rad(vehicle.fin_deflection_limit_deg);
+                    bool any_jam = false;
+                    if (fdir_enabled) {
+                        for (bool b : fdir.fin_jammed) {
+                            if (b) any_jam = true;
+                        }
+                    }
+                    if (any_jam) {
+                        const double dt_sub = 0.5 * dt_f;
+                        const double a_sub = 1.0 - std::exp(-dt_sub / f_tau);
+                        const double max_sub = f_rate * dt_sub;
+                        for (std::size_t j = 0; j < 4; ++j) {
+                            double v_m = fin_model_rad_[j];
+                            for (int sub = 0; sub < 2; ++sub) {
+                                const double df =
+                                    clamp_val((u_exec[j] - v_m) * a_sub, -max_sub, max_sub);
+                                v_m = clamp_val(v_m + df, -f_lim, f_lim);
+                            }
+                            fin_model_rad_[j] = v_m;
+                        }
+                    } else {
+                        const double a_f = 1.0 - std::exp(-dt_f / f_tau);
+                        const double max_df = f_rate * dt_f;
+                        for (std::size_t j = 0; j < 4; ++j) {
+                            const double df =
+                                clamp_val((u_exec[j] - fin_model_rad_[j]) * a_f, -max_df, max_df);
+                            fin_model_rad_[j] = clamp_val(fin_model_rad_[j] + df, -f_lim, f_lim);
+                        }
+                    }
+                }
+            }
+            return cmd_out;
+        };
+
+        const abi::MissionModeId m_mode =
+            fdir_enabled ? fdir.mission_mode : abi::MissionModeId::Rtls;
+        const abi::FdirStateId f_state =
+            has_fdir_status_ ? fdir_status_.fdir_state : abi::FdirStateId::Nominal;
+
+        // Phase 8: Touchdown Settle
+        if (est.touchdown_detected) {
+            phase = abi::PhaseId::TouchdownSettle;
+            if (!has_td_started_) {
+                has_td_started_ = true;
+                td_started_s_ = est.time_s;
+            }
+            Vec3 td_rcs{0.0, 0.0, 0.0};
+            const double dt_td = est.time_s - td_started_s_;
+            if (gnc_v2.use_online_mpc && dt_td <= 3.5 && est.rcs_propellant_kg > 0.0) {
+                const double fade_end = 1.0 - smoothstep((dt_td - 3.25) / 0.25);
+                const double ramp_freeze = smoothstep((dt_td - 1.85) / 0.55);
+                const double om_xy_deg_s =
+                    rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
+                const double tilt_td_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
+                const double w_guard = std::max({
+                    ramp_freeze,
+                    smoothstep((om_xy_deg_s - 0.85) / 0.75),
+                    smoothstep((tilt_td_deg - 3.30) / 0.70),
+                });
+                const double k_td_damp = (850'000.0 + 1'350'000.0 * w_guard) * fade_end;
+                const double td_lim =
+                    std::min(45'000.0 + 50'000.0 * w_guard, vehicle.rcs_torque_limit_nm) * fade_end;
+                td_rcs = {
+                    clamp_val(-k_td_damp * est.omega_body_rad_s[0], -td_lim, td_lim),
+                    clamp_val(-k_td_damp * est.omega_body_rad_s[1], -td_lim, td_lim),
+                    0.0,
+                };
+            }
+            abi::ActuatorCommand3DCpp cmd{};
+            cmd.rcs_torque_nm = td_rcs;
+            cmd.deploy_fins = true;
+            cmd.deploy_gear = true;
+            cmd.phase = abi::PhaseId::TouchdownSettle;
+            cmd.mission_mode = m_mode;
+            cmd.fdir_state = f_state;
+
+            const bool mpc_used = gnc_v2.use_online_mpc && mpc_total_valid_solves > 0;
+            last_diag.phase = abi::PhaseId::TouchdownSettle;
+            last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+            last_diag.socp_solver_used = mpc_used || (has_socp_solution && socp_solution.feasible);
+            last_diag.socp_solve_ms =
+                mpc_used ? mpc_max_solve_ms : (has_socp_solution ? socp_solution.solve_ms : 0.0);
+            last_diag.mpc_solves = mpc_total_solves;
+            last_diag.mpc_valid_solves = mpc_total_valid_solves;
+            last_diag.mpc_max_iter = mpc_max_iterations;
+            return finish(cmd);
+        }
+
+        // Phase 1: Ascent
+        if (est.upper_attached) {
+            phase = abi::PhaseId::Ascent;
+            return finish(ascent_guidance(est));
+        }
+
+        const auto& s = settings;
+        const double mass = nominal_mass(est);
+        const auto mp = mass_props(mass, est.gear_extension, false, est.rcs_propellant_kg);
+        const double cg = mp.cg_station_m;
+        const double h = foot_height_m(est, cg);
+        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+        const auto ba_now = forces::compute_body_aero_3d(
+            est.pos_enu_m[2],
+            est.vel_enu_m_s,
+            r_wb,
+            est.omega_body_rad_s,
+            cg,
+            *forecast_atmo,
+            *forecast_wind,
+            est.time_s,
+            force_params,
+            1.0,
+            false,
+            {0.0, 0.0, 0.0},
+            1.0,
+            0.0,
+            {0.0, 0.0, 0.0}
+        );
+        const double q_pa = ba_now.q_pa;
+
+        if (phase == abi::PhaseId::Ascent) {
+            phase = abi::PhaseId::Flip;
+        }
+
+        // Phase 2: Low-q 3-Axis RCS Flip
+        if (phase == abi::PhaseId::Flip) {
+            if (m_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
+                phase = abi::PhaseId::Coast;
+            } else {
+                if (!has_flip_started) {
+                    if (q_pa > s.flip_max_q_pa) {
+                        const Vec3 v_air = air_vel(est);
+                        const Vec3 d_hold =
+                            (est.vel_enu_m_s[2] > 0.0) ? v_air : retro_dir(v_air, 260.0);
+                        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_hold);
+                        const auto att = attitude_allocate_3d(est, q_des, 0.0);
+                        abi::ActuatorCommand3DCpp cmd{};
+                        cmd.gimbal_rad = att.gimbal_rad;
+                        cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                        cmd.fin_deflection_rad = att.fin_deflection_rad;
+                        cmd.phase = abi::PhaseId::Flip;
+                        cmd.mission_mode = m_mode;
+                        cmd.fdir_state = f_state;
+                        return finish(cmd);
+                    }
+                    has_flip_started = true;
+                    flip_started_s = est.time_s;
+                    plan_boostback_3d(est);
+                }
+
+                const Vec4 q_des =
+                    coords::pointing_dir_to_quat_wxyz({boost_dir_xy[0], boost_dir_xy[1], 0.0});
+                const Vec4 q_err =
+                    coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_des);
+                const double err_ang_deg = rad2deg(
+                    2.0 * std::atan2(
+                              std::sqrt(q_err[1] * q_err[1] + q_err[2] * q_err[2] + q_err[3] * q_err[3]),
+                              std::abs(q_err[0])
+                          )
+                );
+                const double om_mag_deg = rad2deg(norm3(est.omega_body_rad_s));
+                if (err_ang_deg < 2.0 && om_mag_deg < 1.0) {
+                    phase = abi::PhaseId::Boostback;
+                    has_boost_started = true;
+                    boost_started_s = est.time_s;
+                    plan_boostback_3d(est);
+                } else {
+                    AttAllocOpts opts{};
+                    opts.has_rate_limit = true;
+                    opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
+                    opts.has_accel_limit = true;
+                    opts.accel_limit_deg_s2 = s.flip_accel_limit_deg_s2;
+                    opts.high_q_guard = false;
+                    const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
+                    abi::ActuatorCommand3DCpp cmd{};
+                    cmd.gimbal_rad = att.gimbal_rad;
+                    cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                    cmd.fin_deflection_rad = att.fin_deflection_rad;
+                    cmd.phase = abi::PhaseId::Flip;
+                    cmd.mission_mode = m_mode;
+                    cmd.fdir_state = f_state;
+                    last_diag.phase = abi::PhaseId::Flip;
+                    last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                    return finish(cmd);
+                }
+            }
+        }
+
+        // Phase 3: 3-Engine 3D Boostback Burn
+        if (phase == abi::PhaseId::Boostback) {
+            if (est.time_s >= boost_end_s - 1e-8) {
+                phase = abi::PhaseId::Coast;
+            } else {
+                if (est.time_s >= next_replan_s && boost_end_s - est.time_s > 0.15) {
+                    plan_boostback_3d(est);
+                }
+                if (est.time_s >= boost_end_s - 1e-8) {
+                    phase = abi::PhaseId::Coast;
+                } else {
+                    const Vec4 q_des =
+                        coords::pointing_dir_to_quat_wxyz({boost_dir_xy[0], boost_dir_xy[1], 0.0});
+                    const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
+                    const double full_t = engine_thrust_n(1.0, p_pa);
+                    const double min_m = std::max(
+                        vehicle.booster_dry_mass_kg() - 1'000.0,
+                        mass - 0.01 * vehicle.launch_mass_kg()
+                    );
+                    const double max_bb_t = s.boostback_max_load_g * kG0 * min_m / 1.03;
+                    bool has_bb_mask = false;
+                    std::array<bool, 7> bb_mask_7{};
+                    int bb_eng = 3;
+                    if (fdir_enabled) {
+                        const auto [m_bb, c_bb] = fdir.select_3eng_mask();
+                        bb_mask_7 = m_bb;
+                        bb_eng = c_bb;
+                        has_bb_mask = true;
+                    }
+                    const double lo3 = vehicle.throttle_bounds(bb_eng).first;
+                    const double bb_el =
+                        est.time_s - (has_boost_started ? boost_started_s : est.time_s);
+                    const double ramp = smoothstep((bb_el - 0.15) / 2.0);
+                    const double bb_req = lo3 + ramp * std::max(0.0, s.boostback_throttle_total - lo3);
+                    const double throttle =
+                        vehicle.quantize_throttle(std::min(bb_req, max_bb_t / std::max(full_t, 1.0)), bb_eng);
+
+                    AttAllocOpts opts{};
+                    opts.has_rate_limit = true;
+                    opts.rate_limit_deg_s = 6.0;
+                    opts.has_accel_limit = true;
+                    opts.accel_limit_deg_s2 = 1.0;
+                    opts.high_q_guard = false;
+                    opts.use_xy_torque_bias = gnc_v2.use_structural_filter;
+                    opts.has_engine_mask_7 = has_bb_mask;
+                    opts.engine_mask_7 = bb_mask_7;
+                    const auto att = attitude_allocate_3d(est, q_des, throttle, opts);
+
+                    abi::ActuatorCommand3DCpp cmd{};
+                    cmd.throttle_cmd = throttle;
+                    cmd.active_engines = bb_eng;
+                    cmd.gimbal_rad = att.gimbal_rad;
+                    cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                    cmd.fin_deflection_rad = att.fin_deflection_rad;
+                    cmd.phase = abi::PhaseId::Boostback;
+                    cmd.has_engine_mask_7 = has_bb_mask;
+                    cmd.engine_mask_7 = bb_mask_7;
+                    cmd.mission_mode = m_mode;
+                    cmd.fdir_state = f_state;
+                    last_diag.phase = abi::PhaseId::Boostback;
+                    last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                    return finish(cmd);
+                }
+            }
+        }
+
+        // Phase 4: Ballistic Coast & Grid-Fin Deployment
+        if (phase == abi::PhaseId::Coast) {
+            const bool deploy_fins =
+                est.vel_enu_m_s[2] < 0.0 && est.pos_enu_m[2] <= s.fin_deploy_altitude_m;
+            if (est.vel_enu_m_s[2] < 0.0 && est.pos_enu_m[2] < 68'000.0 && !entry_burn_done) {
+                const double rho_now = forecast_atmo->at(est.pos_enu_m[2])[2];
+                const Vec3 v_air = air_vel(est);
+                const double qdot_now = forces::compute_stagnation_heat_flux_w_m2(
+                    rho_now, norm3(v_air), vehicle.body_radius_m
+                );
+                if (q_pa >= s.entry_min_ignite_q_pa || qdot_now >= s.entry_min_ignite_heat_w_m2) {
+                    if (!has_cached_unpowered_q || est.time_s >= last_peak_q_time_s + 0.20 - 1e-9) {
+                        const auto [pq, pqd] = gnc::predict_unpowered_peak_q_3d(
+                            est.pos_enu_m[2],
+                            est.vel_enu_m_s[0],
+                            est.vel_enu_m_s[1],
+                            est.vel_enu_m_s[2],
+                            mass,
+                            est.time_s,
+                            0.30,
+                            *forecast_atmo,
+                            *forecast_wind,
+                            traj_params
+                        );
+                        cached_unpowered_q_pa = pq;
+                        cached_unpowered_qdot_w_m2 = pqd;
+                        has_cached_unpowered_q = true;
+                        last_peak_q_time_s = est.time_s;
+                    }
+                    if (cached_unpowered_q_pa > s.entry_q_trigger_pa ||
+                        cached_unpowered_qdot_w_m2 > s.entry_heat_trigger_w_m2) {
+                        phase = abi::PhaseId::EntryBurn;
+                        has_entry_burn_started = true;
+                        entry_burn_started_s = est.time_s;
+                    }
+                } else if (est.pos_enu_m[2] < 22'000.0) {
+                    entry_burn_done = true;
+                    phase = abi::PhaseId::AeroGlide;
+                    has_glide_started = true;
+                    glide_started_s = est.time_s;
+                }
+            }
+
+            if (phase == abi::PhaseId::Coast) {
+                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(retro_dir(air_vel(est), 260.0));
+                AttAllocOpts opts{};
+                opts.allow_fin = deploy_fins;
+                opts.rcs_deadband_nm = (q_pa < 100.0) ? 150.0 : 0.0;
+                const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
+                abi::ActuatorCommand3DCpp cmd{};
+                cmd.gimbal_rad = att.gimbal_rad;
+                cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                cmd.fin_deflection_rad = att.fin_deflection_rad;
+                cmd.deploy_fins = deploy_fins;
+                cmd.phase = abi::PhaseId::Coast;
+                cmd.mission_mode = m_mode;
+                cmd.fdir_state = f_state;
+                last_diag.phase = abi::PhaseId::Coast;
+                last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                return finish(cmd);
+            }
+        }
+
+        // Phase 5: Entry Burn
+        if (phase == abi::PhaseId::EntryBurn) {
+            if (!has_cached_unpowered_q || est.time_s >= last_peak_q_time_s + 0.20 - 1e-9) {
+                const auto [pq, pqd] = gnc::predict_unpowered_peak_q_3d(
+                    est.pos_enu_m[2],
+                    est.vel_enu_m_s[0],
+                    est.vel_enu_m_s[1],
+                    est.vel_enu_m_s[2],
+                    mass,
+                    est.time_s,
+                    0.30,
+                    *forecast_atmo,
+                    *forecast_wind,
+                    traj_params
+                );
+                cached_unpowered_q_pa = pq;
+                cached_unpowered_qdot_w_m2 = pqd;
+                has_cached_unpowered_q = true;
+                last_peak_q_time_s = est.time_s;
+            }
+            const double pq = cached_unpowered_q_pa;
+            const double pqd = cached_unpowered_qdot_w_m2;
+            if ((pq <= s.entry_q_cutoff_pa && pqd <= s.entry_heat_cutoff_w_m2) ||
+                est.pos_enu_m[2] <= 11'000.0) {
+                entry_burn_done = true;
+                phase = abi::PhaseId::AeroGlide;
+                has_glide_started = true;
+                glide_started_s = est.time_s;
+            } else {
+                const Vec3 v_air = air_vel(est);
+                const Vec3 d_ret = retro_dir(v_air, 20.0);
+                if (est.time_s >= last_iip_time_s + 0.40 - 1e-9) {
+                    const Vec3 iip3 = predict_rtls_iip_3d(
+                        est, 0.0, boost_dir_xy, false, 100.0, 0.35, false
+                    );
+                    const double dt_iip = est.time_s - last_iip_time_s;
+                    if (dt_iip >= 0.05 && dt_iip <= 2.0) {
+                        const double rvx =
+                            clamp_val((iip3[0] - cached_iip_xy_m[0]) / dt_iip, -250.0, 250.0);
+                        const double rvy =
+                            clamp_val((iip3[1] - cached_iip_xy_m[1]) / dt_iip, -250.0, 250.0);
+                        const double a_v = 1.0 - std::exp(-dt_iip / 0.65);
+                        eb_iip_vel_xy_m_s_[0] += a_v * (rvx - eb_iip_vel_xy_m_s_[0]);
+                        eb_iip_vel_xy_m_s_[1] += a_v * (rvy - eb_iip_vel_xy_m_s_[1]);
+                    } else {
+                        eb_iip_vel_xy_m_s_ = {0.0, 0.0};
+                    }
+                    cached_iip_xy_m = {iip3[0], iip3[1]};
+                    last_iip_time_s = est.time_s;
+                }
+
+                const double eb_el =
+                    est.time_s - (has_entry_burn_started ? entry_burn_started_s : est.time_s);
+                const double eb_ramp = smoothstep(eb_el / 0.85);
+                const double eb_lim = (q_pa < 14'000.0) ? 9.0 : ((q_pa < 24'000.0) ? 6.0 : 3.5);
+                const Vec2 err_xy{cached_iip_xy_m[0] + 150.0, cached_iip_xy_m[1]};
+                Vec2 raw_st{0.0, 0.0};
+                double tau_eb_st = 0.70;
+                if (m_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
+                    raw_st = {0.0, 0.0};
+                    tau_eb_st = 0.70;
+                } else if (gnc_v2.use_structural_filter) {
+                    const double eb_lim_v2 = std::min(eb_lim, 6.0);
+                    const double q_taper =
+                        smoothstep((pq - (s.entry_q_cutoff_pa + 1'500.0)) / 7'500.0);
+                    raw_st = {
+                        -0.012 * (err_xy[0] + 3.2 * eb_iip_vel_xy_m_s_[0]) * q_taper * eb_ramp,
+                        -0.012 * (err_xy[1] + 3.2 * eb_iip_vel_xy_m_s_[1]) * q_taper * eb_ramp,
+                    };
+                    const double st_nrm = std::hypot(raw_st[0], raw_st[1]);
+                    if (st_nrm > eb_lim_v2 && st_nrm > 1e-9) {
+                        raw_st[0] *= eb_lim_v2 / st_nrm;
+                        raw_st[1] *= eb_lim_v2 / st_nrm;
+                    }
+                    tau_eb_st = 0.70;
+                } else {
+                    const double q_taper = smoothstep((pq - s.entry_q_cutoff_pa) / 6'500.0);
+                    raw_st = {
+                        clamp_val(-0.040 * err_xy[0], -eb_lim, eb_lim) * q_taper * eb_ramp,
+                        clamp_val(-0.040 * err_xy[1], -eb_lim, eb_lim) * q_taper * eb_ramp,
+                    };
+                    tau_eb_st = 0.45;
+                }
+                const double a_eb = 1.0 - std::exp(-s.control_dt_s / tau_eb_st);
+                eb_steer_xy_deg_[0] += a_eb * (raw_st[0] - eb_steer_xy_deg_[0]);
+                eb_steer_xy_deg_[1] += a_eb * (raw_st[1] - eb_steer_xy_deg_[1]);
+
+                const Vec3 d_des{
+                    d_ret[0] + deg2rad(eb_steer_xy_deg_[0]),
+                    d_ret[1] + deg2rad(eb_steer_xy_deg_[1]),
+                    d_ret[2],
+                };
+                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
+
+                const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
+                const double full_t = engine_thrust_n(1.0, p_pa);
+                const double aero_mag = norm3(ba_now.f_world_n);
+                const double min_m = std::max(
+                    vehicle.booster_dry_mass_kg() - 1'000.0,
+                    mass - 0.01 * vehicle.launch_mass_kg()
+                );
+                const double max_t =
+                    std::max(0.0, (s.entry_max_load_g * kG0 * min_m - 1.15 * aero_mag) / 1.03);
+                const auto [lo3, hi3] = vehicle.throttle_bounds(3);
+                const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
+                if (q_pa > 12'000.0 && raw_thr < lo3) {
+                    entry_single_engine = true;
+                }
+                bool has_eb_mask = false;
+                std::array<bool, 7> eb_mask_7{};
+                int eb_eng = entry_single_engine ? 1 : 3;
+                if (fdir_enabled) {
+                    const auto [m_eb, c_eb] =
+                        entry_single_engine ? fdir.select_1eng_mask() : fdir.select_3eng_mask();
+                    eb_mask_7 = m_eb;
+                    eb_eng = c_eb;
+                    has_eb_mask = true;
+                }
+                const double lo_eb = vehicle.throttle_bounds(eb_eng).first;
+                const double throttle = vehicle.quantize_throttle(
+                    lo_eb + eb_ramp * std::max(0.0, raw_thr - lo_eb), eb_eng
+                );
+
+                AttAllocOpts opts{};
+                opts.has_rate_limit = true;
+                opts.rate_limit_deg_s = 6.5;
+                opts.has_accel_limit = true;
+                opts.accel_limit_deg_s2 = 1.6;
+                opts.allow_fin = true;
+                opts.accel_guard_deg_s2 = gnc_v2.use_structural_filter ? 2.2 : 3.5;
+                opts.use_xy_torque_bias = (eb_el > 1.2);
+                opts.has_engine_mask_7 = has_eb_mask;
+                opts.engine_mask_7 = eb_mask_7;
+                const auto att = attitude_allocate_3d(est, q_des, throttle, opts);
+
+                abi::ActuatorCommand3DCpp cmd{};
+                cmd.throttle_cmd = throttle;
+                cmd.active_engines = eb_eng;
+                cmd.gimbal_rad = att.gimbal_rad;
+                cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                cmd.fin_deflection_rad = att.fin_deflection_rad;
+                cmd.deploy_fins = true;
+                cmd.phase = abi::PhaseId::EntryBurn;
+                cmd.has_engine_mask_7 = has_eb_mask;
+                cmd.engine_mask_7 = eb_mask_7;
+                cmd.mission_mode = m_mode;
+                cmd.fdir_state = f_state;
+                last_diag.phase = abi::PhaseId::EntryBurn;
+                last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                return finish(cmd);
+            }
+        }
+
+        // Phase 6: Unpowered 4-Grid-Fin 3D Aerodynamic Glide
+        if (phase == abi::PhaseId::AeroGlide) {
+            const double h_ignite = compute_hoverslam_ignition_height(est, mass);
+            if (h <= h_ignite) {
+                phase = abi::PhaseId::LandingBurn;
+                has_landing_started = true;
+                landing_started_s = est.time_s;
+            } else {
+                if (est.time_s >= last_iip_time_s + s.glide_iip_period_s - 1e-9) {
+                    const Vec3 iip3 = predict_rtls_iip_3d(
+                        est, 0.0, boost_dir_xy, false, 100.0, 0.20, true
+                    );
+                    cached_iip_xy_m = {iip3[0], iip3[1]};
+                    last_iip_time_s = est.time_s;
+                }
+
+                const Vec3 v_air = air_vel(est);
+                const Vec3 d_ret = retro_dir(v_air, 20.0);
+                const double h_above = std::max(h - h_ignite, 150.0);
+                const double k_gl =
+                    clamp_val(0.11 * (5'000.0 / std::max(h_above, 1'500.0)), 0.07, 0.28);
+                const double pre_taper = smoothstep((h - (h_ignite + 280.0)) / 420.0);
+                const double hi_z_cap =
+                    6.0 + (s.glide_max_alpha_deg - 6.0) *
+                              (1.0 - smoothstep((est.pos_enu_m[2] - 19'000.0) / 8'000.0));
+                double q_cap = 0.0;
+                if (gnc_v2.use_structural_filter) {
+                    q_cap = std::min(
+                        hi_z_cap,
+                        11.0 - 6.2 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
+                            0.8 * smoothstep((q_pa - 7'500.0) / 3'500.0)
+                    );
+                } else {
+                    q_cap = std::min(
+                        hi_z_cap,
+                        s.glide_max_alpha_deg - 7.5 * smoothstep((q_pa - 3'500.0) / 6'500.0)
+                    );
+                }
+                const double max_a = q_cap * pre_taper;
+
+                Vec2 glide_target_xy{0.0, 0.0};
+                if (est.pos_enu_m[2] < 14'000.0) {
+                    const double dense_w = clamp_val((cached_drag_scale - 0.85) / 0.15, 0.0, 1.3);
+                    const Vec3 w_gnd = forecast_wind->at(150.0, est.time_s);
+                    const Vec3 w_mid = forecast_wind->at(2'000.0, est.time_s);
+                    const Vec3 w_hi = forecast_wind->at(5'000.0, est.time_s);
+                    for (std::size_t ax_i = 0; ax_i < 2; ++ax_i) {
+                        if (w_gnd[ax_i] * w_mid[ax_i] > 0.0 && w_gnd[ax_i] * w_hi[ax_i] > 0.0) {
+                            const double w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i];
+                            glide_target_xy[ax_i] = clamp_val(-4.5 * w_low * dense_w, -55.0, 55.0);
+                        }
+                    }
+                }
+
+                const double gl_ramp = smoothstep(
+                    (est.time_s - (has_glide_started ? glide_started_s : est.time_s)) / 2.5
+                );
+                Vec2 raw_a_xy{0.0, 0.0};
+                if (m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
+                    raw_a_xy = {
+                        k_gl * (cached_iip_xy_m[0] - glide_target_xy[0]) * gl_ramp,
+                        k_gl * (cached_iip_xy_m[1] - glide_target_xy[1]) * gl_ramp,
+                    };
+                }
+                const double a_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
+                if (a_nrm > max_a && a_nrm > 1e-9) {
+                    raw_a_xy[0] *= max_a / a_nrm;
+                    raw_a_xy[1] *= max_a / a_nrm;
+                }
+
+                bool has_fj_gl = false;
+                if (fdir_enabled) {
+                    for (bool b : fdir.fin_jammed) {
+                        if (b) has_fj_gl = true;
+                    }
+                }
+                if (has_fj_gl && q_pa >= 400.0) {
+                    const double hi_q_w = smoothstep((q_pa - 5'000.0) / 7'000.0);
+                    const double body_lim_deg = 6.5 - 4.0 * hi_q_w;
+                    const double corridor_half_deg = 13.0 - 2.6 * hi_q_w;
+                    for (std::size_t j = 0; j < 4; ++j) {
+                        if (fdir.fin_jammed[j]) {
+                            const double d_jam_deg = rad2deg(fdir.fin_jam_angles_rad[j]);
+                            const std::size_t ax_j = (j < 2) ? 1 : 0;
+                            double lo_c = std::max(-body_lim_deg, d_jam_deg - corridor_half_deg);
+                            double hi_c = std::min(body_lim_deg, d_jam_deg + corridor_half_deg);
+                            if (lo_c > hi_c) {
+                                const double mid_c = clamp_val(d_jam_deg, -body_lim_deg, body_lim_deg);
+                                lo_c = hi_c = mid_c;
+                            }
+                            raw_a_xy[ax_j] = clamp_val(raw_a_xy[ax_j], lo_c, hi_c);
+                        }
+                    }
+                    const double fj_cap = 7.0 - 4.0 * hi_q_w;
+                    const double a_fj_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
+                    if (a_fj_nrm > fj_cap && a_fj_nrm > 1e-9) {
+                        raw_a_xy[0] *= fj_cap / a_fj_nrm;
+                        raw_a_xy[1] *= fj_cap / a_fj_nrm;
+                    }
+                }
+                if (est.engine_throttle > 0.01) {
+                    raw_a_xy = {0.0, 0.0};
+                }
+
+                const double tau_gl_a =
+                    has_fj_gl ? 0.55 : (gnc_v2.use_structural_filter ? 0.65 : 0.35);
+                const double a_gl = 1.0 - std::exp(-s.control_dt_s / tau_gl_a);
+                glide_alpha_xy_deg_[0] += a_gl * (raw_a_xy[0] - glide_alpha_xy_deg_[0]);
+                glide_alpha_xy_deg_[1] += a_gl * (raw_a_xy[1] - glide_alpha_xy_deg_[1]);
+
+                const Vec3 d_des{
+                    d_ret[0] + deg2rad(glide_alpha_xy_deg_[0]),
+                    d_ret[1] + deg2rad(glide_alpha_xy_deg_[1]),
+                    d_ret[2],
+                };
+                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
+
+                const bool deploy_fins_gl = h > h_ignite + 240.0;
+                const double hi_q_gl = (gnc_v2.use_structural_filter && !has_fj_gl)
+                                           ? smoothstep((q_pa - 6'000.0) / 7'000.0)
+                                           : 0.0;
+                const double gl_acc_lim =
+                    gnc_v2.use_structural_filter ? (1.45 - 0.35 * hi_q_gl) : 2.2;
+                double gl_acc_guard =
+                    gnc_v2.use_structural_filter ? (1.85 - 0.45 * hi_q_gl) : 2.3;
+                const double roll_err_gl = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+                const double roll_rate_gl = std::abs(rad2deg(est.omega_body_rad_s[2]));
+                if (gnc_v2.use_structural_filter && !has_fj_gl) {
+                    const double roll_urge = std::max(
+                        smoothstep((roll_err_gl - 0.25) / 0.65),
+                        smoothstep((roll_rate_gl - 0.40) / 0.80)
+                    );
+                    gl_acc_guard = std::max(gl_acc_guard, 1.40 + 1.35 * roll_urge);
+                }
+                if (has_fj_gl && (roll_err_gl > 0.8 || roll_rate_gl > 1.5)) {
+                    const double el_fj_gl =
+                        fdir.has_fj_time ? (est.time_s - fdir.fin_jam_detected_time_s) : 0.0;
+                    gl_acc_guard = std::max(gl_acc_guard, el_fj_gl > 1.00 ? 2.9 : 2.25);
+                }
+                double rcs_db_gl = 0.0;
+                if (has_fj_gl) {
+                    rcs_db_gl = 3'500.0;
+                } else if (gnc_v2.use_structural_filter && q_pa > 1'000.0) {
+                    rcs_db_gl = 5'000.0 * smoothstep((est.fin_extension - 0.10) / 0.35);
+                } else if (q_pa > 1'000.0 && est.fin_extension >= 0.4) {
+                    rcs_db_gl = 5'000.0;
+                }
+
+                AttAllocOpts opts{};
+                opts.has_rate_limit = true;
+                opts.rate_limit_deg_s = 9.0;
+                opts.has_accel_limit = true;
+                opts.accel_limit_deg_s2 = gl_acc_lim;
+                opts.allow_fin = true;
+                opts.rcs_deadband_nm = rcs_db_gl;
+                opts.accel_guard_deg_s2 = gl_acc_guard;
+                opts.use_xy_torque_bias = true;
+                const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
+
+                abi::ActuatorCommand3DCpp cmd{};
+                cmd.gimbal_rad = att.gimbal_rad;
+                cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+                cmd.fin_deflection_rad = att.fin_deflection_rad;
+                cmd.deploy_fins = deploy_fins_gl;
+                cmd.deploy_gear = (h <= s.gear_deploy_height_m);
+                cmd.phase = abi::PhaseId::AeroGlide;
+                cmd.mission_mode = m_mode;
+                cmd.fdir_state = f_state;
+                last_diag.phase = abi::PhaseId::AeroGlide;
+                last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                return finish(cmd);
+            }
+        }
+
+        // Phase 7: 3->1 Center-Engine 3D Hoverslam
+        return finish(landing_burn_guidance(est, mass, cg, h));
+    }
+
+private:
+    [[nodiscard]] double nominal_mass(const abi::EstimatedState3DCpp& est) const noexcept {
+        return vehicle.booster_dry_mass_kg() + std::max(est.main_propellant_kg, 0.0) +
+               std::max(est.rcs_propellant_kg, 0.0) +
+               (est.upper_attached ? vehicle.upper_total_mass_kg : 0.0);
+    }
+
+    [[nodiscard]] double gravity_at(double altitude_m) const noexcept {
+        if (gnc_v2.use_wgs84_gravity) {
+            return earth::wgs84_normal_gravity(latitude_deg, altitude_m);
+        }
+        return earth::fast_gravity(altitude_m);
+    }
+
+    [[nodiscard]] Vec3 coriolis_at(double altitude_m, const Vec3& vel) const noexcept {
+        if (gnc_v2.use_wgs84_gravity) {
+            return earth::wgs84_coriolis_and_transport_enu(
+                altitude_m, vel, latitude_deg, coriolis_enabled, planar_coriolis_only
+            );
+        }
+        return forces::compute_coriolis_and_centrifugal_3d(
+            altitude_m, vel, latitude_deg, coriolis_enabled, planar_coriolis_only
+        );
+    }
+
+    [[nodiscard]] abi::MassProperties3DCpp mass_props(
+        double mass, double gear_ext, bool upper_attached, double rcs_kg
+    ) const noexcept {
+        if (gnc_v2.use_dual_tank_mass_props) {
+            return abi::mass_properties_3d(
+                mass,
+                gear_ext,
+                vehicle,
+                upper_attached,
+                0.0,
+                1.0,
+                -1.0,
+                true,
+                rcs_kg,
+                &gnc_v2.dual_tank_geometry
+            );
+        }
+        return abi::mass_properties_3d(
+            mass, gear_ext, vehicle, upper_attached, 0.0, 1.0, -1.0, false, -1.0, nullptr
+        );
+    }
+
+    [[nodiscard]] double engine_thrust_n(double throttle, double p_pa) const noexcept {
+        if (throttle <= 0.0) return 0.0;
+        return throttle * (vehicle.sea_level_thrust_n +
+                           vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa));
+    }
+
+    [[nodiscard]] double engine_flow_kg_s(double throttle) const noexcept {
+        if (throttle <= 0.0) return 0.0;
+        return throttle * vehicle.sea_level_thrust_n / (vehicle.sea_level_isp_s * kG0);
+    }
+
+    [[nodiscard]] double foot_height_m(
+        const abi::EstimatedState3DCpp& est, double cg_m
+    ) const noexcept {
+        const double dep = clamp_val(est.gear_extension, 0.0, 1.0);
+        const double span = vehicle.body_radius_m + dep * (vehicle.gear_half_span_m - vehicle.body_radius_m);
+        const double f_st =
+            vehicle.gear_anchor_station_m + dep * (vehicle.gear_foot_station_m - vehicle.gear_anchor_station_m);
+        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+        const double z_com = est.pos_enu_m[2];
+        double min_h = std::numeric_limits<double>::infinity();
+        const double dz_b = f_st - cg_m;
+        for (const auto& [ux, uy] : abi::kLegUnitDirs) {
+            const double hz = z_com + r_wb[6] * (ux * span) + r_wb[7] * (uy * span) + r_wb[8] * dz_b;
+            if (hz < min_h) min_h = hz;
+        }
+        return min_h;
+    }
+
+    [[nodiscard]] Vec3 air_vel(const abi::EstimatedState3DCpp& est) const noexcept {
+        const Vec3 w = forecast_wind->at(est.pos_enu_m[2], est.time_s);
+        return {est.vel_enu_m_s[0] - w[0], est.vel_enu_m_s[1] - w[1], est.vel_enu_m_s[2] - w[2]};
+    }
+
+    [[nodiscard]] static Vec3 retro_dir(const Vec3& v_air, double min_vz = 20.0) noexcept {
+        const Vec3 d{-v_air[0], -v_air[1], std::max(-v_air[2], min_vz)};
+        const double n = std::max(norm3(d), 1e-9);
+        return {d[0] / n, d[1] / n, d[2] / n};
+    }
+
+    [[nodiscard]] Vec3 predict_rtls_iip_3d(
+        const abi::EstimatedState3DCpp& est,
+        double burn_duration_s,
+        const Vec2& b_dir_xy,
+        bool include_entry_burn,
+        double handoff_z_m,
+        double dt,
+        bool use_nav_bias
+    ) noexcept {
+        const double x = est.pos_enu_m[0], y = est.pos_enu_m[1], z = est.pos_enu_m[2];
+        const double vx = est.vel_enu_m_s[0], vy = est.vel_enu_m_s[1], vz = est.vel_enu_m_s[2];
+        const double mass = nominal_mass(est);
+        const double t = est.time_s;
+
+        double bx = 0.0, by = 0.0;
+        if (use_nav_bias && est.engine_throttle < 0.02 && z < 10'000.0) {
+            const Mat3 r_wb0 = coords::quat_to_rotmat(est.quat_wxyz);
+            const Vec3 v_air0 = air_vel(est);
+            const Vec3 v_air_b0 = m3_tmul_v3(r_wb0, v_air0);
+            const double v_perp0 = std::hypot(v_air_b0[0], v_air_b0[1]);
+            const double alpha_b0_deg = rad2deg(std::atan2(v_perp0, std::max(-v_air_b0[2], 1.0)));
+            const double zero_aoa_w = std::max(0.0, 1.0 - alpha_b0_deg / 7.0);
+            bx = zero_aoa_w * clamp_val(est.accel_bias_world_m_s2[0], -1.6, 1.6);
+            by = zero_aoa_w * clamp_val(est.accel_bias_world_m_s2[1], -1.6, 1.6);
+        }
+
+        double drag_scale_est = 1.0;
+        if (use_nav_bias && est.engine_throttle < 0.02 && z < 22'000.0) {
+            const Vec3 atm0 = forecast_atmo->at(z);
+            const double t0_k = atm0[0], rho0 = atm0[2];
+            const Vec3 w0 = forecast_wind->at(z, t);
+            const double dx0 = vx - w0[0], dy0 = vy - w0[1];
+            const double spd0 = std::sqrt(dx0 * dx0 + dy0 * dy0 + vz * vz);
+            const double q0 = 0.5 * rho0 * spd0 * spd0;
+            if (q0 > 1'500.0 && vz < -50.0) {
+                const double m0 = spd0 / std::sqrt(1.4 * kRAir * t0_k);
+                const double dm0 = (m0 - 1.0) / 0.2;
+                const double c0 = 1.0 + vehicle.transonic_drag_rise * std::exp(-(dm0 * dm0));
+                const double ax_area = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                const double fin_area_eff = 0.5 * vehicle.fin_installed_area_m2;
+                const double f_nom_z =
+                    q0 * (c0 * vehicle.axial_cd_descent * ax_area + fin_area_eff * vehicle.fin_base_cd) *
+                    (-vz / spd0);
+                const double a_nom_z = f_nom_z / std::max(mass, 1.0);
+                if (a_nom_z > 2.5) {
+                    drag_scale_est =
+                        clamp_val(1.0 + est.accel_bias_world_m_s2[2] / a_nom_z, 0.75, 1.35);
+                    cached_drag_scale = drag_scale_est;
+                }
+            }
+        }
+
+        return gnc::predict_rtls_iip_3d(
+            {x, y, z},
+            {vx, vy, vz},
+            mass,
+            t,
+            est.engine_throttle,
+            burn_duration_s,
+            b_dir_xy,
+            entry_burn_done,
+            include_entry_burn,
+            handoff_z_m,
+            dt,
+            bx,
+            by,
+            drag_scale_est,
+            *forecast_atmo,
+            *forecast_wind,
+            traj_params
+        );
+    }
+
+    void plan_boostback_3d(const abi::EstimatedState3DCpp& est) noexcept {
+        constexpr Vec2 target_xy{-150.0, 0.0};
+        const Vec3 iip0 = predict_rtls_iip_3d(
+            est, 0.0, boost_dir_xy, true, settings.glide_handoff_altitude_m, 0.40, false
+        );
+        const Vec2 miss_vec0{iip0[0] - target_xy[0], iip0[1] - target_xy[1]};
+        const double miss_dist0 = std::hypot(miss_vec0[0], miss_vec0[1]);
+        if (miss_dist0 <= settings.boostback_miss_tolerance_m) {
+            boost_end_s = est.time_s;
+            next_replan_s = est.time_s + settings.boostback_replan_period_s;
+            return;
+        }
+
+        Vec2 b_dir{-miss_vec0[0] / miss_dist0, -miss_vec0[1] / miss_dist0};
+        boost_dir_xy = b_dir;
+
+        auto eval_proj = [&](double dur) noexcept -> double {
+            const Vec3 iip = predict_rtls_iip_3d(
+                est, dur, b_dir, true, settings.glide_handoff_altitude_m, 0.40, false
+            );
+            const double mx = iip[0] - target_xy[0];
+            const double my = iip[1] - target_xy[1];
+            return mx * (-b_dir[0]) + my * (-b_dir[1]);
+        };
+
+        constexpr std::array<double, 7> kLims = {4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0};
+        double prev_t = 0.0;
+        double prev_val = eval_proj(0.0);
+        bool has_root = false;
+        double dur = 28.0;
+        for (double lim : kLims) {
+            const double val = eval_proj(lim);
+            if (prev_val * val <= 0.0) {
+                dur = brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
+                has_root = true;
+                break;
+            }
+            prev_t = lim;
+            prev_val = val;
+        }
+        (void)has_root;
+
+        const Vec3 iip_r = predict_rtls_iip_3d(
+            est, dur, b_dir, true, settings.glide_handoff_altitude_m, 0.40, false
+        );
+        const Vec2 res_vec{iip_r[0] - target_xy[0], iip_r[1] - target_xy[1]};
+        const double res_norm = std::hypot(res_vec[0], res_vec[1]);
+        if (dur > 1.0 && res_norm > 40.0) {
+            const Vec2 eff_miss{
+                miss_vec0[0] + 0.85 * res_vec[0], miss_vec0[1] + 0.85 * res_vec[1]
+            };
+            const double eff_norm = std::hypot(eff_miss[0], eff_miss[1]);
+            if (eff_norm > 1e-6) {
+                const Vec2 b_new{-eff_miss[0] / eff_norm, -eff_miss[1] / eff_norm};
+                const double dot_b =
+                    clamp_val(b_dir[0] * b_new[0] + b_dir[1] * b_new[1], -1.0, 1.0);
+                const double cross_b = b_dir[0] * b_new[1] - b_dir[1] * b_new[0];
+                const double d_ang = clamp_val(std::atan2(cross_b, dot_b), -0.30, 0.30);
+                const double cy = std::cos(d_ang), sy = std::sin(d_ang);
+                const double bx_n = cy * b_dir[0] - sy * b_dir[1];
+                const double by_n = sy * b_dir[0] + cy * b_dir[1];
+                const double bn = std::hypot(bx_n, by_n);
+                b_dir = {bx_n / bn, by_n / bn};
+                boost_dir_xy = b_dir;
+                if (res_norm > 150.0) {
+                    prev_t = 0.0;
+                    prev_val = eval_proj(0.0);
+                    for (double lim : kLims) {
+                        const double val = eval_proj(lim);
+                        if (prev_val * val <= 0.0) {
+                            dur = brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
+                            break;
+                        }
+                        prev_t = lim;
+                        prev_val = val;
+                    }
+                }
+            }
+        }
+        boost_end_s = est.time_s + dur;
+        next_replan_s = est.time_s + settings.boostback_replan_period_s;
+    }
+
+    [[nodiscard]] Allocation3DOutputCpp attitude_allocate_3d(
+        const abi::EstimatedState3DCpp& est,
+        const Vec4& target_quat_wxyz,
+        double throttle_cmd,
+        const AttAllocOpts& opts = AttAllocOpts{}
+    ) const noexcept {
+        const auto& s = settings;
+        const double mass = nominal_mass(est);
+        const auto mp = mass_props(mass, est.gear_extension, est.upper_attached, est.rcs_propellant_kg);
+        const double cg = mp.cg_station_m;
+        const Vec3 i_low{
+            0.97 * mp.inertia_diag_kg_m2[0],
+            0.97 * mp.inertia_diag_kg_m2[1],
+            0.97 * mp.inertia_diag_kg_m2[2],
+        };
+        const Vec4 q_est = coords::normalize_quat_wxyz(est.quat_wxyz, true);
+        const Mat3 r_wb = coords::quat_to_rotmat(q_est);
+        const Vec3& om_b = est.omega_body_rad_s;
+
+        const Vec3 atm_a = forecast_atmo->at(est.pos_enu_m[2]);
+        const double t_k_a = atm_a[0], p_pa_a = atm_a[1], rho_a = atm_a[2];
+        const double cur_t = engine_thrust_n(est.engine_throttle, p_pa_a);
+        const double cmd_t = engine_thrust_n(throttle_cmd, p_pa_a);
+        const double fut_t =
+            cmd_t + (cur_t - cmd_t) * std::exp(-s.control_dt_s / vehicle.nominal_engine_tau_s);
+
+        double srp_drag_mult = 1.0;
+        double srp_cp_shift = 0.0;
+        if (gnc_v2.use_srp_iip_feedforward && (!est.upper_attached) && est.engine_throttle >= 1e-3) {
+            const double t_srp_mid = (throttle_cmd > 1e-3) ? (0.5 * (cur_t + fut_t)) : cur_t;
+            if (t_srp_mid > 1.0) {
+                const Vec3 v_air_s = air_vel(est);
+                const double spd_s = norm3(v_air_s);
+                if (spd_s > 1.0) {
+                    const double q_s = 0.5 * rho_a * spd_s * spd_s;
+                    const double mach_s = spd_s / std::sqrt(1.4 * kRAir * t_k_a);
+                    const double vz_b_s =
+                        r_wb[2] * v_air_s[0] + r_wb[5] * v_air_s[1] + r_wb[8] * v_air_s[2];
+                    srp_drag_mult = sys::srp_nominal_drag_multiplier(
+                        mach_s, vz_b_s, t_srp_mid, q_s, vehicle.body_radius_m,
+                        gnc_v2.srp_nominal_eta, false
+                    );
+                    srp_cp_shift = sys::srp_nominal_cp_shift_m(
+                        mach_s, vz_b_s, t_srp_mid, q_s, vehicle.body_radius_m, -1.4, 2.0, false
+                    );
+                }
+            }
+        }
+
+        const auto ba = forces::compute_body_aero_3d(
+            est.pos_enu_m[2],
+            est.vel_enu_m_s,
+            r_wb,
+            om_b,
+            cg,
+            *forecast_atmo,
+            *forecast_wind,
+            est.time_s,
+            force_params,
+            1.0,
+            est.upper_attached,
+            {0.0, 0.0, 0.0},
+            srp_drag_mult,
+            srp_cp_shift,
+            {0.0, 0.0, 0.0}
+        );
+        Vec3 btau_b = ba.tau_body_nm;
+        const double q_pa = ba.q_pa;
+
+        const Vec4 q_des = coords::normalize_quat_wxyz(target_quat_wxyz, true);
+        Vec4 q_err = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(q_est), q_des);
+        if (q_err[0] < 0.0) {
+            q_err = {-q_err[0], -q_err[1], -q_err[2], -q_err[3]};
+        }
+        Vec3 err_vec{2.0 * q_err[1], 2.0 * q_err[2], -coords::roll_angle_rad(q_est)};
+
+        const double r_lim_xy = deg2rad(opts.has_rate_limit ? opts.rate_limit_deg_s : s.attitude_rate_limit_deg_s);
+        double a_lim_xy = deg2rad(opts.has_accel_limit ? opts.accel_limit_deg_s2 : s.attitude_accel_limit_deg_s2);
+        if (opts.high_q_guard && (!est.upper_attached) && q_pa >= s.high_q_threshold_pa) {
+            a_lim_xy = std::min(a_lim_xy, deg2rad(s.high_q_accel_limit_deg_s2));
+        }
+        const double r_lim_z =
+            deg2rad(opts.has_roll_rate_limit ? opts.roll_rate_limit_deg_s : s.roll_rate_limit_deg_s);
+        const Vec3 r_lims{r_lim_xy, r_lim_xy, r_lim_z};
+
+        bool any_fj = false;
+        bool any_eo = false;
+        if (fdir_enabled) {
+            for (bool b : fdir.fin_jammed) {
+                if (b) any_fj = true;
+            }
+            for (bool b : fdir.engine_failed) {
+                if (b) any_eo = true;
+            }
+        }
+        double roll_a_lim_deg = s.roll_accel_limit_deg_s2;
+        if (fdir_enabled && any_fj && fdir.has_fj_time &&
+            (est.time_s - fdir.fin_jam_detected_time_s) <= 1.25 && q_pa >= 8'000.0) {
+            const double roll_urge_fj = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.7) / 1.3);
+            roll_a_lim_deg = std::min(roll_a_lim_deg, 0.85 + 1.55 * roll_urge_fj);
+        }
+        const Vec3 a_lims{a_lim_xy, a_lim_xy, deg2rad(roll_a_lim_deg)};
+
+        Vec3 des_alpha{0.0, 0.0, 0.0};
+        for (std::size_t ax = 0; ax < 3; ++ax) {
+            const double e = err_vec[ax];
+            const double stop_r = std::sqrt(2.0 * 0.78 * a_lims[ax] * std::abs(e));
+            double kp = 0.0, kd = 0.0;
+            if (gnc_v2.use_structural_filter) {
+                if (ax == 2) {
+                    kp = 1.20;
+                    kd = 2.50;
+                } else if (est.upper_attached) {
+                    kp = 0.40;
+                    kd = 1.20;
+                } else {
+                    kp = 0.55;
+                    kd = 1.65;
+                }
+            } else {
+                kp = (ax == 2) ? 3.2 : 1.8;
+                kd = (ax == 2) ? 5.5 : 4.2;
+            }
+            const double des_r =
+                (e >= 0.0 ? 1.0 : -1.0) * std::min({r_lims[ax], kp * std::abs(e), stop_r});
+            des_alpha[ax] = clamp_val(kd * (des_r - om_b[ax]), -a_lims[ax], a_lims[ax]);
+        }
+
+        const double xy_norm = std::hypot(des_alpha[0], des_alpha[1]);
+        if (xy_norm > a_lim_xy && xy_norm > 1e-12) {
+            des_alpha[0] *= a_lim_xy / xy_norm;
+            des_alpha[1] *= a_lim_xy / xy_norm;
+        }
+        const double alpha_norm = norm3(des_alpha);
+        const double max_vec_acc = deg2rad(std::min(opts.accel_guard_deg_s2, 3.6));
+        if (alpha_norm > max_vec_acc && alpha_norm > 1e-12) {
+            const double sc_v = max_vec_acc / alpha_norm;
+            des_alpha = {des_alpha[0] * sc_v, des_alpha[1] * sc_v, des_alpha[2] * sc_v};
+        }
+
+        const Vec3 gyro_ff{
+            (i_low[2] - i_low[1]) * om_b[1] * om_b[2],
+            (i_low[0] - i_low[2]) * om_b[2] * om_b[0],
+            (i_low[1] - i_low[0]) * om_b[0] * om_b[1],
+        };
+        Vec3 tb = est.torque_bias_body_nm;
+        if (!opts.use_xy_torque_bias) {
+            tb[0] = 0.0;
+            tb[1] = 0.0;
+        }
+        if (fdir_enabled && any_fj && fdir.has_fj_time &&
+            (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) {
+            tb[2] = 0.0;
+        }
+        if (fdir_enabled && any_eo && fdir.has_eo_time &&
+            (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
+            tb[0] = 0.0;
+            tb[1] = 0.0;
+        }
+        if (fdir_enabled && opts.has_engine_mask_7 && est.engine_throttle >= 1e-3) {
+            const double t_asym = (throttle_cmd > 1e-3) ? (0.5 * (cur_t + fut_t)) : cur_t;
+            const double full_t_a = engine_thrust_n(1.0, p_pa_a);
+            if (t_asym > 1.0 || full_t_a > 1.0) {
+                const Vec3 asym_ff = fdir.causal_asymmetric_torque_ff_nm(
+                    opts.engine_mask_7, t_asym, full_t_a, est.gimbal_rad
+                );
+                btau_b = v3_add(btau_b, asym_ff);
+            }
+        }
+
+        const Vec3 req_tau{
+            i_low[0] * des_alpha[0] + gyro_ff[0] - btau_b[0] - tb[0],
+            i_low[1] * des_alpha[1] + gyro_ff[1] - btau_b[1] - tb[1],
+            i_low[2] * des_alpha[2] + gyro_ff[2] - btau_b[2] - tb[2],
+        };
+        const Vec3 bg_tau{
+            btau_b[0] - gyro_ff[0] + tb[0],
+            btau_b[1] - gyro_ff[1] + tb[1],
+            btau_b[2] - gyro_ff[2] + tb[2],
+        };
+
+        const double sizing_t =
+            (throttle_cmd <= 1e-3 || (est.engine_throttle < 1e-3 && throttle_cmd > 0.0))
+                ? 0.0
+                : std::max(cur_t, fut_t);
+
+        const Vec3 v_air_w = air_vel(est);
+        const Vec3 v_air_b = m3_tmul_v3(r_wb, v_air_w);
+        double ax_ret = 0.0, ay_ret = 0.0;
+        if (v_air_b[2] < 0.0) {
+            ax_ret = std::atan2(v_air_b[0], std::max(-v_air_b[2], 1e-3));
+            ay_ret = std::atan2(v_air_b[1], std::max(-v_air_b[2], 1e-3));
+        }
+
+        Allocation3DInputCpp alloc_in{};
+        alloc_in.requested_torque_body_nm = req_tau;
+        alloc_in.background_torque_body_nm = bg_tau;
+        alloc_in.inertia_diag_kg_m2 = i_low;
+        alloc_in.lever_arm_m = cg - vehicle.nozzle_station_m;
+        alloc_in.sizing_thrust_n = sizing_t;
+        alloc_in.fin_arm_z_m = vehicle.fin_station_m - cg;
+        alloc_in.dynamic_pressure_pa = q_pa;
+        alloc_in.fin_extension = est.fin_extension;
+        alloc_in.alpha_retro_xy_rad = {ax_ret, ay_ret};
+        alloc_in.rcs_available = (est.rcs_propellant_kg > 0.0);
+        alloc_in.allow_fin_allocation = opts.allow_fin && (est.fin_extension >= 0.05);
+        alloc_in.has_thrust_tilt_cmd = opts.has_thrust_tilt;
+        alloc_in.thrust_tilt_cmd_body_xy = opts.thrust_tilt_cmd_body_xy;
+        alloc_in.current_gimbal_rad = est.gimbal_rad;
+        alloc_in.current_thrust_n = cur_t;
+        alloc_in.control_dt_s = s.control_dt_s;
+        alloc_in.angular_accel_guard_deg_s2 = opts.accel_guard_deg_s2;
+        alloc_in.rcs_deadband_nm = opts.rcs_deadband_nm;
+        alloc_in.vb_gimbal_max_step_deg = gnc_v2.use_structural_filter ? 1.0 : 1.6;
+
+        bool has_h_fin_start = false;
+        Vec4 h_fin_start{0.0, 0.0, 0.0, 0.0};
+        if ((!est.upper_attached) && est.fin_extension >= 0.05 &&
+            q_pa >= vehicle.fin_control_min_q_pa) {
+            const double dx_ref = clamp_val(ax_ret, -0.25, 0.25);
+            const double dy_ref = clamp_val(ay_ret, -0.25, 0.25);
+            const double u_fin = deg2rad(1.0);
+
+            auto eval_fin = [&](const Vec4& d4) noexcept -> Vec3 {
+                return forces::compute_fins_aero_3d(
+                           est.pos_enu_m[2],
+                           est.vel_enu_m_s,
+                           r_wb,
+                           om_b,
+                           cg,
+                           d4,
+                           est.fin_extension,
+                           *forecast_atmo,
+                           *forecast_wind,
+                           est.time_s,
+                           force_params,
+                           1.0,
+                           false,
+                           {0.0, 0.0, 0.0},
+                           {0.0, 0.0, 0.0}
+                )
+                    .tau_body_nm;
+            };
+
+            if (any_fj && fdir_enabled) {
+                const auto& jam_m = fdir.fin_jammed;
+                const auto& jam_a = fdir.fin_jam_angles_rad;
+                const double f_lim_op = deg2rad(vehicle.fin_deflection_limit_deg);
+                if (gnc_v2.use_structural_filter) {
+                    has_h_fin_start = true;
+                    h_fin_start = fin_model_rad_;
+                    if (fin_q_count_ > 0) {
+                        const double dt_h = 0.5 * s.control_dt_s;
+                        const double a_h = 1.0 - std::exp(-dt_h / vehicle.fin_actuator_tau_s);
+                        const double max_h = deg2rad(vehicle.fin_deflection_rate_deg_s) * dt_h;
+                        for (std::size_t qi = 0; qi < fin_q_count_; ++qi) {
+                            const Vec4& u_pend = fin_cmd_queue_[(fin_q_head_ + qi) % kFinQueueCap];
+                            for (std::size_t j_h = 0; j_h < 4; ++j_h) {
+                                if (jam_m[j_h]) continue;
+                                double v_h = h_fin_start[j_h];
+                                for (int sub = 0; sub < 2; ++sub) {
+                                    const double step_h =
+                                        clamp_val((u_pend[j_h] - v_h) * a_h, -max_h, max_h);
+                                    v_h = clamp_val(v_h + step_h, -f_lim_op, f_lim_op);
+                                }
+                                h_fin_start[j_h] = v_h;
+                            }
+                        }
+                    }
+                }
+                Vec4 d_base{};
+                for (std::size_t j = 0; j < 4; ++j) {
+                    if (jam_m[j]) {
+                        d_base[j] = jam_a[j];
+                    } else if (has_h_fin_start) {
+                        d_base[j] = h_fin_start[j];
+                    } else {
+                        d_base[j] = clamp_val(est.fin_deflection_rad[j], -f_lim_op, f_lim_op);
+                    }
+                }
+                const Vec3 t_ref = eval_fin(d_base);
+                std::array<double, 12> jac{};
+                for (std::size_t j = 0; j < 4; ++j) {
+                    Vec4 dp = d_base;
+                    Vec4 dm = d_base;
+                    dp[j] += u_fin;
+                    dm[j] -= u_fin;
+                    const Vec3 tp = eval_fin(dp);
+                    const Vec3 tm = eval_fin(dm);
+                    const double inv2u = 1.0 / (2.0 * u_fin);
+                    jac[0 * 4 + j] = (tp[0] - tm[0]) * inv2u;
+                    jac[1 * 4 + j] = (tp[1] - tm[1]) * inv2u;
+                    jac[2 * 4 + j] = (tp[2] - tm[2]) * inv2u;
+                }
+                alloc_in.has_fin_jacobian_3x4 = true;
+                alloc_in.fin_jacobian_3x4 = jac;
+                alloc_in.has_fin_ref = true;
+                alloc_in.fin_ref_deflection_rad = d_base;
+                alloc_in.fin_ref_torque_body_nm = t_ref;
+                alloc_in.has_fin_jammed_mask = true;
+                alloc_in.fin_jammed_mask = jam_m;
+                alloc_in.fin_jammed_angles_rad = jam_a;
+            } else {
+                const Vec3 t_ref = eval_fin({dy_ref, dy_ref, dx_ref, dx_ref});
+                const Vec3 t_yp = eval_fin({dy_ref + u_fin, dy_ref + u_fin, dx_ref, dx_ref});
+                const Vec3 t_ym = eval_fin({dy_ref - u_fin, dy_ref - u_fin, dx_ref, dx_ref});
+                const Vec3 t_pp = eval_fin({dy_ref, dy_ref, dx_ref + u_fin, dx_ref + u_fin});
+                const Vec3 t_pm = eval_fin({dy_ref, dy_ref, dx_ref - u_fin, dx_ref - u_fin});
+                const Vec3 t_rp = eval_fin({dy_ref + u_fin, dy_ref - u_fin, dx_ref - u_fin, dx_ref + u_fin});
+                const Vec3 t_rm = eval_fin({dy_ref - u_fin, dy_ref + u_fin, dx_ref + u_fin, dx_ref - u_fin});
+                const double eff_x = (t_yp[0] - t_ym[0]) / (2.0 * u_fin);
+                const double eff_y = (t_pp[1] - t_pm[1]) / (2.0 * u_fin);
+                const double eff_z = (t_rp[2] - t_rm[2]) / (2.0 * u_fin);
+                alloc_in.has_fin_zero_torque = true;
+                alloc_in.fin_zero_torque_body_nm = {
+                    t_ref[0] - eff_x * dy_ref,
+                    t_ref[1] - eff_y * dx_ref,
+                    t_ref[2],
+                };
+                alloc_in.has_fin_axis_eff = true;
+                alloc_in.fin_axis_eff_nm_per_rad = {eff_x, eff_y, eff_z};
+            }
+        }
+
+        if (any_fj) {
+            alloc_in.has_current_fin_deflection = true;
+            alloc_in.current_fin_deflection_rad = est.fin_deflection_rad;
+        }
+        if (any_fj && has_h_fin_start) {
+            alloc_in.has_nominal_fin_deflection = true;
+            alloc_in.nominal_fin_deflection_rad = h_fin_start;
+        } else if (gnc_v2.use_structural_filter && !any_fj) {
+            alloc_in.has_nominal_fin_deflection = true;
+            alloc_in.nominal_fin_deflection_rad = fin_model_rad_;
+        }
+        if (any_fj && fdir_enabled && fdir.has_fj_time) {
+            alloc_in.has_fin_jam_elapsed = true;
+            alloc_in.fin_jam_elapsed_s = std::max(0.0, est.time_s - fdir.fin_jam_detected_time_s);
+        }
+
+        Allocation3DOutputCpp out = allocator.allocate(alloc_in);
+        if (est.upper_attached && cutoff_pending) {
+            const auto mp_sep = mass_props(
+                mass - vehicle.upper_total_mass_kg, est.gear_extension, false, est.rcs_propellant_kg
+            );
+            for (std::size_t i = 0; i < 3; ++i) {
+                const double lim = mp_sep.inertia_diag_kg_m2[i] * deg2rad(2.0);
+                out.rcs_torque_body_nm[i] = clamp_val(out.rcs_torque_body_nm[i], -lim, lim);
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] double compute_hoverslam_ignition_height(
+        const abi::EstimatedState3DCpp& est, double mass
+    ) const noexcept {
+        const auto& s = settings;
+        const double vz_down = std::max(0.0, -est.vel_enu_m_s[2]);
+        const double v_td =
+            gnc_v2.use_strapdown_mekf ? 0.50 : s.landing_touchdown_speed_m_s;
+        if (vz_down <= v_td) return 0.0;
+
+        const double g_loc = gravity_at(est.pos_enu_m[2]);
+        const Vec3 atm = forecast_atmo->at(clamp_val(est.pos_enu_m[2], 0.0, 3'000.0));
+        const double p_pa = atm[1], rho = atm[2];
+        const double r = vehicle.body_radius_m;
+        const double drag_eff = clamp_val(cached_drag_scale, 0.75, 1.0);
+        const double cda = drag_eff * (vehicle.axial_cd_descent * (kPi * r * r) +
+                                       vehicle.fin_base_cd * 0.5 * vehicle.fin_installed_area_m2);
+
+        const double t_lag =
+            s.ignition_delay_budget_s +
+            static_cast<double>(sensor_config.observation_delay_steps +
+                                sensor_config.action_delay_steps) *
+                s.control_dt_s;
+        const double dt_lag = t_lag / 10.0;
+        double v = vz_down;
+        double m = mass;
+        double dist = 0.0;
+        for (int i = 0; i < 10; ++i) {
+            const double drag = 0.5 * rho * v * v * cda;
+            const double dv = g_loc - drag / m;
+            dist += v * dt_lag + 0.5 * dv * dt_lag * dt_lag;
+            v = std::max(v_td, v + dv * dt_lag);
+        }
+
+        const double full_t = engine_thrust_n(1.0, p_pa);
+        const double hi3 = vehicle.throttle_bounds(3).second;
+        const double thr_3 =
+            vehicle.quantize_throttle(std::min(hi3, 3.75 * kG0 * m / std::max(full_t, 1.0)), 3);
+        const double t_3 = engine_thrust_n(thr_3, p_pa);
+        const double f_3 = engine_flow_kg_s(thr_3);
+        const auto [lo1, hi1] = vehicle.throttle_bounds(1);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa);
+
+        const double m_b = std::max(vehicle.booster_dry_mass_kg(), m - 700.0);
+        const double m_light =
+            std::max(vehicle.booster_dry_mass_kg(), m_b - 0.011 * vehicle.launch_mass_kg());
+        const double a_min_1 = std::max(0.5, t_min_1 / m_b - g_loc);
+        const double a_min_w = std::max(a_min_1, 1.04 * t_min_1 / m_light - g_loc);
+        const double a_max_1 = std::max(a_min_w + 2.5, t_max_1 / m_b - g_loc);
+        const double a_lo = std::min(a_max_1 - 3.0, a_min_w + 0.45);
+        const double a_hi =
+            std::min(a_max_1 - 2.0, std::max(a_lo + 2.0, a_min_1 + 0.58 * (a_max_1 - a_min_1)));
+        constexpr double h_shape = 680.0;
+        const double v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
+        const double v_sw = std::min(s.landing_v_switch_m_s, v_top);
+
+        const double k2 = (a_hi - a_lo) / h_shape;
+        const double v_min_sw = std::min(v, v_sw);
+        const double rhs_v = std::max(0.0, v_min_sw * v_min_sw - v_td * v_td);
+        const double h_stage_b =
+            (k2 > 1e-6) ? ((-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_v)) / k2) : (rhs_v / (2.0 * a_lo));
+
+        constexpr double dt = 0.05;
+        double h_stage_a = 0.0;
+        while (v > v_sw) {
+            const double drag = 0.5 * rho * v * v * cda;
+            const double a_dec = std::max(2.0, (t_3 + 0.7 * drag) / m - g_loc);
+            const double step_t = std::min(dt, (v - v_sw) / a_dec);
+            h_stage_a += v * step_t - 0.5 * a_dec * step_t * step_t;
+            v -= a_dec * step_t;
+            m = std::max(vehicle.booster_dry_mass_kg(), m - f_3 * step_t);
+        }
+        return dist + h_stage_a + h_stage_b + s.ignition_height_margin_m;
+    }
+
+    [[nodiscard]] abi::ActuatorCommand3DCpp ascent_guidance(
+        const abi::EstimatedState3DCpp& est
+    ) noexcept {
+        const auto& s = settings;
+        const double mass = nominal_mass(est);
+        const auto mp = mass_props(mass, est.gear_extension, true, est.rcs_propellant_kg);
+        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+        const auto ba = forces::compute_body_aero_3d(
+            est.pos_enu_m[2],
+            est.vel_enu_m_s,
+            r_wb,
+            est.omega_body_rad_s,
+            mp.cg_station_m,
+            *forecast_atmo,
+            *forecast_wind,
+            est.time_s,
+            force_params,
+            1.0,
+            true,
+            {0.0, 0.0, 0.0},
+            1.0,
+            0.0,
+            {0.0, 0.0, 0.0}
+        );
+        const Vec3& bf_w = ba.f_world_n;
+        const double q_pa = ba.q_pa;
+        const Vec3 v_air = air_vel(est);
+        const double speed = norm3(v_air);
+        const Vec3 atm = forecast_atmo->at(est.pos_enu_m[2]);
+        const double p_pa = atm[1], rho = atm[2];
+        const double full_t = engine_thrust_n(1.0, p_pa);
+        const double full_flow = engine_flow_kg_s(1.0);
+
+        const double shutdown_delay =
+            static_cast<double>(sensor_config.observation_delay_steps +
+                                sensor_config.action_delay_steps + 1) *
+                s.control_dt_s +
+            0.05;
+        const double gauge_margin_kg = gnc_v2.use_strapdown_mekf ? 85.0 : 0.0;
+        const double shutdown_res = full_flow * shutdown_delay + 20.0 + gauge_margin_kg;
+        bool fdir_eo_ascent = false;
+        if (fdir_enabled) {
+            for (bool b : fdir.engine_failed) {
+                if (b) fdir_eo_ascent = true;
+            }
+        }
+        const bool is_abort_ascent =
+            fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
+        double sep_min_prop_target = vehicle.ascent_separation_min_main_propellant_kg;
+        if (is_abort_ascent) {
+            sep_min_prop_target = 3'500.0;
+            const double v_inert_now = norm3(est.vel_enu_m_s);
+            if (est.main_propellant_kg <= sep_min_prop_target + shutdown_res ||
+                (v_inert_now >= 1'635.0 && est.pos_enu_m[2] >= 48'000.0) ||
+                est.pos_enu_m[2] >= vehicle.ascent_separation_altitude_m + 18'000.0) {
+                cutoff_pending = true;
+            }
+        } else if (fdir_eo_ascent) {
+            sep_min_prop_target = 9'500.0;
+            const double v_inert_now = norm3(est.vel_enu_m_s);
+            if (est.main_propellant_kg <= sep_min_prop_target + shutdown_res ||
+                (est.main_propellant_kg <=
+                     vehicle.ascent_separation_min_main_propellant_kg + shutdown_res &&
+                 v_inert_now >= 1'635.0) ||
+                est.pos_enu_m[2] >=
+                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
+                cutoff_pending = true;
+            }
+        } else {
+            if (est.main_propellant_kg <=
+                    vehicle.ascent_separation_min_main_propellant_kg + shutdown_res ||
+                est.pos_enu_m[2] >=
+                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
+                cutoff_pending = true;
+            }
+        }
+
+        const double flow_x =
+            (speed > 20.0) ? std::atan2(v_air[0], std::max(v_air[2], 1.0)) : 0.0;
+        const double flow_y =
+            (speed > 20.0) ? std::atan2(v_air[1], std::max(v_air[2], 1.0)) : 0.0;
+        const double flow_inert_x =
+            (est.vel_enu_m_s[2] > 20.0)
+                ? std::atan2(est.vel_enu_m_s[0], std::max(est.vel_enu_m_s[2], 1.0))
+                : 0.0;
+        const double flow_inert_y =
+            (est.vel_enu_m_s[2] > 20.0)
+                ? std::atan2(est.vel_enu_m_s[1], std::max(est.vel_enu_m_s[2], 1.0))
+                : 0.0;
+
+        const Vec3 w1k = forecast_wind->at(1'000.0, 0.0);
+        const Vec3 w4k = forecast_wind->at(4'000.0, 0.0);
+        const double kick_deg =
+            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1k[0] + 0.35 * w4k[0]), 3.5, 9.5);
+        const double kick_y_deg =
+            clamp_val(0.16 * (0.65 * w1k[1] + 0.35 * w4k[1]), -3.0, 3.0);
+        const double t_kick_end = s.pitch_start_s + s.pitch_duration_s;
+
+        double pitch_x = 0.0, pitch_y = 0.0;
+        if (est.time_s < s.pitch_start_s) {
+            pitch_x = 0.0;
+            pitch_y = 0.0;
+        } else if (est.time_s < t_kick_end) {
+            const double u_k = smoothstep((est.time_s - s.pitch_start_s) / s.pitch_duration_s);
+            pitch_x = deg2rad(kick_deg) * u_k;
+            pitch_y = deg2rad(kick_y_deg) * u_k;
+        } else {
+            const double gt_blend = smoothstep((est.time_s - t_kick_end) / 4.0);
+            pitch_x = (1.0 - gt_blend) * deg2rad(kick_deg) + gt_blend * flow_inert_x;
+            pitch_y = (1.0 - gt_blend) * deg2rad(kick_y_deg) + gt_blend * flow_inert_y;
+            if (est.pos_enu_m[2] > 10'000.0) {
+                const double rem = std::max(
+                    0.0, est.main_propellant_kg - vehicle.ascent_separation_min_main_propellant_kg
+                );
+                const double tot_burn = std::max(
+                    vehicle.main_propellant_kg - vehicle.ascent_separation_min_main_propellant_kg, 1.0
+                );
+                const double frac = clamp_val(1.0 - rem / tot_burn, 0.0, 1.0);
+                const double target_gt = deg2rad(38.5) * frac;
+                const double trim_lim =
+                    deg2rad(2.3 + 14.7 * smoothstep((13'500.0 - q_pa) / 8'500.0));
+                pitch_x =
+                    flow_inert_x + clamp_val(1.60 * (target_gt - flow_inert_x), -trim_lim, trim_lim);
+                pitch_y = flow_inert_y + clamp_val(1.60 * (0.0 - flow_inert_y), -trim_lim, trim_lim);
+            }
+        }
+
+        if (q_pa > 100.0) {
+            const double dep = smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0);
+            const double ang_budget = 16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0);
+            const double allow = deg2rad(
+                std::min(ang_budget, 0.55 * vehicle.safety_max_q_alpha_kpa_deg * 1'000.0 / q_pa)
+            );
+            const double dx_a = pitch_x - dep * flow_x;
+            const double dy_a = pitch_y - dep * flow_y;
+            const double d_norm = std::hypot(dx_a, dy_a);
+            if (d_norm > allow && d_norm > 1e-12) {
+                const double sc_a = allow / d_norm;
+                pitch_x = dep * flow_x + dx_a * sc_a;
+                pitch_y = dep * flow_y + dy_a * sc_a;
+            }
+        }
+
+        const double time_to_res =
+            (est.main_propellant_kg - sep_min_prop_target - shutdown_res) / std::max(full_flow, 1.0);
+        if (!has_sep_align_started && est.vel_enu_m_s[2] > 100.0 &&
+            time_to_res <= s.separation_alignment_preview_s) {
+            has_sep_align_started = true;
+            sep_align_started_s = est.time_s;
+        }
+        if (has_sep_align_started) {
+            const double blend =
+                smoothstep((est.time_s - sep_align_started_s) / s.separation_alignment_blend_s);
+            pitch_x += blend * (flow_x - pitch_x);
+            pitch_y += blend * (flow_y - pitch_y);
+        }
+
+        bool has_ascent_mask = false;
+        std::array<bool, 7> ascent_mask_7{};
+        double throttle = 0.0;
+        int active_engines = 0;
+        if (cutoff_pending) {
+            pitch_x = flow_x;
+            pitch_y = flow_y;
+            throttle = 0.0;
+            active_engines = 0;
+            if (fdir_enabled) {
+                has_ascent_mask = true;
+                ascent_mask_7 = {false, false, false, false, false, false, false};
+            }
+        } else {
+            const double min_m = mass - 0.01 * vehicle.launch_mass_kg();
+            double thrust = std::min(full_t, 3.55 * kG0 * min_m / 1.03);
+            if (q_pa > 0.55 * vehicle.safety_max_q_pa && speed > 10.0) {
+                const double rho_hi = forecast_atmo->at(est.pos_enu_m[2] + 20.0)[2];
+                const double grad =
+                    (std::log(std::max(rho_hi, 1e-30)) - std::log(std::max(rho, 1e-30))) / 20.0;
+                const double rob_q = 0.77 * vehicle.safety_max_q_pa / 1.10;
+                const double cap = std::sqrt(2.0 * rob_q / std::max(rho, 1e-9));
+                const double des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed);
+                const double free_v =
+                    ((bf_w[0] / mass) * v_air[0] + (bf_w[1] / mass) * v_air[1] +
+                     (bf_w[2] / mass - gravity_at(est.pos_enu_m[2])) * v_air[2]) /
+                    speed;
+                Vec3 d_vec{
+                    std::sin(pitch_x),
+                    std::sin(pitch_y) * std::cos(pitch_x),
+                    std::cos(pitch_x) * std::cos(pitch_y),
+                };
+                const double dn = norm3(d_vec);
+                d_vec = {d_vec[0] / dn, d_vec[1] / dn, d_vec[2] / dn};
+                const double proj = v3_dot(d_vec, v_air) / speed;
+                if (proj > 0.05) {
+                    thrust = std::min(thrust, std::max(0.0, mass * (des - free_v) / proj));
+                }
+            }
+            if (fdir_enabled) {
+                has_ascent_mask = true;
+                ascent_mask_7 = fdir.healthy_ascent_mask();
+                active_engines = 0;
+                for (bool b : ascent_mask_7) {
+                    if (b) ++active_engines;
+                }
+            } else {
+                active_engines = vehicle.total_engines;
+            }
+            throttle = vehicle.quantize_throttle(thrust / std::max(full_t, 1.0), active_engines);
+        }
+
+        const Vec3 dir_des{
+            std::sin(pitch_x),
+            std::sin(pitch_y) * std::cos(pitch_x),
+            std::cos(pitch_x) * std::cos(pitch_y),
+        };
+        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
+        AttAllocOpts opts{};
+        opts.has_rate_limit = true;
+        opts.rate_limit_deg_s = 8.0;
+        opts.has_accel_limit = true;
+        opts.accel_limit_deg_s2 = 2.5;
+        opts.allow_fin = false;
+        opts.use_xy_torque_bias = gnc_v2.use_structural_filter && (!est.on_pad);
+        opts.has_engine_mask_7 = has_ascent_mask;
+        opts.engine_mask_7 = ascent_mask_7;
+        const auto att = attitude_allocate_3d(est, q_des, throttle, opts);
+
+        last_diag.phase = abi::PhaseId::Ascent;
+        last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+
+        abi::ActuatorCommand3DCpp cmd{};
+        cmd.throttle_cmd = throttle;
+        cmd.active_engines = active_engines;
+        cmd.gimbal_rad = att.gimbal_rad;
+        cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+        cmd.fin_deflection_rad = att.fin_deflection_rad;
+        cmd.phase = abi::PhaseId::Ascent;
+        cmd.has_engine_mask_7 = has_ascent_mask;
+        cmd.engine_mask_7 = ascent_mask_7;
+        cmd.mission_mode = fdir_enabled ? fdir.mission_mode : abi::MissionModeId::Rtls;
+        cmd.fdir_state = has_fdir_status_ ? fdir_status_.fdir_state : abi::FdirStateId::Nominal;
+        return cmd;
+    }
+
+    struct MpcRefSample {
+        bool valid{false};
+        Vec3 p_ref{};
+        Vec3 v_ref{};
+        Vec3 a_ref{};
+    };
+
+    [[nodiscard]] MpcRefSample sample_mpc_reference(double time_s) const noexcept {
+        if (!has_mpc_valid_sol || (time_s - mpc_last_valid_solve_time_s) > kMpcMaxFallbackHoldS) {
+            return {};
+        }
+        const auto& sol = mpc_last_valid_sol;
+        double t_q = (time_s - sol.plan_start_s) + kMpcLeadTimeS;
+        if (t_q < 0.0) t_q = 0.0;
+        if (t_q >= sol.flight_time_s || sol.n_steps <= 0) return {};
+        const int n = sol.n_steps;
+        const double dt = sol.dt_s;
+        const int k = std::min(n - 1, std::max(0, static_cast<int>(t_q / std::max(dt, 1e-6))));
+        const double tau = clamp_val((t_q - static_cast<double>(k) * dt) / std::max(dt, 1e-6), 0.0, 1.0);
+        const Vec3& p0 = sol.pos_enu_m[static_cast<std::size_t>(k)];
+        const Vec3& p1 = sol.pos_enu_m[static_cast<std::size_t>(k + 1)];
+        const Vec3& v0 = sol.vel_enu_m_s[static_cast<std::size_t>(k)];
+        const Vec3& v1 = sol.vel_enu_m_s[static_cast<std::size_t>(k + 1)];
+        const Vec3& a_ref = sol.accel_enu_m_s2[static_cast<std::size_t>(k)];
+        return {
+            true,
+            {p0[0] + tau * (p1[0] - p0[0]), p0[1] + tau * (p1[1] - p0[1]), p0[2] + tau * (p1[2] - p0[2])},
+            {v0[0] + tau * (v1[0] - v0[0]), v0[1] + tau * (v1[1] - v0[1]), v0[2] + tau * (v1[2] - v0[2])},
+            a_ref,
+        };
+    }
+
+    [[nodiscard]] abi::ActuatorCommand3DCpp landing_burn_guidance(
+        const abi::EstimatedState3DCpp& est, double mass, double cg, double h
+    ) {
+        const auto& s = settings;
+        const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
+        const double g_loc = gravity_at(est.pos_enu_m[2]);
+        const double vz_down = std::max(0.0, -est.vel_enu_m_s[2]);
+
+        const double blend_b = smoothstep((950.0 - h) / 250.0);
+        const Vec3& b_vec = est.accel_bias_world_m_s2;
+        const double b_norm = norm3(b_vec);
+        const double b_sc = std::min(1.0, 3.5 / std::max(b_norm, 1e-9)) * blend_b;
+        const Vec2 b_xy{b_sc * b_vec[0], b_sc * b_vec[1]};
+        const double b_z = b_sc * b_vec[2];
+        const double a_bxy = 1.0 - std::exp(-s.control_dt_s / (in_vertical_body ? 0.60 : 1.50));
+        land_bxy_smooth_[0] += a_bxy * (b_xy[0] - land_bxy_smooth_[0]);
+        land_bxy_smooth_[1] += a_bxy * (b_xy[1] - land_bxy_smooth_[1]);
+        land_bz_smooth_ += (1.0 - std::exp(-s.control_dt_s / 0.50)) * (b_z - land_bz_smooth_);
+
+        const auto [lo1, hi1] = vehicle.throttle_bounds(1);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa);
+        const double m_light =
+            std::max(vehicle.booster_dry_mass_kg(), mass - 0.01 * vehicle.launch_mass_kg());
+        const double a_min_1_chk = std::max(0.5, t_min_1 / mass - g_loc);
+        const double a_min_1_w = std::max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc);
+        const double a_min_1_eff = a_min_1_w + 0.25;
+        const double a_max_1_net = std::max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc);
+        const double a_lo = std::min(a_max_1_net - 3.0, a_min_1_eff + 0.16);
+        const double a_hi = std::min(
+            a_max_1_net - 2.0, std::max(a_lo + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk))
+        );
+        constexpr double h_shape = 680.0;
+        const double h_vref = std::max(0.0, h);
+        const double h_c = std::min(h_vref, h_shape);
+        const double v_td =
+            gnc_v2.use_online_mpc
+                ? 0.38
+                : (gnc_v2.use_strapdown_mekf ? 0.50 : s.landing_touchdown_speed_m_s);
+        const double v_stage_b_cap = std::sqrt(
+            v_td * v_td + 2.0 * a_lo * h_vref + ((a_hi - a_lo) / h_shape) * h_c * h_c +
+            2.0 * a_hi * std::max(0.0, h_vref - h_shape)
+        );
+
+        const bool is_abort =
+            fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
+        bool has_land_mask = false;
+        std::array<bool, 7> land_mask_7{};
+        if (fdir_enabled && !has_land_mask_7_) {
+            land_mask_7_ = fdir.select_3eng_mask().first;
+            has_land_mask_7_ = true;
+        }
+
+        if (fdir_enabled && (!landing_single_engine) && has_land_mask_7_) {
+            bool has_failed_in_mask = false;
+            int cnt_m = 0;
+            for (int i = 0; i < 7; ++i) {
+                if (land_mask_7_[i]) ++cnt_m;
+                if (land_mask_7_[i] && fdir.engine_failed[i]) has_failed_in_mask = true;
+            }
+            const bool in_asym_2eng = (cnt_m == 2 && land_mask_7_[0]);
+            if (has_failed_in_mask || in_asym_2eng) {
+                const double h_stop_1 =
+                    vz_down * vz_down / (2.0 * std::max(a_max_1_net - 1.0, 2.0)) + 60.0;
+                const double margin_1 = in_asym_2eng ? 60.0 : 80.0;
+                if (h > h_stop_1 + margin_1 || h <= 350.0) {
+                    landing_single_engine = true;
+                } else if (has_failed_in_mask) {
+                    land_mask_7_ = fdir.select_3eng_mask(&land_mask_7_, true).first;
+                }
+            }
+        }
+
+        if ((!landing_single_engine) &&
+            (vz_down <= std::min(s.landing_v_switch_m_s, v_stage_b_cap) || h <= 200.0)) {
+            landing_single_engine = true;
+            if (s.use_socp_reference && (!is_abort) && h > 30.0 && mpc_solver != nullptr) {
+                abi::SocpOneShotRequestCpp req{};
+                req.pos0_enu_m = {est.pos_enu_m[0], est.pos_enu_m[1], std::max(h, 5.0)};
+                req.vel0_enu_m_s = {
+                    est.vel_enu_m_s[0], est.vel_enu_m_s[1], std::min(est.vel_enu_m_s[2], -2.0)
+                };
+                req.a_min_m_s2 = t_min_1 / mass;
+                req.a_max_m_s2 = t_max_1 / mass;
+                req.gravity_m_s2 = g_loc;
+                req.v_touchdown_m_s = v_td;
+                req.max_tilt_deg = s.landing_divert_max_tilt_deg;
+                socp_solution = mpc_solver->solve_oneshot_socp(req);
+                has_socp_solution = true;
+                socp_plan_start_s = est.time_s;
+            }
+        }
+
+        int active_engines = landing_single_engine ? 1 : 3;
+        if (fdir_enabled) {
+            has_land_mask = true;
+            if (landing_single_engine) {
+                const auto [m_1, c_1] = fdir.select_1eng_mask();
+                land_mask_7 = m_1;
+                active_engines = c_1;
+                land_mask_7_ = land_mask_7;
+            } else {
+                land_mask_7 = land_mask_7_;
+                active_engines = 0;
+                for (bool b : land_mask_7) {
+                    if (b) ++active_engines;
+                }
+                if (active_engines <= 0) {
+                    const auto [m_1, c_1] = fdir.select_1eng_mask();
+                    land_mask_7 = m_1;
+                    active_engines = c_1;
+                    land_mask_7_ = land_mask_7;
+                }
+            }
+        }
+
+        const auto [lo_a, hi_a] = vehicle.throttle_bounds(active_engines);
+        const double t_min = engine_thrust_n(lo_a, p_pa);
+        const double t_max = engine_thrust_n(hi_a, p_pa);
+        const double full_t = engine_thrust_n(1.0, p_pa);
+
+        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+        const auto ba = forces::compute_body_aero_3d(
+            est.pos_enu_m[2],
+            est.vel_enu_m_s,
+            r_wb,
+            est.omega_body_rad_s,
+            cg,
+            *forecast_atmo,
+            *forecast_wind,
+            est.time_s,
+            force_params,
+            1.0,
+            false,
+            {0.0, 0.0, 0.0},
+            1.0,
+            0.0,
+            {0.0, 0.0, 0.0}
+        );
+        const auto fa = forces::compute_fins_aero_3d(
+            est.pos_enu_m[2],
+            est.vel_enu_m_s,
+            r_wb,
+            est.omega_body_rad_s,
+            cg,
+            est.fin_deflection_rad,
+            est.fin_extension,
+            *forecast_atmo,
+            *forecast_wind,
+            est.time_s,
+            force_params,
+            1.0,
+            false,
+            {0.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0}
+        );
+        const Vec3 aero_f = v3_add(ba.f_world_n, fa.f_world_n);
+        const Vec3 tau_aero_b_now = v3_add(ba.tau_body_nm, fa.tau_body_nm);
+        const double lever_trim = std::max(cg - vehicle.nozzle_station_m, 1.0);
+        const double max_gim_rad = deg2rad(vehicle.gimbal_limit_deg);
+        const Vec3 a_cor = coriolis_at(est.pos_enu_m[2], est.vel_enu_m_s);
+
+        const Vec3 zb_w{r_wb[2], r_wb[5], r_wb[8]};
+        const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
+        const double tilt_x = std::atan2(zb_w[0], std::max(zb_w[2], 0.1));
+        const double tilt_y = std::atan2(zb_w[1], std::max(zb_w[2], 0.1));
+        const double rate_tx = om_w[1];
+        const double rate_ty = -om_w[0];
+
+        const double a_avg_b = a_lo + 0.5 * (a_hi - a_lo) * std::min(h_vref / h_shape, 1.0);
+        bool vertical_body = false;
+        Vec2 vb_dir_xy{0.0, 0.0};
+        MpcRefSample mpc_ref{};
+        Vec2 p_lead_mpc{est.pos_enu_m[0], est.pos_enu_m[1]};
+        Vec2 v_lead_mpc{est.vel_enu_m_s[0], est.vel_enu_m_s[1]};
+        double r_xy_now = std::hypot(est.pos_enu_m[0], est.pos_enu_m[1]);
+
+        double az_net = 0.0;
+        double a_t_sm = 0.0;
+        Vec2 a_xy_cmd{0.0, 0.0};
+        double max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
+
+        if (!landing_single_engine) {
+            const double v_sw = std::min(s.landing_v_switch_m_s, v_stage_b_cap);
+            const double t_go =
+                std::max(0.0, (vz_down - v_sw) / 28.0) +
+                std::max(1.0, (v_sw - v_td) / std::max(a_avg_b, 1.5));
+            const double k2 = (a_hi - a_lo) / h_shape;
+            const double rhs_sw = std::max(0.0, v_sw * v_sw - v_td * v_td);
+            const double h_sw = (-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_sw)) / std::max(k2, 1e-6);
+            const double dh = std::max(h - h_sw, 25.0);
+            az_net = clamp_val(
+                (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh), t_min / mass - g_loc, 2.85 * kG0
+            );
+            a_t_sm = clamp_val(az_net + g_loc, t_min / mass, t_max / mass);
+            if (is_abort) {
+                a_xy_cmd = {-0.45 * est.vel_enu_m_s[0], -0.45 * est.vel_enu_m_s[1]};
+            } else {
+                const auto [p_lead, v_lead] = predict_zero_tilt_state_3d(
+                    {est.pos_enu_m[0], est.pos_enu_m[1]},
+                    {est.vel_enu_m_s[0], est.vel_enu_m_s[1]},
+                    {tilt_x, tilt_y},
+                    {rate_tx, rate_ty},
+                    a_t_sm,
+                    deg2rad(2.8),
+                    2.4
+                );
+                const double t_align = std::max(3.2, t_go - 2.8);
+                a_xy_cmd = {
+                    -6.5 * p_lead[0] / (t_align * t_align) - 5.5 * v_lead[0] / t_align,
+                    -6.5 * p_lead[1] / (t_align * t_align) - 5.5 * v_lead[1] / t_align,
+                };
+            }
+            const double a_xy_mag = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
+            if (a_xy_mag > 7.5) {
+                a_xy_cmd[0] *= 7.5 / a_xy_mag;
+                a_xy_cmd[1] *= 7.5 / a_xy_mag;
+            }
+            max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
+        } else {
+            const double a_ff = a_lo + (a_hi - a_lo) * (h_c / h_shape);
+            if (vz_down <= 0.78 * v_td) {
+                az_net = -3.5;
+            } else {
+                const double k_v = (vz_down > v_stage_b_cap)
+                                       ? (h <= 15.0 ? 2.7 : 2.1)
+                                       : (h > 15.0 ? 1.8 : 1.45);
+                az_net = a_ff + k_v * (vz_down - v_stage_b_cap);
+            }
+            az_net = clamp_val(az_net, -3.5, a_max_1_net);
+            a_t_sm = clamp_val(a_ff + g_loc - aero_f[2] / mass, t_min / mass, t_max / mass);
+
+            if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
+                (!is_abort) && h_vref > 12.0) {
+                const double tau_lead_mpc =
+                    (gnc_v2.use_structural_filter ? 2.15 : 0.55) *
+                    clamp_val((h_vref - 20.0) / 60.0, 0.65, 1.0);
+                const double dt_mid = std::min(0.70, 0.40 * tau_lead_mpc);
+                const double tx_mid =
+                    clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(20.0), deg2rad(20.0));
+                const double ty_mid =
+                    clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(20.0), deg2rad(20.0));
+                const Vec2 a_now_xy{
+                    a_t_sm * std::sin(tx_mid) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
+                    a_t_sm * std::sin(ty_mid) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
+                };
+                p_lead_mpc = {
+                    est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead_mpc +
+                        0.5 * a_now_xy[0] * tau_lead_mpc * tau_lead_mpc,
+                    est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead_mpc +
+                        0.5 * a_now_xy[1] * tau_lead_mpc * tau_lead_mpc,
+                };
+                v_lead_mpc = {
+                    est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead_mpc,
+                    est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead_mpc,
+                };
+                if ((h_vref <= 40.0 && r_xy_now < 4.0) || h_vref <= 22.0) {
+                    mpc_terminal_latched_ = true;
+                }
+                if (h_vref > 22.0 && (!mpc_terminal_latched_) &&
+                    est.time_s >= mpc_last_solve_time_s + kMpcReplanPeriodS - 1e-9) {
+                    const Vec3 a_aero_est{
+                        aero_f[0] / mass + land_bxy_smooth_[0],
+                        aero_f[1] / mass + land_bxy_smooth_[1],
+                        aero_f[2] / mass + land_bz_smooth_,
+                    };
+                    const double z_tgt_mpc = (h_vref > 42.0) ? 30.0 : std::max(14.0, h_vref - 12.0);
+                    const double v_tgt_mpc = std::min(
+                        std::sqrt(
+                            v_td * v_td + 2.0 * a_lo * z_tgt_mpc +
+                            ((a_hi - a_lo) / h_shape) * z_tgt_mpc * z_tgt_mpc
+                        ),
+                        std::max(2.5, vz_down + 1.0)
+                    );
+                    const double t_max_mpc = std::max(
+                        t_min_1 + 25'000.0, std::min(t_max_1, mass * (g_loc + a_hi + 1.0))
+                    );
+
+                    abi::MpcRequestCpp req{};
+                    req.time_s = est.time_s;
+                    req.pos0_enu_m = {p_lead_mpc[0], p_lead_mpc[1], h_vref};
+                    req.vel0_enu_m_s = {
+                        v_lead_mpc[0], v_lead_mpc[1], std::min(est.vel_enu_m_s[2], -0.5)
+                    };
+                    req.mass0_kg = mass;
+                    req.dry_mass_kg = vehicle.booster_dry_mass_kg();
+                    req.t_min_n = t_min_1;
+                    req.t_max_n = t_max_mpc;
+                    req.isp_eff_s = vehicle.sea_level_isp_s;
+                    req.gravity_m_s2 = g_loc;
+                    req.v_touchdown_m_s = v_tgt_mpc;
+                    req.a_aero_now_enu_m_s2 = a_aero_est;
+                    req.ground_effect_coeff = gnc_v2.use_ground_effect_feedforward
+                                                  ? gnc_v2.ground_effect_nominal_coeff
+                                                  : 0.0;
+                    req.z_target_m = z_tgt_mpc;
+
+                    const auto sol = mpc_solver->solve_online_mpc(req);
+                    mpc_last_solve_time_s = est.time_s;
+                    mpc_total_solves = sol.total_solves;
+                    mpc_total_valid_solves = sol.total_valid_solves;
+                    mpc_max_iterations = sol.max_iterations;
+                    mpc_max_solve_ms = sol.max_solve_ms;
+                    last_diag.last_step_mpc_solved = true;
+                    if (sol.feasible) {
+                        has_mpc_valid_sol = true;
+                        mpc_last_valid_sol = sol;
+                        mpc_last_valid_solve_time_s = est.time_s;
+                        last_diag.last_step_mpc_solve_ms = sol.solve_ms;
+                        last_diag.has_mpc_traj = true;
+                        last_diag.mpc_traj_len = std::min(sol.n_steps + 1, 16);
+                        for (int k = 0; k < last_diag.mpc_traj_len; ++k) {
+                            last_diag.mpc_traj_enu[static_cast<std::size_t>(k)] =
+                                sol.pos_enu_m[static_cast<std::size_t>(k)];
+                        }
+                    }
+                }
+                mpc_ref = sample_mpc_reference(est.time_s);
+                if (!last_diag.last_step_mpc_solved && has_mpc_valid_sol) {
+                    last_diag.last_step_mpc_solve_ms = mpc_last_valid_sol.solve_ms;
+                }
+            }
+
+            const double v_xy_mag_now = std::hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1]);
+            bool vb_trigger = false;
+            if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!is_abort)) {
+                const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
+                vb_trigger =
+                    (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 3.5 && r_xy_now < 4.0) ||
+                    (h_vref <= 14.0) || (h_vref <= 36.0 && (!mpc_ref.valid));
+            } else {
+                vb_trigger = (h_vref <= 10.0) ||
+                             (h_vref <= s.landing_vertical_body_height_m && v_xy_mag_now <= 4.5);
+            }
+            if (vb_trigger) {
+                if (!in_vertical_body) {
+                    has_vb_started = true;
+                    vb_started_s = est.time_s;
+                }
+                in_vertical_body = true;
+            }
+            vertical_body = in_vertical_body;
+            if (vertical_body) {
+                mpc_ref.valid = false;
+            }
+
+            if (vertical_body) {
+                const double lever = lever_trim;
+                const double t_rem = 2.0 * h_vref / std::max(vz_down + v_td, 1.0);
+                const auto ba0 = forces::compute_body_aero_3d(
+                    est.pos_enu_m[2],
+                    est.vel_enu_m_s,
+                    {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                    {0.0, 0.0, 0.0},
+                    cg,
+                    *forecast_atmo,
+                    *forecast_wind,
+                    est.time_s,
+                    force_params,
+                    1.0,
+                    false,
+                    {0.0, 0.0, 0.0},
+                    1.0,
+                    0.0,
+                    {0.0, 0.0, 0.0}
+                );
+                const Vec2 a_wind_xy{
+                    ba0.f_world_n[0] / mass + land_bxy_smooth_[0] + a_cor[0],
+                    ba0.f_world_n[1] / mass + land_bxy_smooth_[1] + a_cor[1],
+                };
+                const double wt_lim = deg2rad(1.8);
+                const Vec2 raw_wt{
+                    clamp_val(-a_wind_xy[0] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
+                    clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
+                };
+                const double a_wt = 1.0 - std::exp(-s.control_dt_s / 0.85);
+                vb_wind_trim_xy_[0] += a_wt * (raw_wt[0] - vb_wind_trim_xy_[0]);
+                vb_wind_trim_xy_[1] += a_wt * (raw_wt[1] - vb_wind_trim_xy_[1]);
+
+                const Vec2 p_xy{est.pos_enu_m[0], est.pos_enu_m[1]};
+                const Vec2 v_xy{est.vel_enu_m_s[0], est.vel_enu_m_s[1]};
+                const double r_xy = std::hypot(p_xy[0], p_xy[1]);
+                Vec2 p_stop_xy{};
+                double vb_mid_env = 0.0;
+                if (gnc_v2.use_structural_filter) {
+                    p_stop_xy = {p_xy[0] + 2.40 * v_xy[0], p_xy[1] + 2.40 * v_xy[1]};
+                    const double r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
+                    vb_mid_env = smoothstep((h_vref - 3.2) / 5.5) *
+                                 smoothstep((r_xy - 2.0) / 2.0) *
+                                 smoothstep((r_stop - 1.5) / 2.0);
+                } else {
+                    p_stop_xy = {p_xy[0] + 0.95 * v_xy[0], p_xy[1] + 0.95 * v_xy[1]};
+                    const double r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
+                    vb_mid_env = smoothstep((h_vref - 2.2) / 3.4) *
+                                 smoothstep((r_xy - 2.0) / 2.0) *
+                                 smoothstep((r_stop - 1.2) / 1.8);
+                }
+                Vec2 th_vb_mid{
+                    -deg2rad(0.75) * p_stop_xy[0] * vb_mid_env,
+                    -deg2rad(0.75) * p_stop_xy[1] * vb_mid_env,
+                };
+                const double mid_nrm = std::hypot(th_vb_mid[0], th_vb_mid[1]);
+                if (mid_nrm > deg2rad(2.40) && mid_nrm > 1e-12) {
+                    th_vb_mid[0] *= deg2rad(2.40) / mid_nrm;
+                    th_vb_mid[1] *= deg2rad(2.40) / mid_nrm;
+                }
+
+                double wt_taper = 1.0;
+                if (gnc_v2.use_structural_filter) {
+                    wt_taper = smoothstep((h_vref - 12.0) / 10.0);
+                    const double arm_cp = vehicle.pressure_center_descent_m - vehicle.gear_foot_station_m;
+                    const double k_rot = std::max(
+                        2.0 * vehicle.gear_per_leg_stiffness_n_m *
+                                (vehicle.gear_half_span_m * vehicle.gear_half_span_m) -
+                            mass * g_loc * (cg - vehicle.gear_foot_station_m),
+                        250'000.0
+                    );
+                    const Vec2 f_wind_xy{
+                        ba0.f_world_n[0] + 0.5 * mass * land_bxy_smooth_[0],
+                        ba0.f_world_n[1] + 0.5 * mass * land_bxy_smooth_[1],
+                    };
+                    Vec2 th_eq_xy{
+                        (arm_cp / k_rot) * f_wind_xy[0], (arm_cp / k_rot) * f_wind_xy[1]
+                    };
+                    const double eq_nrm = std::hypot(th_eq_xy[0], th_eq_xy[1]);
+                    const double eq_cap = deg2rad(1.10);
+                    if (eq_nrm > eq_cap && eq_nrm > 1e-12) {
+                        th_eq_xy[0] *= eq_cap / eq_nrm;
+                        th_eq_xy[1] *= eq_cap / eq_nrm;
+                    }
+                    vb_dir_xy = {
+                        vb_wind_trim_xy_[0] * wt_taper + th_eq_xy[0] * (1.0 - wt_taper) + th_vb_mid[0],
+                        vb_wind_trim_xy_[1] * wt_taper + th_eq_xy[1] * (1.0 - wt_taper) + th_vb_mid[1],
+                    };
+                } else if (gnc_v2.use_dual_tank_mass_props) {
+                    wt_taper = smoothstep((h_vref - 2.5) / 6.5);
+                    vb_dir_xy = {
+                        vb_wind_trim_xy_[0] * wt_taper + th_vb_mid[0],
+                        vb_wind_trim_xy_[1] * wt_taper + th_vb_mid[1],
+                    };
+                } else {
+                    wt_taper = 1.0;
+                    vb_dir_xy = {
+                        vb_wind_trim_xy_[0] + th_vb_mid[0],
+                        vb_wind_trim_xy_[1] + th_vb_mid[1],
+                    };
+                }
+                const double vb_nrm = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
+                if (vb_nrm > deg2rad(2.55) && vb_nrm > 1e-12) {
+                    vb_dir_xy[0] *= deg2rad(2.55) / vb_nrm;
+                    vb_dir_xy[1] *= deg2rad(2.55) / vb_nrm;
+                }
+
+                const double ax_lim_rcs =
+                    0.90 * vehicle.rcs_torque_limit_nm / std::max(lever * mass, 1.0);
+                double closing = 0.0;
+                if (gnc_v2.use_structural_filter) {
+                    const double v_ground_safe = 0.10 + 0.65 * ax_lim_rcs * std::max(t_rem - 0.35, 0.0);
+                    const double v_deck_cap = 0.08 + 3.2 * smoothstep((h_vref - 0.5) / 1.8);
+                    closing = std::min({
+                        0.65 * r_xy,
+                        std::sqrt(2.0 * 0.55 * ax_lim_rcs * r_xy),
+                        v_ground_safe,
+                        v_deck_cap,
+                    });
+                } else {
+                    const double v_ground_safe = 0.14 + 0.85 * ax_lim_rcs * std::max(t_rem - 0.25, 0.0);
+                    const double v_deck_cap = 0.08 + 3.4 * smoothstep((h_vref - 0.5) / 1.65);
+                    closing = std::min({
+                        0.82 * r_xy,
+                        std::sqrt(2.0 * 0.85 * ax_lim_rcs * r_xy),
+                        v_ground_safe,
+                        v_deck_cap,
+                    });
+                }
+                Vec2 des_v_xy{0.0, 0.0};
+                if (!is_abort && r_xy > 1e-4) {
+                    des_v_xy = {(-p_xy[0] / r_xy) * closing, (-p_xy[1] / r_xy) * closing};
+                }
+                if (is_abort) {
+                    vb_dir_xy = {vb_wind_trim_xy_[0] * wt_taper, vb_wind_trim_xy_[1] * wt_taper};
+                }
+                const double k_vb = 3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0);
+                a_xy_cmd = {k_vb * (des_v_xy[0] - v_xy[0]), k_vb * (des_v_xy[1] - v_xy[1])};
+                const double a_nrm = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
+                if (a_nrm > 3.5) {
+                    a_xy_cmd[0] *= 3.5 / a_nrm;
+                    a_xy_cmd[1] *= 3.5 / a_nrm;
+                }
+                max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
+            } else {
+                const double t_kin = 2.0 * h_vref / std::max(vz_down + v_td, 1.0);
+                const double a_dec_eff =
+                    std::max(1.5, 0.5 * (a_lo + a_ff) + std::max(0.0, 0.55 * land_bz_smooth_));
+                const double t_dec = std::max(0.0, vz_down - v_td) / a_dec_eff;
+                const double t_rem_b = clamp_val(0.5 * (t_kin + t_dec), 1.0, 28.0);
+                const double t_align = std::max(2.75, t_rem_b - 3.85);
+                const double a_att_b =
+                    gnc_v2.use_structural_filter
+                        ? deg2rad(1.40)
+                        : deg2rad(2.44 + 0.34 * smoothstep((land_bz_smooth_ - 0.85) / 0.22));
+
+                const double denom_gt = std::max(lever_trim * mass * a_t_sm, 1.0);
+                const double lim_gt = 0.85 * std::sin(max_gim_rad);
+                const double gim_trim_x =
+                    std::asin(clamp_val(tau_aero_b_now[1] / denom_gt, -lim_gt, lim_gt));
+                const double gim_trim_y =
+                    std::asin(clamp_val(-tau_aero_b_now[0] / denom_gt, -lim_gt, lim_gt));
+
+                const Vec2 th_trim_xy{
+                    clamp_val((-aero_f[0] / mass - land_bxy_smooth_[0] - a_cor[0]) / std::max(a_t_sm, 5.0),
+                              -0.25, 0.25),
+                    clamp_val((-aero_f[1] / mass - land_bxy_smooth_[1] - a_cor[1]) / std::max(a_t_sm, 5.0),
+                              -0.25, 0.25),
+                };
+                const double tx_rel = tilt_x - th_trim_xy[0];
+                const double ty_rel = tilt_y - th_trim_xy[1];
+                double tx_rel_eff = tx_rel;
+                if (tx_rel * gim_trim_x < 0.0) {
+                    tx_rel_eff = tx_rel + 0.80 * gim_trim_x;
+                    if (tx_rel_eff * tx_rel < 0.0) tx_rel_eff = 0.0;
+                }
+                double ty_rel_eff = ty_rel;
+                if (ty_rel * gim_trim_y < 0.0) {
+                    ty_rel_eff = ty_rel + 0.80 * gim_trim_y;
+                    if (ty_rel_eff * ty_rel < 0.0) ty_rel_eff = 0.0;
+                }
+
+                const auto [p_lead, v_lead] = predict_zero_tilt_state_3d(
+                    {est.pos_enu_m[0], est.pos_enu_m[1]},
+                    {est.vel_enu_m_s[0], est.vel_enu_m_s[1]},
+                    {tx_rel_eff, ty_rel_eff},
+                    {rate_tx, rate_ty},
+                    a_t_sm,
+                    a_att_b,
+                    gnc_v2.use_structural_filter ? 3.0 : 2.4
+                );
+                const double r_err = std::max(r_xy_now, std::hypot(p_lead[0], p_lead[1]));
+                const double v_err = std::hypot(v_lead[0], v_lead[1]);
+                const double tilt_frac = smoothstep(
+                    (h_vref - s.landing_vertical_body_height_m) /
+                    std::max(s.landing_vertical_align_height_m - s.landing_vertical_body_height_m, 1.0)
+                );
+                const double tilt_floor = 0.08 + 0.42 * smoothstep((r_err - 1.5) / 7.5) +
+                                          0.24 * smoothstep((v_err - 0.6) / 1.5);
+                max_tilt = deg2rad(s.landing_divert_max_tilt_deg) * std::max(tilt_floor, tilt_frac);
+                if (is_abort) {
+                    a_xy_cmd = {-0.85 * v_lead[0], -0.85 * v_lead[1]};
+                    max_tilt = deg2rad(8.0) * smoothstep((h_vref - 32.0) / 45.0);
+                } else {
+                    a_xy_cmd = {
+                        -7.4 * p_lead[0] / (t_align * t_align) - 6.2 * v_lead[0] / t_align,
+                        -7.4 * p_lead[1] / (t_align * t_align) - 6.2 * v_lead[1] / t_align,
+                    };
+                }
+                const double max_lat = a_t_sm * std::sin(max_tilt);
+                const double a_nrm = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
+                if (a_nrm > max_lat && a_nrm > 1e-9) {
+                    a_xy_cmd[0] *= max_lat / a_nrm;
+                    a_xy_cmd[1] *= max_lat / a_nrm;
+                }
+            }
+        }
+
+        // Assemble required 3D thrust vector
+        Vec2 f_xy_req{0.0, 0.0};
+        double fz_req = 0.0;
+        if (mpc_ref.valid && (!vertical_body)) {
+            const Vec2 p_err_xy{
+                mpc_ref.p_ref[0] - p_lead_mpc[0], mpc_ref.p_ref[1] - p_lead_mpc[1]
+            };
+            const Vec2 v_err_xy{
+                mpc_ref.v_ref[0] - v_lead_mpc[0], mpc_ref.v_ref[1] - v_lead_mpc[1]
+            };
+            const Vec2 a_xy_mpc{
+                mpc_ref.a_ref[0] + 0.35 * p_err_xy[0] + 1.30 * v_err_xy[0],
+                mpc_ref.a_ref[1] + 0.35 * p_err_xy[1] + 1.30 * v_err_xy[1],
+            };
+            f_xy_req = {
+                mass * (a_xy_mpc[0] - land_bxy_smooth_[0] - a_cor[0]) - aero_f[0],
+                mass * (a_xy_mpc[1] - land_bxy_smooth_[1] - a_cor[1]) - aero_f[1],
+            };
+            const double u_z_mpc = mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - h_vref) +
+                                   1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]) - a_cor[2];
+            const double u_z_v1 = std::max(
+                t_min / mass, (az_net + g_loc - b_z - a_cor[2]) - aero_f[2] / mass
+            );
+            const double w_v1 = 0.25 + 0.75 * smoothstep(
+                                                  (0.88 * v_stage_b_cap - vz_down) /
+                                                  std::max(0.22 * v_stage_b_cap, 1.0)
+                                              );
+            const double u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1;
+            fz_req = std::max(t_min * 0.9, mass * u_z);
+            const double r_err_mpc =
+                std::max(r_xy_now, std::hypot(p_lead_mpc[0], p_lead_mpc[1]));
+            max_tilt = std::max(
+                deg2rad(2.0) + deg2rad(9.5) * smoothstep((h_vref - 32.0) / 55.0),
+                deg2rad(2.0) + deg2rad(5.5) * smoothstep((r_err_mpc - 2.5) / 8.0) *
+                                   smoothstep((h_vref - 22.0) / 25.0)
+            );
+        } else {
+            const Vec2 prop_xy{
+                a_xy_cmd[0] - land_bxy_smooth_[0] - a_cor[0],
+                a_xy_cmd[1] - land_bxy_smooth_[1] - a_cor[1],
+            };
+            if (landing_single_engine && vz_down <= 0.78 * v_td) {
+                fz_req = t_min;
+            } else {
+                const double prop_z = az_net + g_loc - b_z - a_cor[2];
+                fz_req = std::max(t_min * 0.9, mass * prop_z - aero_f[2]);
+                if (gnc_v2.use_ground_effect_feedforward && landing_single_engine && h < 18.0) {
+                    const double h_noz_est = h + (vehicle.nozzle_station_m - vehicle.gear_foot_station_m);
+                    const double ge_ff = ground_effect_nominal_lift_n(
+                        h_noz_est, std::max(t_min, fz_req), gnc_v2.ground_effect_nominal_coeff
+                    );
+                    fz_req = std::max(t_min * 0.9, fz_req - ge_ff);
+                }
+            }
+            f_xy_req = {mass * prop_xy[0] - aero_f[0], mass * prop_xy[1] - aero_f[1]};
+        }
+
+        bool has_thrust_tilt = false;
+        Vec2 thrust_tilt_body_xy{0.0, 0.0};
+        Vec3 dir_des{0.0, 0.0, 1.0};
+        if (vertical_body) {
+            const double lever = std::max(cg - vehicle.nozzle_station_m, 1.0);
+            const double vb_lat_scale =
+                gnc_v2.use_structural_filter
+                    ? smoothstep((est.time_s - (has_vb_started ? vb_started_s : est.time_s)) / 0.45)
+                    : 1.0;
+            const double lat_lim = 0.85 * vb_lat_scale * vehicle.rcs_torque_limit_nm / lever;
+            const Vec2 f_center{fz_req * std::sin(tilt_x), fz_req * std::sin(tilt_y)};
+            Vec2 df{f_xy_req[0] - f_center[0], f_xy_req[1] - f_center[1]};
+            const double df_nrm = std::hypot(df[0], df[1]);
+            if (df_nrm > lat_lim && df_nrm > 1e-9) {
+                df[0] *= lat_lim / df_nrm;
+                df[1] *= lat_lim / df_nrm;
+            }
+            f_xy_req = {f_center[0] + df[0], f_center[1] + df[1]};
+            const Vec3 f_req_w{f_xy_req[0], f_xy_req[1], fz_req};
+            const Vec3 f_req_b = m3_tmul_v3(r_wb, f_req_w);
+            const double f_req_nrm = std::max(norm3(f_req_b), 1.0);
+            has_thrust_tilt = true;
+            thrust_tilt_body_xy = {
+                std::asin(clamp_val(f_req_b[0] / f_req_nrm, -0.5, 0.5)),
+                std::asin(clamp_val(f_req_b[1] / f_req_nrm, -0.5, 0.5)),
+            };
+            dir_des = {vb_dir_xy[0], vb_dir_xy[1], 1.0};
+        } else {
+            const double f_xy_mag = std::hypot(f_xy_req[0], f_xy_req[1]);
+            const double max_f_xy = fz_req * std::sin(max_tilt) / std::max(std::cos(max_tilt), 0.5);
+            if (f_xy_mag > max_f_xy && f_xy_mag > 1e-9) {
+                f_xy_req[0] *= max_f_xy / f_xy_mag;
+                f_xy_req[1] *= max_f_xy / f_xy_mag;
+            }
+            const Vec3 dir_thrust{f_xy_req[0], f_xy_req[1], fz_req};
+            const Mat3 r_dir = coords::quat_to_rotmat(coords::pointing_dir_to_quat_wxyz(dir_thrust));
+            const auto ba_dir = forces::compute_body_aero_3d(
+                est.pos_enu_m[2],
+                est.vel_enu_m_s,
+                r_dir,
+                {0.0, 0.0, 0.0},
+                cg,
+                *forecast_atmo,
+                *forecast_wind,
+                est.time_s,
+                force_params,
+                cached_drag_scale,
+                false,
+                {0.0, 0.0, 0.0},
+                1.0,
+                0.0,
+                {0.0, 0.0, 0.0}
+            );
+            const double denom_gd = std::max(lever_trim * mass * a_t_sm, 1.0);
+            const double lim_gd = 0.85 * std::sin(max_gim_rad);
+            const double g_trim_x =
+                std::asin(clamp_val(ba_dir.tau_body_nm[1] / denom_gd, -lim_gd, lim_gd));
+            const double g_trim_y =
+                std::asin(clamp_val(-ba_dir.tau_body_nm[0] / denom_gd, -lim_gd, lim_gd));
+            const double dt_n = std::max(norm3(dir_thrust), 1e-9);
+            const Vec3 t_unit{dir_thrust[0] / dt_n, dir_thrust[1] / dt_n, dir_thrust[2] / dt_n};
+            double tx_b = std::atan2(t_unit[0], std::max(t_unit[2], 0.1)) - g_trim_x;
+            double ty_b = std::atan2(t_unit[1], std::max(t_unit[2], 0.1)) - g_trim_y;
+            const double b_tilt_mag = std::hypot(tx_b, ty_b);
+            if (b_tilt_mag > max_tilt && b_tilt_mag > 1e-12) {
+                const double sc_b = max_tilt / b_tilt_mag;
+                tx_b *= sc_b;
+                ty_b *= sc_b;
+            }
+            dir_des = {
+                std::sin(tx_b), std::sin(ty_b) * std::cos(tx_b), std::cos(tx_b) * std::cos(ty_b)
+            };
+        }
+
+        const double f_mag =
+            std::sqrt(f_xy_req[0] * f_xy_req[0] + f_xy_req[1] * f_xy_req[1] + fz_req * fz_req);
+        double throttle = vehicle.quantize_throttle(f_mag / std::max(full_t, 1.0), active_engines);
+
+        bool meco3 = landing_single_engine && h_vref <= 0.25 && est.vel_enu_m_s[2] >= 0.05;
+        if (meco3 && gnc_v2.use_strapdown_mekf && est.has_radar_foot_height &&
+            est.radar_foot_height_m > 0.15) {
+            meco3 = false;
+        }
+        if (meco3) {
+            throttle = 0.0;
+            active_engines = 0;
+            has_thrust_tilt = false;
+        }
+
+        const double lit_thr = 0.5 * lo1;
+        const Vec3 d_ret_lb = retro_dir(air_vel(est), 20.0);
+        const double el_lb =
+            est.time_s - (has_landing_started ? landing_started_s : est.time_s);
+        Vec4 q_des{};
+        if (est.engine_throttle < lit_thr) {
+            q_des = coords::pointing_dir_to_quat_wxyz(d_ret_lb);
+        } else if (gnc_v2.use_structural_filter && el_lb < 0.75) {
+            const double b_ign = smoothstep((el_lb - 0.20) / 0.55);
+            const double du_n = std::max(norm3(dir_des), 1e-9);
+            const Vec3 d_u{dir_des[0] / du_n, dir_des[1] / du_n, dir_des[2] / du_n};
+            q_des = coords::pointing_dir_to_quat_wxyz({
+                (1.0 - b_ign) * d_ret_lb[0] + b_ign * d_u[0],
+                (1.0 - b_ign) * d_ret_lb[1] + b_ign * d_u[1],
+                (1.0 - b_ign) * d_ret_lb[2] + b_ign * d_u[2],
+            });
+        } else {
+            q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
+        }
+
+        double land_rate_lim = 9.0;
+        if (vertical_body && rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < 2.9) {
+            if (gnc_v2.use_structural_filter) {
+                land_rate_lim = 0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50);
+            } else {
+                land_rate_lim = 0.25 + 5.75 * smoothstep((h_vref - 0.65) / 3.1);
+            }
+        }
+        const double vb_blend =
+            vertical_body
+                ? smoothstep((est.time_s - (has_vb_started ? vb_started_s : est.time_s)) / 0.28)
+                : 1.0;
+        const double vb_acc = 2.30 + 0.50 * vb_blend;
+        double land_acc_lim = 3.05;
+        if (vertical_body) {
+            land_acc_lim = vb_acc;
+        } else if (gnc_v2.use_structural_filter) {
+            const double ign_acc_ramp = smoothstep((el_lb - 0.42) / 0.55);
+            land_acc_lim =
+                0.85 + 1.95 * ign_acc_ramp * smoothstep((est.engine_throttle - lit_thr) / 0.030);
+        }
+
+        AttAllocOpts opts{};
+        opts.has_rate_limit = true;
+        opts.rate_limit_deg_s = land_rate_lim;
+        if (gnc_v2.use_structural_filter && vertical_body) {
+            opts.has_roll_rate_limit = true;
+            opts.roll_rate_limit_deg_s = std::min(s.roll_rate_limit_deg_s, land_rate_lim);
+        }
+        opts.has_accel_limit = true;
+        opts.accel_limit_deg_s2 = land_acc_lim;
+        opts.allow_fin = (est.fin_extension >= 0.05 && h > 300.0);
+        opts.has_thrust_tilt = has_thrust_tilt;
+        opts.thrust_tilt_cmd_body_xy = thrust_tilt_body_xy;
+        opts.high_q_guard = false;
+        opts.accel_guard_deg_s2 = land_acc_lim;
+        opts.use_xy_torque_bias = (!vertical_body) || gnc_v2.use_structural_filter;
+        opts.has_engine_mask_7 = has_land_mask;
+        opts.engine_mask_7 = land_mask_7;
+        auto att = attitude_allocate_3d(est, q_des, throttle, opts);
+        if (est.engine_throttle < lit_thr) {
+            att.gimbal_rad = {0.0, 0.0};
+        }
+
+        const bool mpc_used = gnc_v2.use_online_mpc && mpc_total_valid_solves > 0;
+        last_diag.phase = abi::PhaseId::LandingBurn;
+        last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+        last_diag.socp_solver_used = mpc_used || (has_socp_solution && socp_solution.feasible);
+        last_diag.socp_solve_ms =
+            mpc_used ? mpc_max_solve_ms : (has_socp_solution ? socp_solution.solve_ms : 0.0);
+        last_diag.active_engines = active_engines;
+        last_diag.vertical_body = vertical_body;
+        last_diag.mpc_solves = mpc_total_solves;
+        last_diag.mpc_valid_solves = mpc_total_valid_solves;
+        last_diag.mpc_max_iter = mpc_max_iterations;
+
+        abi::ActuatorCommand3DCpp cmd{};
+        cmd.throttle_cmd = throttle;
+        cmd.active_engines = active_engines;
+        cmd.gimbal_rad = att.gimbal_rad;
+        cmd.rcs_torque_nm = att.rcs_torque_body_nm;
+        cmd.fin_deflection_rad = att.fin_deflection_rad;
+        cmd.deploy_fins = false;
+        cmd.deploy_gear = (h <= s.gear_deploy_height_m);
+        cmd.phase = abi::PhaseId::LandingBurn;
+        cmd.has_engine_mask_7 = has_land_mask || meco3;
+        cmd.engine_mask_7 =
+            meco3 ? std::array<bool, 7>{false, false, false, false, false, false, false} : land_mask_7;
+        cmd.mission_mode = fdir_enabled ? fdir.mission_mode : abi::MissionModeId::Rtls;
+        cmd.fdir_state = has_fdir_status_ ? fdir_status_.fdir_state : abi::FdirStateId::Nominal;
+        return cmd;
+    }
+};
+
+}  // namespace dm100::fsw

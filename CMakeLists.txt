@@ -21,21 +21,53 @@ if(NOT _nb_res EQUAL 0)
 endif()
 find_package(nanobind CONFIG REQUIRED)
 
+# Auto-detect MuJoCo C headers from the active Python mujoco wheel (Plant-only!)
+execute_process(
+    COMMAND "${Python_EXECUTABLE}" -c "import mujoco, pathlib; print((pathlib.Path(mujoco.__file__).parent / 'include').as_posix())"
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE MUJOCO_INCLUDE_DIR
+    RESULT_VARIABLE _mj_res
+)
+if(NOT _mj_res EQUAL 0 OR NOT EXISTS "${MUJOCO_INCLUDE_DIR}/mujoco/mujoco.h")
+    message(FATAL_ERROR "Failed to locate mujoco/mujoco.h via ${Python_EXECUTABLE} (got '${MUJOCO_INCLUDE_DIR}')")
+endif()
+
+# ---------------------------------------------------------------------------
+# Target 1: Pure C++20 Flight Software (FSW) Static Library — ZERO MuJoCo deps!
+# ---------------------------------------------------------------------------
+add_library(dm100_fsw STATIC cpp/src/fsw_lib.cpp)
+set_target_properties(dm100_fsw PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(dm100_fsw PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/cpp/include")
+target_compile_features(dm100_fsw PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(dm100_fsw PRIVATE /O2 /fp:precise /Zc:__cplusplus /W3 /EHsc /utf-8)
+else()
+    target_compile_options(dm100_fsw PRIVATE -O3 -fno-fast-math -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Target 2: nanobind Python Extension (Plant + MuJoCo C Bridge + FSW bindings)
+# ---------------------------------------------------------------------------
 nanobind_add_module(
     _dm100_cpp
     STABLE_ABI
     NB_STATIC
     cpp/src/bindings.cpp
+    cpp/src/bindings_v22.cpp
 )
-
-target_include_directories(_dm100_cpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cpp/include")
+target_link_libraries(_dm100_cpp PRIVATE dm100_fsw)
+target_include_directories(_dm100_cpp PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/cpp/include"
+    "${MUJOCO_INCLUDE_DIR}"
+)
 target_compile_features(_dm100_cpp PRIVATE cxx_std_20)
 
 if(MSVC)
     # Strict IEEE-754 float64 semantics matching Python/NumPy Golden Reference
-    target_compile_options(_dm100_cpp PRIVATE /O2 /fp:precise /Zc:__cplusplus /W3 /EHsc)
+    target_compile_options(_dm100_cpp PRIVATE /O2 /fp:precise /Zc:__cplusplus /W3 /EHsc /utf-8)
 else()
     target_compile_options(_dm100_cpp PRIVATE -O3 -fno-fast-math -Wall -Wextra)
+    target_link_libraries(_dm100_cpp PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 install(TARGETS _dm100_cpp LIBRARY DESTINATION dm100_3d RUNTIME DESTINATION dm100_3d)
