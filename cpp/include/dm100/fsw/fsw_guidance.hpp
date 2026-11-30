@@ -188,6 +188,7 @@ struct AttAllocOpts {
     bool use_xy_torque_bias{false};
     bool has_engine_mask_7{false};
     std::array<bool, 7> engine_mask_7{};
+    Vec3 target_omega_body_rad_s{0.0, 0.0, 0.0};
 };
 
 class RtlsController3DCpp {
@@ -654,10 +655,10 @@ public:
                 }
 
                 if (phase == abi::PhaseId::Flip) {
-                    const Vec4 q_des =
-                        coords::pointing_dir_to_quat_wxyz({boost_dir_xy[0], boost_dir_xy[1], 0.0});
+                    const Vec3 flip_dir{boost_dir_xy[0], boost_dir_xy[1], 0.0};
+                    const Vec4 q_target = coords::pointing_dir_to_quat_wxyz(flip_dir);
                     const Vec4 q_err =
-                        coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_des);
+                        coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_target);
                     const double err_ang_deg = rad2deg(
                         2.0 * std::atan2(
                                   std::sqrt(q_err[1] * q_err[1] + q_err[2] * q_err[2] + q_err[3] * q_err[3]),
@@ -666,17 +667,65 @@ public:
                     );
                     const double om_mag_deg = rad2deg(norm3(est.omega_body_rad_s));
                     if (err_ang_deg < 2.0 && om_mag_deg < 1.0) {
-                        phase = abi::PhaseId::Boostback;
-                        has_boost_started = true;
-                        boost_started_s = est.time_s;
-                        plan_boostback_3d(est);
-                    } else {
+                        if (asds_mode_active_) {
+                            plan_boostback_3d(est);
+                            if (boost_end_s <= est.time_s + 0.15) {
+                                phase = abi::PhaseId::Coast;
+                            } else {
+                                const Vec4 q_chk = coords::pointing_dir_to_quat_wxyz(
+                                    {boost_dir_xy[0], boost_dir_xy[1], 0.0}
+                                );
+                                const Vec4 qe_chk = coords::quat_multiply_wxyz(
+                                    coords::quat_conjugate_wxyz(est.quat_wxyz), q_chk
+                                );
+                                const double chk_deg = rad2deg(
+                                    2.0 * std::atan2(
+                                              std::sqrt(
+                                                  qe_chk[1] * qe_chk[1] + qe_chk[2] * qe_chk[2] +
+                                                  qe_chk[3] * qe_chk[3]
+                                              ),
+                                              std::abs(qe_chk[0])
+                                          )
+                                );
+                                if (chk_deg < 2.5) {
+                                    phase = abi::PhaseId::Boostback;
+                                    has_boost_started = true;
+                                    boost_started_s = est.time_s;
+                                }
+                            }
+                        } else {
+                            phase = abi::PhaseId::Boostback;
+                            has_boost_started = true;
+                            boost_started_s = est.time_s;
+                            plan_boostback_3d(est);
+                        }
+                    }
+                    if (phase == abi::PhaseId::Flip) {
+                        const Vec3 cmd_dir =
+                            asds_mode_active_
+                                ? zero_roll_carrot_dir(
+                                      est.quat_wxyz,
+                                      {boost_dir_xy[0], boost_dir_xy[1], 0.0},
+                                      deg2rad(16.0)
+                                  )
+                                : flip_dir;
+                        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(cmd_dir);
                         AttAllocOpts opts{};
                         opts.has_rate_limit = true;
                         opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
                         opts.has_accel_limit = true;
                         opts.accel_limit_deg_s2 = s.flip_accel_limit_deg_s2;
                         opts.high_q_guard = false;
+                        if (asds_mode_active_) {
+                            const double mer_gain = meridian_roll_gain(est.quat_wxyz);
+                            opts.rate_limit_deg_s =
+                                std::min(s.flip_rate_limit_deg_s, 4.2 / std::max(0.35, mer_gain));
+                            opts.has_roll_rate_limit = true;
+                            opts.roll_rate_limit_deg_s = 6.5;
+                            opts.target_omega_body_rad_s = {
+                                0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
+                            };
+                        }
                         const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
                         abi::ActuatorCommand3DCpp cmd{};
                         cmd.gimbal_rad = att.gimbal_rad;
@@ -704,8 +753,9 @@ public:
                 if (est.time_s >= boost_end_s - 1e-8) {
                     phase = abi::PhaseId::Coast;
                 } else {
-                    const Vec4 q_des =
-                        coords::pointing_dir_to_quat_wxyz({boost_dir_xy[0], boost_dir_xy[1], 0.0});
+                    const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(
+                        {boost_dir_xy[0], boost_dir_xy[1], 0.0}
+                    );
                     const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
                     const double full_t = engine_thrust_n(1.0, p_pa);
                     const double min_m = std::max(
@@ -736,9 +786,15 @@ public:
                     opts.has_accel_limit = true;
                     opts.accel_limit_deg_s2 = 1.0;
                     opts.high_q_guard = false;
-                    opts.use_xy_torque_bias = gnc_v2.use_structural_filter;
+                    opts.use_xy_torque_bias =
+                        gnc_v2.use_structural_filter && ((!asds_mode_active_) || bb_el > 0.60);
                     opts.has_engine_mask_7 = has_bb_mask;
                     opts.engine_mask_7 = bb_mask_7;
+                    if (asds_mode_active_) {
+                        opts.target_omega_body_rad_s = {
+                            0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
+                        };
+                    }
                     const auto att = attitude_allocate_3d(est, q_des, throttle, opts);
 
                     abi::ActuatorCommand3DCpp cmd{};
@@ -803,10 +859,26 @@ public:
             }
 
             if (phase == abi::PhaseId::Coast) {
-                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(retro_dir(air_vel(est), 260.0));
+                const Vec3 coast_target = retro_dir(air_vel(est), 260.0);
+                const Vec3 coast_dir =
+                    asds_mode_active_
+                        ? zero_roll_carrot_dir(est.quat_wxyz, coast_target, deg2rad(16.0))
+                        : coast_target;
+                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(coast_dir);
                 AttAllocOpts opts{};
                 opts.allow_fin = deploy_fins;
                 opts.rcs_deadband_nm = (q_pa < 100.0) ? 150.0 : 0.0;
+                if (asds_mode_active_) {
+                    const double mer_gain = meridian_roll_gain(est.quat_wxyz);
+                    opts.has_rate_limit = true;
+                    opts.rate_limit_deg_s =
+                        std::min(s.attitude_rate_limit_deg_s, 4.2 / std::max(0.35, mer_gain));
+                    opts.has_roll_rate_limit = true;
+                    opts.roll_rate_limit_deg_s = 6.5;
+                    opts.target_omega_body_rad_s = {
+                        0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
+                    };
+                }
                 const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
                 abi::ActuatorCommand3DCpp cmd{};
                 cmd.gimbal_rad = att.gimbal_rad;
@@ -1347,6 +1419,72 @@ private:
         );
     }
 
+    [[nodiscard]] static double meridian_roll_gain(const Vec4& cur_quat_wxyz) noexcept {
+        const Mat3 r_wb =
+            coords::quat_to_rotmat(coords::normalize_quat_wxyz(cur_quat_wxyz, true));
+        const double zby = clamp_val(r_wb[5], -0.96, 0.96);
+        const double s_mer = std::sqrt(std::max(1e-6, 1.0 - zby * zby));
+        return std::abs(zby) / s_mer;
+    }
+
+    [[nodiscard]] static double meridian_roll_rate_ff(
+        const Vec4& cur_quat_wxyz, const Vec3& om_b
+    ) noexcept {
+        const Mat3 r_wb =
+            coords::quat_to_rotmat(coords::normalize_quat_wxyz(cur_quat_wxyz, true));
+        const Vec3 xb{r_wb[0], r_wb[3], r_wb[6]};
+        const Vec3 yb{r_wb[1], r_wb[4], r_wb[7]};
+        const Vec3 zb{r_wb[2], r_wb[5], r_wb[8]};
+        const double zby = zb[1];
+        if (std::abs(zby) > 0.96) return 0.0;
+        const double s_mer = std::sqrt(std::max(1e-6, 1.0 - zby * zby));
+        const Vec3 y0{-zby * zb[0] / s_mer, (1.0 - zby * zby) / s_mer, -zby * zb[2] / s_mer};
+        const Vec3 x0 = v3_cross(y0, zb);
+        const Vec3 dot_zb{
+            om_b[1] * xb[0] - om_b[0] * yb[0],
+            om_b[1] * xb[1] - om_b[0] * yb[1],
+            om_b[1] * xb[2] - om_b[0] * yb[2],
+        };
+        return (zby / s_mer) * (dot_zb[0] * x0[0] + dot_zb[1] * x0[1] + dot_zb[2] * x0[2]);
+    }
+
+    [[nodiscard]] static Vec3 zero_roll_carrot_dir(
+        const Vec4& cur_quat_wxyz, const Vec3& target_dir_enu, double max_step_rad
+    ) noexcept {
+        const Mat3 r_wb =
+            coords::quat_to_rotmat(coords::normalize_quat_wxyz(cur_quat_wxyz, true));
+        Vec3 zb{r_wb[2], r_wb[5], r_wb[8]};
+        const double zn = norm3(zb);
+        zb = (zn > 1e-12) ? Vec3{zb[0] / zn, zb[1] / zn, zb[2] / zn} : Vec3{0.0, 0.0, 1.0};
+        const double tn = norm3(target_dir_enu);
+        const Vec3 td =
+            (tn > 1e-12) ? Vec3{target_dir_enu[0] / tn, target_dir_enu[1] / tn, target_dir_enu[2] / tn}
+                         : Vec3{0.0, 0.0, 1.0};
+        const double c = clamp_val(zb[0] * td[0] + zb[1] * td[1] + zb[2] * td[2], -1.0, 1.0);
+        const double ang = std::acos(c);
+        if (ang <= max_step_rad) {
+            return td;
+        }
+        Vec3 d_mid{};
+        if (ang > kPi - 1e-4) {
+            d_mid = {
+                zb[0] * std::cos(max_step_rad),
+                zb[1] * std::cos(max_step_rad),
+                std::sin(max_step_rad),
+            };
+        } else {
+            const double inv_s = 1.0 / std::sin(ang);
+            const double w0 = std::sin(ang - max_step_rad) * inv_s;
+            const double w1 = std::sin(max_step_rad) * inv_s;
+            d_mid = {w0 * zb[0] + w1 * td[0], w0 * zb[1] + w1 * td[1], w0 * zb[2] + w1 * td[2]};
+        }
+        if (std::abs(d_mid[1]) > 0.85) {
+            d_mid[2] += 0.55 * (std::abs(d_mid[1]) - 0.85);
+        }
+        const double mn = norm3(d_mid);
+        return (mn > 1e-12) ? Vec3{d_mid[0] / mn, d_mid[1] / mn, d_mid[2] / mn} : td;
+    }
+
     void plan_boostback_3d(const abi::EstimatedState3DCpp& est) noexcept {
         const Vec2 target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{-150.0, 0.0};
         const double miss_tol = asds_mode_active_ ? 1'200.0 : settings.boostback_miss_tolerance_m;
@@ -1361,7 +1499,19 @@ private:
             return;
         }
 
+        auto clamp_asds_bdir = [&](Vec2& bd) noexcept {
+            if (!asds_mode_active_) return;
+            constexpr double kMaxBy = 0.82;
+            if (std::abs(bd[1]) > kMaxBy) {
+                const double sy = (bd[1] >= 0.0) ? 1.0 : -1.0;
+                const double sx = (bd[0] >= 0.0) ? 1.0 : -1.0;
+                bd[1] = sy * kMaxBy;
+                bd[0] = sx * std::sqrt(1.0 - kMaxBy * kMaxBy);
+            }
+        };
+
         Vec2 b_dir{-miss_vec0[0] / miss_dist0, -miss_vec0[1] / miss_dist0};
+        clamp_asds_bdir(b_dir);
         boost_dir_xy = b_dir;
 
         auto eval_proj = [&](double dur) noexcept -> double {
@@ -1405,12 +1555,15 @@ private:
                 const double dot_b =
                     clamp_val(b_dir[0] * b_new[0] + b_dir[1] * b_new[1], -1.0, 1.0);
                 const double cross_b = b_dir[0] * b_new[1] - b_dir[1] * b_new[0];
-                const double d_ang = clamp_val(std::atan2(cross_b, dot_b), -0.30, 0.30);
+                const double max_d_ang =
+                    (asds_mode_active_ && phase == abi::PhaseId::Boostback) ? 0.04 : 0.30;
+                const double d_ang = clamp_val(std::atan2(cross_b, dot_b), -max_d_ang, max_d_ang);
                 const double cy = std::cos(d_ang), sy = std::sin(d_ang);
                 const double bx_n = cy * b_dir[0] - sy * b_dir[1];
                 const double by_n = sy * b_dir[0] + cy * b_dir[1];
                 const double bn = std::hypot(bx_n, by_n);
                 b_dir = {bx_n / bn, by_n / bn};
+                clamp_asds_bdir(b_dir);
                 boost_dir_xy = b_dir;
                 if (res_norm > 150.0) {
                     prev_t = 0.0;
@@ -1554,8 +1707,10 @@ private:
                 kp = (ax == 2) ? 3.2 : 1.8;
                 kd = (ax == 2) ? 5.5 : 4.2;
             }
-            const double des_r =
+            const double fb_r =
                 (e >= 0.0 ? 1.0 : -1.0) * std::min({r_lims[ax], kp * std::abs(e), stop_r});
+            const double des_r =
+                clamp_val(opts.target_omega_body_rad_s[ax] + fb_r, -r_lims[ax], r_lims[ax]);
             des_alpha[ax] = clamp_val(kd * (des_r - om_b[ax]), -a_lims[ax], a_lims[ax]);
         }
 
@@ -1830,7 +1985,7 @@ private:
         const double m_b = std::max(vehicle.booster_dry_mass_kg(), m - 700.0);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), m_b - 0.011 * vehicle.launch_mass_kg());
-        const double a_min_1 = std::max(asds_mode_active_ ? 2.2 : 0.5, t_min_1 / m_b - g_loc);
+        const double a_min_1 = std::max(asds_mode_active_ ? 1.85 : 0.5, t_min_1 / m_b - g_loc);
         const double a_min_w = std::max(a_min_1, 1.04 * t_min_1 / m_light - g_loc);
         const double a_max_1 = std::max(a_min_w + 2.5, t_max_1 / m_b - g_loc);
         const double a_lo = std::min(a_max_1 - 3.0, a_min_w + 0.45);
@@ -2144,15 +2299,19 @@ private:
         Vec3 p_d{0.0, 0.0, 0.0};
         Vec3 v_d{0.0, 0.0, 0.0};
         Vec3 n_d{0.0, 0.0, 1.0};
+        Vec3 om_d_w{0.0, 0.0, 0.0};
         Vec2 p_rel_xy{est.pos_enu_m[0], est.pos_enu_m[1]};
         Vec2 v_rel_xy{est.vel_enu_m_s[0], est.vel_enu_m_s[1]};
         double vz_eff = est.vel_enu_m_s[2];
         if (asds_mode_active_) {
             const DeckPredictionCpp deck_now = current_deck_pred(est.time_s);
+            const DeckPredictionCpp deck_lead_n = current_deck_pred(est.time_s + 0.20);
+            const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + 0.55);
             p_d = deck_now.pos_enu_m;
             v_d = deck_now.vel_enu_m_s;
-            n_d = deck_now.normal_enu;
-            const double w_dvel = smoothstep((30.0 - h_vref) / 18.0);
+            n_d = deck_lead_n.normal_enu;
+            om_d_w = deck_lead_om.omega_world_rad_s;
+            const double w_dvel = smoothstep((35.0 - h_vref) / 20.0);
             p_rel_xy = {est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1]};
             v_rel_xy = {
                 est.vel_enu_m_s[0] - v_d[0] * w_dvel,
@@ -2178,7 +2337,7 @@ private:
         const double t_max_1 = engine_thrust_n(hi1, p_pa);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), mass - 0.01 * vehicle.launch_mass_kg());
-        const double a_min_1_chk = std::max(asds_mode_active_ ? 2.2 : 0.5, t_min_1 / mass - g_loc);
+        const double a_min_1_chk = std::max(asds_mode_active_ ? 1.85 : 0.5, t_min_1 / mass - g_loc);
         const double a_min_1_w = std::max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc);
         const double a_min_1_eff = a_min_1_w + 0.25;
         const double a_max_1_net = std::max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc);
@@ -2190,7 +2349,7 @@ private:
         const double h_c = std::min(h_vref, h_shape);
         const double v_td =
             asds_mode_active_
-                ? 0.50
+                ? 0.35
                 : (gnc_v2.use_online_mpc
                        ? 0.38
                        : (gnc_v2.use_strapdown_mekf ? 0.50 : s.landing_touchdown_speed_m_s));
@@ -2623,7 +2782,7 @@ private:
                     };
                 }
                 if (asds_mode_active_) {
-                    const double w_n_align = smoothstep((12.0 - h_vref) / 8.0);
+                    const double w_n_align = smoothstep((26.0 - h_vref) / 14.0);
                     Vec2 d_tilt{
                         std::atan2(n_d[0], std::max(n_d[2], 0.5)),
                         std::atan2(n_d[1], std::max(n_d[2], 0.5)),
@@ -2965,6 +3124,11 @@ private:
         opts.use_xy_torque_bias = (!vertical_body) || gnc_v2.use_structural_filter;
         opts.has_engine_mask_7 = has_land_mask;
         opts.engine_mask_7 = land_mask_7;
+        if (asds_mode_active_ && vertical_body) {
+            const double w_om_ff = smoothstep((26.0 - h_vref) / 14.0);
+            const Vec3 om_dk_b = m3_tmul_v3(r_wb, om_d_w);
+            opts.target_omega_body_rad_s = {om_dk_b[0] * w_om_ff, om_dk_b[1] * w_om_ff, 0.0};
+        }
         auto att = attitude_allocate_3d(est, q_des, throttle, opts);
         if (est.engine_throttle < lit_thr) {
             att.gimbal_rad = {0.0, 0.0};

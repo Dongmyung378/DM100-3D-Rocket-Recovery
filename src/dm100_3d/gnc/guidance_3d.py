@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
-from math import asin, atan2, cos, degrees, exp, hypot, log, pi, radians, sin, sqrt
+from math import acos, asin, atan2, cos, degrees, exp, hypot, log, pi, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import NDArray
@@ -744,6 +744,65 @@ class RtlsController3D:
         scale_rem = (rem_h / max(-vz, 30.0)) * 0.55
         return x + vx * scale_rem, y + vy * scale_rem, peak_q
 
+    @staticmethod
+    def _meridian_roll_gain(cur_quat_wxyz: NDArray[np.float64]) -> float:
+        r_wb = quat_to_rotmat(normalize_quat_wxyz(cur_quat_wxyz, canonical=True))
+        zby = max(-0.96, min(0.96, float(r_wb[1, 2])))
+        s_mer = sqrt(max(1e-6, 1.0 - zby * zby))
+        return abs(zby) / s_mer
+
+    @staticmethod
+    def _meridian_roll_rate_ff(
+        cur_quat_wxyz: NDArray[np.float64], om_b: NDArray[np.float64]
+    ) -> float:
+        r_wb = quat_to_rotmat(normalize_quat_wxyz(cur_quat_wxyz, canonical=True))
+        xb = r_wb[:, 0]
+        yb = r_wb[:, 1]
+        zb = r_wb[:, 2]
+        zby = float(zb[1])
+        if abs(zby) > 0.96:
+            return 0.0
+        s_mer = sqrt(max(1e-6, 1.0 - zby * zby))
+        y0 = np.array(
+            [-zby * float(zb[0]) / s_mer, (1.0 - zby * zby) / s_mer, -zby * float(zb[2]) / s_mer],
+            dtype=np.float64,
+        )
+        x0 = np.cross(y0, zb)
+        dot_zb = float(om_b[1]) * xb - float(om_b[0]) * yb
+        return (zby / s_mer) * float(dot_zb @ x0)
+
+    @staticmethod
+    def _zero_roll_carrot_dir(
+        cur_quat_wxyz: NDArray[np.float64],
+        target_dir_enu: NDArray[np.float64],
+        max_step_rad: float,
+    ) -> NDArray[np.float64]:
+        r_wb = quat_to_rotmat(normalize_quat_wxyz(cur_quat_wxyz, canonical=True))
+        zb = np.array([float(r_wb[0, 2]), float(r_wb[1, 2]), float(r_wb[2, 2])], dtype=np.float64)
+        zn = float(np.linalg.norm(zb))
+        zb = zb / zn if zn > 1e-12 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        td = np.asarray(target_dir_enu, dtype=np.float64)
+        tn = float(np.linalg.norm(td))
+        td = td / tn if tn > 1e-12 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        c = max(-1.0, min(1.0, float(zb @ td)))
+        ang = acos(c)
+        if ang <= max_step_rad:
+            return td
+        if ang > pi - 1e-4:
+            d_mid = np.array(
+                [zb[0] * cos(max_step_rad), zb[1] * cos(max_step_rad), sin(max_step_rad)],
+                dtype=np.float64,
+            )
+        else:
+            inv_s = 1.0 / sin(ang)
+            w0 = sin(ang - max_step_rad) * inv_s
+            w1 = sin(max_step_rad) * inv_s
+            d_mid = w0 * zb + w1 * td
+        if abs(float(d_mid[1])) > 0.85:
+            d_mid[2] += 0.55 * (abs(float(d_mid[1])) - 0.85)
+        mn = float(np.linalg.norm(d_mid))
+        return d_mid / mn if mn > 1e-12 else td
+
     def _plan_boostback_3d(self, est: EstimatedState3D) -> None:
         """Solve 3D horizontal boostback direction and burn duration targeting pad or ASDS."""
         if self._asds_mode_active:
@@ -768,8 +827,18 @@ class RtlsController3D:
             self.next_replan_s = est.time_s + self.settings.boostback_replan_period_s
             return
 
+        def _clamp_asds_bdir(bd: NDArray[np.float64]) -> NDArray[np.float64]:
+            if not self._asds_mode_active:
+                return bd
+            max_by = 0.82
+            if abs(float(bd[1])) > max_by:
+                sy = 1.0 if float(bd[1]) >= 0.0 else -1.0
+                sx = 1.0 if float(bd[0]) >= 0.0 else -1.0
+                return np.array([sx * sqrt(1.0 - max_by * max_by), sy * max_by], dtype=np.float64)
+            return bd
+
         # Aim opposite the unpowered IIP miss vector (cancels X downrange AND Y crossrange/Coriolis)
-        b_dir = -miss_vec0 / miss_dist0
+        b_dir = _clamp_asds_bdir(-miss_vec0 / miss_dist0)
         self.boost_dir_xy = b_dir
 
         # Solve burn duration along `b_dir` where projection of miss onto -b_dir crosses 0
@@ -818,13 +887,15 @@ class RtlsController3D:
                 # Limit per-replan azimuth step to 0.30 rad for smooth attitude tracking
                 dot_b = max(-1.0, min(1.0, float(b_dir @ b_new)))
                 cross_b = float(b_dir[0] * b_new[1] - b_dir[1] * b_new[0])
-                d_ang = max(-0.30, min(0.30, atan2(cross_b, dot_b)))
+                max_d_ang = 0.04 if (self._asds_mode_active and self.phase == "boostback") else 0.30
+                d_ang = max(-max_d_ang, min(max_d_ang, atan2(cross_b, dot_b)))
                 c_y, s_y = cos(d_ang), sin(d_ang)
                 b_dir = np.array(
                     [c_y * b_dir[0] - s_y * b_dir[1], s_y * b_dir[0] + c_y * b_dir[1]],
                     dtype=np.float64,
                 )
                 b_dir /= float(np.linalg.norm(b_dir))
+                b_dir = _clamp_asds_bdir(b_dir)
                 self.boost_dir_xy = b_dir
                 if res_norm > 150.0:
                     cache.clear()
@@ -856,6 +927,7 @@ class RtlsController3D:
         accel_guard_deg_s2: float = 3.5,
         use_xy_torque_bias: bool = False,
         engine_mask_7: tuple[bool, ...] | None = None,
+        target_omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -972,7 +1044,11 @@ class RtlsController3D:
             else:
                 kp = 3.2 if ax == 2 else 1.8
                 kd = 5.5 if ax == 2 else 4.2
-            des_r = (1.0 if e >= 0.0 else -1.0) * min(r_lims[ax], kp * abs(e), stop_r)
+            fb_r = (1.0 if e >= 0.0 else -1.0) * min(r_lims[ax], kp * abs(e), stop_r)
+            des_r = max(
+                -r_lims[ax],
+                min(r_lims[ax], float(target_omega_body_rad_s[ax]) + fb_r),
+            )
             des_alpha[ax] = max(-a_lims[ax], min(a_lims[ax], kd * (des_r - float(om_b[ax]))))
 
         # Clamp pitch/yaw norm to a_lim_xy, and full 3D vector norm inside accel_guard_deg_s2
@@ -1273,7 +1349,7 @@ class RtlsController3D:
 
         m_b = max(self.vehicle.booster_dry_mass_kg, m - 700.0)
         m_light = max(self.vehicle.booster_dry_mass_kg, m_b - 0.011 * self.vehicle.launch_mass_kg)
-        a_min_1 = max(2.2 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
+        a_min_1 = max(1.85 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
         a_min_w = max(a_min_1, 1.04 * t_min_1 / m_light - g_loc)
         a_max_1 = max(a_min_w + 2.5, t_max_1 / m_b - g_loc)
         a_lo = min(a_max_1 - 3.0, a_min_w + 0.45)
@@ -1519,10 +1595,13 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
+            deck_lead_n = self._current_deck_pred(est.time_s + 0.20)
+            deck_lead_om = self._current_deck_pred(est.time_s + 0.55)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
-            n_d = deck_now.normal_enu
-            w_dvel = _smoothstep((30.0 - h_vref) / 18.0)
+            n_d = deck_lead_n.normal_enu
+            om_d_w = deck_lead_om.omega_world_rad_s
+            w_dvel = _smoothstep((35.0 - h_vref) / 20.0)
             p_rel_xy = (est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1])
             v_rel_xy = (
                 est.vel_enu_m_s[0] - v_d[0] * w_dvel,
@@ -1534,6 +1613,7 @@ class RtlsController3D:
             p_d = (0.0, 0.0, 0.0)
             v_d = (0.0, 0.0, 0.0)
             n_d = (0.0, 0.0, 1.0)
+            om_d_w = (0.0, 0.0, 0.0)
             p_rel_xy = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_rel_xy = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             vz_eff = est.vel_enu_m_s[2]
@@ -1557,7 +1637,7 @@ class RtlsController3D:
             self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle
         )
         m_light = max(self.vehicle.booster_dry_mass_kg, mass - 0.01 * self.vehicle.launch_mass_kg)
-        a_min_1_chk = max(2.2 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
+        a_min_1_chk = max(1.85 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
         a_min_1_w = max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc)
         a_min_1_eff = a_min_1_w + 0.25
         a_max_1_net = max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc)
@@ -1569,7 +1649,7 @@ class RtlsController3D:
         h_shape = 680.0
         h_c = min(h_vref, h_shape)
         if self._asds_mode_active:
-            v_td = 0.50
+            v_td = 0.35
         else:
             v_td = (
                 0.38
@@ -2024,9 +2104,9 @@ class RtlsController3D:
                     wt_taper = 1.0
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper + th_vb_mid
                 if self._asds_mode_active:
-                    # Smoothly match causal deck normal below 12 m so all 4 legs touch down nearly
+                    # Smoothly match causal deck normal below 26 m so all 4 legs touch down nearly
                     # simultaneously on a pitching/rolling barge deck (capped <= 2.6 deg).
-                    w_n_align = _smoothstep((12.0 - h_vref) / 8.0)
+                    w_n_align = _smoothstep((26.0 - h_vref) / 14.0)
                     d_tilt = np.array(
                         [
                             atan2(float(n_d[0]), max(float(n_d[2]), 0.5)),
@@ -2345,6 +2425,11 @@ class RtlsController3D:
         else:
             land_acc_lim = 3.05
 
+        om_ff_b = (0.0, 0.0, 0.0)
+        if self._asds_mode_active and vertical_body:
+            w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
+            om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
+            om_ff_b = (float(om_dk_b[0]) * w_om_ff, float(om_dk_b[1]) * w_om_ff, 0.0)
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
@@ -2362,6 +2447,7 @@ class RtlsController3D:
             accel_guard_deg_s2=land_acc_lim,
             use_xy_torque_bias=(not vertical_body) or self.gnc_v2.use_structural_filter,
             engine_mask_7=land_mask_7,
+            target_omega_body_rad_s=om_ff_b,
         )
         if est.engine_throttle < lit_thr:
             gim = (0.0, 0.0)
@@ -2679,26 +2765,87 @@ class RtlsController3D:
                         self.phase = "coast"
 
                 if self.phase == "flip":
-                    q_des = pointing_dir_to_quat_wxyz(
-                        np.array([float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0])
+                    flip_dir = np.array(
+                        [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0],
+                        dtype=np.float64,
                     )
-                    q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_des)
+                    q_target = pointing_dir_to_quat_wxyz(flip_dir)
+                    q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_target)
                     err_ang_deg = degrees(
                         2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
                     )
                     om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
                     if err_ang_deg < 2.0 and om_mag_deg < 1.0:
-                        self.phase = "boostback"
-                        self.boost_started_s = est.time_s
-                        self._plan_boostback_3d(est)
-                    else:
+                        if self._asds_mode_active:
+                            self._plan_boostback_3d(est)
+                            if self.boost_end_s <= est.time_s + 0.15:
+                                self.phase = "coast"
+                            else:
+                                q_chk = pointing_dir_to_quat_wxyz(
+                                    np.array(
+                                        [
+                                            float(self.boost_dir_xy[0]),
+                                            float(self.boost_dir_xy[1]),
+                                            0.0,
+                                        ],
+                                        dtype=np.float64,
+                                    )
+                                )
+                                qe_chk = quat_multiply_wxyz(
+                                    quat_conjugate_wxyz(est.quat_wxyz), q_chk
+                                )
+                                chk_deg = degrees(
+                                    2.0
+                                    * atan2(
+                                        float(np.linalg.norm(qe_chk[1:4])), abs(float(qe_chk[0]))
+                                    )
+                                )
+                                if chk_deg < 2.5:
+                                    self.phase = "boostback"
+                                    self.boost_started_s = est.time_s
+                        else:
+                            self.phase = "boostback"
+                            self.boost_started_s = est.time_s
+                            self._plan_boostback_3d(est)
+                    if self.phase == "flip":
+                        cmd_dir = (
+                            self._zero_roll_carrot_dir(
+                                est.quat_wxyz,
+                                np.array(
+                                    [
+                                        float(self.boost_dir_xy[0]),
+                                        float(self.boost_dir_xy[1]),
+                                        0.0,
+                                    ],
+                                    dtype=np.float64,
+                                ),
+                                radians(16.0),
+                            )
+                            if self._asds_mode_active
+                            else flip_dir
+                        )
+                        q_des = pointing_dir_to_quat_wxyz(cmd_dir)
+                        flip_rlim = s.flip_rate_limit_deg_s
+                        flip_roll_rlim: float | None = None
+                        flip_om_ff = (0.0, 0.0, 0.0)
+                        if self._asds_mode_active:
+                            mer_gain = self._meridian_roll_gain(est.quat_wxyz)
+                            flip_rlim = min(s.flip_rate_limit_deg_s, 4.2 / max(0.35, mer_gain))
+                            flip_roll_rlim = 6.5
+                            flip_om_ff = (
+                                0.0,
+                                0.0,
+                                self._meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s),
+                            )
                         gim, rcs, fins = self._attitude_allocate_3d(
                             est,
                             q_des,
                             0.0,
-                            rate_limit_deg_s=s.flip_rate_limit_deg_s,
+                            rate_limit_deg_s=flip_rlim,
+                            roll_rate_limit_deg_s=flip_roll_rlim,
                             accel_limit_deg_s2=s.flip_accel_limit_deg_s2,
                             high_q_guard=False,
+                            target_omega_body_rad_s=flip_om_ff,
                         )
                         cmd = ActuatorCommand3D(
                             gimbal_rad=gim,
@@ -2726,7 +2873,10 @@ class RtlsController3D:
                     self.phase = "coast"
                 else:
                     q_des = pointing_dir_to_quat_wxyz(
-                        np.array([float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0])
+                        np.array(
+                            [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0],
+                            dtype=np.float64,
+                        )
                     )
                     _, p_pa, _ = self.forecast_atmo.at(est.pos_enu_m[2])
                     full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
@@ -2753,8 +2903,20 @@ class RtlsController3D:
                         rate_limit_deg_s=6.0,
                         accel_limit_deg_s2=1.0,
                         high_q_guard=False,
-                        use_xy_torque_bias=self.gnc_v2.use_structural_filter,
+                        use_xy_torque_bias=(
+                            self.gnc_v2.use_structural_filter
+                            and ((not self._asds_mode_active) or bb_el > 0.60)
+                        ),
                         engine_mask_7=bb_mask_7,
+                        target_omega_body_rad_s=(
+                            (
+                                0.0,
+                                0.0,
+                                self._meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s),
+                            )
+                            if self._asds_mode_active
+                            else (0.0, 0.0, 0.0)
+                        ),
                     )
                     cmd = ActuatorCommand3D(
                         throttle_cmd=throttle,
@@ -2810,13 +2972,34 @@ class RtlsController3D:
                     self.glide_started_s = est.time_s
 
             if self.phase == "coast":
-                q_des = pointing_dir_to_quat_wxyz(self._retro_dir(self._air_vel(est), 260.0))
+                coast_target = self._retro_dir(self._air_vel(est), 260.0)
+                coast_dir = (
+                    self._zero_roll_carrot_dir(est.quat_wxyz, coast_target, radians(16.0))
+                    if self._asds_mode_active
+                    else coast_target
+                )
+                q_des = pointing_dir_to_quat_wxyz(coast_dir)
+                coast_rlim: float | None = None
+                coast_roll_rlim: float | None = None
+                coast_om_ff = (0.0, 0.0, 0.0)
+                if self._asds_mode_active:
+                    mer_gain = self._meridian_roll_gain(est.quat_wxyz)
+                    coast_rlim = min(s.attitude_rate_limit_deg_s, 4.2 / max(0.35, mer_gain))
+                    coast_roll_rlim = 6.5
+                    coast_om_ff = (
+                        0.0,
+                        0.0,
+                        self._meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s),
+                    )
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
                     0.0,
+                    rate_limit_deg_s=coast_rlim,
+                    roll_rate_limit_deg_s=coast_roll_rlim,
                     allow_fin=deploy_fins,
                     rcs_deadband_nm=150.0 if q_pa < 100.0 else 0.0,
+                    target_omega_body_rad_s=coast_om_ff,
                 )
                 cmd = ActuatorCommand3D(
                     gimbal_rad=gim,

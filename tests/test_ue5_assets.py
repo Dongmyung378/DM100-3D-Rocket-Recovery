@@ -36,6 +36,8 @@ def test_procedural_glb_assets_match_dm100_dimensions(tmp_path: Path) -> None:
         "dm100_ground_surround",
         "dm100_launch_tower",
         "dm100_umbilical_arm",
+        "dm100_asds_barge",
+        "dm100_ocean_surface",
     }
 
     # Booster hull: nozzle rim at -0.20 m, interstage top at +24.0 m, diameter ~3.1 m
@@ -83,6 +85,14 @@ def test_procedural_glb_assets_match_dm100_dimensions(tmp_path: Path) -> None:
     assert t_max[2] >= 35.0
     a_max = manifest["dm100_umbilical_arm"]["bounds_zup_m"]["max"]
     assert a_max[0] >= 14.0
+
+    # ASDS drone ship: 90 m x 52 m Marmac-304 barge + 12 km ocean slab
+    asds_ext = manifest["dm100_asds_barge"]["bounds_zup_m"]["extents"]
+    assert asds_ext[0] == pytest.approx(90.0, abs=0.05)
+    assert asds_ext[1] == pytest.approx(52.0, abs=0.05)
+    ocean_ext = manifest["dm100_ocean_surface"]["bounds_zup_m"]["extents"]
+    assert ocean_ext[0] >= 10_000.0
+    assert ocean_ext[1] >= 10_000.0
 
     # Verify every GLB reloads cleanly via trimesh as a non-empty glTF scene
     for name, info in manifest.items():
