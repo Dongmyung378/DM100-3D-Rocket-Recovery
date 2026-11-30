@@ -24,7 +24,7 @@ GNC_V2_PRESET = os.environ.get("DM100_GNC_V2_PRESET", "legacy")
 REPLAY_CASES = os.environ.get("DM100_REPLAY_CASES", "")
 CASES_FILTER = os.environ.get("DM100_CASES", "")
 LEGACY_SHARD_SEED = os.environ.get("DM100_LEGACY_SHARD_SEED", "0") == "1"
-STRICT_FSW_ISOLATION = os.environ.get("DM100_STRICT_FSW_ISOLATION", "0") == "1"
+STRICT_FSW_ISOLATION = os.environ.get("DM100_STRICT_FSW_ISOLATION", "1") == "1"
 BACKEND = os.environ.get("DM100_BACKEND", "auto")
 os.environ["DM100_BACKEND"] = BACKEND
 
@@ -139,8 +139,9 @@ def main() -> None:
         eval_cmd.extend(["--cases", CASES_FILTER.strip()])
     if LEGACY_SHARD_SEED:
         eval_cmd.append("--legacy-shard-seed")
-    if STRICT_FSW_ISOLATION:
-        eval_cmd.append("--strict-fsw-isolation")
+    eval_cmd.append(
+        "--strict-fsw-isolation" if STRICT_FSW_ISOLATION else "--no-strict-fsw-isolation"
+    )
     _run(eval_cmd, cwd=src_root)
 
 

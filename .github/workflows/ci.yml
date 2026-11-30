@@ -27,16 +27,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          python -c "import dm100_3d._dm100_cpp as c; print('C++ standard:', c.__cpp_standard__)"
+          python -c "import mujoco, dm100_3d._dm100_cpp as c; print('C++ std:', c.__cpp_standard__, 'FSW ABI:', c.fsw_abi_version(), 'MuJoCo bridge:', c.mujoco_bridge_version())"
 
       - name: Lint with ruff
         run: |
           ruff check src tests scripts ue5/scripts
           ruff format --check src tests scripts ue5/scripts
 
-      - name: Run fast 6DOF unit & equivalence tests (C++20 backend)
+      - name: Run fast 6DOF unit, SIL & equivalence tests (C++20 full engine)
         env:
-          DM100_BACKEND: cpp
+          DM100_BACKEND: cpp_full
+        run: pytest -m "not slow"
+
+      - name: Run fast 6DOF unit & equivalence tests (C++20 kernels hybrid)
+        env:
+          DM100_BACKEND: cpp_kernels
         run: pytest -m "not slow"
 
       - name: Run fast 6DOF unit tests (Python Golden Reference backend)

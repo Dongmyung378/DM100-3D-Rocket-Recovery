@@ -255,8 +255,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--strict-fsw-isolation",
-        action="store_true",
-        help="Enforce Phase B strict SIL isolation (nominal FSW sensor specs & chamber-P throttle)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enforce v2.2 strict SIL isolation (use --no-strict-fsw-isolation for v2.1.1 parity)",
     )
     parser.add_argument(
         "--case-timeout-s",

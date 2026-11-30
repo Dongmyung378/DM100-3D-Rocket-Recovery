@@ -80,7 +80,7 @@ def build_shard_script(
     cases: str = "",
     legacy_shard_seed: bool = False,
     backend: str = "auto",
-    strict_fsw_isolation: bool = False,
+    strict_fsw_isolation: bool = True,
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     strict_flag = "1" if strict_fsw_isolation else "0"
@@ -211,8 +211,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--strict-fsw-isolation",
-        action="store_true",
-        help="Enable Phase B strict FSW/Plant SIL isolation",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable v2.2 strict FSW/Plant SIL isolation (opt-out: --no-strict-fsw-isolation)",
     )
     parser.add_argument(
         "--worker-pool",

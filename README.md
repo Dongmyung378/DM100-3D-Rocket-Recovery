@@ -1,8 +1,8 @@
-# DM100 3D v2.1.1 — C++20 Accelerated 6DOF Rocket Recovery, Hardened Causal FDIR, Online GFOLD MPC & UE 5.4 Cinematics
+# DM100 3D v2.2.0 — Full C++20 50 Hz Simulation Engine, FSW/Plant SIL Isolation, Online GFOLD MPC & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C++20 `nanobind` core — `4.4×–6.2×` faster full-flight CPU throughput, sub-nanometer IEEE-754 parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Huber-IRLS IMM Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `50.9×` faster than `v2.0` Python / `11.5×` faster than `v2.1` C++ kernels, `8.75 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Huber-IRLS IMM Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
 | Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km) | Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing |
 | :---: | :---: |
@@ -12,34 +12,34 @@ High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C
 
 ---
 
-## Verified DM100 3D v2.1.1 Statistical V&V Campaign (1,208 Closed-Loop Kaggle CPU Flights)
+## Verified DM100 3D v2.2.0 Statistical V&V Campaign (1,208 Strict-SIL Kaggle CPU Flights in 2.91 CPU-h)
 
-All 1,208 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **48-case `edge-v2`**) were executed on **free Kaggle CPU shards (4 vCPU/kernel, 0 GPU quota)** with **100% shard-invariant global sensor seeds**, strict plant/controller causality isolation (`TelemetryPacket3D → ActuatorCommand3D`), and **21 frozen aerospace safety criteria** (including structural tip deflection `≤ 0.18 m`, bending safety factor `≥ 1.25`, and full-flight roll `≤ 5.0°`).
+All 1,208 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **48-case `edge-v2`**) were executed on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, 0 GPU quota)** in **2.91 CPU-hours total** (`mc-1000` completed in a single ~10-minute 4-worker wave!) with **compile-time & runtime `strict_fsw_isolation=True`**, **100% shard-invariant global sensor seeds**, and **21 frozen aerospace safety criteria**.
 
-| Campaign | Scope | `v2.0.0` | **`v2.1.1` Official** | Key Verified Metrics (`v2.1.1`) |
-| --- | --- | :---: | :---: | --- |
-| **Tier 1 CI Gates** | Bode CSI + dual-backend tests | 100% Green | **100% Green (`91/91`)** | All 9 flight regimes `GM ≥ 6 dB`, `PM ≥ 35°`, Flex `≤ -10 dB`; `cpp` & `python` dual CI; shard-invariant tests |
-| **Tier 2 `edge-v2`** | 48 worst-corner & fault cases | `45/48` (`v2.1.0`) | **`47 / 48 (97.92%)`** | `10/10` EO & Fin-Jam PASS (`edgev2-39` & `edgev2-47` fixed); `cat = 0`, `FP = 0` |
-| **Tier 3A `mc-1000`** | `10×100` 54-scalar Replicated LHS | `996 / 1,000` | **`997 / 1,000 (99.70%)`** | 1-sided 95% CP LCB = **`99.226%`**, `DEFF_cont = 0.980`, **`CEP50 = 0.065 m`**, **`CEP95 = 0.151 m`**, **`CEP99 = 0.202 m`** (`-14%`), `post_max_tilt ≥ 80%`: **`75 → 5 (-93%)`**, `cat = 0`, `FP = 0` |
-| **Tier 3B `fault-mc-160`** | `4×40` stratified FDIR faults | `157 / 160` | **`159 / 160 (99.38%)`** | S1–S3 Engine-Out **`120/120 (100%)`**, S4 Fin-Jam **`39/40 (97.5%)`** (`+5.0%` via 2-Model Huber-IRLS IMM), `cat = 0`, `FP = 0` |
-| **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | `100 cases` | `100 cases` (`v2.0.0`) | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
-| **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | `96 / 96` | **`96 / 96 (100.0%)`** | Bit-exact non-regression (`rtol=0, atol=0`), Median `0.0027 m`, Stage 2 Orbit `96/96` |
+| Campaign | Scope | `v2.0.0` Py | `v2.1.1` C++ Kernels | **`v2.2.0` Full C++20 (Strict SIL)** | Key Verified Metrics (`v2.2.0`) |
+| --- | --- | :---: | :---: | :---: | --- |
+| **Tier 1 CI Gates** | Bode CSI + 3-backend tests | 100% Green | `91/91` (2 backends) | **100% Green (`101/101`, 3 backends)** | All 9 flight regimes `GM ≥ 6 dB`, `PM ≥ 35°`, Flex `≤ -10 dB`; `cpp_full` / `cpp_kernels` / `python` CI + `dm100_fsw` SIL audit |
+| **Tier 2 `edge-v2`** | 48 worst-corner & fault cases | `45/48` (`v2.1.0`) | `47 / 48 (97.92%)` | **`47 / 48 (97.92%)`** (`9.22 s/flight`) | `10/10` EO & Fin-Jam PASS; Phase A `48/48` (`31 pm`) parity; `cat = 0`, `FP = 0` |
+| **Tier 3A `mc-1000`** | `10×100` 54-scalar Replicated LHS | `996 / 1,000` (`123.6 h`) | `997 / 1,000` (`28.0 h`) | **`997 / 1,000 (99.70%)`** (**`2.43 CPU-h`**) | 1-sided 95% CP LCB = **`99.226%`**, `DEFF_cont = 0.398`, **`CEP50 = 0.066 m`**, **`CEP95 = 0.150 m`**, **`max_pass = 0.276 m`**, **`8.75 s/flight` (`50.9×` vs `v2.0`)**, `cat = 0`, `FP = 0` |
+| **Tier 3B `fault-mc-160`** | `4×40` stratified FDIR faults | `157 / 160` | `159 / 160 (99.38%)` | **`159 / 160 (99.38%)`** (`8.13 s/flight`) | S1–S3 Engine-Out **`120/120 (100%)`**, S4 Fin-Jam **`39/40 (97.5%)`**, `cat = 0`, `FP = 0` |
+| **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | `100 cases` | `100 cases` (`v2.0.0`) | `100 cases` (`v2.0.0`) | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
+| **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | `96 / 96` | `96 / 96` | **`96 / 96 (100.0%)`** | Bit-exact non-regression (`rtol=0, atol=0`), Median `0.0027 m`, Stage 2 Orbit `96/96` |
 
-Full `v2.1.1` hardening & 20-metric margin audit: [docs/results/v2_1_1_hardening_report.md](docs/results/v2_1_1_hardening_report.md) · `v2.0.0` V&V & charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md) · [docs/results/v2_charts/](docs/results/v2_charts/)
+Full `v2.2.0` C++20 full-engine & SIL report: [docs/results/v2_2_cpp20_full_engine_report.md](docs/results/v2_2_cpp20_full_engine_report.md) · `v2.1.1` margin audit: [docs/results/v2_1_1_hardening_report.md](docs/results/v2_1_1_hardening_report.md) · `v2.0.0` V&V & charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md)
 
 ---
 
-## v2.1.0 C++20 Core Acceleration (`nanobind` + Zero-Dep Stack Linear Algebra)
+## v2.2.0 Full C++20 Simulation Engine & FSW/Plant SIL Separation (`15,138` LOC)
 
-All hot 6DOF physics & GNC loops (`coords`, `earth_wgs84`, `atmosphere_wind`, `forces_3d`, `flex_3d`, `slosh_3d`, `srp/ground_effect/feed/imu_500hz`, `notch_filter`, 15-state `mekf`, active-set `allocation_3d`, and `trajectory_pred` IIP rollouts — **4,406 LOC of ISO C++20**) run natively in `_dm100_cpp` under strict IEEE-754 `float64` flags (`-O3 -fno-fast-math` / `/O2 /fp:precise`), while preserving frozen Python `v2.0.0` behind `DM100_BACKEND=auto|cpp|python` as a Golden Reference oracle.
+`v2.2.0` eliminates ~39.2M Python calls per flight by executing the entire 50 Hz closed-loop episode inside ISO C++20 (`episode_runner.hpp`) via a dynamic MuJoCo C-API bridge (`mujoco_c_bridge.hpp`), while enforcing compile-time SIL isolation through a standalone `dm100_fsw` static library with zero MuJoCo or Plant headers (`DM100_BACKEND=auto|cpp_full|cpp|cpp_kernels|python`).
 
-| Kaggle CPU Benchmark (4 vCPU) | Pass/Fail Parity | Median Landing Diff | Python Mean | C++20 Mean | Speedup |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **`mc-1000` (150 flights, Shards 0–2/20)** | **`149/150 == 149/150`** (`0` diff) | **`8.07 × 10⁻¹⁰ m`** (0.81 nm) | `459.23 s/flight` | **`90.68 s/flight`** | **`5.06×`** (`6.21×` peak shard) |
-| **`edge-v2` Same-Commit A/B (48 flights)** | **`45/48 == 45/48`** (`0` diff) | **`2.96 × 10⁻¹¹ m`** (29.6 pm) | `80.22 min` wall | **`18.12 min` wall** | **`4.43×` wall** (`4.39×` CPU) |
-| **RTLS IIP Rollout (`predict_rtls_iip_3d`)** | Exact (`0.000e+00`) | **`0.000 m`** | — | — | **`46.9×`** |
+| Kaggle CPU Benchmark (4 vCPU) | Phase A Parity vs `v2.1.1` | Median Landing Diff | `v2.0.0` Python | `v2.1.1` Kernels | **`v2.2.0` Full C++20** | Total Speedup |
+| --- | :---: | :---: | ---: | ---: | ---: | :---: |
+| **`mc-1000` (150 parity / 1,000 V&V)** | **`150/150 (100%)`** | **`8.58 × 10⁻¹⁰ m`** (0.86 nm) | `459.23 s/flight` | `101.16 s/flight` | **`8.75–9.53 s/flight`** | **`48×–52×`** (`10.6×–11.5×` vs `v2.1.1`) |
+| **`edge-v2` (48 worst-corner & fault)** | **`48/48 (100%)`** | **`3.10 × 10⁻¹¹ m`** (31 pm) | `395.34 s/flight` | `105.61 s/flight` | **`8.97–9.22 s/flight`** | **`43×–44×`** (`11.5×–11.8×` vs `v2.1.1`) |
+| **`fault-mc-160` (160 FDIR faults)** | **`159/160` Strict SIL** | — | — | `~95 s/flight` | **`8.13 s/flight`** | **`~11.7×`** vs `v2.1.1` |
 
-Full C++20 architecture & Kaggle benchmark report: [docs/results/v2_1_cpp20_benchmark.md](docs/results/v2_1_cpp20_benchmark.md)
+Full `v2.2.0` architecture & Step-0 Amdahl profiling report: [docs/results/v2_2_cpp20_full_engine_report.md](docs/results/v2_2_cpp20_full_engine_report.md) · `v2.1.0` kernel benchmark: [docs/results/v2_1_cpp20_benchmark.md](docs/results/v2_1_cpp20_benchmark.md)
 
 ---
 

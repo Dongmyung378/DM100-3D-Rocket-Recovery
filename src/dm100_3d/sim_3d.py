@@ -124,7 +124,7 @@ class SimConfig3D:
     sensor_seed: int = 1378
     physics_v2: PhysicsV2Config = field(default_factory=PhysicsV2Config)
     gnc_v2: GncV2Config = field(default_factory=GncV2Config)
-    strict_fsw_isolation: bool = False
+    strict_fsw_isolation: bool = True
 
 
 @dataclass(frozen=True, slots=True)
