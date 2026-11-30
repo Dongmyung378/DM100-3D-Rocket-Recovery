@@ -822,6 +822,9 @@ public:
                     opts.has_engine_mask_7 = has_bb_mask;
                     opts.engine_mask_7 = bb_mask_7;
                     if (asds_mode_active_) {
+                        opts.accel_guard_deg_s2 = 1.6;
+                        opts.has_roll_rate_limit = true;
+                        opts.roll_rate_limit_deg_s = 4.0;
                         opts.target_omega_body_rad_s = {
                             0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
                         };
@@ -1000,7 +1003,11 @@ public:
                 } else if (gnc_v2.use_structural_filter) {
                     const double eb_lim_v2 =
                         asds_mode_active_
-                            ? std::min(eb_lim, 9.0 - 3.0 * smoothstep((q_pa - 8'000.0) / 6'000.0))
+                            ? std::min(
+                                  eb_lim,
+                                  9.0 - 3.0 * smoothstep((q_pa - 8'000.0) / 6'000.0) -
+                                      4.8 * smoothstep((q_pa - 19'000.0) / 5'000.0)
+                              )
                             : std::min(eb_lim, 6.0);
                     const double q_taper =
                         asds_mode_active_
@@ -1585,22 +1592,39 @@ private:
             return mx * (-b_dir[0]) + my * (-b_dir[1]);
         };
 
-        constexpr std::array<double, 7> kLims = {4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0};
-        double prev_t = 0.0;
-        double prev_val = eval_proj(0.0);
-        bool has_root = false;
-        double dur = 28.0;
-        for (double lim : kLims) {
-            const double val = eval_proj(lim);
-            if (prev_val * val <= 0.0) {
-                dur = brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
-                has_root = true;
-                break;
+        constexpr std::array<double, 7> kLimsRtls = {4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0};
+        constexpr std::array<double, 8> kLimsAsds = {1.5, 4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0};
+        auto solve_dur = [&]() noexcept -> double {
+            double prev_t = 0.0;
+            double prev_val = eval_proj(0.0);
+            if (!asds_mode_active_) {
+                for (double lim : kLimsRtls) {
+                    const double val = eval_proj(lim);
+                    if (prev_val * val <= 0.0) {
+                        return brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
+                    }
+                    prev_t = lim;
+                    prev_val = val;
+                }
+                return 28.0;
             }
-            prev_t = lim;
-            prev_val = val;
-        }
-        (void)has_root;
+            double best_t = 0.0;
+            double best_abs = std::abs(prev_val);
+            for (double lim : kLimsAsds) {
+                const double val = eval_proj(lim);
+                if (std::abs(val) < best_abs) {
+                    best_abs = std::abs(val);
+                    best_t = lim;
+                }
+                if (prev_val * val <= 0.0) {
+                    return brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
+                }
+                prev_t = lim;
+                prev_val = val;
+            }
+            return std::min(best_t, 12.0);
+        };
+        double dur = solve_dur();
 
         const int n_ref_iters =
             (asds_mode_active_ && phase != abi::PhaseId::Boostback) ? 4 : 1;
@@ -1636,17 +1660,7 @@ private:
             clamp_asds_bdir(b_dir);
             boost_dir_xy = b_dir;
             if (res_norm > 150.0) {
-                prev_t = 0.0;
-                prev_val = eval_proj(0.0);
-                for (double lim : kLims) {
-                    const double val = eval_proj(lim);
-                    if (prev_val * val <= 0.0) {
-                        dur = brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
-                        break;
-                    }
-                    prev_t = lim;
-                    prev_val = val;
-                }
+                dur = solve_dur();
             }
         }
         boost_end_s = est.time_s + dur;
@@ -1999,6 +2013,17 @@ private:
         }
 
         Allocation3DOutputCpp out = allocator.allocate(alloc_in);
+        if (asds_mode_active_ && opts.allow_fin && (!any_fj) && (!est.upper_attached) &&
+            q_pa > 6'000.0 && est.fin_extension > 0.5 && est.engine_throttle < 0.12) {
+            const double f_lim_ld = deg2rad(vehicle.fin_deflection_limit_deg);
+            const double du_cap = deg2rad(2.5);
+            const double lead_g = 0.55 * (1.0 - smoothstep((q_pa - 12'000.0) / 3'000.0));
+            for (std::size_t j = 0; j < 4; ++j) {
+                const double u_sol = out.fin_deflection_rad[j];
+                const double du = clamp_val(u_sol - fin_model_rad_[j], -du_cap, du_cap);
+                out.fin_deflection_rad[j] = clamp_val(u_sol + lead_g * du, -f_lim_ld, f_lim_ld);
+            }
+        }
         if (est.upper_attached && cutoff_pending) {
             const auto mp_sep = mass_props(
                 mass - vehicle.upper_total_mass_kg, est.gear_extension, false, est.rcs_propellant_kg
@@ -2376,7 +2401,7 @@ private:
         double vz_eff = est.vel_enu_m_s[2];
         if (asds_mode_active_) {
             const DeckPredictionCpp deck_now = current_deck_pred(est.time_s);
-            const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + 0.42);
+            const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + 0.62);
             p_d = deck_now.pos_enu_m;
             v_d = deck_now.vel_enu_m_s;
             n_d = deck_now.normal_enu;
@@ -2640,10 +2665,15 @@ private:
                     est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead_mpc,
                     est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead_mpc,
                 };
-                if ((h_vref <= 40.0 && r_xy_now < 4.0) || h_vref <= 22.0) {
+                const double v_xy_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+                const double mpc_floor_h = asds_mode_active_ ? 18.0 : 22.0;
+                const bool mpc_cap_ok = asds_mode_active_
+                                            ? (h_vref <= 40.0 && r_xy_now < 2.5 && v_xy_pre < 1.2)
+                                            : (h_vref <= 40.0 && r_xy_now < 4.0);
+                if (mpc_cap_ok || h_vref <= mpc_floor_h) {
                     mpc_terminal_latched_ = true;
                 }
-                if (h_vref > 22.0 && (!mpc_terminal_latched_) &&
+                if (h_vref > mpc_floor_h && (!mpc_terminal_latched_) &&
                     est.time_s >= mpc_last_solve_time_s + kMpcReplanPeriodS - 1e-9) {
                     const Vec3 a_aero_est{
                         aero_f[0] / mass + land_bxy_smooth_[0],
@@ -2737,9 +2767,16 @@ private:
             bool vb_trigger = false;
             if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!is_abort)) {
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
-                vb_trigger =
-                    (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 3.5 && r_xy_now < 4.0) ||
-                    (h_vref <= 14.0) || (h_vref <= 36.0 && (!mpc_ref.valid));
+                const double r_stop_vb = std::hypot(
+                    p_rel_xy[0] + 1.8 * v_rel_xy[0], p_rel_xy[1] + 1.8 * v_rel_xy[1]
+                );
+                const bool vb_cap_gate =
+                    asds_mode_active_
+                        ? (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 1.3 &&
+                           r_xy_now < 2.5 && r_stop_vb < 2.5)
+                        : (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 3.5 &&
+                           r_xy_now < 4.0);
+                vb_trigger = vb_cap_gate || (h_vref <= 14.0) || (h_vref <= 36.0 && (!mpc_ref.valid));
             } else {
                 vb_trigger = (h_vref <= 10.0) ||
                              (h_vref <= s.landing_vertical_body_height_m && v_xy_mag_now <= 4.5);
@@ -2797,8 +2834,9 @@ private:
                 if (gnc_v2.use_structural_filter) {
                     p_stop_xy = {p_xy[0] + 2.40 * v_xy[0], p_xy[1] + 2.40 * v_xy[1]};
                     const double r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
+                    const double r_vb_eff = asds_mode_active_ ? std::max(r_xy, 0.75 * r_stop) : r_xy;
                     vb_mid_env = smoothstep((h_vref - 3.2) / 5.5) *
-                                 smoothstep((r_xy - 2.0) / 2.0) *
+                                 smoothstep((r_vb_eff - (asds_mode_active_ ? 1.5 : 2.0)) / 2.0) *
                                  smoothstep((r_stop - 1.5) / 2.0);
                 } else {
                     p_stop_xy = {p_xy[0] + 0.95 * v_xy[0], p_xy[1] + 0.95 * v_xy[1]};
@@ -3020,13 +3058,21 @@ private:
                                               );
             const double u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1;
             fz_req = std::max(t_min * 0.9, mass * u_z);
-            const double r_err_mpc =
-                std::max(r_xy_now, std::hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]));
-            const double mpc_tilt_span_deg = asds_mode_active_ ? 11.5 : 9.5;
+            const double r_stop_mpc = std::hypot(
+                p_rel_xy[0] + 1.8 * v_rel_xy[0], p_rel_xy[1] + 1.8 * v_rel_xy[1]
+            );
+            const double r_err_mpc = std::max({
+                r_xy_now,
+                std::hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]),
+                asds_mode_active_ ? r_stop_mpc : 0.0,
+            });
+            const double mpc_tilt_span_deg =
+                asds_mode_active_ ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0)) : 9.5;
+            const double mpc_tilt_lo_h = asds_mode_active_ ? 16.0 : 22.0;
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - 32.0) / 55.0),
                 deg2rad(2.0) + deg2rad(5.5) * smoothstep((r_err_mpc - 2.5) / 8.0) *
-                                   smoothstep((h_vref - 22.0) / 25.0)
+                                   smoothstep((h_vref - mpc_tilt_lo_h) / 25.0)
             );
         } else {
             const Vec2 prop_xy{
@@ -3219,7 +3265,7 @@ private:
         if (asds_mode_active_ && vertical_body) {
             const double w_om_ff = smoothstep((26.0 - h_vref) / 14.0);
             const Vec3 om_dk_b = m3_tmul_v3(r_wb, om_d_w);
-            const double om_ff_lim = deg2rad(1.60);
+            const double om_ff_lim = deg2rad(1.15);
             opts.target_omega_body_rad_s = {
                 clamp_val(om_dk_b[0] * w_om_ff, -om_ff_lim, om_ff_lim),
                 clamp_val(om_dk_b[1] * w_om_ff, -om_ff_lim, om_ff_lim),

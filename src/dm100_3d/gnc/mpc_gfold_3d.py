@@ -463,7 +463,16 @@ class OnlineGfoldMpc3D:
         for k in range(1, n + 1):
             set_row([(self._sz(k), -1.0)], -z_dry)
 
-        eff_max_tilt_deg = 11.5 if self.cfg.moving_deck_enabled else self.cfg.max_tilt_deg
+        r_xy_0 = hypot(
+            float(pos0[0]) - float(p_target_enu_m[0]),
+            float(pos0[1]) - float(p_target_enu_m[1]),
+        )
+        u_rt = min(1.0, max(0.0, (r_xy_0 - 80.0) / 80.0))
+        eff_max_tilt_deg = (
+            (11.5 + 1.8 * (u_rt * u_rt * (3.0 - 2.0 * u_rt)))
+            if self.cfg.moving_deck_enabled
+            else self.cfg.max_tilt_deg
+        )
         cos_max = cos(radians(eff_max_tilt_deg))
         max_mdot = alpha_isp * t_max_n
         for k in range(n):
@@ -491,10 +500,20 @@ class OnlineGfoldMpc3D:
         alt_rel = float(pos0[2]) - float(p_target_enu_m[2])
         if self.cfg.moving_deck_enabled:
             alt_frac = min(1.0, max(0.0, (alt_rel - 34.0) / 52.0))
+            r_stop_0 = hypot(
+                (float(pos0[0]) - float(p_target_enu_m[0])) + 1.8 * (float(vel0[0]) - vx_targ),
+                (float(pos0[1]) - float(p_target_enu_m[1])) + 1.8 * (float(vel0[1]) - vy_targ),
+            )
+            u_emg_t = min(1.0, max(0.0, (r_stop_0 - 3.5) / 6.0))
+            emg_tilt_floor = 3.0 + 4.5 * (u_emg_t * u_emg_t * (3.0 - 2.0 * u_emg_t)) * min(
+                1.0, max(0.0, (alt_rel - 18.0) / 20.0)
+            )
+            top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_tilt_floor)
+            mid_tilt_deg = min(max(4.8, emg_tilt_floor), top_tilt_deg)
         else:
             alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
-        top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
-        mid_tilt_deg = min(4.8 if self.cfg.moving_deck_enabled else 3.5, top_tilt_deg)
+            top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
+            mid_tilt_deg = min(3.5, top_tilt_deg)
         for k in range(n):
             if k >= k_vert:
                 t_lim = tan_fin

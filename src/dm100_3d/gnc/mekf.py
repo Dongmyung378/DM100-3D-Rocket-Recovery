@@ -1045,15 +1045,28 @@ class CausalEstimator3D:
             asds_glide_dob = (
                 self.gnc_v2.use_asds_landing
                 and (not pkt.upper_attached)
-                and (pkt.engine_throttle < 0.12)
+                and (pkt.engine_throttle < 0.01)
                 and (pkt.fin_extension > 0.5)
             )
-            tau_xy = 0.14 if asds_glide_dob else 0.50
+            asds_eb_idle_dob = (
+                self.gnc_v2.use_asds_landing
+                and (not pkt.upper_attached)
+                and (0.01 <= pkt.engine_throttle < 0.12)
+                and (pkt.fin_extension > 0.5)
+            )
+            u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_500.0) / 3_000.0))
+            s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
+            tau_gl = 0.08 + 0.08 * s_q_gl
+            tau_xy = 0.08 if asds_eb_idle_dob else (tau_gl if asds_glide_dob else 0.50)
             tau_z = 0.25
             bounds = (
-                (550_000.0, 550_000.0, 18_000.0)
-                if asds_glide_dob
-                else (300_000.0, 300_000.0, 18_000.0)
+                (700_000.0, 700_000.0, 18_000.0)
+                if asds_eb_idle_dob
+                else (
+                    (680_000.0, 680_000.0, 18_000.0)
+                    if asds_glide_dob
+                    else (300_000.0, 300_000.0, 18_000.0)
+                )
             )
         else:
             tau_xy = 0.26 if self.sensor_config.gyro_noise_deg_s > 0.0 else 0.14

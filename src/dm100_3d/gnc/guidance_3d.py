@@ -882,16 +882,29 @@ class RtlsController3D:
                 cache[key] = float(m_vec @ (-b_dir))
             return cache[key]
 
-        prev_t = 0.0
-        prev_val = eval_proj(0.0)
-        root: float | None = None
-        for lim in (4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
-            val = eval_proj(lim)
-            if prev_val * val <= 0.0:
-                root = float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
-                break
-            prev_t, prev_val = lim, val
-        dur = root if root is not None else 28.0
+        def solve_dur() -> float:
+            prev_t = 0.0
+            prev_val = eval_proj(0.0)
+            if not self._asds_mode_active:
+                for lim in (4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
+                    val = eval_proj(lim)
+                    if prev_val * val <= 0.0:
+                        return float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
+                    prev_t, prev_val = lim, val
+                return 28.0
+            best_t = 0.0
+            best_abs = abs(prev_val)
+            for lim in (1.5, 4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
+                val = eval_proj(lim)
+                if abs(val) < best_abs:
+                    best_abs = abs(val)
+                    best_t = lim
+                if prev_val * val <= 0.0:
+                    return float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
+                prev_t, prev_val = lim, val
+            return min(best_t, 12.0)
+
+        dur = solve_dur()
 
         # Refine 2D direction using exact residual vector (sign-consistent across all 360 deg)
         n_ref_iters = 4 if (self._asds_mode_active and self.phase != "boostback") else 1
@@ -932,14 +945,7 @@ class RtlsController3D:
             self.boost_dir_xy = b_dir
             if res_norm > 150.0:
                 cache.clear()
-                prev_t = 0.0
-                prev_val = eval_proj(0.0)
-                for lim in (4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
-                    val = eval_proj(lim)
-                    if prev_val * val <= 0.0:
-                        dur = float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
-                        break
-                    prev_t, prev_val = lim, val
+                dur = solve_dur()
 
         self.boost_end_s = est.time_s + dur
         self.next_replan_s = est.time_s + self.settings.boostback_replan_period_s
@@ -1330,6 +1336,31 @@ class RtlsController3D:
             )
         )
         # Guard pre-separation RCS torque against lighter post-separation booster inertia
+        fin_cmd_out = out.fin_deflection_rad
+        if (
+            self._asds_mode_active
+            and allow_fin
+            and (not has_fin_jam)
+            and (not est.upper_attached)
+            and q_pa > 6_000.0
+            and est.fin_extension > 0.5
+            and est.engine_throttle < 0.12
+        ):
+            f_lim_ld = radians(self.vehicle.fins.deflection_limit_deg)
+            du_cap = radians(2.5)
+            lead_g = 0.55 * (1.0 - _smoothstep((q_pa - 12_000.0) / 3_000.0))
+            fin_cmd_out = tuple(
+                max(
+                    -f_lim_ld,
+                    min(
+                        f_lim_ld,
+                        fin_cmd_out[j]
+                        + lead_g
+                        * max(-du_cap, min(du_cap, fin_cmd_out[j] - self._fin_model_rad[j])),
+                    ),
+                )
+                for j in range(4)
+            )
         rcs_cmd = out.rcs_torque_body_nm
         if est.upper_attached and self.cutoff_pending:
             mp_sep = self._mass_props(
@@ -1344,7 +1375,7 @@ class RtlsController3D:
                 max(-lims_sep[1], min(lims_sep[1], rcs_cmd[1])),
                 max(-lims_sep[2], min(lims_sep[2], rcs_cmd[2])),
             )
-        return out.gimbal_rad, rcs_cmd, out.fin_deflection_rad
+        return out.gimbal_rad, rcs_cmd, fin_cmd_out
 
     def _compute_hoverslam_ignition_height(self, est: EstimatedState3D, mass: float) -> float:
         s = self.settings
@@ -1635,7 +1666,7 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
-            deck_lead_om = self._current_deck_pred(est.time_s + 0.42)
+            deck_lead_om = self._current_deck_pred(est.time_s + 0.62)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
@@ -1922,10 +1953,17 @@ class RtlsController3D:
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
                 # instead of discontinuously jumping to v1 guidance!
                 r_xy_pre = hypot(p_rel_xy[0], p_rel_xy[1])
-                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
+                v_xy_pre = hypot(v_rel_xy[0], v_rel_xy[1])
+                mpc_floor_h = 18.0 if self._asds_mode_active else 22.0
+                mpc_cap_ok = (
+                    (h_vref <= 40.0 and r_xy_pre < 2.5 and v_xy_pre < 1.2)
+                    if self._asds_mode_active
+                    else (h_vref <= 40.0 and r_xy_pre < 4.0)
+                )
+                if mpc_cap_ok or h_vref <= mpc_floor_h:
                     self._mpc_terminal_latched = True
                 if (
-                    h_vref > 22.0
+                    h_vref > mpc_floor_h
                     and (not self._mpc_terminal_latched)
                     and est.time_s
                     >= self.online_mpc.last_solve_time_s
@@ -2050,16 +2088,27 @@ class RtlsController3D:
                 # CDR C6 unconditional safety floor handoff to Vertical Body (30 m capture gate);
                 # keeps MPC smoothly active down to h=14..22 m only if r_xy >= 4.0 m after EO.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
-                vb_trigger = (
+                r_stop_vb = hypot(
+                    p_rel_xy[0] + 1.8 * v_rel_xy[0],
+                    p_rel_xy[1] + 1.8 * v_rel_xy[1],
+                )
+                vb_cap_gate = (
                     (
+                        h_vref <= 30.0
+                        and tilt_now_deg < 2.5
+                        and v_xy_mag_now < 1.3
+                        and r_xy_now < 2.5
+                        and r_stop_vb < 2.5
+                    )
+                    if self._asds_mode_active
+                    else (
                         h_vref <= 30.0
                         and tilt_now_deg < 2.5
                         and v_xy_mag_now < 3.5
                         and r_xy_now < 4.0
                     )
-                    or (h_vref <= 14.0)
-                    or (h_vref <= 36.0 and mpc_ref is None)
                 )
+                vb_trigger = vb_cap_gate or (h_vref <= 14.0) or (h_vref <= 36.0 and mpc_ref is None)
             else:
                 vb_trigger = h_vref <= 10.0 or (
                     h_vref <= s.landing_vertical_body_height_m and v_xy_mag_now <= 4.5
@@ -2100,9 +2149,10 @@ class RtlsController3D:
                 if self.gnc_v2.use_structural_filter:
                     p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
+                    r_vb_eff = max(r_xy, 0.75 * r_stop) if self._asds_mode_active else r_xy
                     vb_mid_env = (
                         _smoothstep((h_vref - 3.2) / 5.5)
-                        * _smoothstep((r_xy - 2.0) / 2.0)
+                        * _smoothstep((r_vb_eff - (1.5 if self._asds_mode_active else 2.0)) / 2.0)
                         * _smoothstep((r_stop - 1.5) / 2.0)
                     )
                 else:
@@ -2311,14 +2361,27 @@ class RtlsController3D:
             )
             u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1
             fz_req = max(t_min * 0.9, mass * u_z)
-            r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]))
-            mpc_tilt_span_deg = 11.5 if self._asds_mode_active else 9.5
+            r_stop_mpc = hypot(
+                p_rel_xy[0] + 1.8 * v_rel_xy[0],
+                p_rel_xy[1] + 1.8 * v_rel_xy[1],
+            )
+            r_err_mpc = max(
+                r_xy_now,
+                hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]),
+                r_stop_mpc if self._asds_mode_active else 0.0,
+            )
+            mpc_tilt_span_deg = (
+                11.5 + 1.8 * _smoothstep((r_err_mpc - 80.0) / 80.0)
+                if self._asds_mode_active
+                else 9.5
+            )
+            mpc_tilt_lo_h = 16.0 if self._asds_mode_active else 22.0
             max_tilt = max(
                 radians(2.0) + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - 32.0) / 55.0),
                 radians(2.0)
                 + radians(5.5)
                 * _smoothstep((r_err_mpc - 2.5) / 8.0)
-                * _smoothstep((h_vref - 22.0) / 25.0),
+                * _smoothstep((h_vref - mpc_tilt_lo_h) / 25.0),
             )
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
@@ -2484,7 +2547,7 @@ class RtlsController3D:
         if self._asds_mode_active and vertical_body:
             w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
             om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
-            om_ff_lim = radians(1.60)
+            om_ff_lim = radians(1.15)
             om_ff_b = (
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[0]) * w_om_ff)),
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[1]) * w_om_ff)),
@@ -3006,7 +3069,9 @@ class RtlsController3D:
                         throttle,
                         rate_limit_deg_s=6.0,
                         accel_limit_deg_s2=1.0,
+                        roll_rate_limit_deg_s=4.0 if self._asds_mode_active else None,
                         high_q_guard=False,
+                        accel_guard_deg_s2=1.6 if self._asds_mode_active else 3.5,
                         use_xy_torque_bias=(
                             self.gnc_v2.use_structural_filter
                             and ((not self._asds_mode_active) or bb_el > 0.60)
@@ -3206,7 +3271,12 @@ class RtlsController3D:
                     # use causal PD phase-lead on IIP velocity + circular cap + earlier cutoff
                     # taper to eliminate entry-burn coning & slosh wall rebound at MECO-2.
                     eb_lim_v2 = (
-                        min(eb_lim, 9.0 - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0))
+                        min(
+                            eb_lim,
+                            9.0
+                            - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0)
+                            - 4.8 * _smoothstep((q_pa - 19_000.0) / 5_000.0),
+                        )
                         if self._asds_mode_active
                         else min(eb_lim, 6.0)
                     )
