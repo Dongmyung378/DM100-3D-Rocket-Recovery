@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import re
 import shutil
@@ -77,7 +78,11 @@ def merge_shard_reports(
     seen_shards: set[str] = set()
     presets_seen: set[tuple[str, str]] = set()
     for p in shard_paths:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        if p.suffix == ".gz":
+            with gzip.open(p, "rt", encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            data = json.loads(p.read_text(encoding="utf-8"))
         file_suite = data.get("suite")
         if file_suite is not None and str(file_suite) != suite:
             raise ValueError(f"Contaminated shard {p}: suite={file_suite!r} != expected {suite!r}")
@@ -200,6 +205,11 @@ def main() -> None:
     parser.add_argument("--status-only", action="store_true", help="Only query shard statuses")
     parser.add_argument("--out-dir", type=Path, default=Path("artifacts/kaggle_results"))
     parser.add_argument("--replays-dir", type=Path, default=Path("artifacts/replays"))
+    parser.add_argument(
+        "--gzip",
+        action="store_true",
+        help="Write merged report compressed as .json.gz (recommended for 10k MC)",
+    )
     args = parser.parse_args()
 
     username = _resolve_username(args.username)
@@ -276,8 +286,13 @@ def main() -> None:
         expected_cases=args.expected_cases,
         strict=True,
     )
-    merged_path = run_out_dir / f"validation_3d_{run_ns}_merged.json"
-    merged_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    if args.gzip:
+        merged_path = run_out_dir / f"validation_3d_{run_ns}_merged.json.gz"
+        with gzip.open(merged_path, "wt", encoding="utf-8") as fh:
+            json.dump(merged, fh, separators=(",", ":"))
+    else:
+        merged_path = run_out_dir / f"validation_3d_{run_ns}_merged.json"
+        merged_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     print(
         f"Merged {merged['passed_cases']}/{merged['total_cases']} "
         f"({100.0 * merged['pass_rate']:.1f}%) -> {merged_path}"

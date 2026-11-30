@@ -919,8 +919,10 @@ def build_mc_1000_suite(
     n_replicates: int = 10,
     per_replicate: int = 100,
     root_seed: int = 202604,
+    name_prefix: str = "mc1000",
+    suite_name: str = "mc-1000",
 ) -> list[Scenario3D]:
-    """1,000-case Tier-3A `mc-1000` suite (54-scalar `10 x 100` Replicated LHS, CDR §4.2)."""
+    """Replicated LHS RTLS MC suite (`10 x 100` for `mc-1000`, `20 x 500` for `mc-10000`)."""
     mat = sample_mc_1000_lhs_matrix(
         n_replicates=n_replicates, per_replicate=per_replicate, root_seed=root_seed
     )
@@ -1006,7 +1008,7 @@ def build_mc_1000_suite(
 
         cases.append(
             Scenario3D(
-                name=f"mc1000-r{rep_id:02d}-c{rep_case:03d}",
+                name=f"{name_prefix}-r{rep_id:02d}-c{rep_case:03d}",
                 atmosphere=Atmosphere3DSettings(
                     sea_level_temperature_k=288.15 + float(row[7]),
                     sea_level_pressure_pa=101_325.0 + float(row[8]),
@@ -1044,13 +1046,24 @@ def build_mc_1000_suite(
                 physics_v2=pv2,
                 expected_mission_mode="RTLS",
                 suite_metadata={
-                    "suite": "mc-1000",
+                    "suite": suite_name,
                     "replicate_id": rep_id,
                     "replicate_case": rep_case,
                 },
             )
         )
     return cases
+
+
+def build_mc_10000_suite() -> list[Scenario3D]:
+    """10,000-case v3.0.0 3-sigma certification RTLS suite (54-scalar `20 x 500` Replicated LHS)."""
+    return build_mc_1000_suite(
+        n_replicates=20,
+        per_replicate=500,
+        root_seed=202630,
+        name_prefix="mc10k",
+        suite_name="mc-10000",
+    )
 
 
 def build_fault_mc_160_suite(*, per_stratum: int = 40, root_seed: int = 202605) -> list[Scenario3D]:
@@ -1997,6 +2010,9 @@ def build_mc_asds_suite(
     n_replicates: int = 10,
     per_replicate: int = 50,
     root_seed: int = 202623,
+    name_prefix: str = "mcasds",
+    suite_name: str = "mc-asds",
+    wave_seed_base: int = 240_000,
 ) -> list[Scenario3D]:
     """500-case (10 x 50 Replicated LHS) ASDS Sea States 2-4 Monte Carlo suite.
 
@@ -2083,7 +2099,7 @@ def build_mc_asds_suite(
                 asds_wave_heading_deg=float(wave_hdg[local_i]),
                 asds_barge_heading_deg=float(barge_hdg[local_i]),
                 asds_rao_scale=float(rao_sc[local_i]),
-                asds_wave_seed=240_000 + global_idx,
+                asds_wave_seed=wave_seed_base + global_idx,
                 asds_datalink_delay_steps=dl_delay_i,
                 asds_datalink_dropout_rate=float(dl_drop[local_i]),
                 dryden_sigma_m_s=float(dryden[local_i]),
@@ -2104,7 +2120,7 @@ def build_mc_asds_suite(
             )
             cases.append(
                 Scenario3D(
-                    name=f"mcasds-r{rep_id:02d}-{local_i + 1:03d}",
+                    name=f"{name_prefix}-r{rep_id:02d}-{local_i + 1:03d}",
                     atmosphere=Atmosphere3DSettings(
                         latitude_deg=37.0,
                         coriolis_enabled=True,
@@ -2124,12 +2140,12 @@ def build_mc_asds_suite(
                         inertia_scale=float(inert_sc[local_i]),
                     ),
                     sensors=sensors,
-                    seed=240_000 + global_idx,
+                    seed=wave_seed_base + global_idx,
                     physics_v2=pv2,
                     gnc_v2=base_gnc,
                     expected_mission_mode="ASDS",
                     suite_metadata={
-                        "suite": "mc-asds",
+                        "suite": suite_name,
                         "replicate_id": rep_id,
                         "sea_state_band": f"SS{ss_band}",
                         "hs_m": hs_i,
@@ -2143,6 +2159,18 @@ def build_mc_asds_suite(
             global_idx += 1
 
     return cases
+
+
+def build_mc_asds_2000_suite() -> list[Scenario3D]:
+    """2,000-case v3.0.0 ASDS certification suite (22-scalar `20 x 100` Replicated LHS, SS2-SS4)."""
+    return build_mc_asds_suite(
+        n_replicates=20,
+        per_replicate=100,
+        root_seed=202631,
+        name_prefix="mcasds2k",
+        suite_name="mc-asds-2000",
+        wave_seed_base=340_000,
+    )
 
 
 def build_asds_envelope_suite() -> list[Scenario3D]:
@@ -2222,16 +2250,18 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "full-3d",
     "edge-v2",
     "mc-1000",
+    "mc-10000",
     "fault-mc-160",
     "envelope-boundary",
     "edge-asds",
     "mc-asds",
+    "mc-asds-2000",
     "asds-envelope",
 )
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, and v2.3 ASDS suites."""
+    """Return scenarios for all v1, v2, v2.3 ASDS, and v3.0 10k MC suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -2242,6 +2272,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_edge_v2_suite()
     if name == "mc-1000":
         return build_mc_1000_suite()
+    if name == "mc-10000":
+        return build_mc_10000_suite()
     if name == "fault-mc-160":
         return build_fault_mc_160_suite()
     if name == "envelope-boundary":
@@ -2250,6 +2282,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_edge_asds_suite()
     if name == "mc-asds":
         return build_mc_asds_suite()
+    if name == "mc-asds-2000":
+        return build_mc_asds_2000_suite()
     if name == "asds-envelope":
         return build_asds_envelope_suite()
     raise ValueError(
