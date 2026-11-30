@@ -88,3 +88,16 @@ def test_legacy_shard_seed_reproduces_v200_local_indexing() -> None:
     all_cases = get_validation_suite("edge-v2")
     legacy_s0 = eval_mod.select_indexed_shard_cases(all_cases, "0/4", legacy_shard_seed=True)
     assert [idx for idx, _ in legacy_s0] == list(range(len(legacy_s0)))
+
+
+def test_reusable_worker_pool_slugs() -> None:
+    push_mod = _load_mod("push_kaggle_shards", SCRIPTS_DIR / "kaggle" / "push_kaggle_shards.py")
+    assert [push_mod.make_worker_slug(i) for i in range(4)] == [
+        "dm100-3d-cpu-worker-0",
+        "dm100-3d-cpu-worker-1",
+        "dm100-3d-cpu-worker-2",
+        "dm100-3d-cpu-worker-3",
+    ]
+    assert push_mod.make_worker_slug(0, prefix="dm100-3d-gpu-rl-worker") == (
+        "dm100-3d-gpu-rl-worker-0"
+    )

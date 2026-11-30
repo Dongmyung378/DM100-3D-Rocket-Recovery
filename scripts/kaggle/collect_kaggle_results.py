@@ -163,6 +163,32 @@ def main() -> None:
     parser.add_argument("--suite", default="edge-3d", choices=list(SUPPORTED_SUITES))
     parser.add_argument("--shards", type=int, default=4)
     parser.add_argument("--tag", default=None, help="Run namespace tag matching push_kaggle_shards")
+    parser.add_argument(
+        "--worker-pool",
+        type=int,
+        default=4,
+        help="Collect from N fixed reusable worker notebooks (0 = legacy per-shard slugs)",
+    )
+    parser.add_argument(
+        "--worker-prefix",
+        default="dm100-3d-cpu-worker",
+        help="Slug prefix for reusable worker notebooks when --worker-pool > 0",
+    )
+    parser.add_argument(
+        "--shard-indices",
+        default=None,
+        help="Optional comma-separated shard indices to pull (for reusable-worker wave collection)",
+    )
+    parser.add_argument(
+        "--pull-only",
+        action="store_true",
+        help="Download specified shard wave outputs without merging yet",
+    )
+    parser.add_argument(
+        "--merge-only",
+        action="store_true",
+        help="Skip Kaggle downloads and merge all already-downloaded shards locally",
+    )
     parser.add_argument("--legacy-slug", action="store_true", help="Use v1 '-shard-' slug format")
     parser.add_argument("--expected-cases", type=int, default=None)
     parser.add_argument("--status-only", action="store_true", help="Only query shard statuses")
@@ -171,35 +197,62 @@ def main() -> None:
     args = parser.parse_args()
 
     username = _resolve_username(args.username)
-    kaggle_exe = _resolve_kaggle_cli()
+    kaggle_exe = None if args.merge_only else _resolve_kaggle_cli()
+
+    if args.shard_indices:
+        pull_indices = sorted(
+            {int(tok.strip()) for tok in args.shard_indices.split(",") if tok.strip()}
+        )
+    else:
+        pull_indices = list(range(args.shards))
 
     def _slug_for(idx: int) -> str:
         if args.legacy_slug:
             return f"{username}/dm100-3d-{args.suite}-shard-{idx}-{args.shards}"
+        if args.worker_pool > 0:
+            slot = idx % args.worker_pool
+            return f"{username}/{_sanitize_slug(f'{args.worker_prefix}-{slot}')}"
         slug = _make_shard_slug(
             suite=args.suite, shard_idx=idx, num_shards=args.shards, tag=args.tag
         )
         return f"{username}/{slug}"
 
     if args.status_only:
-        for idx in range(args.shards):
-            subprocess.run([kaggle_exe, "kernels", "status", _slug_for(idx)], check=False)
+        assert kaggle_exe is not None
+        seen_slugs: set[str] = set()
+        for idx in pull_indices:
+            slug = _slug_for(idx)
+            if slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+            subprocess.run([kaggle_exe, "kernels", "status", slug], check=False)
         return
 
     run_ns = f"{args.suite}_{args.tag}" if args.tag else args.suite
     run_out_dir = args.out_dir / run_ns
     run_out_dir.mkdir(parents=True, exist_ok=True)
     args.replays_dir.mkdir(parents=True, exist_ok=True)
-    shard_jsons: list[Path] = []
 
+    if not args.merge_only:
+        assert kaggle_exe is not None
+        for idx in pull_indices:
+            slug = _slug_for(idx)
+            s_out = run_out_dir / f"shard_{idx}"
+            s_out.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [kaggle_exe, "kernels", "output", slug, "-p", str(s_out), "--force"],
+                check=True,
+            )
+            for rep in s_out.rglob("*_50hz.json"):
+                shutil.copy2(rep, args.replays_dir / rep.name)
+
+    if args.pull_only:
+        print(f"Pulled {len(pull_indices)} shard(s) ({pull_indices}) -> {run_out_dir}")
+        return
+
+    shard_jsons: list[Path] = []
     for idx in range(args.shards):
-        slug = _slug_for(idx)
         s_out = run_out_dir / f"shard_{idx}"
-        s_out.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [kaggle_exe, "kernels", "output", slug, "-p", str(s_out), "--force"],
-            check=True,
-        )
         exact_name = f"results_{args.suite}_{idx}_of_{args.shards}.json"
         matches = sorted(s_out.rglob(exact_name))
         if len(matches) != 1:
@@ -207,8 +260,6 @@ def main() -> None:
                 f"Expected exactly 1 '{exact_name}' under {s_out}, found {len(matches)}: {matches}"
             )
         shard_jsons.append(matches[0])
-        for rep in s_out.rglob("*_50hz.json"):
-            shutil.copy2(rep, args.replays_dir / rep.name)
 
     merged = merge_shard_reports(
         shard_jsons,
