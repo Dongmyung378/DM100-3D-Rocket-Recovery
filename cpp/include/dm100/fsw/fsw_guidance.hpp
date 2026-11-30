@@ -121,18 +121,18 @@ template <typename Func>
     double xblk = 0.0, fblk = 0.0, spre = 0.0, scur = 0.0;
     for (int i = 0; i < maxiter; ++i) {
         if (fpre != 0.0 && fcur != 0.0 &&
-            ((fpre < 0.0 && fcur < 0.0) || (fpre > 0.0 && fcur > 0.0))) {
-            xpre = xblk;
-            fpre = fblk;
+            ((fpre < 0.0 && fcur > 0.0) || (fpre > 0.0 && fcur < 0.0))) {
+            xblk = xpre;
+            fblk = fpre;
             spre = scur = xcur - xpre;
         }
-        if (std::abs(fpre) < std::abs(fcur)) {
-            xblk = xcur;
-            xcur = xpre;
-            xpre = xblk;
-            fblk = fcur;
-            fcur = fpre;
-            fpre = fblk;
+        if (std::abs(fblk) < std::abs(fcur)) {
+            xpre = xcur;
+            xcur = xblk;
+            xblk = xpre;
+            fpre = fcur;
+            fcur = fblk;
+            fblk = fpre;
         }
         const double delta = (xtol + rtol * std::abs(xcur)) * 0.5;
         const double sbis = (xblk - xcur) * 0.5;
