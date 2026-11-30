@@ -503,6 +503,13 @@ class GncV2Config:
     asds_rtls_min_prop_kg: float = 11_800.0
     asds_wave_sync_weight: float = 12.0
 
+    # v3.0.0 AI-Hybrid GNC & C++20 CBF-QP safety filter (opt-in; default preserves v2.3.0 exactness)
+    rl_mode: str = "none"  # "none" | "pure_rl" | "hybrid_cbf"
+    rl_weights_path: str = ""
+    cbf_enabled: bool = False
+    rl_residual_xy_max_m_s2: float = 1.8
+    rl_residual_z_max_m_s2: float = 1.2
+
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
         return any(
@@ -516,6 +523,8 @@ class GncV2Config:
                 self.use_online_mpc,
                 self.use_fdir_v2,
                 self.use_asds_landing,
+                self.rl_mode != "none",
+                self.cbf_enabled,
             )
         )
 

@@ -2244,6 +2244,299 @@ def build_asds_envelope_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_gnc_bench_indist_suite() -> list[Scenario3D]:
+    """40-case held-out In-Distribution suite for v3.0.0 3-way GNC benchmark (20 RTLS + 20 ASDS)."""
+    rtls = build_mc_1000_suite(
+        n_replicates=2,
+        per_replicate=10,
+        root_seed=202635,
+        name_prefix="gncid-rtls",
+        suite_name="gnc-bench-indist",
+    )
+    asds = build_mc_asds_suite(
+        n_replicates=2,
+        per_replicate=10,
+        root_seed=202636,
+        name_prefix="gncid-asds",
+        suite_name="gnc-bench-indist",
+        wave_seed_base=360_000,
+    )
+    out: list[Scenario3D] = []
+    for c in rtls:
+        meta = dict(c.suite_metadata or {})
+        meta["domain"] = "indist_rtls"
+        out.append(replace(c, gnc_v2=GncV2Config.full_v2(), suite_metadata=meta))
+    for c in asds:
+        meta = dict(c.suite_metadata or {})
+        meta["domain"] = "indist_asds"
+        out.append(replace(c, suite_metadata=meta))
+    return out
+
+
+def build_gnc_bench_ood_suite() -> list[Scenario3D]:
+    """40-case Out-of-Distribution stress suite for v3.0.0 3-way GNC benchmark.
+
+    Four 10-case strata never seen during RL training:
+      - OOD-S1: Sea State 5 extreme ocean (Hs = 3.0-3.8 m) + 45 s GPS blackout
+      - OOD-S2: 1.5x Extreme Dryden turbulence (sigma = 3.5-4.5 m/s) + +/-3.5 m/s wind forecast err
+      - OOD-S3: Compound Engine-Out (3->2 LandingBurn) / Grid-Fin Jam (+/-8 deg) on ASDS & RTLS
+      - OOD-S4: Extreme thrust (+/-5%), drag (+/-18%), dry-mass (+1.5%) & 2x sensor noise
+    """
+    rng = np.random.default_rng(202639)
+    cases: list[Scenario3D] = []
+    base_rtls = PhysicsV2Config.full_v2()
+    base_asds = PhysicsV2Config.asds_v23(sea_state=4)
+
+    # OOD-S1: 10 Sea State 5 ASDS storms
+    for i in range(10):
+        hs = float(rng.uniform(3.0, 3.8))
+        tp = float(rng.uniform(10.5, 12.2))
+        w_hdg = float(rng.uniform(0.0, 360.0))
+        b_hdg = float(rng.uniform(0.0, 360.0))
+        vg = float(rng.uniform(7.5, 11.5))
+        az = float(rng.uniform(0.0, 2.0 * pi))
+        wx_a, wx_f = _prof_unclipped(
+            vg * cos(az), 1.8 * vg * cos(az), float(rng.uniform(-2.0, 2.0))
+        )
+        wy_a, wy_f = _prof_unclipped(
+            vg * sin(az), 1.8 * vg * sin(az), float(rng.uniform(-2.0, 2.0))
+        )
+        pv2 = replace(
+            base_asds,
+            asds_sea_state=5,
+            asds_hs_m=hs,
+            asds_tp_s=tp,
+            asds_wave_heading_deg=w_hdg,
+            asds_barge_heading_deg=b_hdg,
+            asds_wave_seed=390_000 + i,
+            dryden_sigma_m_s=float(rng.uniform(2.5, 3.5)),
+            gps_blackout_duration_s=45.0,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"gncood-s1-ss5-{i + 1:02d}",
+                atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                ),
+                disturbances=Disturbances3D(),
+                sensors=SensorConfig3D(
+                    position_noise_m=0.6,
+                    velocity_noise_m_s=0.18,
+                    attitude_noise_deg=0.06,
+                    gyro_noise_deg_s=0.05,
+                    accel_noise_m_s2=0.05,
+                    dropout_rate=0.05,
+                    observation_delay_steps=1,
+                ),
+                seed=390_000 + i,
+                physics_v2=pv2,
+                gnc_v2=GncV2Config.asds_v23(),
+                expected_mission_mode="ASDS",
+                suite_metadata={"suite": "gnc-bench-ood", "stratum": "OOD-S1-SS5", "hs_m": hs},
+            )
+        )
+
+    # OOD-S2: 10 Extreme 1.5x Dryden Turbulence + large wind forecast error (5 RTLS + 5 ASDS)
+    for i in range(10):
+        is_asds = i >= 5
+        vg = float(rng.uniform(7.0, 11.0))
+        az = float(rng.uniform(0.0, 2.0 * pi))
+        w_err_x = float(rng.uniform(-3.5, 3.5))
+        w_err_y = float(rng.uniform(-3.5, 3.5))
+        wx_a, wx_f = _prof_unclipped(vg * cos(az), 2.0 * vg * cos(az), w_err_x)
+        wy_a, wy_f = _prof_unclipped(vg * sin(az), 2.0 * vg * sin(az), w_err_y)
+        dry_s = float(rng.uniform(3.5, 4.5))
+        pv2 = (
+            replace(
+                base_asds,
+                asds_sea_state=4,
+                asds_hs_m=float(rng.uniform(2.0, 2.6)),
+                asds_tp_s=9.8,
+                asds_wave_seed=391_000 + i,
+                dryden_sigma_m_s=dry_s,
+            )
+            if is_asds
+            else replace(base_rtls, dryden_sigma_m_s=dry_s, pad_slope_deg=2.2)
+        )
+        cases.append(
+            Scenario3D(
+                name=f"gncood-s2-dryden-{i + 1:02d}",
+                atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                ),
+                disturbances=Disturbances3D(),
+                sensors=SensorConfig3D(
+                    position_noise_m=0.6,
+                    velocity_noise_m_s=0.18,
+                    attitude_noise_deg=0.06,
+                    gyro_noise_deg_s=0.05,
+                    accel_noise_m_s2=0.05,
+                    dropout_rate=0.05,
+                    observation_delay_steps=1,
+                ),
+                seed=391_000 + i,
+                physics_v2=pv2,
+                gnc_v2=GncV2Config.asds_v23() if is_asds else GncV2Config.full_v2(),
+                expected_mission_mode="ASDS" if is_asds else "RTLS",
+                suite_metadata={
+                    "suite": "gnc-bench-ood",
+                    "stratum": "OOD-S2-Dryden1.5x",
+                    "dryden_sigma_m_s": dry_s,
+                },
+            )
+        )
+
+    # OOD-S3: 10 Compound Faults (Engine-Out 3->2 LandingBurn & Grid-Fin Jam +/-8 deg)
+    for i in range(10):
+        is_asds = i >= 5
+        is_eo = (i % 2) == 0
+        vg = float(rng.uniform(4.0, 8.5))
+        az = float(rng.uniform(0.0, 2.0 * pi))
+        wx_a, wx_f = _prof_unclipped(
+            vg * cos(az), 1.8 * vg * cos(az), float(rng.uniform(-1.5, 1.5))
+        )
+        wy_a, wy_f = _prof_unclipped(
+            vg * sin(az), 1.8 * vg * sin(az), float(rng.uniform(-1.5, 1.5))
+        )
+        base_p = (
+            replace(
+                base_asds,
+                asds_sea_state=3,
+                asds_hs_m=1.6,
+                asds_tp_s=8.5,
+                asds_wave_seed=392_000 + i,
+            )
+            if is_asds
+            else replace(base_rtls, pad_slope_deg=2.0)
+        )
+        if is_eo:
+            pv2 = replace(
+                base_p,
+                engine_out_index=1,
+                engine_out_phase="landing_burn",
+                engine_out_phase_elapsed_s=0.8,
+                dryden_sigma_m_s=2.2,
+            )
+        else:
+            pv2 = replace(
+                base_p,
+                fin_jam_index=i % 4,
+                fin_jam_phase="aero_glide",
+                fin_jam_phase_elapsed_s=4.0,
+                fin_jam_angle_deg=8.0 if (i % 4 < 2) else -8.0,
+                dryden_sigma_m_s=2.2,
+            )
+        cases.append(
+            Scenario3D(
+                name=f"gncood-s3-fault-{i + 1:02d}",
+                atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                ),
+                disturbances=Disturbances3D(),
+                sensors=SensorConfig3D(
+                    position_noise_m=0.5,
+                    velocity_noise_m_s=0.15,
+                    attitude_noise_deg=0.05,
+                    gyro_noise_deg_s=0.04,
+                    accel_noise_m_s2=0.04,
+                    dropout_rate=0.04,
+                    observation_delay_steps=1,
+                ),
+                seed=392_000 + i,
+                physics_v2=pv2,
+                gnc_v2=GncV2Config.asds_v23() if is_asds else GncV2Config.full_v2(),
+                expected_mission_mode="ASDS" if is_asds else "RTLS",
+                suite_metadata={
+                    "suite": "gnc-bench-ood",
+                    "stratum": "OOD-S3-CompoundFault",
+                    "fault": "EO-Landing" if is_eo else "FinJam-8deg",
+                },
+            )
+        )
+
+    # OOD-S4: 10 Extreme Parametric Dispersions (+/-5% thrust, +/-18% drag, +1.5% mass, 2x noise)
+    for i in range(10):
+        is_asds = i >= 5
+        thr_sc = 0.95 if (i % 2 == 0) else 1.05
+        drag_sc = 1.18 if (i % 2 == 0) else 0.82
+        vg = float(rng.uniform(5.0, 9.0))
+        az = float(rng.uniform(0.0, 2.0 * pi))
+        wx_a, wx_f = _prof_unclipped(
+            vg * cos(az), 1.9 * vg * cos(az), float(rng.uniform(-2.2, 2.2))
+        )
+        wy_a, wy_f = _prof_unclipped(
+            vg * sin(az), 1.9 * vg * sin(az), float(rng.uniform(-2.2, 2.2))
+        )
+        pv2 = (
+            replace(
+                base_asds,
+                asds_sea_state=4,
+                asds_hs_m=2.2,
+                asds_tp_s=9.5,
+                asds_wave_seed=393_000 + i,
+                booster_dry_mass_scale=1.015,
+                dryden_sigma_m_s=2.4,
+            )
+            if is_asds
+            else replace(
+                base_rtls,
+                booster_dry_mass_scale=1.015,
+                dryden_sigma_m_s=2.4,
+                pad_slope_deg=2.4,
+            )
+        )
+        cases.append(
+            Scenario3D(
+                name=f"gncood-s4-disp-{i + 1:02d}",
+                atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                ),
+                disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc),
+                sensors=SensorConfig3D(
+                    position_noise_m=1.0,
+                    velocity_noise_m_s=0.30,
+                    attitude_noise_deg=0.10,
+                    gyro_noise_deg_s=0.08,
+                    accel_noise_m_s2=0.08,
+                    dropout_rate=0.08,
+                    observation_delay_steps=1,
+                ),
+                seed=393_000 + i,
+                physics_v2=pv2,
+                gnc_v2=GncV2Config.asds_v23() if is_asds else GncV2Config.full_v2(),
+                expected_mission_mode="ASDS" if is_asds else "RTLS",
+                suite_metadata={
+                    "suite": "gnc-bench-ood",
+                    "stratum": "OOD-S4-Dispersions",
+                    "thrust_scale": thr_sc,
+                    "drag_scale": drag_sc,
+                },
+            )
+        )
+
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -2257,11 +2550,13 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "mc-asds",
     "mc-asds-2000",
     "asds-envelope",
+    "gnc-bench-indist",
+    "gnc-bench-ood",
 )
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, v2.3 ASDS, and v3.0 10k MC suites."""
+    """Return scenarios for all v1, v2, v2.3 ASDS, and v3.0 10k MC / AI-GNC suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -2286,6 +2581,10 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_mc_asds_2000_suite()
     if name == "asds-envelope":
         return build_asds_envelope_suite()
+    if name == "gnc-bench-indist":
+        return build_gnc_bench_indist_suite()
+    if name == "gnc-bench-ood":
+        return build_gnc_bench_ood_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )

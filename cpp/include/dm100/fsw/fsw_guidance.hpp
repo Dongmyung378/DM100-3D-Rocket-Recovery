@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -19,9 +20,11 @@
 #include "dm100/coords.hpp"
 #include "dm100/earth_wgs84.hpp"
 #include "dm100/forces_3d.hpp"
+#include "dm100/fsw/cbf_safety_filter.hpp"
 #include "dm100/fsw/fsw_allocator.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
+#include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
 #include "dm100/gnc/trajectory_pred.hpp"
 #include "dm100/linalg.hpp"
@@ -287,6 +290,16 @@ public:
     bool asds_mode_selected_{false};
     Vec2 asds_target_xy_{358'000.0, -5'600.0};
     double asds_deck_mean_z_m_{4.0};
+
+    // v3.0.0 AI-Hybrid GNC MLP policy & C++20 CBF-QP safety filter state
+    MlpPolicyCpp rl_policy_{};
+    bool has_cbf_prev_u_{false};
+    Vec3 cbf_prev_u_enu_{0.0, 0.0, 9.81};
+    Vec2 cbf_prev_theta_dot_{0.0, 0.0};
+
+    void load_rl_policy(MlpPolicyWeightsCpp weights) noexcept {
+        rl_policy_.load(std::move(weights));
+    }
 
     // Healthy-fin causal command delay model
     Vec4 fin_model_rad_{0.0, 0.0, 0.0, 0.0};
@@ -2641,7 +2654,9 @@ private:
             az_net = clamp_val(az_net, -3.5, a_max_1_net);
             a_t_sm = clamp_val(a_ff + g_loc - aero_f[2] / mass, t_min / mass, t_max / mass);
 
-            if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
+            const bool allow_online_mpc =
+                gnc_v2.use_online_mpc && (gnc_v2.rl_mode != abi::RlModeId::PureRl);
+            if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!is_abort) && h_vref > 12.0) {
                 const double tau_lead_mpc =
                     (gnc_v2.use_structural_filter ? 2.15 : 0.55) *
@@ -3081,6 +3096,128 @@ private:
                 }
             }
             f_xy_req = {mass * prop_xy[0] - aero_f[0], mass * prop_xy[1] - aero_f[1]};
+        }
+
+        // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled)
+        if (landing_single_engine &&
+            (gnc_v2.rl_mode != abi::RlModeId::None || gnc_v2.cbf_enabled) && (!is_abort)) {
+            const bool fdir_fault_now =
+                has_fdir_status_ && (fdir_status_.fdir_state != abi::FdirStateId::Nominal);
+            const Vec3 a_dist_obs{
+                aero_f[0] / mass + land_bxy_smooth_[0],
+                aero_f[1] / mass + land_bxy_smooth_[1],
+                aero_f[2] / mass + land_bz_smooth_,
+            };
+            const double twr_m = (t_max_1 / std::max(mass * g_loc, 1.0)) - 1.0;
+            const auto obs_rl = build_terminal_rl_obs(
+                p_rel_xy,
+                h_vref,
+                v_rel_xy,
+                vz_eff,
+                tilt_x,
+                tilt_y,
+                est.omega_body_rad_s,
+                est.main_propellant_kg,
+                twr_m,
+                a_dist_obs,
+                n_d,
+                v_d[2],
+                om_d_w,
+                asds_mode_active_,
+                vertical_body,
+                est.gps_blackout,
+                fdir_fault_now
+            );
+
+            const Vec3 u_nom{f_xy_req[0] / mass, f_xy_req[1] / mass, fz_req / mass};
+            Vec3 u_des = u_nom;
+            if (gnc_v2.rl_mode == abi::RlModeId::PureRl && rl_policy_.loaded()) {
+                // Controller (B): Pure RL PPO directly drives 3D terminal thrust vector
+                vertical_body = false;
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto rl_res = rl_policy_.forward(obs_rl);
+                const double ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                        .count();
+                last_diag.rl_inference_calls += 1;
+                last_diag.rl_total_inference_ms += ms;
+                if (ms > last_diag.rl_max_inference_ms) last_diag.rl_max_inference_ms = ms;
+                if (rl_res.valid) {
+                    const double a_lo_rl = t_min / mass;
+                    const double a_hi_rl = t_max / mass;
+                    const double max_tilt_rl =
+                        deg2rad(3.5 + 10.5 * smoothstep((h_vref - 15.0) / 60.0));
+                    const double a_xy_lim = a_hi_rl * std::sin(max_tilt_rl);
+                    u_des = {
+                        rl_res.action[0] * a_xy_lim,
+                        rl_res.action[1] * a_xy_lim,
+                        a_lo_rl + 0.5 * (rl_res.action[2] + 1.0) * (a_hi_rl - a_lo_rl),
+                    };
+                    max_tilt = max_tilt_rl;
+                }
+            } else if (gnc_v2.rl_mode == abi::RlModeId::HybridCbf && rl_policy_.loaded()) {
+                // Controller (C): Bounded RL residual correction on top of GFOLD MPC
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto rl_res = rl_policy_.forward(obs_rl);
+                const double ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                        .count();
+                last_diag.rl_inference_calls += 1;
+                last_diag.rl_total_inference_ms += ms;
+                if (ms > last_diag.rl_max_inference_ms) last_diag.rl_max_inference_ms = ms;
+                if (rl_res.valid) {
+                    const double w_rl = smoothstep((h_vref - 2.0) / 8.0);
+                    u_des = {
+                        u_nom[0] + w_rl * gnc_v2.rl_residual_xy_max_m_s2 * rl_res.action[0],
+                        u_nom[1] + w_rl * gnc_v2.rl_residual_xy_max_m_s2 * rl_res.action[1],
+                        u_nom[2] + w_rl * gnc_v2.rl_residual_z_max_m_s2 * rl_res.action[2],
+                    };
+                }
+            }
+
+            Vec3 u_final = u_des;
+            if (gnc_v2.cbf_enabled || gnc_v2.rl_mode == abi::RlModeId::HybridCbf) {
+                CbfFilterInputCpp cbf_in{};
+                cbf_in.u_des_enu = u_des;
+                cbf_in.u_nominal_enu = u_nom;
+                cbf_in.p_rel_xy = p_rel_xy;
+                cbf_in.h_rel_m = h_vref;
+                cbf_in.v_rel_xy = v_rel_xy;
+                cbf_in.vz_rel_m_s = vz_eff;
+                cbf_in.a_aero_enu = a_dist_obs;
+                cbf_in.deck_normal_enu = n_d;
+                cbf_in.gravity_m_s2 = g_loc;
+                cbf_in.a_min_m_s2 = (t_min * 0.9) / mass;
+                cbf_in.a_max_m_s2 = t_max / mass;
+                cbf_in.max_tilt_rad = max_tilt;
+                cbf_in.v_td_target_m_s = v_td;
+                cbf_in.pad_safe_radius_m = asds_mode_active_ ? 2.0 : 1.8;
+                cbf_in.dt_s = s.control_dt_s;
+                cbf_in.asds_mode = asds_mode_active_;
+                cbf_in.has_prev_u = has_cbf_prev_u_;
+                cbf_in.prev_u_enu = cbf_prev_u_enu_;
+                cbf_in.prev_theta_dot_rad_s = cbf_prev_theta_dot_;
+
+                const auto tc0 = std::chrono::steady_clock::now();
+                const auto cbf_out = CbfSafetyFilter3DCpp::filter(cbf_in);
+                const double cbf_ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0)
+                        .count();
+                last_diag.cbf_active_steps += 1;
+                last_diag.cbf_total_solve_ms += cbf_ms;
+                if (cbf_ms > last_diag.cbf_max_solve_ms) last_diag.cbf_max_solve_ms = cbf_ms;
+                if (cbf_out.intervened) last_diag.cbf_interventions += 1;
+                if (cbf_out.fallback_used) last_diag.cbf_fallbacks += 1;
+                if (cbf_out.correction_norm_m_s2 > last_diag.cbf_max_correction_m_s2) {
+                    last_diag.cbf_max_correction_m_s2 = cbf_out.correction_norm_m_s2;
+                }
+                u_final = cbf_out.u_safe_enu;
+                has_cbf_prev_u_ = true;
+                cbf_prev_u_enu_ = u_final;
+                cbf_prev_theta_dot_ = cbf_out.next_theta_dot_rad_s;
+            }
+            f_xy_req = {mass * u_final[0], mass * u_final[1]};
+            fz_req = mass * u_final[2];
         }
 
         bool has_thrust_tilt = false;

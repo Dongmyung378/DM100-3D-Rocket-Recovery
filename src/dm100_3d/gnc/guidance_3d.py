@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 from math import acos, asin, atan2, cos, degrees, exp, hypot, log, pi, radians, sin, sqrt
+from time import perf_counter
 
 import numpy as np
 from numpy.typing import NDArray
@@ -72,6 +73,13 @@ from dm100_3d.physics import (
     wgs84_radii_of_curvature,
 )
 from dm100_3d.plant_mujoco import fast_gravity
+from dm100_3d.rl.cbf_safety_filter import CbfFilterInput, CbfSafetyFilter3D
+from dm100_3d.rl.mlp_policy import (
+    MlpPolicy3D,
+    MlpPolicyWeights,
+    build_terminal_rl_obs,
+    load_mlp_weights,
+)
 
 
 def _smoothstep(u: float) -> float:
@@ -287,6 +295,27 @@ class RtlsController3D:
         self._last_step_mpc_traj_enu: tuple[tuple[float, float, float], ...] | None = None
         self._fin_model_rad: list[float] = [0.0, 0.0, 0.0, 0.0]
         self._fin_cmd_queue: deque[tuple[float, float, float, float]] = deque()
+        # v3.0.0 AI-Hybrid GNC policy & C++20/Python CBF-QP safety filter state
+        self._rl_weights: MlpPolicyWeights | None = (
+            load_mlp_weights(self.gnc_v2.rl_weights_path) if self.gnc_v2.rl_weights_path else None
+        )
+        self._rl_policy: MlpPolicy3D = MlpPolicy3D(self._rl_weights)
+        self._has_cbf_prev_u: bool = False
+        self._cbf_prev_u_enu: tuple[float, float, float] = (0.0, 0.0, 9.81)
+        self._cbf_prev_theta_dot: tuple[float, float] = (0.0, 0.0)
+        self._v3_ai_metrics: dict[str, float | int | str] = {
+            "rl_mode": str(self.gnc_v2.rl_mode),
+            "cbf_enabled": bool(self.gnc_v2.cbf_enabled or self.gnc_v2.rl_mode == "hybrid_cbf"),
+            "rl_inference_calls": 0,
+            "rl_total_inference_ms": 0.0,
+            "rl_max_inference_ms": 0.0,
+            "cbf_active_steps": 0,
+            "cbf_interventions": 0,
+            "cbf_fallbacks": 0,
+            "cbf_total_solve_ms": 0.0,
+            "cbf_max_solve_ms": 0.0,
+            "cbf_max_correction_m_s2": 0.0,
+        }
         self._cpp_traj_params = self._build_cpp_traj_params()
 
     def _build_cpp_traj_params(self) -> object | None:
@@ -1912,8 +1941,9 @@ class RtlsController3D:
             # strong opposing wind shear.
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
+            allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
             if (
-                self.online_mpc is not None
+                allow_online_mpc
                 and (not self.in_vertical_body)
                 and (not is_abort)
                 and h_vref > 12.0
@@ -2388,6 +2418,146 @@ class RtlsController3D:
                     )
                     fz_req = max(t_min * 0.9, fz_req - ge_ff)
             f_xy_req = mass * prop_xy - aero_f[0:2]
+
+        # v3.0.0 Causal AI-Hybrid GNC & CBF-QP Safety Filter (zero-cost no-op when disabled)
+        if (
+            self.landing_single_engine
+            and (self.gnc_v2.rl_mode != "none" or self.gnc_v2.cbf_enabled)
+            and (not is_abort)
+        ):
+            fdir_fault_now = (
+                self._fdir_status is not None and self._fdir_status.fdir_state != "nominal"
+            )
+            a_dist_obs = (
+                float(aero_f[0]) / mass + float(self._land_bxy_smooth[0]),
+                float(aero_f[1]) / mass + float(self._land_bxy_smooth[1]),
+                float(aero_f[2]) / mass + float(self._land_bz_smooth),
+            )
+            twr_m = (t_max_1 / max(mass * g_loc, 1.0)) - 1.0
+            obs_rl = build_terminal_rl_obs(
+                p_rel_xy=p_rel_xy,
+                h_vref=h_vref,
+                v_rel_xy=v_rel_xy,
+                vz_rel=vz_eff,
+                tilt_x_rad=tilt_x,
+                tilt_y_rad=tilt_y,
+                omega_body_rad_s=(
+                    float(est.omega_body_rad_s[0]),
+                    float(est.omega_body_rad_s[1]),
+                    float(est.omega_body_rad_s[2]),
+                ),
+                main_propellant_kg=est.main_propellant_kg,
+                twr_margin=twr_m,
+                a_dist_est_enu=a_dist_obs,
+                deck_normal_enu=n_d,
+                deck_vz_m_s=float(v_d[2]),
+                deck_omega_world_rad_s=om_d_w,
+                asds_mode_active=self._asds_mode_active,
+                vertical_body=vertical_body,
+                gps_blackout=bool(est.gps_blackout),
+                fdir_fault_active=fdir_fault_now,
+            )
+            u_nom = (float(f_xy_req[0]) / mass, float(f_xy_req[1]) / mass, float(fz_req) / mass)
+            u_des = u_nom
+            if self.gnc_v2.rl_mode == "pure_rl" and self._rl_policy.loaded:
+                vertical_body = False
+                t0 = perf_counter()
+                act, ok_rl = self._rl_policy.forward(obs_rl)
+                ms = (perf_counter() - t0) * 1_000.0
+                self._v3_ai_metrics["rl_inference_calls"] = (
+                    int(self._v3_ai_metrics["rl_inference_calls"]) + 1
+                )
+                self._v3_ai_metrics["rl_total_inference_ms"] = (
+                    float(self._v3_ai_metrics["rl_total_inference_ms"]) + ms
+                )
+                self._v3_ai_metrics["rl_max_inference_ms"] = max(
+                    float(self._v3_ai_metrics["rl_max_inference_ms"]), ms
+                )
+                if ok_rl:
+                    a_lo_rl = t_min / mass
+                    a_hi_rl = t_max / mass
+                    max_tilt_rl = radians(3.5 + 10.5 * _smoothstep((h_vref - 15.0) / 60.0))
+                    a_xy_lim = a_hi_rl * sin(max_tilt_rl)
+                    u_des = (
+                        act[0] * a_xy_lim,
+                        act[1] * a_xy_lim,
+                        a_lo_rl + 0.5 * (act[2] + 1.0) * (a_hi_rl - a_lo_rl),
+                    )
+                    max_tilt = max_tilt_rl
+            elif self.gnc_v2.rl_mode == "hybrid_cbf" and self._rl_policy.loaded:
+                t0 = perf_counter()
+                act, ok_rl = self._rl_policy.forward(obs_rl)
+                ms = (perf_counter() - t0) * 1_000.0
+                self._v3_ai_metrics["rl_inference_calls"] = (
+                    int(self._v3_ai_metrics["rl_inference_calls"]) + 1
+                )
+                self._v3_ai_metrics["rl_total_inference_ms"] = (
+                    float(self._v3_ai_metrics["rl_total_inference_ms"]) + ms
+                )
+                self._v3_ai_metrics["rl_max_inference_ms"] = max(
+                    float(self._v3_ai_metrics["rl_max_inference_ms"]), ms
+                )
+                if ok_rl:
+                    w_rl = _smoothstep((h_vref - 2.0) / 8.0)
+                    u_des = (
+                        u_nom[0] + w_rl * self.gnc_v2.rl_residual_xy_max_m_s2 * act[0],
+                        u_nom[1] + w_rl * self.gnc_v2.rl_residual_xy_max_m_s2 * act[1],
+                        u_nom[2] + w_rl * self.gnc_v2.rl_residual_z_max_m_s2 * act[2],
+                    )
+            u_final = u_des
+            if self.gnc_v2.cbf_enabled or self.gnc_v2.rl_mode == "hybrid_cbf":
+                tc0 = perf_counter()
+                cbf_out = CbfSafetyFilter3D.filter(
+                    CbfFilterInput(
+                        u_des_enu=u_des,
+                        u_nominal_enu=u_nom,
+                        p_rel_xy=p_rel_xy,
+                        h_rel_m=h_vref,
+                        v_rel_xy=v_rel_xy,
+                        vz_rel_m_s=vz_eff,
+                        a_aero_enu=a_dist_obs,
+                        deck_normal_enu=n_d,
+                        gravity_m_s2=g_loc,
+                        a_min_m_s2=(t_min * 0.9) / mass,
+                        a_max_m_s2=t_max / mass,
+                        max_tilt_rad=max_tilt,
+                        v_td_target_m_s=v_td,
+                        pad_safe_radius_m=2.0 if self._asds_mode_active else 1.8,
+                        dt_s=s.control_dt_s,
+                        asds_mode=self._asds_mode_active,
+                        has_prev_u=self._has_cbf_prev_u,
+                        prev_u_enu=self._cbf_prev_u_enu,
+                        prev_theta_dot_rad_s=self._cbf_prev_theta_dot,
+                    )
+                )
+                cbf_ms = (perf_counter() - tc0) * 1_000.0
+                self._v3_ai_metrics["cbf_active_steps"] = (
+                    int(self._v3_ai_metrics["cbf_active_steps"]) + 1
+                )
+                self._v3_ai_metrics["cbf_total_solve_ms"] = (
+                    float(self._v3_ai_metrics["cbf_total_solve_ms"]) + cbf_ms
+                )
+                self._v3_ai_metrics["cbf_max_solve_ms"] = max(
+                    float(self._v3_ai_metrics["cbf_max_solve_ms"]), cbf_ms
+                )
+                if cbf_out.intervened:
+                    self._v3_ai_metrics["cbf_interventions"] = (
+                        int(self._v3_ai_metrics["cbf_interventions"]) + 1
+                    )
+                if cbf_out.fallback_used:
+                    self._v3_ai_metrics["cbf_fallbacks"] = (
+                        int(self._v3_ai_metrics["cbf_fallbacks"]) + 1
+                    )
+                self._v3_ai_metrics["cbf_max_correction_m_s2"] = max(
+                    float(self._v3_ai_metrics["cbf_max_correction_m_s2"]),
+                    cbf_out.correction_norm_m_s2,
+                )
+                u_final = cbf_out.u_safe_enu
+                self._has_cbf_prev_u = True
+                self._cbf_prev_u_enu = u_final
+                self._cbf_prev_theta_dot = cbf_out.next_theta_dot_rad_s
+            f_xy_req = np.array([mass * u_final[0], mass * u_final[1]], dtype=np.float64)
+            fz_req = mass * u_final[2]
 
         thrust_tilt_body_xy: tuple[float, float] | None = None
         if vertical_body:

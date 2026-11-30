@@ -11,6 +11,7 @@ import json
 import os
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
@@ -91,6 +92,9 @@ def _run_one(
         phys_preset,
         gnc_preset,
         strict_fsw_isolation,
+        rl_mode,
+        rl_weights,
+        cbf_enabled,
     ) = payload
     want_replay = replay_dir_str is not None and scen.name in replay_allowlist
     t0 = perf_counter()
@@ -105,6 +109,13 @@ def _run_one(
             if (scen.gnc_v2 is not None and gnc_preset != "legacy")
             else _resolve_gnc_v2(gnc_preset)
         )
+        if rl_mode != "none" or cbf_enabled:
+            gnc_v2 = replace(
+                gnc_v2,
+                rl_mode=rl_mode,
+                rl_weights_path=rl_weights,
+                cbf_enabled=bool(cbf_enabled or rl_mode == "hybrid_cbf"),
+            )
         sensor_seed = _derive_sensor_seed(
             scen.seed, physics_preset=phys_preset, case_index=case_idx
         )
@@ -268,6 +279,22 @@ def main() -> None:
         help="Enforce v2.2 strict SIL isolation (use --no-strict-fsw-isolation for v2.1.1 parity)",
     )
     parser.add_argument(
+        "--rl-mode",
+        default="none",
+        choices=["none", "pure_rl", "hybrid_cbf"],
+        help="v3.0.0 AI-Hybrid GNC controller mode (none | pure_rl | hybrid_cbf)",
+    )
+    parser.add_argument(
+        "--rl-weights",
+        default="",
+        help="Path to float64 MLP policy JSON/NPZ file when --rl-mode != none",
+    )
+    parser.add_argument(
+        "--cbf",
+        action="store_true",
+        help="Enable pure C++20 CBF-QP safety filter independently or with hybrid_cbf",
+    )
+    parser.add_argument(
         "--case-timeout-s",
         type=float,
         default=900.0,
@@ -323,6 +350,9 @@ def main() -> None:
                         args.physics_v2_preset,
                         args.gnc_v2_preset,
                         args.strict_fsw_isolation,
+                        args.rl_mode,
+                        args.rl_weights,
+                        args.cbf,
                     ),
                 ): c.name
                 for idx, c in pending

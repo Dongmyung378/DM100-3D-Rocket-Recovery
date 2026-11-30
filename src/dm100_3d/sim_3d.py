@@ -2412,4 +2412,6 @@ def run_flight_3d(
                 "engine_failed_7": tuple(ctrl.fdir.engine_failed),
                 "fin_jammed_4": tuple(ctrl.fdir.fin_jammed),
             }
+        if scfg.gnc_v2.rl_mode != "none" or scfg.gnc_v2.cbf_enabled:
+            summary["v3_ai_gnc_metrics"] = dict(ctrl._v3_ai_metrics)
     return summary, plant.replay_frames
