@@ -2401,7 +2401,7 @@ private:
         double vz_eff = est.vel_enu_m_s[2];
         if (asds_mode_active_) {
             const DeckPredictionCpp deck_now = current_deck_pred(est.time_s);
-            const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + 0.62);
+            const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + 0.58);
             p_d = deck_now.pos_enu_m;
             v_d = deck_now.vel_enu_m_s;
             n_d = deck_now.normal_enu;
@@ -2665,15 +2665,10 @@ private:
                     est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead_mpc,
                     est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead_mpc,
                 };
-                const double v_xy_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-                const double mpc_floor_h = asds_mode_active_ ? 18.0 : 22.0;
-                const bool mpc_cap_ok = asds_mode_active_
-                                            ? (h_vref <= 40.0 && r_xy_now < 2.5 && v_xy_pre < 1.2)
-                                            : (h_vref <= 40.0 && r_xy_now < 4.0);
-                if (mpc_cap_ok || h_vref <= mpc_floor_h) {
+                if ((h_vref <= 40.0 && r_xy_now < 4.0) || h_vref <= 22.0) {
                     mpc_terminal_latched_ = true;
                 }
-                if (h_vref > mpc_floor_h && (!mpc_terminal_latched_) &&
+                if (h_vref > 22.0 && (!mpc_terminal_latched_) &&
                     est.time_s >= mpc_last_solve_time_s + kMpcReplanPeriodS - 1e-9) {
                     const Vec3 a_aero_est{
                         aero_f[0] / mass + land_bxy_smooth_[0],
@@ -2767,16 +2762,9 @@ private:
             bool vb_trigger = false;
             if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!is_abort)) {
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
-                const double r_stop_vb = std::hypot(
-                    p_rel_xy[0] + 1.8 * v_rel_xy[0], p_rel_xy[1] + 1.8 * v_rel_xy[1]
-                );
-                const bool vb_cap_gate =
-                    asds_mode_active_
-                        ? (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 1.3 &&
-                           r_xy_now < 2.5 && r_stop_vb < 2.5)
-                        : (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 3.5 &&
-                           r_xy_now < 4.0);
-                vb_trigger = vb_cap_gate || (h_vref <= 14.0) || (h_vref <= 36.0 && (!mpc_ref.valid));
+                vb_trigger =
+                    (h_vref <= 30.0 && tilt_now_deg < 2.5 && v_xy_mag_now < 3.5 && r_xy_now < 4.0) ||
+                    (h_vref <= 14.0) || (h_vref <= 36.0 && (!mpc_ref.valid));
             } else {
                 vb_trigger = (h_vref <= 10.0) ||
                              (h_vref <= s.landing_vertical_body_height_m && v_xy_mag_now <= 4.5);
@@ -3265,7 +3253,7 @@ private:
         if (asds_mode_active_ && vertical_body) {
             const double w_om_ff = smoothstep((26.0 - h_vref) / 14.0);
             const Vec3 om_dk_b = m3_tmul_v3(r_wb, om_d_w);
-            const double om_ff_lim = deg2rad(1.15);
+            const double om_ff_lim = deg2rad(1.18);
             opts.target_omega_body_rad_s = {
                 clamp_val(om_dk_b[0] * w_om_ff, -om_ff_lim, om_ff_lim),
                 clamp_val(om_dk_b[1] * w_om_ff, -om_ff_lim, om_ff_lim),

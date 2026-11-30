@@ -1666,7 +1666,7 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
-            deck_lead_om = self._current_deck_pred(est.time_s + 0.62)
+            deck_lead_om = self._current_deck_pred(est.time_s + 0.58)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
@@ -1953,17 +1953,10 @@ class RtlsController3D:
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
                 # instead of discontinuously jumping to v1 guidance!
                 r_xy_pre = hypot(p_rel_xy[0], p_rel_xy[1])
-                v_xy_pre = hypot(v_rel_xy[0], v_rel_xy[1])
-                mpc_floor_h = 18.0 if self._asds_mode_active else 22.0
-                mpc_cap_ok = (
-                    (h_vref <= 40.0 and r_xy_pre < 2.5 and v_xy_pre < 1.2)
-                    if self._asds_mode_active
-                    else (h_vref <= 40.0 and r_xy_pre < 4.0)
-                )
-                if mpc_cap_ok or h_vref <= mpc_floor_h:
+                if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
                     self._mpc_terminal_latched = True
                 if (
-                    h_vref > mpc_floor_h
+                    h_vref > 22.0
                     and (not self._mpc_terminal_latched)
                     and est.time_s
                     >= self.online_mpc.last_solve_time_s
@@ -2088,27 +2081,16 @@ class RtlsController3D:
                 # CDR C6 unconditional safety floor handoff to Vertical Body (30 m capture gate);
                 # keeps MPC smoothly active down to h=14..22 m only if r_xy >= 4.0 m after EO.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
-                r_stop_vb = hypot(
-                    p_rel_xy[0] + 1.8 * v_rel_xy[0],
-                    p_rel_xy[1] + 1.8 * v_rel_xy[1],
-                )
-                vb_cap_gate = (
+                vb_trigger = (
                     (
-                        h_vref <= 30.0
-                        and tilt_now_deg < 2.5
-                        and v_xy_mag_now < 1.3
-                        and r_xy_now < 2.5
-                        and r_stop_vb < 2.5
-                    )
-                    if self._asds_mode_active
-                    else (
                         h_vref <= 30.0
                         and tilt_now_deg < 2.5
                         and v_xy_mag_now < 3.5
                         and r_xy_now < 4.0
                     )
+                    or (h_vref <= 14.0)
+                    or (h_vref <= 36.0 and mpc_ref is None)
                 )
-                vb_trigger = vb_cap_gate or (h_vref <= 14.0) or (h_vref <= 36.0 and mpc_ref is None)
             else:
                 vb_trigger = h_vref <= 10.0 or (
                     h_vref <= s.landing_vertical_body_height_m and v_xy_mag_now <= 4.5
@@ -2547,7 +2529,7 @@ class RtlsController3D:
         if self._asds_mode_active and vertical_body:
             w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
             om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
-            om_ff_lim = radians(1.15)
+            om_ff_lim = radians(1.18)
             om_ff_b = (
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[0]) * w_om_ff)),
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[1]) * w_om_ff)),
