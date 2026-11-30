@@ -30,6 +30,7 @@ public:
     std::array<abi::ActuatorCommand3DCpp, kFifoCap> cmd_fifo_{};
     std::size_t fifo_head_{0};
     std::size_t fifo_count_{0};
+    std::size_t fifo_maxlen_{8};
 
     Vec4 prev2_fin_hat_{0.0, 0.0, 0.0, 0.0};
     Vec4 prev_fin_hat_{0.0, 0.0, 0.0, 0.0};
@@ -94,20 +95,20 @@ public:
         vehicle = v;
         dt_s = control_dt_s;
         total_delay_steps = std::max(0, observation_delay_steps + action_delay_steps);
+        fifo_maxlen_ =
+            std::min(kFifoCap, static_cast<std::size_t>(std::max(8, total_delay_steps + 4)));
         restart_ign_delay_s = restart_ign_delay;
         chamber_p_tau_s = chamber_p_tau;
         rtls_min_prop_reserve_kg = rtls_min_prop_reserve;
     }
 
     void record_command(const abi::ActuatorCommand3DCpp& cmd) noexcept {
-        const std::size_t maxlen =
-            std::min(kFifoCap, static_cast<std::size_t>(std::max(8, total_delay_steps + 4)));
-        if (fifo_count_ < maxlen) {
-            cmd_fifo_[(fifo_head_ + fifo_count_) % kFifoCap] = cmd;
+        if (fifo_count_ < fifo_maxlen_) {
+            cmd_fifo_[(fifo_head_ + fifo_count_) % fifo_maxlen_] = cmd;
             ++fifo_count_;
         } else {
             cmd_fifo_[fifo_head_] = cmd;
-            fifo_head_ = (fifo_head_ + 1) % kFifoCap;
+            fifo_head_ = (fifo_head_ + 1) % fifo_maxlen_;
         }
     }
 
@@ -115,7 +116,7 @@ public:
         if (fifo_count_ == 0) return nullptr;
         const int idx = static_cast<int>(fifo_count_) - 1 - total_delay_steps;
         if (idx < 0) return nullptr;
-        return &cmd_fifo_[(fifo_head_ + static_cast<std::size_t>(idx)) % kFifoCap];
+        return &cmd_fifo_[(fifo_head_ + static_cast<std::size_t>(idx)) % fifo_maxlen_];
     }
 
     [[nodiscard]] abi::FdirStatus3DCpp update(
