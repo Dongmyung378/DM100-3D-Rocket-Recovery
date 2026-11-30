@@ -171,6 +171,24 @@ template <typename Func>
     return xcur;
 }
 
+struct AttAllocOpts {
+    bool has_rate_limit{false};
+    double rate_limit_deg_s{10.0};
+    bool has_roll_rate_limit{false};
+    double roll_rate_limit_deg_s{8.0};
+    bool has_accel_limit{false};
+    double accel_limit_deg_s2{2.8};
+    bool allow_fin{false};
+    bool has_thrust_tilt{false};
+    Vec2 thrust_tilt_cmd_body_xy{0.0, 0.0};
+    double rcs_deadband_nm{0.0};
+    bool high_q_guard{true};
+    double accel_guard_deg_s2{3.5};
+    bool use_xy_torque_bias{false};
+    bool has_engine_mask_7{false};
+    std::array<bool, 7> engine_mask_7{};
+};
+
 class RtlsController3DCpp {
 public:
     abi::VehicleConfigCpp vehicle{};
@@ -1082,24 +1100,6 @@ public:
     }
 
 private:
-    struct AttAllocOpts {
-        bool has_rate_limit{false};
-        double rate_limit_deg_s{10.0};
-        bool has_roll_rate_limit{false};
-        double roll_rate_limit_deg_s{8.0};
-        bool has_accel_limit{false};
-        double accel_limit_deg_s2{2.8};
-        bool allow_fin{false};
-        bool has_thrust_tilt{false};
-        Vec2 thrust_tilt_cmd_body_xy{0.0, 0.0};
-        double rcs_deadband_nm{0.0};
-        bool high_q_guard{true};
-        double accel_guard_deg_s2{3.5};
-        bool use_xy_torque_bias{false};
-        bool has_engine_mask_7{false};
-        std::array<bool, 7> engine_mask_7{};
-    };
-
     [[nodiscard]] double nominal_mass(const abi::EstimatedState3DCpp& est) const noexcept {
         return vehicle.booster_dry_mass_kg() + std::max(est.main_propellant_kg, 0.0) +
                std::max(est.rcs_propellant_kg, 0.0) +

@@ -875,8 +875,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         svs.fin_resolver_noise_deg = nb::cast<double>(ss.attr("fin_resolver_noise_deg"));
         svs.prop_gauge_noise_kg = nb::cast<double>(ss.attr("prop_gauge_noise_kg"));
         svs.pad_radius_m = nb::cast<double>(ss.attr("pad_radius_m"));
-        const auto& imu_cpp = nb::cast<const sys::ImuFilter500HzCpp&>(sv2_obj.attr("_cpp_imu"));
-        runner.sensors_v2.init(svs, runner.plant_sensor_cfg, imu_cpp, sv2_rng_stream.get());
+        const auto* imu_cpp = nb::cast<const sys::ImuFilter500HzCpp*>(sv2_obj.attr("_cpp_imu"));
+        runner.sensors_v2.init(svs, runner.plant_sensor_cfg, *imu_cpp, sv2_rng_stream.get());
     }
 
     runner.airframe_mass_offset_kg = nb::cast<double>(plant_obj.attr("airframe_mass_offset_kg"));
