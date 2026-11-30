@@ -170,6 +170,9 @@ struct TrajectoryPredParams {
         (static_cast<double>(std::min(3, p.engine_count)) / static_cast<double>(p.engine_count));
     const double bias_alt_m = p.use_structural_filter ? 7'000.0 : 14'000.0;
 
+    const double b_xy_sq = boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
+    const double b_dir_z = (b_xy_sq < 0.999999) ? std::sqrt(std::max(0.0, 1.0 - b_xy_sq)) : 0.0;
+
     while (z > handoff_z_m && elapsed < 580.0) {
         double step = dt;
         const bool boosting = elapsed < burn_duration_s - 1e-9;
@@ -218,6 +221,7 @@ struct TrajectoryPredParams {
                 flow = bb_thr * p.sea_level_thrust_n / (p.sea_level_isp_s * kG0);
                 fx += boost_dir_xy[0] * thrust;
                 fy += boost_dir_xy[1] * thrust;
+                fz += b_dir_z * thrust;
             }
         } else if (!entry_done && vz < 0.0 && z < 68'000.0) {
             if (!entry_active) {

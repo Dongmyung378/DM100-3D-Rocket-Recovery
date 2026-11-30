@@ -588,7 +588,7 @@ class RtlsController3D:
                     self.cached_drag_scale = drag_scale_est
 
         eff_q_cut = (
-            min(self.settings.entry_q_cutoff_pa, 18_000.0)
+            min(self.settings.entry_q_cutoff_pa, 15_000.0)
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
             else self.settings.entry_q_cutoff_pa
         )
@@ -640,6 +640,8 @@ class RtlsController3D:
                 self._cpp_traj_params.entry_q_trigger_pa = orig_q_trig
                 self._cpp_traj_params.entry_heat_trigger_w_m2 = orig_h_trig
 
+        b_xy_sq = float(boost_dir_xy[0]) ** 2 + float(boost_dir_xy[1]) ** 2
+        b_dir_z = sqrt(max(0.0, 1.0 - b_xy_sq)) if b_xy_sq < 0.999999 else 0.0
         while z > handoff_z_m and elapsed < 580.0:
             step = dt
             boosting = elapsed < burn_duration_s - 1e-9
@@ -688,6 +690,7 @@ class RtlsController3D:
                     thrust, flow = compute_engine_thrust_3d(bb_thr, p_pa, self.vehicle)
                     fx += float(boost_dir_xy[0]) * thrust
                     fy += float(boost_dir_xy[1]) * thrust
+                    fz += b_dir_z * thrust
             elif not entry_done and vz < 0.0 and z < 68_000.0:
                 if not entry_active:
                     if (
@@ -820,8 +823,8 @@ class RtlsController3D:
             w0 = sin(ang - max_step_rad) * inv_s
             w1 = sin(max_step_rad) * inv_s
             d_mid = w0 * zb + w1 * td
-        if abs(float(d_mid[1])) > 0.85:
-            d_mid[2] += 0.55 * (abs(float(d_mid[1])) - 0.85)
+        if abs(float(d_mid[1])) > 0.72:
+            d_mid[2] += 0.65 * (abs(float(d_mid[1])) - 0.72)
         mn = float(np.linalg.norm(d_mid))
         return d_mid / mn if mn > 1e-12 else td
 
@@ -854,9 +857,8 @@ class RtlsController3D:
                 return bd
             max_by = 0.82
             if abs(float(bd[1])) > max_by:
-                sy = 1.0 if float(bd[1]) >= 0.0 else -1.0
-                sx = 1.0 if float(bd[0]) >= 0.0 else -1.0
-                return np.array([sx * sqrt(1.0 - max_by * max_by), sy * max_by], dtype=np.float64)
+                sc = max_by / abs(float(bd[1]))
+                return np.array([float(bd[0]) * sc, float(bd[1]) * sc], dtype=np.float64)
             return bd
 
         # Aim opposite the unpowered IIP miss vector (cancels X downrange AND Y crossrange/Coriolis)
@@ -892,43 +894,52 @@ class RtlsController3D:
         dur = root if root is not None else 28.0
 
         # Refine 2D direction using exact residual vector (sign-consistent across all 360 deg)
-        xi_r, yi_r, _ = self._predict_rtls_iip_3d(
-            est,
-            dur,
-            b_dir,
-            include_entry_burn=True,
-            handoff_z_m=self.settings.glide_handoff_altitude_m,
-        )
-        res_vec = np.array([xi_r, yi_r], dtype=np.float64) - target_xy
-        res_norm = float(np.linalg.norm(res_vec))
-        if dur > 1.0 and res_norm > 40.0:
-            eff_miss = miss_vec0 + 0.85 * res_vec
+        n_ref_iters = 4 if (self._asds_mode_active and self.phase != "boostback") else 1
+        eff_miss = miss_vec0.copy()
+        for r_it in range(n_ref_iters):
+            xi_r, yi_r, _ = self._predict_rtls_iip_3d(
+                est,
+                dur,
+                b_dir,
+                include_entry_burn=True,
+                handoff_z_m=self.settings.glide_handoff_altitude_m,
+            )
+            res_vec = np.array([xi_r, yi_r], dtype=np.float64) - target_xy
+            res_norm = float(np.linalg.norm(res_vec))
+            if dur <= 1.0 or res_norm <= (40.0 if r_it == 0 else 180.0):
+                break
+            eff_miss = eff_miss + 0.85 * res_vec
             eff_norm = float(np.linalg.norm(eff_miss))
-            if eff_norm > 1e-6:
-                b_new = -eff_miss / eff_norm
-                # Limit per-replan azimuth step to 0.30 rad for smooth attitude tracking
-                dot_b = max(-1.0, min(1.0, float(b_dir @ b_new)))
-                cross_b = float(b_dir[0] * b_new[1] - b_dir[1] * b_new[0])
-                max_d_ang = 0.04 if (self._asds_mode_active and self.phase == "boostback") else 0.30
-                d_ang = max(-max_d_ang, min(max_d_ang, atan2(cross_b, dot_b)))
-                c_y, s_y = cos(d_ang), sin(d_ang)
-                b_dir = np.array(
-                    [c_y * b_dir[0] - s_y * b_dir[1], s_y * b_dir[0] + c_y * b_dir[1]],
-                    dtype=np.float64,
-                )
-                b_dir /= float(np.linalg.norm(b_dir))
-                b_dir = _clamp_asds_bdir(b_dir)
-                self.boost_dir_xy = b_dir
-                if res_norm > 150.0:
-                    cache.clear()
-                    prev_t = 0.0
-                    prev_val = eval_proj(0.0)
-                    for lim in (4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
-                        val = eval_proj(lim)
-                        if prev_val * val <= 0.0:
-                            dur = float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
-                            break
-                        prev_t, prev_val = lim, val
+            if eff_norm <= 1e-6:
+                break
+            b_new = -eff_miss / eff_norm
+            b_n0 = max(float(np.linalg.norm(b_dir)), 1e-9)
+            b_u = b_dir / b_n0
+            # Limit per-replan azimuth step to 0.30 rad for smooth attitude tracking
+            dot_b = max(-1.0, min(1.0, float(b_u @ b_new)))
+            cross_b = float(b_u[0] * b_new[1] - b_u[1] * b_new[0])
+            max_d_ang = (
+                (0.04 if self.phase == "boostback" else 0.80) if self._asds_mode_active else 0.30
+            )
+            d_ang = max(-max_d_ang, min(max_d_ang, atan2(cross_b, dot_b)))
+            c_y, s_y = cos(d_ang), sin(d_ang)
+            b_dir = np.array(
+                [c_y * b_u[0] - s_y * b_u[1], s_y * b_u[0] + c_y * b_u[1]],
+                dtype=np.float64,
+            )
+            b_dir /= float(np.linalg.norm(b_dir))
+            b_dir = _clamp_asds_bdir(b_dir)
+            self.boost_dir_xy = b_dir
+            if res_norm > 150.0:
+                cache.clear()
+                prev_t = 0.0
+                prev_val = eval_proj(0.0)
+                for lim in (4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 70.0):
+                    val = eval_proj(lim)
+                    if prev_val * val <= 0.0:
+                        dur = float(brentq(eval_proj, prev_t, lim, xtol=0.02, maxiter=20))
+                        break
+                    prev_t, prev_val = lim, val
 
         self.boost_end_s = est.time_s + dur
         self.next_replan_s = est.time_s + self.settings.boostback_replan_period_s
@@ -1624,7 +1635,7 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
-            deck_lead_om = self._current_deck_pred(est.time_s + 0.28)
+            deck_lead_om = self._current_deck_pred(est.time_s + 0.42)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
@@ -2141,7 +2152,8 @@ class RtlsController3D:
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper + th_vb_mid
                 if self._asds_mode_active:
                     # Smoothly match causal deck normal below 26 m so all 4 legs touch down nearly
-                    # simultaneously on a pitching/rolling barge deck (capped <= 2.6 deg).
+                    # simultaneously on a pitching/rolling barge deck (capped <= 1.8 deg so VB
+                    # gimbal lateral authority never saturates in strong SS4 surface winds).
                     w_n_align = _smoothstep((26.0 - h_vref) / 14.0)
                     d_tilt = np.array(
                         [
@@ -2151,10 +2163,10 @@ class RtlsController3D:
                         dtype=np.float64,
                     )
                     dt_nrm = float(np.linalg.norm(d_tilt))
-                    if dt_nrm > radians(2.60) and dt_nrm > 1e-12:
-                        d_tilt *= radians(2.60) / dt_nrm
-                    vb_dir_xy = vb_dir_xy + d_tilt * w_n_align
-                vb_cap_deg = 3.20 if self._asds_mode_active else 2.55
+                    if dt_nrm > radians(1.80) and dt_nrm > 1e-12:
+                        d_tilt *= radians(1.80) / dt_nrm
+                    vb_dir_xy = self._vb_wind_trim_xy * wt_taper + th_vb_mid + d_tilt * w_n_align
+                vb_cap_deg = 2.65 if self._asds_mode_active else 2.55
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
                 if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:
                     vb_dir_xy *= radians(vb_cap_deg) / vb_nrm
@@ -2301,12 +2313,15 @@ class RtlsController3D:
             fz_req = max(t_min * 0.9, mass * u_z)
             r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]))
             mpc_tilt_span_deg = 11.5 if self._asds_mode_active else 9.5
+            mpc_emg_sc = max(
+                _smoothstep((r_err_mpc - 2.5) / 8.0),
+                _smoothstep((hypot(v_rel_xy[0], v_rel_xy[1]) - 3.0) / 5.0)
+                if self._asds_mode_active
+                else 0.0,
+            )
             max_tilt = max(
                 radians(2.0) + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - 32.0) / 55.0),
-                radians(2.0)
-                + radians(5.5)
-                * _smoothstep((r_err_mpc - 2.5) / 8.0)
-                * _smoothstep((h_vref - 22.0) / 25.0),
+                radians(2.0) + radians(5.5) * mpc_emg_sc * _smoothstep((h_vref - 22.0) / 25.0),
             )
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
@@ -2439,7 +2454,7 @@ class RtlsController3D:
         ):
             if self._asds_mode_active:
                 land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
-                land_fb_rate_lim = 0.14 + 3.86 * _smoothstep((h_vref - 2.00) / 4.50)
+                land_fb_rate_lim = 0.08 + 3.92 * _smoothstep((h_vref - 2.00) / 4.50)
             elif self.gnc_v2.use_structural_filter:
                 # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
                 # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
@@ -2464,6 +2479,10 @@ class RtlsController3D:
         else:
             land_acc_lim = 3.05
 
+        asds_pre_ign = self._asds_mode_active and (est.engine_throttle < lit_thr)
+        if asds_pre_ign:
+            land_acc_lim = min(land_acc_lim, 0.65)
+
         om_ff_b = (0.0, 0.0, 0.0)
         if self._asds_mode_active and vertical_body:
             w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
@@ -2481,14 +2500,18 @@ class RtlsController3D:
             rate_limit_deg_s=land_rate_lim,
             fb_rate_limit_deg_s=land_fb_rate_lim,
             roll_rate_limit_deg_s=(
-                min(s.roll_rate_limit_deg_s, land_rate_lim)
+                min(
+                    s.roll_rate_limit_deg_s,
+                    land_fb_rate_lim if land_fb_rate_lim is not None else land_rate_lim,
+                )
                 if (self.gnc_v2.use_structural_filter and vertical_body)
                 else None
             ),
             accel_limit_deg_s2=land_acc_lim,
             allow_fin=(est.fin_extension >= 0.05 and h > 300.0),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
-            high_q_guard=False,
+            high_q_guard=asds_pre_ign,
+            rcs_deadband_nm=(5_000.0 if asds_pre_ign else 0.0),
             accel_guard_deg_s2=land_acc_lim,
             use_xy_torque_bias=(not vertical_body) or self.gnc_v2.use_structural_filter,
             engine_mask_7=land_mask_7,
@@ -2811,8 +2834,14 @@ class RtlsController3D:
                         self.phase = "coast"
 
                 if self.phase == "flip":
+                    b_xy_sq = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
+                    b_z = (
+                        sqrt(max(0.0, 1.0 - b_xy_sq))
+                        if (self._asds_mode_active and b_xy_sq < 0.999999)
+                        else 0.0
+                    )
                     flip_dir = np.array(
-                        [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0],
+                        [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), b_z],
                         dtype=np.float64,
                     )
                     q_target = pointing_dir_to_quat_wxyz(flip_dir)
@@ -2821,18 +2850,29 @@ class RtlsController3D:
                         2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
                     )
                     om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
-                    if err_ang_deg < 2.0 and om_mag_deg < 1.0:
+                    flip_el = est.time_s - (self.flip_started_s or est.time_s)
+                    if (err_ang_deg < 2.0 and om_mag_deg < 1.0) or (
+                        self._asds_mode_active
+                        and flip_el > 28.0
+                        and err_ang_deg < 6.0
+                        and om_mag_deg < 2.0
+                    ):
                         if self._asds_mode_active:
                             self._plan_boostback_3d(est)
                             if self.boost_end_s <= est.time_s + 0.15:
                                 self.phase = "coast"
                             else:
+                                b_sq2 = (
+                                    float(self.boost_dir_xy[0]) ** 2
+                                    + float(self.boost_dir_xy[1]) ** 2
+                                )
+                                b_z2 = sqrt(max(0.0, 1.0 - b_sq2)) if b_sq2 < 0.999999 else 0.0
                                 q_chk = pointing_dir_to_quat_wxyz(
                                     np.array(
                                         [
                                             float(self.boost_dir_xy[0]),
                                             float(self.boost_dir_xy[1]),
-                                            0.0,
+                                            b_z2,
                                         ],
                                         dtype=np.float64,
                                     )
@@ -2846,7 +2886,7 @@ class RtlsController3D:
                                         float(np.linalg.norm(qe_chk[1:4])), abs(float(qe_chk[0]))
                                     )
                                 )
-                                if chk_deg < 2.5:
+                                if chk_deg < 2.5 or flip_el > 22.0:
                                     self.phase = "boostback"
                                     self.boost_started_s = est.time_s
                         else:
@@ -2854,6 +2894,12 @@ class RtlsController3D:
                             self.boost_started_s = est.time_s
                             self._plan_boostback_3d(est)
                     if self.phase == "flip":
+                        b_sq3 = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
+                        b_z3 = (
+                            sqrt(max(0.0, 1.0 - b_sq3))
+                            if (self._asds_mode_active and b_sq3 < 0.999999)
+                            else 0.0
+                        )
                         cmd_dir = (
                             self._zero_roll_carrot_dir(
                                 est.quat_wxyz,
@@ -2861,7 +2907,7 @@ class RtlsController3D:
                                     [
                                         float(self.boost_dir_xy[0]),
                                         float(self.boost_dir_xy[1]),
-                                        0.0,
+                                        b_z3,
                                     ],
                                     dtype=np.float64,
                                 ),
@@ -2876,7 +2922,7 @@ class RtlsController3D:
                         flip_om_ff = (0.0, 0.0, 0.0)
                         if self._asds_mode_active:
                             mer_gain = self._meridian_roll_gain(est.quat_wxyz)
-                            flip_rlim = min(s.flip_rate_limit_deg_s, 4.2 / max(0.35, mer_gain))
+                            flip_rlim = min(s.flip_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
                             flip_roll_rlim = 6.5
                             flip_om_ff = (
                                 0.0,
@@ -2918,9 +2964,15 @@ class RtlsController3D:
                 if est.time_s >= self.boost_end_s - 1e-8:
                     self.phase = "coast"
                 else:
+                    b_sq_bb = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
+                    b_z_bb = (
+                        sqrt(max(0.0, 1.0 - b_sq_bb))
+                        if (self._asds_mode_active and b_sq_bb < 0.999999)
+                        else 0.0
+                    )
                     q_des = pointing_dir_to_quat_wxyz(
                         np.array(
-                            [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0],
+                            [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), b_z_bb],
                             dtype=np.float64,
                         )
                     )
@@ -3032,7 +3084,7 @@ class RtlsController3D:
                 coast_om_ff = (0.0, 0.0, 0.0)
                 if self._asds_mode_active:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
-                    coast_rlim = min(s.attitude_rate_limit_deg_s, 4.2 / max(0.35, mer_gain))
+                    coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
                     coast_alim = 1.8
                     coast_aguard = 2.2
                     coast_roll_rlim = 6.5
@@ -3085,7 +3137,7 @@ class RtlsController3D:
             pq = self.cached_unpowered_q_pa
             pqd = self.cached_unpowered_qdot_w_m2
             eff_entry_q_cutoff = (
-                min(s.entry_q_cutoff_pa, 18_000.0)
+                min(s.entry_q_cutoff_pa, 15_000.0)
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else s.entry_q_cutoff_pa
             )
@@ -3223,7 +3275,11 @@ class RtlsController3D:
                     accel_limit_deg_s2=1.6,
                     allow_fin=True,
                     accel_guard_deg_s2=(
-                        (1.80 if (self._asds_mode_active and eb_el < 1.5) else 2.2)
+                        (
+                            1.75
+                            if (self._asds_mode_active and (eb_el < 1.5 or q_pa > 16_000.0))
+                            else 2.2
+                        )
                         if self.gnc_v2.use_structural_filter
                         else 3.5
                     ),
@@ -3374,7 +3430,7 @@ class RtlsController3D:
                 d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
                 q_des = pointing_dir_to_quat_wxyz(d_des)
 
-                deploy_fins_gl = h > h_ignite + 240.0
+                deploy_fins_gl = h > h_ignite + (100.0 if self._asds_mode_active else 240.0)
                 hi_q_gl = (
                     _smoothstep((q_pa - 6_000.0) / 7_000.0)
                     if (self.gnc_v2.use_structural_filter and not has_fj_gl)
