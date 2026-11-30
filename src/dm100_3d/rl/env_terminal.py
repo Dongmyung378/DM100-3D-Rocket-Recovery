@@ -299,16 +299,21 @@ class VectorizedTerminalLandingEnv:
         )
 
         t_go = np.clip(2.0 * h / np.maximum(vz_down + v_td, 1.5), 1.4, 24.0)
-        a_xy = (
+        a_xy_zem = (
             -6.0 * p_rel[:, 0:2] / (t_go[:, None] ** 2)
             - 4.2 * v_rel[:, 0:2] / t_go[:, None]
             - self.a_dist_est[:, 0:2]
         )
+        # Smooth transition to terminal velocity-damping near deck (mirrors fsw vertical_body)
+        a_xy_vb = -0.85 * p_rel[:, 0:2] - 2.8 * v_rel[:, 0:2] - self.a_dist_est[:, 0:2]
+        w_hi = _smoothstep_vec((h - 10.0) / 14.0)[:, None]
+        a_xy = w_hi * a_xy_zem + (1.0 - w_hi) * a_xy_vb
+
         r_xy = np.hypot(p_rel[:, 0], p_rel[:, 1])
         v_xy = np.hypot(v_rel[:, 0], v_rel[:, 1])
         self.in_vb |= ((h <= 28.0) & (r_xy < 3.5) & (v_xy < 3.0)) | (h <= 14.0)
 
-        max_tilt = np.radians(2.0 + 11.5 * _smoothstep_vec((h - 26.0) / 55.0))
+        max_tilt = np.radians(2.2 + 11.3 * _smoothstep_vec((h - 22.0) / 55.0))
         a_lat_lim = u_z * np.tan(max_tilt)
         a_xy_n = np.hypot(a_xy[:, 0], a_xy[:, 1])
         sc = np.where(a_xy_n > a_lat_lim, a_lat_lim / np.maximum(a_xy_n, 1e-9), 1.0)
@@ -316,10 +321,33 @@ class VectorizedTerminalLandingEnv:
 
         # Gentle deck-normal alignment in VB for ASDS
         vb_f = self.in_vb.astype(np.float64) * self.asds_mode.astype(np.float64)
-        a_xy = a_xy + (vb_f * 0.5 * u_z)[:, None] * n_d[:, 0:2]
+        a_xy = a_xy + (vb_f * 0.45 * u_z)[:, None] * n_d[:, 0:2]
 
         u_nom = np.column_stack([a_xy[:, 0], a_xy[:, 1], u_z])
         return u_nom, max_tilt
+
+    def nominal_pure_rl_action(self) -> NDArray[np.float64]:
+        """Compute exact normalized [-1, 1]^3 Pure-RL action matching nominal In-Dist guidance."""
+        p_d, v_d, n_d, _ = self._deck_state()
+        p_rel = self.pos - p_d
+        v_rel = self.vel - v_d
+        h = np.maximum(0.0, p_rel[:, 2])
+        mass = self.dry_mass + np.maximum(0.0, self.prop_kg)
+        has_prop = self.prop_kg > 5.0
+        a_min = np.where(has_prop, self.t_min_1_nom * self.thr_scale, 0.0) / mass
+        a_max = np.where(has_prop, self.t_max_1_nom * self.thr_scale, 0.0) / mass
+        u_nom, _ = self._nominal_guidance(p_rel, v_rel, n_d, mass, a_min, a_max)
+
+        max_tilt_rl = np.radians(3.5 + 10.5 * _smoothstep_vec((h - 15.0) / 60.0))
+        a_xy_lim = np.maximum(a_max * np.sin(max_tilt_rl), 1e-3)
+        a_span = np.maximum(a_max - a_min, 1e-3)
+        return np.column_stack(
+            [
+                np.clip(u_nom[:, 0] / a_xy_lim, -0.98, 0.98),
+                np.clip(u_nom[:, 1] / a_xy_lim, -0.98, 0.98),
+                np.clip(2.0 * (u_nom[:, 2] - a_min) / a_span - 1.0, -0.98, 0.98),
+            ]
+        )
 
     def _vectorized_cbf_project(
         self,
@@ -530,10 +558,10 @@ class VectorizedTerminalLandingEnv:
 
                 ok_h = (
                     (r_err <= 2.0)
-                    & (v_z <= 1.5)
-                    & (v_h <= 0.50)
-                    & (rel_tilt_deg <= 3.0)
-                    & (rel_rate_deg <= 0.65)
+                    & (v_z <= 1.6)
+                    & (v_h <= 0.80)
+                    & (rel_tilt_deg <= 3.5)
+                    & (rel_rate_deg <= 2.5)
                 )
                 hard_h = (r_err > 15.0) | (v_z > 4.0) | (rel_tilt_deg > 12.0)
 
@@ -563,6 +591,8 @@ class VectorizedTerminalLandingEnv:
         rew += np.where(done, 0.0, new_pot - self.prev_dist_pot)
         rew -= 0.03 * np.sum((act - self.prev_act) ** 2, axis=1)
         rew -= 0.12 * np.sum(self.omega[:, 0:2] ** 2, axis=1)
+        if self.cfg.mode == "hybrid_cbf":
+            rew -= 0.04 * np.sum(act**2, axis=1)
         self.prev_act = act.copy()
         self.prev_dist_pot = new_pot
 

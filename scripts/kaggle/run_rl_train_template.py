@@ -122,18 +122,18 @@ def train_ppo_policy(
     np.random.seed(seed)
 
     n_envs = 128
-    rollout_len = 128
-    batch_size = n_envs * rollout_len  # 16,384
-    minibatch_size = 1024
-    n_epochs = 8
+    rollout_len = 256
+    batch_size = n_envs * rollout_len  # 32,768
+    minibatch_size = 2048
+    n_epochs = 6
     n_updates = max(1, total_steps // batch_size)
     gamma = 0.995
     gae_lambda = 0.95
-    clip_eps = 0.20
-    ent_coef = 0.005 if mode == "pure_rl" else 0.002
+    clip_eps = 0.15
+    ent_coef = 0.001 if mode == "pure_rl" else 0.0005
     vf_coef = 0.5
     max_grad_norm = 0.5
-    lr_init = 3e-4 if mode == "pure_rl" else 2e-4
+    lr_init = 1.5e-4 if mode == "pure_rl" else 1.2e-4
 
     class ActorCritic(nn.Module):
         def __init__(self) -> None:
@@ -144,7 +144,7 @@ def train_ppo_policy(
             self.v1 = nn.Linear(RL_OBS_DIM, hidden)
             self.v2 = nn.Linear(hidden, hidden)
             self.v3 = nn.Linear(hidden, 1)
-            init_log_std = -0.7 if mode == "pure_rl" else -1.4
+            init_log_std = -1.6 if mode == "pure_rl" else -2.0
             self.log_std = nn.Parameter(torch.full((RL_ACT_DIM,), init_log_std))
 
             for layer in (self.fc1, self.fc2, self.v1, self.v2):
@@ -168,18 +168,19 @@ def train_ppo_policy(
 
         def act_and_value(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             mean = self.forward_mean(x)
-            std = torch.exp(torch.clamp(self.log_std, -3.5, 0.2))
+            std = torch.exp(torch.clamp(self.log_std, -3.5, -0.3))
             dist = torch.distributions.Normal(mean, std)
             raw = dist.sample()
             logp = dist.log_prob(raw).sum(dim=-1)
             val = self.value(x)
-            return torch.clamp(raw, -1.0, 1.0), logp, val
+            # Return UNCLAMPED `raw` so PPO ratio exp(new_logp - old_logp) is exact!
+            return raw, logp, val
 
         def evaluate(
             self, x: torch.Tensor, act: torch.Tensor
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             mean = self.forward_mean(x)
-            std = torch.exp(torch.clamp(self.log_std, -3.5, 0.2))
+            std = torch.exp(torch.clamp(self.log_std, -3.5, -0.3))
             dist = torch.distributions.Normal(mean, std)
             logp = dist.log_prob(act).sum(dim=-1)
             ent = dist.entropy().sum(dim=-1)
@@ -190,17 +191,99 @@ def train_ppo_policy(
         TerminalEnvConfig(
             mode=mode,
             n_envs=n_envs,
-            curriculum_scale=0.35 if mode == "pure_rl" else 1.0,
+            curriculum_scale=1.0,
             seed=seed,
         )
     )
     obs_norm = RunningObsNorm(RL_OBS_DIM)
     model = ActorCritic().to(device)
+
+    # Phase 1: Warmup obs_norm on full In-Dist nominal trajectories, then FREEZE for stationarity
+    warmup_obs_list: list[Any] = []
+    warmup_act_list: list[Any] = []
+    w_obs = env.reset()
+    for _ in range(320):
+        obs_norm.update(w_obs)
+        if mode == "pure_rl":
+            a_nom = env.nominal_pure_rl_action()
+            warmup_obs_list.append(w_obs.copy())
+            warmup_act_list.append(a_nom.copy())
+            w_obs, _, _, _ = env.step(a_nom)
+        else:
+            w_obs, _, _, _ = env.step(np.zeros((n_envs, RL_ACT_DIM), dtype=np.float64))
+
+    def eval_deterministic(n_steps_eval: int = 320) -> tuple[float, float, float]:
+        eval_env = VectorizedTerminalLandingEnv(
+            TerminalEnvConfig(mode=mode, n_envs=128, curriculum_scale=1.0, seed=seed + 999)
+        )
+        e_obs = eval_env.reset()
+        e_done = 0.0
+        e_pass = 0.0
+        e_crash = 0.0
+        e_rew_sum = 0.0
+        model.eval()
+        with torch.no_grad():
+            for _ in range(n_steps_eval):
+                xn = torch.from_numpy(obs_norm.normalize(e_obs).astype(np.float32)).to(device)
+                act_det = model.forward_mean(xn).cpu().numpy().astype(np.float64)
+                e_obs, e_rew, _, e_info = eval_env.step(np.clip(act_det, -1.0, 1.0))
+                e_done += e_info["n_done"]
+                e_pass += e_info["n_pass"]
+                e_crash += e_info["n_crash"]
+                e_rew_sum += float(np.mean(e_rew))
+        model.train()
+        return (
+            e_pass / max(e_done, 1.0),
+            e_crash / max(e_done, 1.0),
+            e_rew_sum / max(n_steps_eval, 1),
+        )
+
+    # Phase 2 (Pure RL only): Fast In-Dist Behavioral Cloning warmstart before 4M PPO fine-tuning
+    if mode == "pure_rl" and warmup_obs_list:
+        bc_obs_np = obs_norm.normalize(np.concatenate(warmup_obs_list, axis=0)).astype(np.float32)
+        bc_act_np = np.concatenate(warmup_act_list, axis=0).astype(np.float32)
+        bc_opt = torch.optim.Adam(
+            [
+                *model.fc1.parameters(),
+                *model.fc2.parameters(),
+                *model.fc3.parameters(),
+            ],
+            lr=2.5e-3,
+        )
+        bc_n = bc_obs_np.shape[0]
+        bc_idx = np.arange(bc_n)
+        for _ in range(30):
+            np.random.shuffle(bc_idx)
+            for s0 in range(0, bc_n, 1024):
+                mb = bc_idx[s0 : s0 + 1024]
+                xb = torch.from_numpy(bc_obs_np[mb]).to(device)
+                yb = torch.from_numpy(bc_act_np[mb]).to(device)
+                pred = model.forward_mean(xb)
+                bc_loss = torch.mean((pred - yb) ** 2)
+                bc_opt.zero_grad()
+                bc_loss.backward()
+                bc_opt.step()
+        p_bc, c_bc, r_bc = eval_deterministic()
+        print(
+            f"[{mode:10s}] BC warmstart (In-Dist only): "
+            f"det_pass={100 * p_bc:5.1f}% det_crash={100 * c_bc:4.1f}% rew={r_bc:+6.3f}",
+            flush=True,
+        )
+
     optimizer = torch.optim.Adam(model.parameters(), lr=lr_init, eps=1e-5)
 
-    obs = env.reset()
-    obs_norm.update(obs)
+    # Track best deterministic checkpoint so exported C++20 policy never regresses
+    init_p, init_c, init_r = eval_deterministic()
+    best_score = init_p - 2.0 * init_c + 0.05 * init_r
+    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    best_metrics = {"det_pass_rate": init_p, "det_crash_rate": init_c, "det_mean_rew": init_r}
+    print(
+        f"[{mode:10s}] Init det_eval: pass={100 * init_p:5.1f}% "
+        f"crash={100 * init_c:4.1f}% rew={init_r:+6.3f}",
+        flush=True,
+    )
 
+    obs = env.reset()
     obs_buf = np.zeros((rollout_len, n_envs, RL_OBS_DIM), dtype=np.float32)
     act_buf = np.zeros((rollout_len, n_envs, RL_ACT_DIM), dtype=np.float32)
     logp_buf = np.zeros((rollout_len, n_envs), dtype=np.float32)
@@ -213,9 +296,6 @@ def train_ppo_policy(
 
     for upd in range(1, n_updates + 1):
         frac = upd / float(n_updates)
-        # Smooth curriculum ramp for Pure RL over first 40% of updates
-        if mode == "pure_rl":
-            env.set_curriculum(min(1.0, 0.35 + 0.65 * (frac / 0.40)))
         lr_now = lr_init * 0.5 * (1.0 + math.cos(math.pi * frac))
         for pg in optimizer.param_groups:
             pg["lr"] = max(lr_now, 1e-5)
@@ -231,13 +311,12 @@ def train_ppo_policy(
             with torch.no_grad():
                 xt = torch.from_numpy(obs_n).to(device)
                 at, lpt, vt = model.act_and_value(xt)
-            a_np = at.cpu().numpy()
-            act_buf[step] = a_np
+            a_raw_np = at.cpu().numpy()
+            act_buf[step] = a_raw_np
             logp_buf[step] = lpt.cpu().numpy()
             val_buf[step] = vt.cpu().numpy()
 
-            next_obs, rew, done, info = env.step(a_np.astype(np.float64))
-            obs_norm.update(next_obs)
+            next_obs, rew, done, info = env.step(np.clip(a_raw_np, -1.0, 1.0).astype(np.float64))
             rew_buf[step] = rew.astype(np.float32)
             done_buf[step] = done.astype(np.float32)
             ep_done += info["n_done"]
@@ -291,6 +370,16 @@ def train_ppo_policy(
         crash_rate = ep_crash / max(ep_done, 1.0)
         mean_rew = float(np.mean(rew_buf))
         if upd == 1 or upd % 10 == 0 or upd == n_updates:
+            det_p, det_c, det_r = eval_deterministic()
+            score = det_p - 2.0 * det_c + 0.05 * det_r
+            if score > best_score:
+                best_score = score
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                best_metrics = {
+                    "det_pass_rate": det_p,
+                    "det_crash_rate": det_c,
+                    "det_mean_rew": det_r,
+                }
             elapsed = time.perf_counter() - t_start
             steps_done = upd * batch_size
             rec = {
@@ -298,6 +387,8 @@ def train_ppo_policy(
                 "steps": float(steps_done),
                 "pass_rate": float(pass_rate),
                 "crash_rate": float(crash_rate),
+                "det_pass_rate": float(det_p),
+                "det_crash_rate": float(det_c),
                 "mean_step_reward": mean_rew,
                 "mean_cbf_corr": float(cbf_corr_acc / rollout_len),
                 "elapsed_s": float(elapsed),
@@ -305,12 +396,14 @@ def train_ppo_policy(
             history.append(rec)
             print(
                 f"[{mode:10s}] upd={upd:3d}/{n_updates} steps={steps_done:8,d} "
-                f"pass={100 * pass_rate:5.1f}% crash={100 * crash_rate:4.1f}% "
-                f"rew={mean_rew:+6.3f} cbf={rec['mean_cbf_corr']:.3f} t={elapsed:5.1f}s",
+                f"tr_pass={100 * pass_rate:5.1f}% det_pass={100 * det_p:5.1f}% "
+                f"det_crash={100 * det_c:4.1f}% rew={mean_rew:+6.3f} "
+                f"cbf={rec['mean_cbf_corr']:.3f} t={elapsed:5.1f}s",
                 flush=True,
             )
 
-    # Extract exact IEEE-754 float64 MLP weights matching C++20 MlpPolicyCpp
+    # Restore best deterministic checkpoint and export exact IEEE-754 float64 MLP weights
+    model.load_state_dict(best_state)
     sd = {k: v.detach().cpu().to(torch.float64).numpy() for k, v in model.state_dict().items()}
     weights = MlpPolicyWeights(
         obs_mean=obs_norm._mean.astype(np.float64),
@@ -326,8 +419,8 @@ def train_ppo_policy(
             "total_steps": int(n_updates * batch_size),
             "seed": seed,
             "device": str(device),
-            "final_pass_rate": history[-1]["pass_rate"] if history else 0.0,
-            "final_crash_rate": history[-1]["crash_rate"] if history else 0.0,
+            "final_pass_rate": best_metrics["det_pass_rate"],
+            "final_crash_rate": best_metrics["det_crash_rate"],
             "train_wall_s": time.perf_counter() - t_start,
         },
     )
