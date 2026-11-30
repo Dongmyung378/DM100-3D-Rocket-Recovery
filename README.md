@@ -1,8 +1,8 @@
-# DM100 3D v2.1.0 — C++20 Accelerated 6DOF Rocket Recovery, Online GFOLD MPC, Causal FDIR & UE 5.4 Cinematics
+# DM100 3D v2.1.1 — C++20 Accelerated 6DOF Rocket Recovery, Hardened Causal FDIR, Online GFOLD MPC & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C++20 `nanobind` core — `4.4×–6.2×` faster full-flight CPU throughput, sub-nanometer IEEE-754 parity**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C++20 `nanobind` core — `4.4×–6.2×` faster full-flight CPU throughput, sub-nanometer IEEE-754 parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Huber-IRLS IMM Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
 | Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km) | Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing |
 | :---: | :---: |
@@ -12,20 +12,20 @@ High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**ISO C
 
 ---
 
-## Verified DM100 3D v2.0.0 Statistical V&V Campaign (1,260 Closed-Loop Kaggle CPU Flights)
+## Verified DM100 3D v2.1.1 Statistical V&V Campaign (1,208 Closed-Loop Kaggle CPU Flights)
 
-All 1,260 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **100-case 2D `envelope-boundary`**) were executed on **free Kaggle CPU shards (4 vCPU/kernel, 0 GPU quota)** with strict plant/controller causality isolation (`TelemetryPacket3D → ActuatorCommand3D`, zero oracle leaks) and **21 frozen aerospace safety criteria** (including structural tip deflection `≤ 0.18 m`, bending safety factor `≥ 1.25`, and full-flight roll `≤ 5.0°`).
+All 1,208 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **48-case `edge-v2`**) were executed on **free Kaggle CPU shards (4 vCPU/kernel, 0 GPU quota)** with **100% shard-invariant global sensor seeds**, strict plant/controller causality isolation (`TelemetryPacket3D → ActuatorCommand3D`), and **21 frozen aerospace safety criteria** (including structural tip deflection `≤ 0.18 m`, bending safety factor `≥ 1.25`, and full-flight roll `≤ 5.0°`).
 
-| Campaign | Scope | Result | Key Verified Metrics |
-| --- | --- | :---: | --- |
-| **Tier 1 CI Gates** | Bode CSI + unit/regression | **100% Green** | All 9 flight regimes `GM ≥ 6 dB`, `PM ≥ 35°`, Flex `≤ -10 dB`; v1 bit-exact non-regression (`rtol=0, atol=0`) |
-| **Tier 2 `edge-v2`** | 48 worst-corner & fault cases | **48 / 48** (`v2.0.0-m3`) | 10/10 Engine-Out & Grid-Fin Jam cases pass; `catastrophic = 0`, `FP = 0` |
-| **Tier 3A `mc-1000`** | `10×100` 54-scalar Replicated LHS | **996 / 1,000 (99.60%)** | 1-sided 95% CP LCB = **`99.087%`** (`> 99.0%`), `DEFF_bin = 0.669`, `DEFF_cont(pos) = 1.031`, **`CEP50 = 0.065 m`**, **`CEP95 = 0.156 m`**, **`CEP99 = 0.235 m`**, `cat = 0`, `FP = 0` |
-| **Tier 3B `fault-mc-160`** | `4×40` stratified FDIR faults | **157 / 160 (98.12%)** | S1 Ascent Abort **`40/40`**, S2 Ascent RTLS **`40/40`**, S3 Post-Sep EO **`40/40`**, S4 Fin-Jam **`37/40 (92.5%)`**, `cat = 0`, `FP_fj = 0` |
-| **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | **100 cases** | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
-| **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | **96 / 96 (100.0%)** | Median `0.0027 m`, Max `0.135 m`, Stage 2 Orbit `96/96` |
+| Campaign | Scope | `v2.0.0` | **`v2.1.1` Official** | Key Verified Metrics (`v2.1.1`) |
+| --- | --- | :---: | :---: | --- |
+| **Tier 1 CI Gates** | Bode CSI + dual-backend tests | 100% Green | **100% Green (`91/91`)** | All 9 flight regimes `GM ≥ 6 dB`, `PM ≥ 35°`, Flex `≤ -10 dB`; `cpp` & `python` dual CI; shard-invariant tests |
+| **Tier 2 `edge-v2`** | 48 worst-corner & fault cases | `45/48` (`v2.1.0`) | **`47 / 48 (97.92%)`** | `10/10` EO & Fin-Jam PASS (`edgev2-39` & `edgev2-47` fixed); `cat = 0`, `FP = 0` |
+| **Tier 3A `mc-1000`** | `10×100` 54-scalar Replicated LHS | `996 / 1,000` | **`997 / 1,000 (99.70%)`** | 1-sided 95% CP LCB = **`99.226%`**, `DEFF_cont = 0.980`, **`CEP50 = 0.065 m`**, **`CEP95 = 0.151 m`**, **`CEP99 = 0.202 m`** (`-14%`), `post_max_tilt ≥ 80%`: **`75 → 5 (-93%)`**, `cat = 0`, `FP = 0` |
+| **Tier 3B `fault-mc-160`** | `4×40` stratified FDIR faults | `157 / 160` | **`159 / 160 (99.38%)`** | S1–S3 Engine-Out **`120/120 (100%)`**, S4 Fin-Jam **`39/40 (97.5%)`** (`+5.0%` via 2-Model Huber-IRLS IMM), `cat = 0`, `FP = 0` |
+| **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | `100 cases` | `100 cases` (`v2.0.0`) | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
+| **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | `96 / 96` | **`96 / 96 (100.0%)`** | Bit-exact non-regression (`rtol=0, atol=0`), Median `0.0027 m`, Stage 2 Orbit `96/96` |
 
-Full V&V report & 6 publication charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md) · [docs/results/v2_charts/](docs/results/v2_charts/)
+Full `v2.1.1` hardening & 20-metric margin audit: [docs/results/v2_1_1_hardening_report.md](docs/results/v2_1_1_hardening_report.md) · `v2.0.0` V&V & charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md) · [docs/results/v2_charts/](docs/results/v2_charts/)
 
 ---
 
@@ -94,6 +94,7 @@ python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-di
 
 ## Documentation & Benchmarks
 
+- [v2.1.1 Baseline Hardening, Shard-Invariant Determinism & Margin Audit Report (docs/results/v2_1_1_hardening_report.md)](docs/results/v2_1_1_hardening_report.md)
 - [v2.1.0 C++20 Core Port & Kaggle CPU Benchmark Report (docs/results/v2_1_cpp20_benchmark.md)](docs/results/v2_1_cpp20_benchmark.md)
 - [v2.0.0 1,260건 대규모 V&V 리포트 (docs/results/v2_vv_report.md)](docs/results/v2_vv_report.md)
 - [시스템 명세서 (docs/spec.ko.md)](docs/spec.ko.md)

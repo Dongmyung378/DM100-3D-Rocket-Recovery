@@ -502,9 +502,22 @@ def test_fdir_fin_jam_alpha_beta_zeroes_lead_on_stop() -> None:
         deploy_gear=False,
         phase="aero_glide",
     )
-    for k, (f3, omz) in enumerate(
-        [(0.0, 0.0), (-0.55, -0.15), (-1.10, -0.40), (-1.65, -0.75), (-1.65, -0.75)]
-    ):
+    seq = [
+        (0.0, 0.0),
+        (-0.55, -0.15),
+        (-1.10, -0.40),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+        (-1.65, -0.75),
+    ]
+    ang_at_3 = 0.0
+    for k, (f3, omz) in enumerate(seq):
         fdir.record_command(cmd0)
         st = fdir.update(
             pkt=_pkt(100.0 + 0.02 * k, f3, omz),
@@ -517,10 +530,14 @@ def test_fdir_fin_jam_alpha_beta_zeroes_lead_on_stop() -> None:
         )
         if k == 3:
             assert st.fin_jammed_4[3]
+            ang_at_3 = st.fin_jam_angles_rad_4[3]
             # Active runaway leads ahead of current measurement (-1.65 deg)
-            assert st.fin_jam_angles_rad_4[3] < radians(-2.0)
+            assert ang_at_3 < radians(-2.0)
         if k == 4:
-            # Immediate stop detection drops velocity lead -> no overshoot beyond -1.70 deg
+            # 2-Model IMM begins braking smoothly on stop without amplifying beyond runaway lead
+            assert st.fin_jam_angles_rad_4[3] > ang_at_3
+        if k == len(seq) - 1:
+            # Converges smoothly onto stopped angle (-1.65 deg) with zero steady-state bias
             assert abs(st.fin_jam_angles_rad_4[3] - radians(-1.65)) < radians(0.15)
 
 

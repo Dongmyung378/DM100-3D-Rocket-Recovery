@@ -30,23 +30,17 @@ import numpy as np  # noqa: E402
 from dm100_3d.config import GncV2Config, PhysicsV2Config  # noqa: E402
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
-from dm100_3d.validation_suites import get_validation_suite, select_shard  # noqa: E402
+from dm100_3d.validation_suites import (  # noqa: E402
+    SUPPORTED_SUITES,
+    get_validation_suite,
+    select_shard_indexed,
+)
 
 HERO_REPLAY_CASES = frozenset(
     {
         "edge3d-01-calm-nominal",
         "edge3d-29-combined-crosswind-roll-imu",
     }
-)
-
-SUPPORTED_SUITES = (
-    "edge-3d",
-    "holdout-3d",
-    "full-3d",
-    "edge-v2",
-    "mc-1000",
-    "fault-mc-160",
-    "envelope-boundary",
 )
 
 
@@ -191,6 +185,26 @@ def summarize_results(
     }
 
 
+def select_indexed_shard_cases(
+    all_cases: list[Scenario3D],
+    shard: str,
+    *,
+    cases_filter: frozenset[str] | None = None,
+    legacy_shard_seed: bool = False,
+) -> list[tuple[int, Scenario3D]]:
+    """Select shard cases paired with deterministic seed index.
+
+    Default (`legacy_shard_seed=False`) pairs every case with its global suite index,
+    guaranteeing bit-exact shard invariance across any shard count (`--shards 1/3/4/20`).
+    """
+    indexed = select_shard_indexed(all_cases, shard)
+    if legacy_shard_seed:
+        indexed = [(local_idx, case) for local_idx, (_, case) in enumerate(indexed)]
+    if cases_filter is not None:
+        indexed = [(seed_idx, case) for seed_idx, case in indexed if case.name in cases_filter]
+    return indexed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run sharded DM100 3D headless validation suite.")
     parser.add_argument("--suite", default="edge-3d", choices=list(SUPPORTED_SUITES))
@@ -203,6 +217,16 @@ def main() -> None:
         "--replay-cases",
         default=None,
         help="Comma-separated scenario allowlist for 50 Hz replay export (defaults to hero cases)",
+    )
+    parser.add_argument(
+        "--cases",
+        default=None,
+        help="Optional comma-separated scenario name allowlist (preserves global sensor seeds)",
+    )
+    parser.add_argument(
+        "--legacy-shard-seed",
+        action="store_true",
+        help="Use legacy shard-local case_index for sensor_seed (reproduces v2.0.0 archives)",
     )
     parser.add_argument(
         "--physics-v2-preset",
@@ -225,9 +249,20 @@ def main() -> None:
     args = parser.parse_args()
 
     all_cases = get_validation_suite(args.suite)
-    shard_cases = select_shard(all_cases, args.shard)
+    cases_filter = (
+        frozenset(s.strip() for s in args.cases.split(",") if s.strip())
+        if args.cases is not None and args.cases.strip()
+        else None
+    )
+    shard_indexed = select_indexed_shard_cases(
+        all_cases,
+        args.shard,
+        cases_filter=cases_filter,
+        legacy_shard_seed=args.legacy_shard_seed,
+    )
+    shard_cases = [c for _, c in shard_indexed]
     completed = load_checkpoint(args.resume) if args.resume is not None else {}
-    pending = [(idx, c) for idx, c in enumerate(shard_cases) if c.name not in completed]
+    pending = [(seed_idx, c) for seed_idx, c in shard_indexed if c.name not in completed]
 
     replay_allowlist = (
         frozenset(s.strip() for s in args.replay_cases.split(",") if s.strip())

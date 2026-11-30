@@ -396,6 +396,19 @@ class MuJoCoPlant3D:
         self.max_recovery_g: float = 0.0
         self.max_rate_deg_s: float = 0.0
         self.max_accel_deg_s2: float = 0.0
+        self.max_accel_time_s: float = 0.0
+        self.max_accel_phase: str = "ascent"
+        self.max_accel_q_pa: float = 0.0
+        self.max_accel_alt_m: float = 0.0
+        self.max_accel_axes_deg_s2: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.max_accel_omega_deg_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.max_accel_tau_total_nm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.max_accel_tau_fin_nm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.max_accel_tau_rcs_nm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.max_accel_fin_deg: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self.max_accel_cmd_fin_deg: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self.max_accel_roll_deg: float = 0.0
+        self.phase_max_accel_deg_s2: dict[str, float] = {}
         self.max_roll_deg: float = 0.0
         self.max_gimbal_deg: float = 0.0
         self.max_fin_hinge_nm: float = 0.0
@@ -1643,7 +1656,8 @@ class MuJoCoPlant3D:
                 )
                 self.max_roll_deg = max(self.max_roll_deg, abs(degrees(roll_angle_rad(q_after))))
 
-            ang_acc = degrees(float(np.linalg.norm((om_after - self._prev_omega_b) / dt)))
+            ang_acc_vec = (om_after - self._prev_omega_b) / dt
+            ang_acc = degrees(float(np.linalg.norm(ang_acc_vec)))
             if not in_ground_contact:
                 self.max_rate_deg_s = max(
                     self.max_rate_deg_s, degrees(float(np.linalg.norm(om_after)))
@@ -1660,7 +1674,53 @@ class MuJoCoPlant3D:
                         self.fault_transient_peak_accel_deg_s2, ang_acc
                     )
                 elif self.separation_time_s is None or self.time_s > self.separation_time_s + 0.20:
-                    self.max_accel_deg_s2 = max(self.max_accel_deg_s2, ang_acc)
+                    prev_ph = self.phase_max_accel_deg_s2.get(self.phase, 0.0)
+                    if ang_acc > prev_ph:
+                        self.phase_max_accel_deg_s2[self.phase] = ang_acc
+                    if ang_acc > self.max_accel_deg_s2:
+                        self.max_accel_deg_s2 = ang_acc
+                        self.max_accel_time_s = self.time_s
+                        self.max_accel_phase = self.phase
+                        self.max_accel_q_pa = float(ft.dynamic_pressure_pa)
+                        self.max_accel_alt_m = float(p_after[2])
+                        self.max_accel_axes_deg_s2 = (
+                            degrees(float(ang_acc_vec[0])),
+                            degrees(float(ang_acc_vec[1])),
+                            degrees(float(ang_acc_vec[2])),
+                        )
+                        self.max_accel_omega_deg_s = (
+                            degrees(float(om_after[0])),
+                            degrees(float(om_after[1])),
+                            degrees(float(om_after[2])),
+                        )
+                        self.max_accel_tau_total_nm = (
+                            float(tau_b[0]),
+                            float(tau_b[1]),
+                            float(tau_b[2]),
+                        )
+                        self.max_accel_tau_fin_nm = (
+                            float(ft.fin_torque_body_nm[0]),
+                            float(ft.fin_torque_body_nm[1]),
+                            float(ft.fin_torque_body_nm[2]),
+                        )
+                        self.max_accel_tau_rcs_nm = (
+                            float(rcs_cmd[0]),
+                            float(rcs_cmd[1]),
+                            float(rcs_cmd[2]),
+                        )
+                        self.max_accel_fin_deg = (
+                            degrees(self.fin_deflection[0]),
+                            degrees(self.fin_deflection[1]),
+                            degrees(self.fin_deflection[2]),
+                            degrees(self.fin_deflection[3]),
+                        )
+                        self.max_accel_cmd_fin_deg = (
+                            degrees(float(cmd.fin_deflection_rad[0])),
+                            degrees(float(cmd.fin_deflection_rad[1])),
+                            degrees(float(cmd.fin_deflection_rad[2])),
+                            degrees(float(cmd.fin_deflection_rad[3])),
+                        )
+                        self.max_accel_roll_deg = degrees(roll_angle_rad(q_after))
             self._prev_omega_b = om_after.copy()
             self.max_gimbal_deg = max(
                 self.max_gimbal_deg, degrees(hypot(self.gimbal[0], self.gimbal[1]))
@@ -1867,7 +1927,7 @@ class MuJoCoPlant3D:
         expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
         passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
         fc = self.first_contact_record or {}
-        _, v_end, q_end, _ = self.body.get_com_state()
+        _, v_end, q_end, om_end = self.body.get_com_state()
         catastrophic = (
             self.outcome
             in {
@@ -1913,6 +1973,21 @@ class MuJoCoPlant3D:
             "peak_recovery_g": self.max_recovery_g,
             "peak_angular_rate_deg_s": self.max_rate_deg_s,
             "peak_angular_acceleration_deg_s2": self.max_accel_deg_s2,
+            "peak_angular_acceleration_info": {
+                "time_s": self.max_accel_time_s,
+                "phase": self.max_accel_phase,
+                "q_pa": self.max_accel_q_pa,
+                "alt_m": self.max_accel_alt_m,
+                "axes_deg_s2": list(self.max_accel_axes_deg_s2),
+                "omega_deg_s": list(self.max_accel_omega_deg_s),
+                "tau_total_nm": list(self.max_accel_tau_total_nm),
+                "tau_fin_nm": list(self.max_accel_tau_fin_nm),
+                "tau_rcs_nm": list(self.max_accel_tau_rcs_nm),
+                "fin_deg": list(self.max_accel_fin_deg),
+                "cmd_fin_deg": list(self.max_accel_cmd_fin_deg),
+                "roll_deg": self.max_accel_roll_deg,
+                "by_phase_deg_s2": self.phase_max_accel_deg_s2,
+            },
             "peak_roll_deg": self.max_roll_deg,
             "peak_fin_hinge_nm": self.max_fin_hinge_nm,
             "post_contact": {
@@ -1922,6 +1997,7 @@ class MuJoCoPlant3D:
                 "max_tilt_deg": self.post_contact_max_tilt_deg,
                 "standing_stable": self.standing_stable,
                 "final_speed_m_s": float(np.linalg.norm(v_end)),
+                "final_rate_deg_s": degrees(float(np.linalg.norm(om_end))),
                 "final_tilt_deg": degrees(tilt_angle_rad(q_end)),
             },
             "upper_stage_orbit": (

@@ -22,6 +22,8 @@ WORKERS = os.environ.get("DM100_WORKERS", "4")
 PHYSICS_V2_PRESET = os.environ.get("DM100_PHYSICS_V2_PRESET", "legacy")
 GNC_V2_PRESET = os.environ.get("DM100_GNC_V2_PRESET", "legacy")
 REPLAY_CASES = os.environ.get("DM100_REPLAY_CASES", "")
+CASES_FILTER = os.environ.get("DM100_CASES", "")
+LEGACY_SHARD_SEED = os.environ.get("DM100_LEGACY_SHARD_SEED", "0") == "1"
 BACKEND = os.environ.get("DM100_BACKEND", "auto")
 os.environ["DM100_BACKEND"] = BACKEND
 
@@ -130,6 +132,10 @@ def main() -> None:
     ]
     if REPLAY_CASES.strip():
         eval_cmd.extend(["--replay-cases", REPLAY_CASES.strip()])
+    if CASES_FILTER.strip():
+        eval_cmd.extend(["--cases", CASES_FILTER.strip()])
+    if LEGACY_SHARD_SEED:
+        eval_cmd.append("--legacy-shard-seed")
     _run(eval_cmd, cwd=src_root)
 
 

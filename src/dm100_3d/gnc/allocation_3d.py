@@ -303,9 +303,43 @@ class PriorityControlAllocator3D:
             fin_cmd = [float(u_sol[0]), float(u_sol[1]), float(u_sol[2]), float(u_sol[3])]
             fin_tau = t_ref + b_fin @ (u_sol - u_ref)
             # Smooth slew-midpoint fin torque for Stage-3 RCS + causal actuator-lag lead
-            # pre-compensation during the first 0.40 s of active Fin-Jam reconfiguration so
-            # healthy fins slew at full rate instead of lagging behind the 0.08 s time constant.
-            if inp.current_fin_deflection_rad is not None:
+            # pre-compensation during initial Fin-Jam catch-up. When a noise-free causal
+            # healthy-fin model (`nominal_fin_deflection_rad`) is provided, use its exact
+            # 2-substep minimax midpoint (average of 0.5*dt and 1.0*dt) to eliminate 3-fin
+            # resolver noise injection and end-of-tick overshoot.
+            if inp.nominal_fin_deflection_rad is not None:
+                f_rate = radians(fins.deflection_rate_deg_s)
+                f_tau_act = fins.actuator_time_constant_s
+                dt_half = 0.5 * inp.control_dt_s
+                alpha_sub = 1.0 - exp(-dt_half / f_tau_act)
+                max_sub = f_rate * dt_half
+                el_j = inp.fin_jam_elapsed_s if inp.fin_jam_elapsed_s is not None else 0.0
+                w_el = max(0.0, min(1.0, (el_j - 0.70) / 0.60))
+                gate_lo = radians(0.10 + 0.55 * w_el)
+                u_mid = np.zeros(4, dtype=np.float64)
+                for j in range(4):
+                    if jam_mask[j]:
+                        u_mid[j] = u_sol[j]
+                    else:
+                        cur_j = float(inp.nominal_fin_deflection_rad[j])
+                        df_lead = float(u_sol[j]) - cur_j
+                        lo_j, hi_j = bounds_4[j]
+                        if el_j <= 0.90 and abs(df_lead) > radians(0.10):
+                            lead_taper = max(0.0, min(1.0, (0.90 - el_j) / 0.22))
+                            lead_gain = 1.0 + 1.20 * lead_taper
+                            u_cmd_j = max(lo_j, min(hi_j, cur_j + lead_gain * df_lead))
+                            fin_cmd[j] = u_cmd_j
+                        else:
+                            u_cmd_j = float(u_sol[j])
+                        s1 = max(-max_sub, min(max_sub, (u_cmd_j - cur_j) * alpha_sub))
+                        p1 = max(-self._fin_lim, min(self._fin_lim, cur_j + s1))
+                        s2 = max(-max_sub, min(max_sub, (u_cmd_j - p1) * alpha_sub))
+                        p2 = max(-self._fin_lim, min(self._fin_lim, p1 + s2))
+                        u_mid[j] = 0.5 * (p1 + p2)
+                        if el_j <= 1.15 or abs(float(u_sol[j]) - u_mid[j]) > gate_lo:
+                            active_fin_slew = True
+                fin_tau_for_rcs = t_ref + b_fin @ (u_mid - u_ref)
+            elif inp.current_fin_deflection_rad is not None:
                 f_rate = radians(fins.deflection_rate_deg_s)
                 f_tau_act = fins.actuator_time_constant_s
                 dt_pred = 2.0 * inp.control_dt_s
@@ -531,6 +565,11 @@ class PriorityControlAllocator3D:
             for ax_i in range(3):
                 val = float(res_after_tvc[ax_i])
                 db_i = eff_deadband * min(1.0, float(i_vec[ax_i]) / i_ref)
+                if ax_i == 2 and inp.nominal_fin_deflection_rad is not None and not has_jam:
+                    # Low-inertia roll axis (Izz << Ixx): tighten nominal v2 RCS lag-relief
+                    # deadband to 35% (~58 N*m = 0.19 deg/s^2) so zero-lag roll RCS cushions
+                    # >3-sigma roll pulses during 80 ms fin slew while staying 0 in steady glide.
+                    db_i *= 0.35
                 if db_i > 0.0:
                     aval = abs(val)
                     if aval <= db_i:

@@ -15,17 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parent / "run_shard_template.py"
+from dm100_3d.validation_suites import SUPPORTED_SUITES
 
-SUPPORTED_SUITES = (
-    "edge-3d",
-    "holdout-3d",
-    "full-3d",
-    "edge-v2",
-    "mc-1000",
-    "fault-mc-160",
-    "envelope-boundary",
-)
+TEMPLATE = Path(__file__).resolve().parent / "run_shard_template.py"
 
 
 def sanitize_slug(raw: str) -> str:
@@ -41,6 +33,11 @@ def sanitize_slug(raw: str) -> str:
 def make_shard_slug(*, suite: str, shard_idx: int, num_shards: int, tag: str | None = None) -> str:
     base = f"dm100-3d-{suite}-{tag}" if tag else f"dm100-3d-{suite}"
     return sanitize_slug(f"{base}-s{shard_idx}-{num_shards}")
+
+
+def make_worker_slug(slot_idx: int, *, prefix: str = "dm100-3d-cpu-worker") -> str:
+    """Fixed reusable Kaggle worker slug so runs bump versions instead of spawning new notebooks."""
+    return sanitize_slug(f"{prefix}-{slot_idx}")
 
 
 def _resolve_kaggle_cli() -> str:
@@ -80,6 +77,8 @@ def build_shard_script(
     physics_v2_preset: str = "legacy",
     gnc_v2_preset: str = "legacy",
     replay_cases: str = "",
+    cases: str = "",
+    legacy_shard_seed: bool = False,
     backend: str = "auto",
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
@@ -92,6 +91,8 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_PHYSICS_V2_PRESET'] = {physics_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_GNC_V2_PRESET'] = {gnc_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_REPLAY_CASES'] = {replay_cases!r}\n"
+        f"_dm100_os.environ['DM100_CASES'] = {cases!r}\n"
+        f"_dm100_os.environ['DM100_LEGACY_SHARD_SEED'] = {'1' if legacy_shard_seed else '0'!r}\n"
         f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
@@ -189,10 +190,31 @@ def main() -> None:
         help="Optional comma-separated scenario allowlist for 50 Hz replay export",
     )
     parser.add_argument(
+        "--cases",
+        default="",
+        help="Optional comma-separated scenario name filter (preserves global sensor seeds)",
+    )
+    parser.add_argument(
+        "--legacy-shard-seed",
+        action="store_true",
+        help="Reproduce v2.0.0 shard-local sensor_seed indexing",
+    )
+    parser.add_argument(
         "--backend",
         default="auto",
         choices=["auto", "cpp", "python"],
         help="Runtime compute backend for DM100 3D v2.1 (auto, cpp, or python)",
+    )
+    parser.add_argument(
+        "--worker-pool",
+        type=int,
+        default=4,
+        help="Reuse N fixed Kaggle worker notebooks (version bumps; 0 = legacy per-shard slugs)",
+    )
+    parser.add_argument(
+        "--worker-prefix",
+        default="dm100-3d-cpu-worker",
+        help="Slug prefix for reusable worker notebooks when --worker-pool > 0",
     )
     parser.add_argument("--dataset-source", default=None, help="Optional private dataset slug")
     parser.add_argument("--stage-dir", type=Path, default=Path("artifacts/kaggle_stage"))
@@ -204,7 +226,15 @@ def main() -> None:
     indices = select_shard_indices(
         args.shards, explicit_indices=args.shard_indices, batch=args.batch
     )
-    if len(indices) > args.max_concurrent and not args.dry_run:
+    if args.worker_pool > 0:
+        slots = [idx % args.worker_pool for idx in indices]
+        if len(set(slots)) != len(slots) and not args.dry_run:
+            raise SystemExit(
+                f"Cannot push {len(indices)} shards ({indices}) onto "
+                f"--worker-pool={args.worker_pool} in one wave (slot collision on {slots}); "
+                f"use --shard-indices or --batch with <= {args.worker_pool} shards per wave."
+            )
+    elif len(indices) > args.max_concurrent and not args.dry_run:
         print(
             f"[WARN] Submitting {len(indices)} shards > --max-concurrent={args.max_concurrent}; "
             "consider using --batch or --shard-indices to respect Kaggle concurrency limits.",
@@ -212,9 +242,16 @@ def main() -> None:
         )
 
     for idx in indices:
-        slug = make_shard_slug(
-            suite=args.suite, shard_idx=idx, num_shards=args.shards, tag=args.tag
-        )
+        if args.worker_pool > 0:
+            slot = idx % args.worker_pool
+            slug = make_worker_slug(slot, prefix=args.worker_prefix)
+            title = f"DM100 3D CPU Worker {slot}"
+        else:
+            slug = make_shard_slug(
+                suite=args.suite, shard_idx=idx, num_shards=args.shards, tag=args.tag
+            )
+            title_tag = f" {args.tag.upper()}" if args.tag else ""
+            title = f"DM100 3D {args.suite}{title_tag} S{idx}-{args.shards}"
         sdir = args.stage_dir / slug
         sdir.mkdir(parents=True, exist_ok=True)
         script_path = sdir / "run_shard.py"
@@ -228,14 +265,15 @@ def main() -> None:
                 physics_v2_preset=args.physics_v2_preset,
                 gnc_v2_preset=args.gnc_v2_preset,
                 replay_cases=args.replay_cases,
+                cases=args.cases,
+                legacy_shard_seed=args.legacy_shard_seed,
                 backend=args.backend,
             ),
             encoding="utf-8",
         )
-        title_tag = f" {args.tag.upper()}" if args.tag else ""
         meta = {
             "id": f"{username}/{slug}",
-            "title": f"DM100 3D {args.suite}{title_tag} S{idx}-{args.shards}",
+            "title": title,
             "code_file": "run_shard.py",
             "language": "python",
             "kernel_type": "script",

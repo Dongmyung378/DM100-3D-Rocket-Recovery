@@ -1486,6 +1486,17 @@ def build_envelope_boundary_suite() -> list[Scenario3D]:
     return cases
 
 
+SUPPORTED_SUITES: tuple[str, ...] = (
+    "edge-3d",
+    "holdout-3d",
+    "full-3d",
+    "edge-v2",
+    "mc-1000",
+    "fault-mc-160",
+    "envelope-boundary",
+)
+
+
 def get_validation_suite(name: str) -> list[Scenario3D]:
     """Return scenarios for all v1 & v2 suites."""
     if name == "edge-3d":
@@ -1503,17 +1514,21 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
     if name == "envelope-boundary":
         return build_envelope_boundary_suite()
     raise ValueError(
-        f"Unknown suite {name!r}; expected 'edge-3d', 'holdout-3d', 'full-3d', "
-        "'edge-v2', 'mc-1000', 'fault-mc-160', or 'envelope-boundary'"
+        f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )
 
 
-def select_shard(cases: list[Scenario3D], shard_spec: str) -> list[Scenario3D]:
-    """Select deterministic round-robin shard `index/total` (0 <= index < total)."""
+def select_shard_indexed(cases: list[Scenario3D], shard_spec: str) -> list[tuple[int, Scenario3D]]:
+    """Select deterministic round-robin shard `index/total` preserving global case indices."""
     parts = shard_spec.strip().split("/")
     if len(parts) != 2:
         raise ValueError(f"Invalid shard spec {shard_spec!r}; expected '<index>/<total>'")
     idx, total = int(parts[0]), int(parts[1])
     if total <= 0 or not (0 <= idx < total):
         raise ValueError(f"Invalid shard range {idx}/{total}")
-    return [case for pos, case in enumerate(cases) if pos % total == idx]
+    return [(pos, case) for pos, case in enumerate(cases) if pos % total == idx]
+
+
+def select_shard(cases: list[Scenario3D], shard_spec: str) -> list[Scenario3D]:
+    """Select deterministic round-robin shard `index/total` (0 <= index < total)."""
+    return [case for _, case in select_shard_indexed(cases, shard_spec)]
