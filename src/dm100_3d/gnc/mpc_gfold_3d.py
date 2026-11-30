@@ -490,11 +490,11 @@ class OnlineGfoldMpc3D:
         tan_fin = tan(radians(self.cfg.final_tilt_deg))
         alt_rel = float(pos0[2]) - float(p_target_enu_m[2])
         if self.cfg.moving_deck_enabled:
-            alt_frac = min(1.0, max(0.0, (alt_rel - 30.0) / 50.0))
+            alt_frac = min(1.0, max(0.0, (alt_rel - 34.0) / 52.0))
         else:
             alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
         top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
-        mid_tilt_deg = min(5.8 if self.cfg.moving_deck_enabled else 3.5, top_tilt_deg)
+        mid_tilt_deg = min(4.8 if self.cfg.moving_deck_enabled else 3.5, top_tilt_deg)
         for k in range(n):
             if k >= k_vert:
                 t_lim = tan_fin

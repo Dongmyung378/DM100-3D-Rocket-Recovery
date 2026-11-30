@@ -588,7 +588,7 @@ class RtlsController3D:
                     self.cached_drag_scale = drag_scale_est
 
         eff_q_cut = (
-            min(self.settings.entry_q_cutoff_pa, 15_000.0)
+            min(self.settings.entry_q_cutoff_pa, 18_000.0)
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
             else self.settings.entry_q_cutoff_pa
         )
@@ -2313,15 +2313,12 @@ class RtlsController3D:
             fz_req = max(t_min * 0.9, mass * u_z)
             r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]))
             mpc_tilt_span_deg = 11.5 if self._asds_mode_active else 9.5
-            mpc_emg_sc = max(
-                _smoothstep((r_err_mpc - 2.5) / 8.0),
-                _smoothstep((hypot(v_rel_xy[0], v_rel_xy[1]) - 3.0) / 5.0)
-                if self._asds_mode_active
-                else 0.0,
-            )
             max_tilt = max(
                 radians(2.0) + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - 32.0) / 55.0),
-                radians(2.0) + radians(5.5) * mpc_emg_sc * _smoothstep((h_vref - 22.0) / 25.0),
+                radians(2.0)
+                + radians(5.5)
+                * _smoothstep((r_err_mpc - 2.5) / 8.0)
+                * _smoothstep((h_vref - 22.0) / 25.0),
             )
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
@@ -2454,7 +2451,7 @@ class RtlsController3D:
         ):
             if self._asds_mode_active:
                 land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
-                land_fb_rate_lim = 0.08 + 3.92 * _smoothstep((h_vref - 2.00) / 4.50)
+                land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
             elif self.gnc_v2.use_structural_filter:
                 # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
                 # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
@@ -2703,10 +2700,16 @@ class RtlsController3D:
             # engine 100% OFF!) damps deck-relative leg rocking (Falcon 9 ASDS standard practice).
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
-            td_rcs_dur = 4.75 if self._asds_mode_active else 3.50
+            td_rcs_dur = 4.98 if self._asds_mode_active else 3.50
             if self.gnc_v2.use_online_mpc and dt_td <= td_rcs_dur and est.rcs_propellant_kg > 0.0:
-                fade_end = 1.0 - _smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25)
+                fade_end = (
+                    (1.0 - _smoothstep((dt_td - 4.90) / 0.08))
+                    if self._asds_mode_active
+                    else (1.0 - _smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25))
+                )
                 ramp_freeze = _smoothstep((dt_td - 1.85) / 0.55)
+                err_att_x = 0.0
+                err_att_y = 0.0
                 if self._asds_mode_active:
                     # Damp deck-relative angular rate so RCS never fights the pitching/rolling deck!
                     pred_td = self._current_deck_pred(est.time_s)
@@ -2720,6 +2723,8 @@ class RtlsController3D:
                     dq_td = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_deck_n)
                     if dq_td[0] < 0.0:
                         dq_td = -dq_td
+                    err_att_x = 2.0 * float(dq_td[1])
+                    err_att_y = 2.0 * float(dq_td[2])
                     tilt_td_deg = degrees(
                         2.0 * atan2(hypot(float(dq_td[1]), float(dq_td[2])), abs(float(dq_td[0])))
                     )
@@ -2734,13 +2739,14 @@ class RtlsController3D:
                     _smoothstep((tilt_td_deg - 3.30) / 0.70),
                 )
                 k_td_damp = (850_000.0 + 1_350_000.0 * w_guard) * fade_end
+                k_td_att = (550_000.0 * fade_end) if self._asds_mode_active else 0.0
                 td_lim = (
                     min(45_000.0 + 50_000.0 * w_guard, self.vehicle.propulsion.rcs_torque_limit_nm)
                     * fade_end
                 )
                 td_rcs = (
-                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_x)),
-                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_y)),
+                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_x + k_td_att * err_att_x)),
+                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_y + k_td_att * err_att_y)),
                     0.0,
                 )
             cmd = ActuatorCommand3D(
@@ -3137,7 +3143,7 @@ class RtlsController3D:
             pq = self.cached_unpowered_q_pa
             pqd = self.cached_unpowered_qdot_w_m2
             eff_entry_q_cutoff = (
-                min(s.entry_q_cutoff_pa, 15_000.0)
+                min(s.entry_q_cutoff_pa, 18_000.0)
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else s.entry_q_cutoff_pa
             )
@@ -3275,11 +3281,7 @@ class RtlsController3D:
                     accel_limit_deg_s2=1.6,
                     allow_fin=True,
                     accel_guard_deg_s2=(
-                        (
-                            1.75
-                            if (self._asds_mode_active and (eb_el < 1.5 or q_pa > 16_000.0))
-                            else 2.2
-                        )
+                        (1.80 if (self._asds_mode_active and eb_el < 1.5) else 2.2)
                         if self.gnc_v2.use_structural_filter
                         else 3.5
                     ),
@@ -3348,8 +3350,8 @@ class RtlsController3D:
                         hi_z_cap,
                         (
                             11.0
-                            - 5.6 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
-                            - 1.0 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
+                            - 4.8 * _smoothstep((q_pa - 3_200.0) / 4_300.0)
+                            - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
                         )
                         if self._asds_mode_active
                         else (

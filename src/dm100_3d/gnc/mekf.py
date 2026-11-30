@@ -1042,9 +1042,19 @@ class CausalEstimator3D:
         res_3 = d_l_dt - tau_model
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds
-            tau_xy = 0.50
+            asds_glide_dob = (
+                self.gnc_v2.use_asds_landing
+                and (not pkt.upper_attached)
+                and (pkt.engine_throttle < 0.12)
+                and (pkt.fin_extension > 0.5)
+            )
+            tau_xy = 0.14 if asds_glide_dob else 0.50
             tau_z = 0.25
-            bounds = (300_000.0, 300_000.0, 18_000.0)
+            bounds = (
+                (550_000.0, 550_000.0, 18_000.0)
+                if asds_glide_dob
+                else (300_000.0, 300_000.0, 18_000.0)
+            )
         else:
             tau_xy = 0.26 if self.sensor_config.gyro_noise_deg_s > 0.0 else 0.14
             tau_z = 0.10

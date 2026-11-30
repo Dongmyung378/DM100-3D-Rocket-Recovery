@@ -695,9 +695,12 @@ private:
         double tau_xy = 0.0, tau_z = 0.0;
         Vec3 bounds{};
         if (matched_dob) {
-            tau_xy = 0.50;
+            const bool asds_glide_dob = gnc_v2.use_asds_landing && (!pkt.upper_attached) &&
+                                        (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5);
+            tau_xy = asds_glide_dob ? 0.14 : 0.50;
             tau_z = 0.25;
-            bounds = {300'000.0, 300'000.0, 18'000.0};
+            bounds = asds_glide_dob ? Vec3{550'000.0, 550'000.0, 18'000.0}
+                                    : Vec3{300'000.0, 300'000.0, 18'000.0};
         } else {
             tau_xy = (sensor_config.gyro_noise_deg_s > 0.0) ? 0.26 : 0.14;
             tau_z = 0.10;

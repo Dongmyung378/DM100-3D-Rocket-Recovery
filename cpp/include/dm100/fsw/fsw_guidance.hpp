@@ -533,12 +533,16 @@ public:
             }
             Vec3 td_rcs{0.0, 0.0, 0.0};
             const double dt_td = est.time_s - td_started_s_;
-            const double td_rcs_dur = asds_mode_active_ ? 4.75 : 3.50;
+            const double td_rcs_dur = asds_mode_active_ ? 4.98 : 3.50;
             if (gnc_v2.use_online_mpc && dt_td <= td_rcs_dur && est.rcs_propellant_kg > 0.0) {
-                const double fade_end = 1.0 - smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25);
+                const double fade_end = asds_mode_active_
+                                            ? (1.0 - smoothstep((dt_td - 4.90) / 0.08))
+                                            : (1.0 - smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25));
                 const double ramp_freeze = smoothstep((dt_td - 1.85) / 0.55);
                 double om_rel_x = est.omega_body_rad_s[0];
                 double om_rel_y = est.omega_body_rad_s[1];
+                double err_att_x = 0.0;
+                double err_att_y = 0.0;
                 double tilt_td_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (asds_mode_active_) {
                     const DeckPredictionCpp pred_td = current_deck_pred(est.time_s);
@@ -553,6 +557,8 @@ public:
                     if (dq_td[0] < 0.0) {
                         dq_td = {-dq_td[0], -dq_td[1], -dq_td[2], -dq_td[3]};
                     }
+                    err_att_x = 2.0 * dq_td[1];
+                    err_att_y = 2.0 * dq_td[2];
                     tilt_td_deg = rad2deg(
                         2.0 * std::atan2(std::hypot(dq_td[1], dq_td[2]), std::abs(dq_td[0]))
                     );
@@ -564,11 +570,12 @@ public:
                     smoothstep((tilt_td_deg - 3.30) / 0.70),
                 });
                 const double k_td_damp = (850'000.0 + 1'350'000.0 * w_guard) * fade_end;
+                const double k_td_att = asds_mode_active_ ? (550'000.0 * fade_end) : 0.0;
                 const double td_lim =
                     std::min(45'000.0 + 50'000.0 * w_guard, vehicle.rcs_torque_limit_nm) * fade_end;
                 td_rcs = {
-                    clamp_val(-k_td_damp * om_rel_x, -td_lim, td_lim),
-                    clamp_val(-k_td_damp * om_rel_y, -td_lim, td_lim),
+                    clamp_val(-k_td_damp * om_rel_x + k_td_att * err_att_x, -td_lim, td_lim),
+                    clamp_val(-k_td_damp * om_rel_y + k_td_att * err_att_y, -td_lim, td_lim),
                     0.0,
                 };
             }
@@ -945,7 +952,7 @@ public:
             const double pqd = cached_unpowered_qdot_w_m2;
             const double eff_entry_q_cutoff =
                 (asds_mode_active_ && est.main_propellant_kg > 3'800.0)
-                    ? std::min(s.entry_q_cutoff_pa, 15'000.0)
+                    ? std::min(s.entry_q_cutoff_pa, 18'000.0)
                     : s.entry_q_cutoff_pa;
             if ((pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
                 est.pos_enu_m[2] <= 11'000.0) {
@@ -1066,7 +1073,7 @@ public:
                 opts.allow_fin = true;
                 opts.accel_guard_deg_s2 =
                     gnc_v2.use_structural_filter
-                        ? ((asds_mode_active_ && (eb_el < 1.5 || q_pa > 16'000.0)) ? 1.75 : 2.2)
+                        ? ((asds_mode_active_ && eb_el < 1.5) ? 1.80 : 2.2)
                         : 3.5;
                 opts.use_xy_torque_bias = (eb_el > 1.2);
                 opts.has_engine_mask_7 = has_eb_mask;
@@ -1124,8 +1131,8 @@ public:
                     q_cap = std::min(
                         hi_z_cap,
                         asds_mode_active_
-                            ? (11.0 - 5.6 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
-                               1.0 * smoothstep((q_pa - 7'500.0) / 3'500.0))
+                            ? (11.0 - 4.8 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
+                               0.8 * smoothstep((q_pa - 7'500.0) / 3'500.0))
                             : (11.0 - 6.2 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
                                0.8 * smoothstep((q_pa - 7'500.0) / 3'500.0))
                     );
@@ -1448,7 +1455,7 @@ private:
 
         gnc::TrajectoryPredParams tp_eff = traj_params;
         if (asds_mode_active_ && est.main_propellant_kg > 3'800.0) {
-            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 15'000.0);
+            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 18'000.0);
         }
         if (asds_mode_active_ && phase == abi::PhaseId::EntryBurn) {
             tp_eff.entry_q_trigger_pa = tp_eff.entry_q_cutoff_pa;
@@ -2173,8 +2180,7 @@ private:
         const Vec3 w4k = forecast_wind->at(4'000.0, 0.0);
         const double kick_deg =
             clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1k[0] + 0.35 * w4k[0]), 3.5, 9.5);
-        const double kick_y_deg =
-            clamp_val(0.16 * (0.65 * w1k[1] + 0.35 * w4k[1]), -3.0, 3.0);
+        const double kick_y_deg = clamp_val(0.16 * (0.65 * w1k[1] + 0.35 * w4k[1]), -3.0, 3.0);
         const double t_kick_end = s.pitch_start_s + s.pitch_duration_s;
 
         double pitch_x = 0.0, pitch_y = 0.0;
@@ -3017,14 +3023,10 @@ private:
             const double r_err_mpc =
                 std::max(r_xy_now, std::hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]));
             const double mpc_tilt_span_deg = asds_mode_active_ ? 11.5 : 9.5;
-            const double mpc_emg_sc = std::max(
-                smoothstep((r_err_mpc - 2.5) / 8.0),
-                asds_mode_active_ ? smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) - 3.0) / 5.0)
-                                  : 0.0
-            );
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - 32.0) / 55.0),
-                deg2rad(2.0) + deg2rad(5.5) * mpc_emg_sc * smoothstep((h_vref - 22.0) / 25.0)
+                deg2rad(2.0) + deg2rad(5.5) * smoothstep((r_err_mpc - 2.5) / 8.0) *
+                                   smoothstep((h_vref - 22.0) / 25.0)
             );
         } else {
             const Vec2 prop_xy{
@@ -3167,7 +3169,7 @@ private:
             if (asds_mode_active_) {
                 land_rate_lim = 2.2 + 3.8 * smoothstep((h_vref - 2.00) / 4.50);
                 has_land_fb_rate_lim = true;
-                land_fb_rate_lim = 0.08 + 3.92 * smoothstep((h_vref - 2.00) / 4.50);
+                land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
             } else if (gnc_v2.use_structural_filter) {
                 land_rate_lim = 0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50);
             } else {
