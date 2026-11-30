@@ -2180,10 +2180,7 @@ private:
 
         if (q_pa > 100.0) {
             const double dep = smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0);
-            const double ang_budget =
-                (asds_mode_active_ && est.pos_enu_m[2] < 8'500.0 && q_pa >= 6'000.0)
-                    ? (16.0 - 14.6 * smoothstep((q_pa - 2'500.0) / 5'000.0))
-                    : (16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0));
+            const double ang_budget = 16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0);
             const double allow = deg2rad(
                 std::min(ang_budget, 0.55 * vehicle.safety_max_q_alpha_kpa_deg * 1'000.0 / q_pa)
             );

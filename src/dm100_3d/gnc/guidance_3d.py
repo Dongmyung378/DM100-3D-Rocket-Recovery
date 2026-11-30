@@ -1514,10 +1514,7 @@ class RtlsController3D:
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
-            if self._asds_mode_active and est.pos_enu_m[2] < 8_500.0 and q_pa >= 6_000.0:
-                ang_budget = 16.0 - 14.6 * _smoothstep((q_pa - 2_500.0) / 5_000.0)
-            else:
-                ang_budget = 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+            ang_budget = 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             allow = radians(
                 min(ang_budget, 0.55 * self.vehicle.safety.max_q_alpha_kpa_deg * 1_000.0 / q_pa)
             )
