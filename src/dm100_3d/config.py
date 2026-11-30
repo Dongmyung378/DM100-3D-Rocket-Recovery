@@ -352,6 +352,27 @@ class PhysicsV2Config:
     fin_jam_phase: str | None = None
     fin_jam_phase_elapsed_s: float = 0.0
     fin_jam_angle_deg: float | None = None
+    # v2.3.0 Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean wave landing
+    asds_enabled: bool = False
+    asds_sea_state: int = 3
+    asds_hs_m: float = 1.25
+    asds_tp_s: float = 8.0
+    asds_gamma: float = 3.3
+    asds_wave_heading_deg: float = 35.0
+    asds_barge_heading_deg: float = 0.0
+    asds_anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0)
+    asds_deck_mean_z_m: float = 4.0
+    asds_deck_half_x_m: float = 45.0
+    asds_deck_half_y_m: float = 26.0
+    asds_deck_half_thickness_m: float = 1.75
+    asds_wave_seed: int = 23001
+    asds_rao_scale: float = 1.0
+    asds_datalink_delay_steps: int = 3
+    asds_datalink_dropout_rate: float = 0.02
+    asds_datalink_pos_noise_m: float = 0.02
+    asds_datalink_vel_noise_m_s: float = 0.015
+    asds_datalink_att_noise_deg: float = 0.05
+    asds_datalink_omega_noise_deg_s: float = 0.05
 
     def any_enabled(self) -> bool:
         return any(
@@ -365,6 +386,7 @@ class PhysicsV2Config:
                 self.sloped_pad,
                 self.sensors_v2,
                 self.faults_v2,
+                self.asds_enabled,
             )
         )
 
@@ -407,6 +429,50 @@ class PhysicsV2Config:
             faults_v2=True,
         )
 
+    @classmethod
+    def asds_v23(
+        cls,
+        *,
+        sea_state: int = 3,
+        hs_m: float | None = None,
+        tp_s: float | None = None,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        wave_seed: int = 23001,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """Enable full v2 physics + v2.3.0 6DOF JONSWAP ASDS moving barge."""
+        ss_map = {
+            0: (0.0, 8.0),
+            1: (0.10, 4.5),
+            2: (0.50, 6.0),
+            3: (1.25, 8.0),
+            4: (2.50, 10.0),
+            5: (3.75, 11.5),
+        }
+        hs_def, tp_def = ss_map.get(int(sea_state), (1.25, 8.0))
+        return cls(
+            earth_wgs84_j2=True,
+            dual_tank_slosh=True,
+            srp_interference=True,
+            ground_effect=True,
+            flex_body=True,
+            dryden_turbulence=True,
+            sloped_pad=False,
+            sensors_v2=True,
+            faults_v2=True,
+            asds_enabled=True,
+            asds_sea_state=int(sea_state),
+            asds_hs_m=hs_def if hs_m is None else float(hs_m),
+            asds_tp_s=tp_def if tp_s is None else float(tp_s),
+            asds_wave_heading_deg=float(wave_heading_deg),
+            asds_barge_heading_deg=float(barge_heading_deg),
+            asds_anchor_xy_m=(float(anchor_xy_m[0]), float(anchor_xy_m[1])),
+            asds_wave_seed=int(wave_seed),
+            **overrides,  # type: ignore[arg-type]
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -429,6 +495,14 @@ class GncV2Config:
     ground_effect_nominal_coeff: float = 0.06
     dual_tank_geometry: DualTankGeometry = field(default_factory=DualTankGeometry)
 
+    # v2.3.0 ASDS moving-deck landing & RTLS/ASDS auto-selection
+    use_asds_landing: bool = False
+    asds_auto_select: bool = False
+    asds_anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0)
+    asds_deck_mean_z_m: float = 4.0
+    asds_rtls_min_prop_kg: float = 11_800.0
+    asds_wave_sync_weight: float = 12.0
+
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
         return any(
@@ -441,6 +515,7 @@ class GncV2Config:
                 self.use_strapdown_mekf,
                 self.use_online_mpc,
                 self.use_fdir_v2,
+                self.use_asds_landing,
             )
         )
 
@@ -478,6 +553,32 @@ class GncV2Config:
             use_strapdown_mekf=True,
             use_online_mpc=True,
             use_fdir_v2=True,
+        )
+
+    @classmethod
+    def asds_v23(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+    ) -> GncV2Config:
+        """Enable full v2 GNC + v2.3.0 ASDS wave predictor & Moving-Deck GFOLD MPC."""
+        return cls(
+            use_wgs84_gravity=True,
+            use_dual_tank_mass_props=True,
+            use_srp_iip_feedforward=True,
+            use_ground_effect_feedforward=True,
+            use_structural_filter=True,
+            use_strapdown_mekf=True,
+            use_online_mpc=True,
+            use_fdir_v2=True,
+            use_asds_landing=True,
+            asds_auto_select=bool(auto_select),
+            asds_anchor_xy_m=(float(anchor_xy_m[0]), float(anchor_xy_m[1])),
+            asds_deck_mean_z_m=float(deck_mean_z_m),
+            asds_wave_sync_weight=float(wave_sync_weight),
         )
 
 

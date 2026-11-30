@@ -15,11 +15,13 @@
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
+#include "dm100/asds_wave.hpp"
 #include "dm100/atmosphere_wind.hpp"
 #include "dm100/fsw/fsw_allocator.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/wave_predictor.hpp"
 #include "dm100/plant/episode_runner.hpp"
 #include "dm100/plant/mujoco_c_bridge.hpp"
 #include "dm100/plant/plant_physics_v2.hpp"
@@ -78,7 +80,9 @@ abi::PhaseId str_to_phase(const std::string& s) noexcept {
 }
 
 const char* mission_mode_to_str(abi::MissionModeId m) noexcept {
-    return (m == abi::MissionModeId::DownrangeSplashdownAbort) ? "DOWNRANGE_SPLASHDOWN_ABORT" : "RTLS";
+    if (m == abi::MissionModeId::DownrangeSplashdownAbort) return "DOWNRANGE_SPLASHDOWN_ABORT";
+    if (m == abi::MissionModeId::Asds) return "ASDS";
+    return "RTLS";
 }
 
 const char* fdir_state_to_str(abi::FdirStateId st) noexcept {
@@ -238,6 +242,12 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.srp_nominal_eta = nb::cast<double>(gv2_obj.attr("srp_nominal_eta"));
     g.ground_effect_nominal_coeff = nb::cast<double>(gv2_obj.attr("ground_effect_nominal_coeff"));
     g.dual_tank_geometry = extract_dual_tank_geom(gv2_obj.attr("dual_tank_geometry"));
+    g.use_asds_landing = nb::cast<bool>(gv2_obj.attr("use_asds_landing"));
+    g.asds_auto_select = nb::cast<bool>(gv2_obj.attr("asds_auto_select"));
+    g.asds_rtls_min_prop_kg = nb::cast<double>(gv2_obj.attr("asds_rtls_min_prop_kg"));
+    g.asds_wave_sync_weight = nb::cast<double>(gv2_obj.attr("asds_wave_sync_weight"));
+    g.asds_anchor_xy_m = read_vec_v22<2>(gv2_obj.attr("asds_anchor_xy_m"));
+    g.asds_deck_mean_z_m = nb::cast<double>(gv2_obj.attr("asds_deck_mean_z_m"));
     g.strict_fsw_isolation = strict_isolation;
     return g;
 }
@@ -297,6 +307,21 @@ void bind_body_bridge_from_python(
     br.pad_radius_m = nb::cast<double>(body_obj.attr("pad_radius_m"));
     br.pad_normal_enu = read_vec_v22<3>(body_obj.attr("pad_normal_enu"));
     br.leg_stiffness_scale_4 = read_vec_v22<4>(body_obj.attr("leg_stiffness_scale_4"));
+    br.asds_enabled = nb::cast<bool>(body_obj.attr("asds_enabled"));
+    br.asds_bid = nb::cast<int>(body_obj.attr("asds_bid"));
+    br.asds_gid = nb::cast<int>(body_obj.attr("asds_gid"));
+    br.asds_qpos_adr = nb::cast<int>(body_obj.attr("asds_qpos_adr"));
+    br.asds_dof_adr = nb::cast<int>(body_obj.attr("asds_dof_adr"));
+    br.asds_half_x_m = nb::cast<double>(body_obj.attr("asds_half_x_m"));
+    br.asds_half_y_m = nb::cast<double>(body_obj.attr("asds_half_y_m"));
+    br.asds_pos_enu = read_vec_v22<3>(body_obj.attr("asds_pos_enu"));
+    br.asds_vel_enu = read_vec_v22<3>(body_obj.attr("asds_vel_enu"));
+    br.asds_accel_enu = read_vec_v22<3>(body_obj.attr("asds_accel_enu"));
+    br.asds_quat_wxyz = read_vec_v22<4>(body_obj.attr("asds_quat_wxyz"));
+    br.asds_omega_world = read_vec_v22<3>(body_obj.attr("asds_omega_world"));
+    br.asds_alpha_world = read_vec_v22<3>(body_obj.attr("asds_alpha_world"));
+    br.asds_normal_enu = read_vec_v22<3>(body_obj.attr("asds_normal_enu"));
+    br.asds_rot_wb = coords::quat_to_rotmat(br.asds_quat_wxyz);
     br.upper_vis_gid = nb::cast<int>(body_obj.attr("upper_vis_gid"));
 
     nb::object hull_set = body_obj.attr("hull_gids");
@@ -394,23 +419,84 @@ public:
     abi::MpcSolutionCpp solve_online_mpc(const abi::MpcRequestCpp& req) override {
         abi::MpcSolutionCpp out{};
         if (online_mpc_.is_none()) return out;
-        nb::object sol = online_mpc_.attr("solve")(
-            nb::arg("time_s") = req.time_s,
-            nb::arg("pos0_enu_m") = std::make_tuple(req.pos0_enu_m[0], req.pos0_enu_m[1], req.pos0_enu_m[2]),
-            nb::arg("vel0_enu_m_s") = std::make_tuple(req.vel0_enu_m_s[0], req.vel0_enu_m_s[1], req.vel0_enu_m_s[2]),
-            nb::arg("mass0_kg") = req.mass0_kg,
-            nb::arg("dry_mass_kg") = req.dry_mass_kg,
-            nb::arg("t_min_n") = req.t_min_n,
-            nb::arg("t_max_n") = req.t_max_n,
-            nb::arg("isp_eff_s") = req.isp_eff_s,
-            nb::arg("gravity_m_s2") = req.gravity_m_s2,
-            nb::arg("v_touchdown_m_s") = req.v_touchdown_m_s,
-            nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(
-                req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1], req.a_aero_now_enu_m_s2[2]
-            ),
-            nb::arg("ground_effect_coeff") = req.ground_effect_coeff,
-            nb::arg("z_target_m") = req.z_target_m
-        );
+        nb::object sol;
+        if (req.n_deck_probes > 0) {
+            nb::list probes;
+            const int np = std::min(req.n_deck_probes, 5);
+            for (int i = 0; i < np; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                probes.append(std::make_tuple(
+                    req.probe_tfs_s[ui],
+                    std::make_tuple(
+                        req.probe_deck_pos_enu[ui][0],
+                        req.probe_deck_pos_enu[ui][1],
+                        req.probe_deck_pos_enu[ui][2]
+                    ),
+                    std::make_tuple(
+                        req.probe_deck_vel_enu[ui][0],
+                        req.probe_deck_vel_enu[ui][1],
+                        req.probe_deck_vel_enu[ui][2]
+                    ),
+                    std::make_tuple(
+                        req.probe_deck_normal_enu[ui][0],
+                        req.probe_deck_normal_enu[ui][1],
+                        req.probe_deck_normal_enu[ui][2]
+                    )
+                ));
+            }
+            sol = online_mpc_.attr("solve")(
+                nb::arg("time_s") = req.time_s,
+                nb::arg("pos0_enu_m") = std::make_tuple(req.pos0_enu_m[0], req.pos0_enu_m[1], req.pos0_enu_m[2]),
+                nb::arg("vel0_enu_m_s") = std::make_tuple(req.vel0_enu_m_s[0], req.vel0_enu_m_s[1], req.vel0_enu_m_s[2]),
+                nb::arg("mass0_kg") = req.mass0_kg,
+                nb::arg("dry_mass_kg") = req.dry_mass_kg,
+                nb::arg("t_min_n") = req.t_min_n,
+                nb::arg("t_max_n") = req.t_max_n,
+                nb::arg("isp_eff_s") = req.isp_eff_s,
+                nb::arg("gravity_m_s2") = req.gravity_m_s2,
+                nb::arg("v_touchdown_m_s") = req.v_touchdown_m_s,
+                nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(
+                    req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1], req.a_aero_now_enu_m_s2[2]
+                ),
+                nb::arg("ground_effect_coeff") = req.ground_effect_coeff,
+                nb::arg("z_target_m") = req.z_target_m,
+                nb::arg("p_target_enu_m") = std::make_tuple(
+                    req.probe_deck_pos_enu[0][0],
+                    req.probe_deck_pos_enu[0][1],
+                    req.probe_deck_pos_enu[0][2]
+                ),
+                nb::arg("v_target_enu_m_s") = std::make_tuple(
+                    req.probe_deck_vel_enu[0][0],
+                    req.probe_deck_vel_enu[0][1],
+                    req.probe_deck_vel_enu[0][2]
+                ),
+                nb::arg("n_target_enu") = std::make_tuple(
+                    req.probe_deck_normal_enu[0][0],
+                    req.probe_deck_normal_enu[0][1],
+                    req.probe_deck_normal_enu[0][2]
+                ),
+                nb::arg("deck_probes") = probes,
+                nb::arg("wave_sync_weight") = req.wave_sync_weight
+            );
+        } else {
+            sol = online_mpc_.attr("solve")(
+                nb::arg("time_s") = req.time_s,
+                nb::arg("pos0_enu_m") = std::make_tuple(req.pos0_enu_m[0], req.pos0_enu_m[1], req.pos0_enu_m[2]),
+                nb::arg("vel0_enu_m_s") = std::make_tuple(req.vel0_enu_m_s[0], req.vel0_enu_m_s[1], req.vel0_enu_m_s[2]),
+                nb::arg("mass0_kg") = req.mass0_kg,
+                nb::arg("dry_mass_kg") = req.dry_mass_kg,
+                nb::arg("t_min_n") = req.t_min_n,
+                nb::arg("t_max_n") = req.t_max_n,
+                nb::arg("isp_eff_s") = req.isp_eff_s,
+                nb::arg("gravity_m_s2") = req.gravity_m_s2,
+                nb::arg("v_touchdown_m_s") = req.v_touchdown_m_s,
+                nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(
+                    req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1], req.a_aero_now_enu_m_s2[2]
+                ),
+                nb::arg("ground_effect_coeff") = req.ground_effect_coeff,
+                nb::arg("z_target_m") = req.z_target_m
+            );
+        }
         out.total_solves = nb::cast<int>(online_mpc_.attr("total_solves"));
         out.total_valid_solves = nb::cast<int>(online_mpc_.attr("total_valid_solves"));
         out.max_iterations = nb::cast<int>(online_mpc_.attr("max_iterations"));
@@ -585,8 +671,40 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.sloped_pad = nb::cast<bool>(pv2.attr("sloped_pad"));
     runner.flags.sensors_v2 = nb::cast<bool>(pv2.attr("sensors_v2"));
     runner.flags.faults_v2 = nb::cast<bool>(pv2.attr("faults_v2"));
+    runner.flags.asds_enabled = nb::cast<bool>(pv2.attr("asds_enabled"));
+    runner.flags.asds_deck_mean_z_m = nb::cast<double>(pv2.attr("asds_deck_mean_z_m"));
+    runner.flags.asds_deck_half_x_m = nb::cast<double>(pv2.attr("asds_deck_half_x_m"));
+    runner.flags.asds_deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));
     runner.flags.gnc_v2_any = nb::cast<bool>(gv2_obj.attr("any_enabled")());
     runner.flags.strict_fsw_isolation = strict_fsw_isolation;
+    if (runner.flags.asds_enabled) {
+        runner.has_asds = true;
+        asds::AsdsWaveConfigCpp wc{};
+        wc.enabled = true;
+        wc.sea_state = nb::cast<int>(pv2.attr("asds_sea_state"));
+        wc.hs_m = nb::cast<double>(pv2.attr("asds_hs_m"));
+        wc.tp_s = nb::cast<double>(pv2.attr("asds_tp_s"));
+        wc.gamma = nb::cast<double>(pv2.attr("asds_gamma"));
+        wc.wave_heading_deg = nb::cast<double>(pv2.attr("asds_wave_heading_deg"));
+        wc.barge_heading_deg = nb::cast<double>(pv2.attr("asds_barge_heading_deg"));
+        wc.anchor_xy_m = read_vec_v22<2>(pv2.attr("asds_anchor_xy_m"));
+        wc.deck_mean_z_m = nb::cast<double>(pv2.attr("asds_deck_mean_z_m"));
+        wc.deck_half_x_m = nb::cast<double>(pv2.attr("asds_deck_half_x_m"));
+        wc.deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));
+        wc.deck_half_thickness_m = nb::cast<double>(pv2.attr("asds_deck_half_thickness_m"));
+        wc.seed = nb::cast<int>(pv2.attr("asds_wave_seed"));
+        wc.rao_scale = nb::cast<double>(pv2.attr("asds_rao_scale"));
+        runner.asds_wave.init(wc);
+        runner.asds_datalink.init(
+            nb::cast<int>(scfg.attr("sensor_seed")),
+            nb::cast<int>(pv2.attr("asds_datalink_delay_steps")),
+            nb::cast<double>(pv2.attr("asds_datalink_pos_noise_m")),
+            nb::cast<double>(pv2.attr("asds_datalink_vel_noise_m_s")),
+            nb::cast<double>(pv2.attr("asds_datalink_att_noise_deg")),
+            nb::cast<double>(pv2.attr("asds_datalink_omega_noise_deg_s")),
+            nb::cast<double>(pv2.attr("asds_datalink_dropout_rate"))
+        );
+    }
 
     nb::object ge_s = plant_obj.attr("ground_effect_settings");
     runner.flags.ground_effect_coeff = nb::cast<double>(ge_s.attr("c_ge"));
@@ -999,6 +1117,10 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("max_bending_moment_nm") = r.max_bending_moment_nm;
     plant_obj.attr("gps_blackout_total_s") = r.gps_blackout_total_s;
     plant_obj.attr("fault_transient_peak_accel_deg_s2") = r.fault_transient_peak_accel_deg_s2;
+    plant_obj.attr("asds_touchdown_deck_tilt_deg") = r.asds_touchdown_deck_tilt_deg;
+    plant_obj.attr("asds_touchdown_heave_m") = r.asds_touchdown_heave_m;
+    plant_obj.attr("asds_touchdown_heave_vel_m_s") = r.asds_touchdown_heave_vel_m_s;
+    plant_obj.attr("asds_ocean_contact") = r.asds_ocean_contact;
 
     if (!fm_obj.is_none()) {
         if (r.has_eo_triggered) fm_obj.attr("engine_out_triggered_time_s") = r.engine_out_triggered_time_s;
@@ -1153,7 +1275,36 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
                 nb::arg("fdir_state") = fdir_st,
                 nb::arg("mpc_solve_ms") = mpc_ms,
                 nb::arg("ground_effect_force_n") = ge_f,
-                nb::arg("mpc_predicted_traj_enu") = mpc_traj
+                nb::arg("mpc_predicted_traj_enu") = mpc_traj,
+                nb::arg("deck_pos_enu_m") =
+                    rf.has_deck_state
+                        ? nb::cast(std::make_tuple(
+                              rf.deck_pos_enu_m[0], rf.deck_pos_enu_m[1], rf.deck_pos_enu_m[2]
+                          ))
+                        : nb::none(),
+                nb::arg("deck_quat_wxyz") =
+                    rf.has_deck_state
+                        ? nb::cast(std::make_tuple(
+                              rf.deck_quat_wxyz[0],
+                              rf.deck_quat_wxyz[1],
+                              rf.deck_quat_wxyz[2],
+                              rf.deck_quat_wxyz[3]
+                          ))
+                        : nb::none(),
+                nb::arg("deck_vel_enu_m_s") =
+                    rf.has_deck_state
+                        ? nb::cast(std::make_tuple(
+                              rf.deck_vel_enu_m_s[0], rf.deck_vel_enu_m_s[1], rf.deck_vel_enu_m_s[2]
+                          ))
+                        : nb::none(),
+                nb::arg("deck_omega_enu_rad_s") =
+                    rf.has_deck_state
+                        ? nb::cast(std::make_tuple(
+                              rf.deck_omega_enu_rad_s[0],
+                              rf.deck_omega_enu_rad_s[1],
+                              rf.deck_omega_enu_rad_s[2]
+                          ))
+                        : nb::none()
             ));
         }
         plant_obj.attr("replay_frames") = frames;
@@ -1299,5 +1450,105 @@ void register_v22_bindings(nb::module_& m) {
             Vec4 q{};
             self.get_com_state(p, v, q, om);
             return std::make_tuple(p, v, q, om);
+        });
+
+    // v2.3.0 ASDS 6DOF Ocean Wave Model & Strictly Causal Wave Predictor bindings
+    nb::class_<asds::AsdsWaveModelCpp>(m, "AsdsWaveModelCpp")
+        .def(
+            "__init__",
+            [](asds::AsdsWaveModelCpp* self,
+               bool enabled,
+               int sea_state,
+               double hs_m,
+               double tp_s,
+               double gamma,
+               double wave_heading_deg,
+               double barge_heading_deg,
+               nb::handle anchor_xy,
+               double deck_mean_z_m,
+               double deck_half_x_m,
+               double deck_half_y_m,
+               double deck_half_thickness_m,
+               int seed,
+               double rao_scale) {
+                new (self) asds::AsdsWaveModelCpp();
+                asds::AsdsWaveConfigCpp c{};
+                c.enabled = enabled;
+                c.sea_state = sea_state;
+                c.hs_m = hs_m;
+                c.tp_s = tp_s;
+                c.gamma = gamma;
+                c.wave_heading_deg = wave_heading_deg;
+                c.barge_heading_deg = barge_heading_deg;
+                c.anchor_xy_m = read_vec_v22<2>(anchor_xy);
+                c.deck_mean_z_m = deck_mean_z_m;
+                c.deck_half_x_m = deck_half_x_m;
+                c.deck_half_y_m = deck_half_y_m;
+                c.deck_half_thickness_m = deck_half_thickness_m;
+                c.seed = seed;
+                c.rao_scale = rao_scale;
+                self->init(c);
+            }
+        )
+        .def("wave_elevation_at", &asds::AsdsWaveModelCpp::wave_elevation_at)
+        .def("evaluate_tuple", [](const asds::AsdsWaveModelCpp& self, double t_s) {
+            const auto d = self.evaluate(t_s);
+            return std::make_tuple(
+                d.pos_enu_m,
+                d.vel_enu_m_s,
+                d.accel_enu_m_s2,
+                d.quat_wxyz,
+                d.omega_world_rad_s,
+                d.alpha_world_rad_s2,
+                d.normal_enu,
+                d.rot_wb,
+                d.roll_rad,
+                d.pitch_rad,
+                d.yaw_rad,
+                d.heave_m,
+                d.tilt_deg
+            );
+        });
+
+    nb::class_<fsw::CausalWavePredictor3DCpp>(m, "CausalWavePredictor3DCpp")
+        .def(
+            "__init__",
+            [](fsw::CausalWavePredictor3DCpp* self, nb::handle anchor_xy, double deck_mean_z_m) {
+                new (self) fsw::CausalWavePredictor3DCpp();
+                self->reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m);
+            }
+        )
+        .def("reset", [](fsw::CausalWavePredictor3DCpp& self, nb::handle anchor_xy, double deck_mean_z_m) {
+            self.reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m);
+        })
+        .def(
+            "observe",
+            [](fsw::CausalWavePredictor3DCpp& self,
+               double t_meas_s,
+               nb::handle pos,
+               nb::handle vel,
+               nb::handle quat,
+               nb::handle om) {
+                self.observe(
+                    t_meas_s,
+                    read_vec_v22<3>(pos),
+                    read_vec_v22<3>(vel),
+                    read_vec_v22<4>(quat),
+                    read_vec_v22<3>(om)
+                );
+            }
+        )
+        .def("predict_tuple", [](const fsw::CausalWavePredictor3DCpp& self, double target_time_s) {
+            const auto p = self.predict(target_time_s);
+            return std::make_tuple(
+                p.valid,
+                p.pos_enu_m,
+                p.vel_enu_m_s,
+                p.normal_enu,
+                p.omega_world_rad_s,
+                p.sigma_heave_m,
+                p.sigma_vz_m_s,
+                p.deck_tilt_deg
+            );
         });
 }

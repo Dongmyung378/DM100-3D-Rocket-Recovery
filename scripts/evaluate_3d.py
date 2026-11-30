@@ -54,6 +54,8 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.m2_preset()
     if preset == "full":
         return PhysicsV2Config.full_v2()
+    if preset == "asds":
+        return PhysicsV2Config.asds_v23()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -66,6 +68,8 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.m2_preset()
     if preset == "full":
         return GncV2Config.full_v2()
+    if preset == "asds":
+        return GncV2Config.asds_v23()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -96,7 +100,11 @@ def _run_one(
             if (scen.physics_v2 is not None and phys_preset != "legacy")
             else _resolve_physics_v2(phys_preset)
         )
-        gnc_v2 = _resolve_gnc_v2(gnc_preset)
+        gnc_v2 = (
+            scen.gnc_v2
+            if (scen.gnc_v2 is not None and gnc_preset != "legacy")
+            else _resolve_gnc_v2(gnc_preset)
+        )
         sensor_seed = _derive_sensor_seed(
             scen.seed, physics_preset=phys_preset, case_index=case_idx
         )
@@ -244,14 +252,14 @@ def main() -> None:
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full"],
-        help="PhysicsV2Config preset ('legacy', 'm1', 'm2', or 'full')",
+        choices=["legacy", "m1", "m2", "full", "asds"],
+        help="PhysicsV2Config preset ('legacy', 'm1', 'm2', 'full', or 'asds')",
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full"],
-        help="GncV2Config preset ('legacy', 'm1', 'm2', or 'full')",
+        choices=["legacy", "m1", "m2", "full", "asds"],
+        help="GncV2Config preset ('legacy', 'm1', 'm2', 'full', or 'asds')",
     )
     parser.add_argument(
         "--strict-fsw-isolation",

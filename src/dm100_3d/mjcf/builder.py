@@ -60,6 +60,8 @@ FOOT_BODY_INERTIA_KG_M2: float = 0.5
 FOOT_RADIUS_M: float = 0.15
 FIN_BODY_MASS_KG: float = 1e-3
 FIN_BODY_INERTIA_KG_M2: float = 1e-3
+ASDS_BARGE_MASS_KG: float = 1.0e8
+ASDS_BARGE_INERTIA_DIAG: tuple[float, float, float] = (5.0e10, 5.0e10, 1.0e11)
 
 
 def build_dm100_mjcf_xml(
@@ -72,6 +74,12 @@ def build_dm100_mjcf_xml(
     pad_slope_deg: float = 0.0,
     pad_slope_azimuth_deg: float = 0.0,
     pad_radius_m: float = 15.0,
+    asds_enabled: bool = False,
+    asds_anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+    asds_deck_mean_z_m: float = 4.0,
+    asds_deck_half_x_m: float = 45.0,
+    asds_deck_half_y_m: float = 26.0,
+    asds_deck_half_thickness_m: float = 1.75,
 ) -> str:
     """Generate parametric float64 RK4 MJCF XML string for DM100 3D."""
     cfg = vehicle or DM100VehicleConfig()
@@ -130,7 +138,8 @@ def build_dm100_mjcf_xml(
     world = ET.SubElement(root, "worldbody")
     ET.SubElement(world, "light", pos="30 -40 80", dir="-0.3 0.4 -0.85", diffuse="0.9 0.9 0.95")
 
-    # Ground plane (bit 0 = ground)
+    # Ground plane (bit 0 = ground; conaffinity=6 avoids self-collision with ASDS freejoint deck)
+    ground_conaffinity = "6" if asds_enabled else "7"
     ET.SubElement(
         world,
         "geom",
@@ -140,7 +149,7 @@ def build_dm100_mjcf_xml(
         size="500 500 0.1",
         material="ground_mat",
         contype="1",
-        conaffinity="7",
+        conaffinity=ground_conaffinity,
         friction=f"{gear.friction_coefficient:.4f} 0.005 0.0001",
         solref="0.006 1.0",
         solimp="0.95 0.99 0.001",
@@ -361,6 +370,44 @@ def build_dm100_mjcf_xml(
             conaffinity="0",
         )
 
+    if asds_enabled:
+        # High-inertia <freejoint> ASDS moving deck placed AFTER booster (zero booster qpos shift)
+        # Origin sits at top-deck landing center; box geom extends downward [-2*half_thick, 0].
+        ax, ay = float(asds_anchor_xy_m[0]), float(asds_anchor_xy_m[1])
+        az = float(asds_deck_mean_z_m)
+        hx = float(asds_deck_half_x_m)
+        hy = float(asds_deck_half_y_m)
+        hz = float(asds_deck_half_thickness_m)
+        barge = ET.SubElement(world, "body", name="asds_deck", pos=f"{ax:.4f} {ay:.4f} {az:.4f}")
+        ET.SubElement(barge, "freejoint", name="asds_free")
+        ET.SubElement(
+            barge,
+            "inertial",
+            pos="0 0 0",
+            mass=f"{ASDS_BARGE_MASS_KG:.6e}",
+            diaginertia=(
+                f"{ASDS_BARGE_INERTIA_DIAG[0]:.6e} "
+                f"{ASDS_BARGE_INERTIA_DIAG[1]:.6e} "
+                f"{ASDS_BARGE_INERTIA_DIAG[2]:.6e}"
+            ),
+        )
+        asds_contype = "8" if upper_attached else "1"
+        asds_conaffinity = "0" if upper_attached else "6"
+        ET.SubElement(
+            barge,
+            "geom",
+            name="asds_deck_geom",
+            type="box",
+            pos=f"0 0 {-hz:.4f}",
+            size=f"{hx:.4f} {hy:.4f} {hz:.4f}",
+            material="pad_mat",
+            contype=asds_contype,
+            conaffinity=asds_conaffinity,
+            friction=f"{gear.friction_coefficient:.4f} 0.005 0.0001",
+            solref="0.006 1.0",
+            solimp="0.95 0.99 0.001",
+        )
+
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode")
 
@@ -375,6 +422,12 @@ def compile_dm100_model(
     pad_slope_deg: float = 0.0,
     pad_slope_azimuth_deg: float = 0.0,
     pad_radius_m: float = 15.0,
+    asds_enabled: bool = False,
+    asds_anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+    asds_deck_mean_z_m: float = 4.0,
+    asds_deck_half_x_m: float = 45.0,
+    asds_deck_half_y_m: float = 26.0,
+    asds_deck_half_thickness_m: float = 1.75,
 ) -> tuple[mujoco.MjModel, mujoco.MjData]:
     """Build and compile the DM100 3D MuJoCo model and data pair."""
     xml = build_dm100_mjcf_xml(
@@ -386,6 +439,12 @@ def compile_dm100_model(
         pad_slope_deg=pad_slope_deg,
         pad_slope_azimuth_deg=pad_slope_azimuth_deg,
         pad_radius_m=pad_radius_m,
+        asds_enabled=asds_enabled,
+        asds_anchor_xy_m=asds_anchor_xy_m,
+        asds_deck_mean_z_m=asds_deck_mean_z_m,
+        asds_deck_half_x_m=asds_deck_half_x_m,
+        asds_deck_half_y_m=asds_deck_half_y_m,
+        asds_deck_half_thickness_m=asds_deck_half_thickness_m,
     )
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)

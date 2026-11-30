@@ -142,6 +142,14 @@ public:
     bool has_radar_foot_height_{false};
     double radar_foot_height_m_{0.0};
 
+    // v2.3.0 causal ASDS barge datalink latch for moving-deck radar plane fusion
+    bool has_deck_state_{false};
+    double last_deck_t_{0.0};
+    Vec3 last_deck_p_{0.0, 0.0, 0.0};
+    Vec3 last_deck_v_{0.0, 0.0, 0.0};
+    Vec4 last_deck_q_{1.0, 0.0, 0.0, 0.0};
+    Vec3 last_deck_om_{0.0, 0.0, 0.0};
+
     void init(
         const abi::VehicleConfigCpp& veh,
         const atmo::AtmosphereLUTCORE* atmo_ptr,
@@ -843,6 +851,16 @@ private:
                     joseph_update(H_att, R_att_st, y_att, 3, 1.0, 0.45);
                 }
 
+                // 2b. Latch causal ASDS barge datalink packet when valid
+                if (pkt.deck_datalink_valid) {
+                    has_deck_state_ = true;
+                    last_deck_t_ = pkt.deck_datalink_time_s;
+                    last_deck_p_ = pkt.deck_pos_enu_m;
+                    last_deck_v_ = pkt.deck_vel_enu_m_s;
+                    last_deck_q_ = coords::normalize_quat_wxyz(pkt.deck_quat_wxyz, true);
+                    last_deck_om_ = pkt.deck_omega_world_rad_s;
+                }
+
                 // 3. Base-mounted slant radar altimeter with ray-intersection gating
                 has_radar_foot_height_ = false;
                 if (pkt.radar_alt_valid && (!pkt.upper_attached) && (!pkt.on_pad)) {
@@ -851,41 +869,118 @@ private:
                     const Mat3 r_wb_r = coords::quat_to_rotmat(q);
                     const double cos_th = clamp_val(r_wb_r[8], -1.0, 1.0);
                     const double tilt_rad = std::acos(cos_th);
-                    has_radar_foot_height_ = true;
-                    radar_foot_height_m_ =
-                        pkt.radar_range_m * std::max(cos_th, 0.5) - (0.0 - vehicle.gear_foot_station_m);
-
                     const Vec3 p_base_est{
                         p[0] - r_wb_r[2] * mp_r.cg_station_m,
                         p[1] - r_wb_r[5] * mp_r.cg_station_m,
                         p[2] - r_wb_r[8] * mp_r.cg_station_m,
                     };
                     const Vec3 d_ray{-r_wb_r[2], -r_wb_r[5], -r_wb_r[8]};
-                    if (d_ray[2] < -0.5) {
-                        const double t_hit = std::max(0.0, -p_base_est[2] / d_ray[2]);
-                        const double r_hit_est = std::hypot(
-                            p_base_est[0] + t_hit * d_ray[0], p_base_est[1] + t_hit * d_ray[1]
-                        );
-                        if ((r_hit_est <= 12.0 || r_hit_est >= 25.0) && p[2] < 300.0 &&
-                            rad2deg(tilt_rad) < 15.0) {
-                            const double inv_c = 1.0 / std::max(cos_th, 0.5);
-                            const double h_pred = (p[2] - mp_r.cg_station_m * cos_th) * inv_c;
-                            const double y_rad = pkt.radar_range_m - h_pred;
-                            const double sig_th = std::max(
-                                deg2rad(0.15), std::sqrt(std::max(P(6, 6) + P(7, 7), 1e-8))
+
+                    if (gnc_v2.use_asds_landing) {
+                        if (has_deck_state_) {
+                            const double dt_d = clamp_val(pkt.measurement_time_s - last_deck_t_, 0.0, 0.5);
+                            const Vec3 p_d_est{
+                                last_deck_p_[0] + last_deck_v_[0] * dt_d,
+                                last_deck_p_[1] + last_deck_v_[1] * dt_d,
+                                last_deck_p_[2] + last_deck_v_[2] * dt_d,
+                            };
+                            Vec4 q_d_est = last_deck_q_;
+                            const double om_d_norm = norm3(last_deck_om_);
+                            if (om_d_norm > 1e-12 && dt_d > 0.0) {
+                                const Vec4 dq_d =
+                                    coords::axis_angle_to_quat_wxyz(last_deck_om_, om_d_norm * dt_d);
+                                q_d_est = coords::normalize_quat_wxyz(
+                                    coords::quat_multiply_wxyz(dq_d, last_deck_q_), true
+                                );
+                            }
+                            const Mat3 r_d_est = coords::quat_to_rotmat(q_d_est);
+                            const Vec3 n_deck{r_d_est[2], r_d_est[5], r_d_est[8]};
+                            const double denom = v3_dot(n_deck, d_ray);
+                            if (denom < -0.5) {
+                                const double neg_denom = -denom;
+                                has_radar_foot_height_ = true;
+                                radar_foot_height_m_ =
+                                    pkt.radar_range_m * std::max(neg_denom, 0.5) -
+                                    (0.0 - vehicle.gear_foot_station_m);
+                                const Vec3 dp_bd = v3_sub(p_base_est, p_d_est);
+                                const double t_deck = v3_dot(n_deck, dp_bd) / neg_denom;
+                                if (t_deck >= 0.0) {
+                                    const Vec3 dh{
+                                        p_base_est[0] + t_deck * d_ray[0] - p_d_est[0],
+                                        p_base_est[1] + t_deck * d_ray[1] - p_d_est[1],
+                                        p_base_est[2] + t_deck * d_ray[2] - p_d_est[2],
+                                    };
+                                    const double lx =
+                                        r_d_est[0] * dh[0] + r_d_est[3] * dh[1] + r_d_est[6] * dh[2];
+                                    const double ly =
+                                        r_d_est[1] * dh[0] + r_d_est[4] * dh[1] + r_d_est[7] * dh[2];
+                                    if (std::abs(lx) <= 43.0 && std::abs(ly) <= 24.0 &&
+                                        (p_base_est[2] - p_d_est[2]) < 300.0 &&
+                                        rad2deg(tilt_rad) < 15.0) {
+                                        const double y_rad = pkt.radar_range_m - t_deck;
+                                        const double sig_th = std::max(
+                                            deg2rad(0.15),
+                                            std::sqrt(std::max(P(6, 6) + P(7, 7), 1e-8))
+                                        );
+                                        const double term_t =
+                                            std::max(t_deck, 0.0) * std::tan(tilt_rad) * sig_th;
+                                        const double r_rad =
+                                            0.10 * 0.10 + term_t * term_t + 0.05 * 0.05 +
+                                            (0.25 * dt_d) * (0.25 * dt_d);
+                                        double h_rad[15]{};
+                                        h_rad[0] = n_deck[0] / neg_denom;
+                                        h_rad[1] = n_deck[1] / neg_denom;
+                                        h_rad[2] = n_deck[2] / neg_denom;
+                                        double s_rad = r_rad;
+                                        for (std::size_t a = 0; a < 3; ++a) {
+                                            for (std::size_t b = 0; b < 3; ++b) {
+                                                s_rad += h_rad[a] * P(a, b) * h_rad[b];
+                                            }
+                                        }
+                                        if (std::abs(y_rad) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
+                                            joseph_update(h_rad, &r_rad, &y_rad, 1, 1.0, 0.45);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            has_radar_foot_height_ = true;
+                            radar_foot_height_m_ =
+                                pkt.radar_range_m * std::max(cos_th, 0.5) -
+                                (0.0 - vehicle.gear_foot_station_m);
+                        }
+                    } else {
+                        has_radar_foot_height_ = true;
+                        radar_foot_height_m_ =
+                            pkt.radar_range_m * std::max(cos_th, 0.5) -
+                            (0.0 - vehicle.gear_foot_station_m);
+                        if (d_ray[2] < -0.5) {
+                            const double t_hit = std::max(0.0, -p_base_est[2] / d_ray[2]);
+                            const double r_hit_est = std::hypot(
+                                p_base_est[0] + t_hit * d_ray[0], p_base_est[1] + t_hit * d_ray[1]
                             );
-                            const double slope_var =
-                                (r_hit_est <= 15.0)
-                                    ? (r_hit_est * std::tan(deg2rad(2.5))) *
-                                          (r_hit_est * std::tan(deg2rad(2.5)))
-                                    : 0.0;
-                            const double term_t = std::max(h_pred, 0.0) * std::tan(tilt_rad) * sig_th;
-                            const double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
-                            double h_rad[15]{};
-                            h_rad[2] = inv_c;
-                            const double s_rad = inv_c * inv_c * P(2, 2) + r_rad;
-                            if (std::abs(y_rad) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
-                                joseph_update(h_rad, &r_rad, &y_rad, 1, 1.0, 0.45);
+                            if ((r_hit_est <= 12.0 || r_hit_est >= 25.0) && p[2] < 300.0 &&
+                                rad2deg(tilt_rad) < 15.0) {
+                                const double inv_c = 1.0 / std::max(cos_th, 0.5);
+                                const double h_pred = (p[2] - mp_r.cg_station_m * cos_th) * inv_c;
+                                const double y_rad = pkt.radar_range_m - h_pred;
+                                const double sig_th = std::max(
+                                    deg2rad(0.15), std::sqrt(std::max(P(6, 6) + P(7, 7), 1e-8))
+                                );
+                                const double slope_var =
+                                    (r_hit_est <= 15.0)
+                                        ? (r_hit_est * std::tan(deg2rad(2.5))) *
+                                              (r_hit_est * std::tan(deg2rad(2.5)))
+                                        : 0.0;
+                                const double term_t =
+                                    std::max(h_pred, 0.0) * std::tan(tilt_rad) * sig_th;
+                                const double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
+                                double h_rad[15]{};
+                                h_rad[2] = inv_c;
+                                const double s_rad = inv_c * inv_c * P(2, 2) + r_rad;
+                                if (std::abs(y_rad) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
+                                    joseph_update(h_rad, &r_rad, &y_rad, 1, 1.0, 0.45);
+                                }
                             }
                         }
                     }

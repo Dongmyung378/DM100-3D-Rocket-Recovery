@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.stats import norm
 
-from dm100_3d.config import G0, PhysicsV2Config
+from dm100_3d.config import G0, GncV2Config, PhysicsV2Config
 from dm100_3d.gnc.mekf import SensorConfig3D
 from dm100_3d.physics import Atmosphere3DSettings, Wind3DConfig
 from dm100_3d.sim_3d import Disturbances3D, Scenario3D
@@ -1486,6 +1486,736 @@ def build_envelope_boundary_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_edge_asds_suite() -> list[Scenario3D]:
+    """32-case v2.3.0 Autonomous Spaceport Drone Ship (ASDS) boundary & fault suite.
+
+    Covers Sea States 2–5, all wave/barge relative headings (head/beam/quartering/following),
+    worst-phase sweeps, RF datalink delay/dropout, reentry GPS blackout, Dryden turbulence,
+    displaced barge station-keeping (trim boostback), post-separation EO & Fin-Jam on ASDS,
+    and autonomous RTLS<->ASDS mode selection at separation.
+    """
+    base_gnc = GncV2Config.asds_v23()
+    nom_imu = SensorConfig3D(
+        position_noise_m=0.5,
+        velocity_noise_m_s=0.15,
+        attitude_noise_deg=0.05,
+        gyro_noise_deg_s=0.05,
+        accel_noise_m_s2=0.05,
+        gyro_bias_deg_s=(0.02, -0.02, 0.02),
+        dropout_rate=0.04,
+    )
+    harsh_imu = SensorConfig3D(
+        position_noise_m=0.9,
+        velocity_noise_m_s=0.22,
+        attitude_noise_deg=0.07,
+        gyro_noise_deg_s=0.06,
+        accel_noise_m_s2=0.06,
+        gyro_bias_deg_s=(0.03, -0.03, 0.03),
+        dropout_rate=0.07,
+        observation_delay_steps=1,
+        action_delay_steps=1,
+    )
+    cases: list[Scenario3D] = []
+
+    def add(
+        name: str,
+        *,
+        sea_state: int = 3,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        wave_seed: int = 23100,
+        anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        gx: float = 0.0,
+        ax: float = 0.0,
+        ex: float = 0.0,
+        gy: float = 0.0,
+        ay: float = 0.0,
+        ey: float = 0.0,
+        gust_amp: float = 0.0,
+        gust_az: float = 1.57,
+        gust_start: float = 430.0,
+        gust_alt: float = 1_500.0,
+        rho_scale: float = 1.0,
+        thrust_scale: float = 1.0,
+        drag_scale: float = 1.0,
+        mass_scale: float = 1.0,
+        dryden_sigma: float = 1.5,
+        blackout_s: float = 0.0,
+        dl_delay: int = 3,
+        dl_drop: float = 0.02,
+        eo_index: int | None = None,
+        eo_phase: str | None = None,
+        eo_phase_elapsed_s: float = 2.0,
+        fin_jam_index: int | None = None,
+        fin_jam_deg: float = 0.0,
+        sensors: SensorConfig3D | None = None,
+        gnc_override: GncV2Config | None = None,
+        expected_mode: str | None = "ASDS",
+        seed: int = 23100,
+    ) -> None:
+        wx_a, wx_f = _prof_unclipped(gx, ax, ex)
+        wy_a, wy_f = _prof_unclipped(gy, ay, ey)
+        pv2 = replace(
+            PhysicsV2Config.asds_v23(
+                sea_state=sea_state,
+                wave_heading_deg=wave_heading_deg,
+                barge_heading_deg=barge_heading_deg,
+                anchor_xy_m=anchor_xy_m,
+                wave_seed=wave_seed,
+            ),
+            dryden_sigma_m_s=dryden_sigma,
+            gps_blackout_duration_s=blackout_s,
+            asds_datalink_delay_steps=dl_delay,
+            asds_datalink_dropout_rate=dl_drop,
+            engine_out_index=eo_index,
+            engine_out_phase=eo_phase,
+            engine_out_phase_elapsed_s=eo_phase_elapsed_s,
+            fin_jam_index=fin_jam_index,
+            fin_jam_phase="aero_glide" if fin_jam_index is not None else None,
+            fin_jam_phase_elapsed_s=6.0,
+            fin_jam_angle_deg=fin_jam_deg,
+        )
+        gv2 = (
+            gnc_override
+            if gnc_override is not None
+            else replace(base_gnc, asds_anchor_xy_m=anchor_xy_m)
+        )
+        cases.append(
+            Scenario3D(
+                name=name,
+                atmosphere=Atmosphere3DSettings(
+                    latitude_deg=37.0, coriolis_enabled=True, density_scale=rho_scale
+                ),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                    gust_amplitude_m_s=gust_amp,
+                    gust_azimuth_rad=gust_az,
+                    gust_start_s=gust_start,
+                    gust_duration_s=80.0,
+                    gust_altitude_center_m=gust_alt,
+                    gust_altitude_half_width_m=2_500.0,
+                ),
+                disturbances=Disturbances3D(
+                    thrust_scale=thrust_scale,
+                    drag_scale=drag_scale,
+                    initial_mass_scale=mass_scale,
+                ),
+                sensors=sensors or nom_imu,
+                seed=seed,
+                physics_v2=pv2,
+                gnc_v2=gv2,
+                expected_mission_mode=expected_mode,
+                suite_metadata={
+                    "suite": "edge-asds",
+                    "sea_state": sea_state,
+                    "wave_heading_deg": wave_heading_deg,
+                    "barge_heading_deg": barge_heading_deg,
+                    "expected_mode": expected_mode,
+                },
+            )
+        )
+
+    # 1-10: SS2 & SS3 nominal, heading coverage, and wave-phase sweep
+    add(
+        "asds-01-ss2-calm-nominal",
+        sea_state=2,
+        wave_heading_deg=0.0,
+        dryden_sigma=0.8,
+        wave_seed=23101,
+        seed=23101,
+    )
+    add(
+        "asds-02-ss3-nominal-hero",
+        sea_state=3,
+        wave_heading_deg=35.0,
+        gx=3.0,
+        ax=8.0,
+        gy=2.5,
+        ay=7.0,
+        dryden_sigma=1.5,
+        wave_seed=23102,
+        seed=23102,
+    )
+    add(
+        "asds-03-ss3-head-sea",
+        sea_state=3,
+        wave_heading_deg=0.0,
+        gx=6.0,
+        ax=14.0,
+        wave_seed=23103,
+        seed=23103,
+    )
+    add(
+        "asds-04-ss3-beam-sea",
+        sea_state=3,
+        wave_heading_deg=90.0,
+        gy=6.0,
+        ay=14.0,
+        wave_seed=23104,
+        seed=23104,
+    )
+    add(
+        "asds-05-ss3-quartering-135",
+        sea_state=3,
+        wave_heading_deg=135.0,
+        gx=-5.0,
+        ax=12.0,
+        gy=5.0,
+        ay=-12.0,
+        ex=1.0,
+        ey=-1.0,
+        wave_seed=23105,
+        seed=23105,
+    )
+    add(
+        "asds-06-ss3-following-180",
+        sea_state=3,
+        wave_heading_deg=180.0,
+        barge_heading_deg=45.0,
+        gx=-6.0,
+        ax=-13.0,
+        wave_seed=23106,
+        seed=23106,
+    )
+    add(
+        "asds-07-ss3-phase-a",
+        sea_state=3,
+        wave_heading_deg=50.0,
+        gx=4.0,
+        ax=10.0,
+        wave_seed=23107,
+        seed=23107,
+    )
+    add(
+        "asds-08-ss3-phase-b",
+        sea_state=3,
+        wave_heading_deg=50.0,
+        gx=4.0,
+        ax=10.0,
+        wave_seed=23108,
+        seed=23108,
+    )
+    add(
+        "asds-09-ss3-phase-c",
+        sea_state=3,
+        wave_heading_deg=50.0,
+        gx=4.0,
+        ax=10.0,
+        wave_seed=23109,
+        seed=23109,
+    )
+    add(
+        "asds-10-ss3-phase-d",
+        sea_state=3,
+        wave_heading_deg=50.0,
+        gx=4.0,
+        ax=10.0,
+        wave_seed=23110,
+        seed=23110,
+    )
+
+    # 11-22: SS4 rough seas (roll/heave/blackout/turbulence/datalink/dispersions)
+    add(
+        "asds-11-ss4-moderate-head",
+        sea_state=4,
+        wave_heading_deg=0.0,
+        gx=7.0,
+        ax=15.0,
+        dryden_sigma=2.2,
+        wave_seed=23111,
+        seed=23111,
+    )
+    add(
+        "asds-12-ss4-beam-roll",
+        sea_state=4,
+        wave_heading_deg=90.0,
+        gy=7.0,
+        ay=15.0,
+        dryden_sigma=2.2,
+        wave_seed=23112,
+        seed=23112,
+    )
+    add(
+        "asds-13-ss4-quartering-rough-hero",
+        sea_state=4,
+        wave_heading_deg=50.0,
+        gx=5.5,
+        ax=13.0,
+        gy=5.5,
+        ay=13.0,
+        dryden_sigma=2.5,
+        blackout_s=30.0,
+        wave_seed=23113,
+        seed=23113,
+    )
+    add(
+        "asds-14-ss4-barge-yaw-60",
+        sea_state=4,
+        wave_heading_deg=25.0,
+        barge_heading_deg=60.0,
+        gx=6.0,
+        ax=14.0,
+        gy=-5.0,
+        ay=-12.0,
+        dryden_sigma=2.2,
+        wave_seed=23114,
+        seed=23114,
+    )
+    add(
+        "asds-15-ss4-high-delay-dropout",
+        sea_state=4,
+        wave_heading_deg=45.0,
+        gx=5.0,
+        ax=12.0,
+        gy=5.0,
+        ay=12.0,
+        dl_delay=5,
+        dl_drop=0.15,
+        sensors=harsh_imu,
+        dryden_sigma=2.2,
+        wave_seed=23115,
+        seed=23115,
+    )
+    add(
+        "asds-16-ss4-phase-a",
+        sea_state=4,
+        wave_heading_deg=75.0,
+        gx=-5.0,
+        ax=-12.0,
+        gy=5.0,
+        ay=12.0,
+        dryden_sigma=2.2,
+        wave_seed=23116,
+        seed=23116,
+    )
+    add(
+        "asds-17-ss4-phase-b",
+        sea_state=4,
+        wave_heading_deg=105.0,
+        gx=5.0,
+        ax=12.0,
+        gy=-5.0,
+        ay=-12.0,
+        dryden_sigma=2.2,
+        wave_seed=23117,
+        seed=23117,
+    )
+    add(
+        "asds-18-ss4-heavy-low-thrust",
+        sea_state=4,
+        wave_heading_deg=40.0,
+        mass_scale=1.006,
+        thrust_scale=0.98,
+        rho_scale=1.04,
+        gx=5.0,
+        ax=12.0,
+        dryden_sigma=2.0,
+        wave_seed=23118,
+        seed=23118,
+    )
+    add(
+        "asds-19-ss4-light-high-thrust",
+        sea_state=4,
+        wave_heading_deg=40.0,
+        mass_scale=0.994,
+        thrust_scale=1.02,
+        drag_scale=0.92,
+        gy=-5.0,
+        ay=-12.0,
+        dryden_sigma=2.0,
+        wave_seed=23119,
+        seed=23119,
+    )
+    add(
+        "asds-20-ss4-gust-terminal-deck",
+        sea_state=4,
+        wave_heading_deg=60.0,
+        gx=4.5,
+        ax=11.0,
+        gy=4.5,
+        ay=11.0,
+        gust_amp=4.0,
+        gust_az=1.57,
+        gust_start=390.0,
+        gust_alt=1_500.0,
+        dryden_sigma=2.0,
+        wave_seed=23120,
+        seed=23120,
+    )
+    add(
+        "asds-21-ss4-dryden-turbulence",
+        sea_state=4,
+        wave_heading_deg=35.0,
+        gx=6.0,
+        ax=14.0,
+        gy=-4.0,
+        ay=-10.0,
+        dryden_sigma=3.5,
+        wave_seed=23121,
+        seed=23121,
+    )
+    add(
+        "asds-22-ss4-gps-blackout-45s",
+        sea_state=4,
+        wave_heading_deg=45.0,
+        gx=5.0,
+        ax=12.0,
+        gy=4.0,
+        ay=10.0,
+        blackout_s=45.0,
+        dryden_sigma=2.2,
+        wave_seed=23122,
+        seed=23122,
+    )
+
+    # 23-24: Displaced drone-ship station (triggers trim boostback + crossrange steering)
+    add(
+        "asds-23-ss3-displaced-barge-short",
+        sea_state=3,
+        wave_heading_deg=30.0,
+        anchor_xy_m=(345_000.0, -5_600.0),
+        gx=4.0,
+        ax=10.0,
+        wave_seed=23123,
+        seed=23123,
+    )
+    add(
+        "asds-24-ss3-displaced-barge-cross",
+        sea_state=3,
+        wave_heading_deg=60.0,
+        anchor_xy_m=(358_000.0, -2_100.0),
+        gy=4.0,
+        ay=10.0,
+        wave_seed=23124,
+        seed=23124,
+    )
+
+    # 25-28: Fault injection on ASDS (EO during entry/landing + Aero-glide Fin-Jam)
+    add(
+        "asds-25-ss3-eo-entry-burn",
+        sea_state=3,
+        wave_heading_deg=30.0,
+        gx=4.0,
+        ax=10.0,
+        eo_index=1,
+        eo_phase="entry_burn",
+        eo_phase_elapsed_s=4.0,
+        wave_seed=23125,
+        seed=23125,
+    )
+    add(
+        "asds-26-ss3-eo-landing-burn",
+        sea_state=3,
+        wave_heading_deg=45.0,
+        gy=4.0,
+        ay=10.0,
+        eo_index=4,
+        eo_phase="landing_burn",
+        eo_phase_elapsed_s=1.0,
+        wave_seed=23126,
+        seed=23126,
+    )
+    add(
+        "asds-27-ss3-fin-jam-pos8deg",
+        sea_state=3,
+        wave_heading_deg=35.0,
+        gx=4.0,
+        ax=10.0,
+        fin_jam_index=0,
+        fin_jam_deg=8.0,
+        wave_seed=23127,
+        seed=23127,
+    )
+    add(
+        "asds-28-ss3-fin-jam-neg8deg",
+        sea_state=3,
+        wave_heading_deg=55.0,
+        gy=-4.0,
+        ay=-10.0,
+        fin_jam_index=2,
+        fin_jam_deg=-8.0,
+        wave_seed=23128,
+        seed=23128,
+    )
+
+    # 29-30: Autonomous RTLS<->ASDS mode selection at stage separation
+    add(
+        "asds-29-ss3-auto-select-asds",
+        sea_state=3,
+        wave_heading_deg=35.0,
+        gx=4.0,
+        ax=10.0,
+        gnc_override=replace(base_gnc, asds_auto_select=True, asds_rtls_min_prop_kg=12_800.0),
+        expected_mode="ASDS",
+        wave_seed=23129,
+        seed=23129,
+    )
+    add(
+        "asds-30-ss3-auto-select-rtls",
+        sea_state=3,
+        wave_heading_deg=35.0,
+        gx=4.0,
+        ax=10.0,
+        gnc_override=replace(base_gnc, asds_auto_select=True, asds_rtls_min_prop_kg=11_500.0),
+        expected_mode="RTLS",
+        wave_seed=23130,
+        seed=23130,
+    )
+
+    # 31-32: Sea State 5 extreme stress boundary cases
+    add(
+        "asds-31-ss5-extreme-head",
+        sea_state=5,
+        wave_heading_deg=0.0,
+        gx=9.0,
+        ax=17.0,
+        dryden_sigma=2.8,
+        wave_seed=23131,
+        seed=23131,
+    )
+    add(
+        "asds-32-ss5-extreme-quartering",
+        sea_state=5,
+        wave_heading_deg=40.0,
+        gx=7.5,
+        ax=16.0,
+        gy=6.5,
+        ay=14.0,
+        dryden_sigma=2.8,
+        wave_seed=23132,
+        seed=23132,
+    )
+    return cases
+
+
+def build_mc_asds_suite(
+    *,
+    n_replicates: int = 10,
+    per_replicate: int = 50,
+    root_seed: int = 202623,
+) -> list[Scenario3D]:
+    """500-case (10 x 50 Replicated LHS) ASDS Sea States 2-4 Monte Carlo suite.
+
+    Iman-Conover rank correlations enforce realistic marine meteorology & vehicle couplings:
+      - rho(|wind_ground|, Hs)           = +0.70 (stronger winds accompany rougher seas)
+      - rho(dryden_sigma, |wind_ground|) = +0.65
+      - rho(I_lat, dry_mass)             = +0.70
+      - rho(f1, f2)                      = +0.80
+    """
+    n_dim = 22
+    root_ss = np.random.SeedSequence(int(root_seed))
+    rep_seeds = root_ss.spawn(n_replicates)
+    base_phys = PhysicsV2Config.asds_v23(sea_state=3)
+    base_gnc = GncV2Config.asds_v23()
+    cases: list[Scenario3D] = []
+    global_idx = 0
+
+    for rep_id, r_ss in enumerate(rep_seeds):
+        rng = np.random.default_rng(r_ss)
+        u = _lhs_uniform(per_replicate, n_dim, rng)
+
+        # 0: Significant wave height Hs across SS2-SS4 [0.5, 2.5] m
+        hs = 0.5 + 2.0 * u[:, 0]
+        # 1: Surface wind speed magnitude [1.0, 10.5] m/s, correlated +0.70 with Hs
+        vg_mag_raw = np.clip(norm.ppf(u[:, 1]) * 2.2 + 5.2, 0.5, 10.5)
+        vg_mag = _iman_conover_pair(hs, vg_mag_raw, 0.70, rng)
+        # 2: Dryden turbulence sigma [0.8, 3.2] m/s, correlated +0.65 with vg_mag
+        dryden_raw = np.clip(norm.ppf(u[:, 2]) * 0.55 + 1.75, 0.8, 3.2)
+        dryden = _iman_conover_pair(vg_mag, dryden_raw, 0.65, rng)
+        # 3: Peak wave period residual Tp = 4.9 + 1.9 * Hs + N(0, 0.45)
+        tp = np.clip(4.9 + 1.9 * hs + norm.ppf(u[:, 3]) * 0.45, 4.5, 11.2)
+        # 4: JONSWAP gamma [2.5, 4.0]
+        gamma = 2.5 + 1.5 * u[:, 4]
+        # 5-6: Wave heading & barge heading [0, 360) deg
+        wave_hdg = 360.0 * u[:, 5]
+        barge_hdg = 360.0 * u[:, 6]
+        # 7: Hydrodynamic RAO scale N(1.0, 0.06) clipped [0.85, 1.15]
+        rao_sc = np.clip(1.0 + norm.ppf(u[:, 7]) * 0.06, 0.85, 1.15)
+        # 8-9: Wind azimuth & aloft ratio
+        w_az = 2.0 * pi * u[:, 8]
+        va_ratio = np.clip(2.0 + norm.ppf(u[:, 9]) * 0.35, 1.2, 2.8)
+        # 10-11: Wind forecast error & density scale
+        w_err = np.clip(norm.ppf(u[:, 10]) * 0.9, -2.5, 2.5)
+        rho_sc = np.clip(1.0 + norm.ppf(u[:, 11]) * 0.025, 0.92, 1.08)
+        # 12-14: Thrust, drag, dry mass scales
+        thr_sc = np.clip(1.0 + norm.ppf(u[:, 12]) * 0.008, 0.975, 1.025)
+        drag_sc = np.clip(1.0 + norm.ppf(u[:, 13]) * 0.04, 0.88, 1.12)
+        mass_sc = np.clip(1.0 + norm.ppf(u[:, 14]) * 0.0025, 0.992, 1.008)
+        # 15: Inertia scale correlated +0.70 with mass_sc
+        inert_raw = np.clip(1.0 + norm.ppf(u[:, 15]) * 0.015, 0.95, 1.05)
+        inert_sc = _iman_conover_pair(mass_sc, inert_raw, 0.70, rng)
+        # 16-17: Flex mode 1 & 2 frequency scales (rho = +0.80)
+        f1_sc = np.clip(1.0 + norm.ppf(u[:, 16]) * 0.04, 0.88, 1.12)
+        f2_raw = np.clip(1.0 + norm.ppf(u[:, 17]) * 0.04, 0.88, 1.12)
+        f2_sc = _iman_conover_pair(f1_sc, f2_raw, 0.80, rng)
+        # 18-19: Gyro bias & RF datalink dropout
+        gb_mag = np.clip(norm.ppf(u[:, 18]) * 0.012 + 0.02, 0.005, 0.055)
+        dl_drop = 0.01 + 0.05 * u[:, 19]
+        # 20: GPS blackout (20% probability of 15-35s blackout)
+        bo_s = np.where(u[:, 20] > 0.80, 15.0 + 20.0 * ((u[:, 20] - 0.80) / 0.20), 0.0)
+        # 21: Sensor noise multiplier
+        sens_sc = np.clip(1.0 + norm.ppf(u[:, 21]) * 0.25, 0.5, 1.7)
+
+        for local_i in range(per_replicate):
+            hs_i = float(hs[local_i])
+            ss_band = 2 if hs_i < 1.0 else (3 if hs_i < 1.75 else 4)
+            vg_i = float(vg_mag[local_i])
+            az_i = float(w_az[local_i])
+            va_i = min(20.0, vg_i * float(va_ratio[local_i]))
+            gx_i, gy_i = vg_i * cos(az_i), vg_i * sin(az_i)
+            ax_i, ay_i = va_i * cos(az_i), va_i * sin(az_i)
+            wx_a, wx_f = _prof_unclipped(gx_i, ax_i, float(w_err[local_i]))
+            wy_a, wy_f = _prof_unclipped(gy_i, ay_i, -0.5 * float(w_err[local_i]))
+            gb_i = float(gb_mag[local_i])
+            sc_i = float(sens_sc[local_i])
+            dl_delay_i = 2 + (global_idx % 3)
+
+            pv2 = replace(
+                base_phys,
+                asds_sea_state=ss_band,
+                asds_hs_m=hs_i,
+                asds_tp_s=float(tp[local_i]),
+                asds_gamma=float(gamma[local_i]),
+                asds_wave_heading_deg=float(wave_hdg[local_i]),
+                asds_barge_heading_deg=float(barge_hdg[local_i]),
+                asds_rao_scale=float(rao_sc[local_i]),
+                asds_wave_seed=240_000 + global_idx,
+                asds_datalink_delay_steps=dl_delay_i,
+                asds_datalink_dropout_rate=float(dl_drop[local_i]),
+                dryden_sigma_m_s=float(dryden[local_i]),
+                flex_freq_mode1_scale=float(f1_sc[local_i]),
+                flex_freq_mode2_scale=float(f2_sc[local_i]),
+                gps_blackout_duration_s=float(bo_s[local_i]),
+            )
+            sensors = SensorConfig3D(
+                position_noise_m=0.5 * sc_i,
+                velocity_noise_m_s=0.15 * sc_i,
+                attitude_noise_deg=0.05 * sc_i,
+                gyro_noise_deg_s=0.04 * sc_i,
+                accel_noise_m_s2=0.04 * sc_i,
+                gyro_bias_deg_s=(gb_i, -gb_i, 0.8 * gb_i),
+                dropout_rate=0.04,
+                observation_delay_steps=int(global_idx % 2),
+                action_delay_steps=0,
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"mcasds-r{rep_id:02d}-{local_i + 1:03d}",
+                    atmosphere=Atmosphere3DSettings(
+                        latitude_deg=37.0,
+                        coriolis_enabled=True,
+                        density_scale=float(rho_sc[local_i]),
+                    ),
+                    wind=Wind3DConfig(
+                        wind_x_profile=wx_a,
+                        wind_y_profile=wy_a,
+                        wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                        forecast_wind_x_profile=wx_f,
+                        forecast_wind_y_profile=wy_f,
+                    ),
+                    disturbances=Disturbances3D(
+                        thrust_scale=float(thr_sc[local_i]),
+                        drag_scale=float(drag_sc[local_i]),
+                        initial_mass_scale=float(mass_sc[local_i]),
+                        inertia_scale=float(inert_sc[local_i]),
+                    ),
+                    sensors=sensors,
+                    seed=240_000 + global_idx,
+                    physics_v2=pv2,
+                    gnc_v2=base_gnc,
+                    expected_mission_mode="ASDS",
+                    suite_metadata={
+                        "suite": "mc-asds",
+                        "replicate_id": rep_id,
+                        "sea_state_band": f"SS{ss_band}",
+                        "hs_m": hs_i,
+                        "tp_s": float(tp[local_i]),
+                        "wave_heading_deg": float(wave_hdg[local_i]),
+                        "barge_heading_deg": float(barge_hdg[local_i]),
+                        "surface_wind_m_s": vg_i,
+                    },
+                )
+            )
+            global_idx += 1
+
+    return cases
+
+
+def build_asds_envelope_suite() -> list[Scenario3D]:
+    """50-case deterministic ASDS destruction-boundary grid (10 Hs x 5 crosswind)."""
+    base_phys = PhysicsV2Config.asds_v23(sea_state=3)
+    base_gnc = GncV2Config.asds_v23()
+    nom_imu = SensorConfig3D(
+        position_noise_m=0.5,
+        velocity_noise_m_s=0.15,
+        attitude_noise_deg=0.05,
+        gyro_noise_deg_s=0.05,
+        accel_noise_m_s2=0.05,
+        gyro_bias_deg_s=(0.02, -0.02, 0.02),
+        dropout_rate=0.04,
+    )
+    hs_grid = (0.5, 0.9, 1.3, 1.7, 2.1, 2.5, 2.9, 3.3, 3.7, 4.0)
+    wind_grid = (0.0, 4.5, 9.0, 13.5, 18.0)
+    cases: list[Scenario3D] = []
+    seed_seq = 250_000
+
+    for r, hs_val in enumerate(hs_grid):
+        tp_val = 4.8 + 1.8 * hs_val
+        ss_band = 2 if hs_val < 1.0 else (3 if hs_val < 1.75 else (4 if hs_val <= 2.5 else 5))
+        for c, vg in enumerate(wind_grid):
+            va = 1.8 * vg
+            wx_a, wx_f = _prof_unclipped(0.0, 0.0, 0.0)
+            wy_a, wy_f = _prof_unclipped(vg, va, 0.0)
+            pv2 = replace(
+                base_phys,
+                asds_sea_state=ss_band,
+                asds_hs_m=hs_val,
+                asds_tp_s=tp_val,
+                asds_wave_heading_deg=55.0,
+                asds_barge_heading_deg=0.0,
+                asds_wave_seed=seed_seq,
+                dryden_sigma_m_s=0.5 + 0.15 * vg,
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"asds-env-r{r}c{c}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=Wind3DConfig(
+                        wind_x_profile=wx_a,
+                        wind_y_profile=wy_a,
+                        wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                        forecast_wind_x_profile=wx_f,
+                        forecast_wind_y_profile=wy_f,
+                    ),
+                    disturbances=Disturbances3D(),
+                    sensors=nom_imu,
+                    seed=seed_seq,
+                    physics_v2=pv2,
+                    gnc_v2=base_gnc,
+                    expected_mission_mode="ASDS",
+                    suite_metadata={
+                        "suite": "asds-envelope",
+                        "grid_id": "asds_hs_crosswind",
+                        "grid_title": "ASDS Sea State Hs vs Surface Crosswind",
+                        "row": r,
+                        "col": c,
+                        "x_label": "Surface Crosswind [m/s]",
+                        "y_label": "Significant Wave Height Hs [m]",
+                        "x_val": vg,
+                        "y_val": hs_val,
+                        "sea_state": ss_band,
+                    },
+                )
+            )
+            seed_seq += 1
+
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -1494,11 +2224,14 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "mc-1000",
     "fault-mc-160",
     "envelope-boundary",
+    "edge-asds",
+    "mc-asds",
+    "asds-envelope",
 )
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1 & v2 suites."""
+    """Return scenarios for all v1, v2, and v2.3 ASDS suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -1513,6 +2246,12 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_fault_mc_160_suite()
     if name == "envelope-boundary":
         return build_envelope_boundary_suite()
+    if name == "edge-asds":
+        return build_edge_asds_suite()
+    if name == "mc-asds":
+        return build_mc_asds_suite()
+    if name == "asds-envelope":
+        return build_asds_envelope_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )

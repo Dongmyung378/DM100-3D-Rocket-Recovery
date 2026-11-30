@@ -44,13 +44,14 @@ from dm100_3d.coords import (
 from dm100_3d.gnc.allocation_3d import Allocation3DInput, PriorityControlAllocator3D
 from dm100_3d.gnc.fdir_3d import CausalFdir3D, FdirStatus3D
 from dm100_3d.gnc.mekf import CausalEstimator3D, EstimatedState3D, SensorConfig3D
-from dm100_3d.gnc.mpc_gfold_3d import OnlineGfoldMpc3D
+from dm100_3d.gnc.mpc_gfold_3d import MpcGfold3DConfig, OnlineGfoldMpc3D
 from dm100_3d.gnc.socp_gfold import (
     Gfold3DProblem,
     Gfold3DSolution,
     predict_zero_tilt_state_3d,
     solve_gfold_3d_socp,
 )
+from dm100_3d.gnc.wave_predictor_3d import CausalWavePredictor3D, DeckPrediction3D
 from dm100_3d.interfaces import ActuatorCommand3D, GuidanceDiagnostics3D, TelemetryPacket3D
 from dm100_3d.mjcf.builder import LEG_UNIT_DIRS
 from dm100_3d.physics import (
@@ -251,8 +252,30 @@ class RtlsController3D:
             else None
         )
         self.online_mpc: OnlineGfoldMpc3D | None = (
-            OnlineGfoldMpc3D() if self.gnc_v2.use_online_mpc else None
+            OnlineGfoldMpc3D(
+                MpcGfold3DConfig(moving_deck_enabled=bool(self.gnc_v2.use_asds_landing))
+            )
+            if self.gnc_v2.use_online_mpc
+            else None
         )
+        # v2.3.0 ASDS 6DOF moving-deck wave predictor & RTLS/ASDS auto-selector
+        self.wave_predictor: CausalWavePredictor3D | None = (
+            CausalWavePredictor3D(
+                anchor_xy_m=self.gnc_v2.asds_anchor_xy_m,
+                deck_mean_z_m=self.gnc_v2.asds_deck_mean_z_m,
+            )
+            if self.gnc_v2.use_asds_landing
+            else None
+        )
+        self._asds_mode_active: bool = bool(
+            self.gnc_v2.use_asds_landing and (not self.gnc_v2.asds_auto_select)
+        )
+        self._asds_mode_selected: bool = False
+        self._asds_target_xy: tuple[float, float] = (
+            float(self.gnc_v2.asds_anchor_xy_m[0]),
+            float(self.gnc_v2.asds_anchor_xy_m[1]),
+        )
+        self._asds_deck_mean_z_m: float = float(self.gnc_v2.asds_deck_mean_z_m)
         self._fdir_status: FdirStatus3D | None = None
         self._land_mask_7: tuple[bool, bool, bool, bool, bool, bool, bool] | None = None
         self._td_started_s: float | None = None
@@ -304,6 +327,28 @@ class RtlsController3D:
         p.srp_nominal_eta = float(self.gnc_v2.srp_nominal_eta)
         p.use_structural_filter = bool(self.gnc_v2.use_structural_filter)
         return p
+
+    def _effective_mission_mode(self) -> str:
+        if self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
+            return "DOWNRANGE_SPLASHDOWN_ABORT"
+        if self._asds_mode_active:
+            return "ASDS"
+        return self.fdir.mission_mode if self.fdir is not None else "RTLS"
+
+    def _current_deck_pred(self, time_s: float) -> DeckPrediction3D:
+        if self._asds_mode_active and self.wave_predictor is not None:
+            return self.wave_predictor.predict(time_s)
+        return DeckPrediction3D(
+            valid=False,
+            target_time_s=time_s,
+            pos_enu_m=(0.0, 0.0, 0.0),
+            vel_enu_m_s=(0.0, 0.0, 0.0),
+            normal_enu=(0.0, 0.0, 1.0),
+            omega_world_rad_s=(0.0, 0.0, 0.0),
+            sigma_heave_m=0.0,
+            sigma_vz_m_s=0.0,
+            deck_tilt_deg=0.0,
+        )
 
     def _nominal_mass(self, est: EstimatedState3D) -> float:
         return (
@@ -700,8 +745,15 @@ class RtlsController3D:
         return x + vx * scale_rem, y + vy * scale_rem, peak_q
 
     def _plan_boostback_3d(self, est: EstimatedState3D) -> None:
-        """Solve 3D horizontal boostback direction and burn duration targeting (-150 m, 0 m)."""
-        target_xy = np.array([-150.0, 0.0], dtype=np.float64)
+        """Solve 3D horizontal boostback direction and burn duration targeting pad or ASDS."""
+        if self._asds_mode_active:
+            target_xy = np.array(
+                [self._asds_target_xy[0], self._asds_target_xy[1]], dtype=np.float64
+            )
+            miss_tol = 2_500.0
+        else:
+            target_xy = np.array([-150.0, 0.0], dtype=np.float64)
+            miss_tol = self.settings.boostback_miss_tolerance_m
         x0, y0, _ = self._predict_rtls_iip_3d(
             est,
             0.0,
@@ -711,7 +763,7 @@ class RtlsController3D:
         )
         miss_vec0 = np.array([x0, y0], dtype=np.float64) - target_xy
         miss_dist0 = float(np.linalg.norm(miss_vec0))
-        if miss_dist0 <= self.settings.boostback_miss_tolerance_m:
+        if miss_dist0 <= miss_tol:
             self.boost_end_s = est.time_s
             self.next_replan_s = est.time_s + self.settings.boostback_replan_period_s
             return
@@ -1452,7 +1504,7 @@ class RtlsController3D:
             deploy_gear=False,
             phase="ascent",
             engine_mask_7=ascent_mask_7,
-            mission_mode=(self.fdir.mission_mode if self.fdir is not None else "RTLS"),
+            mission_mode=self._effective_mission_mode(),
             fdir_state=(
                 self._fdir_status.fdir_state if self._fdir_status is not None else "NOMINAL"
             ),
@@ -1464,7 +1516,28 @@ class RtlsController3D:
         s = self.settings
         _, p_pa, _ = self.forecast_atmo.at(est.pos_enu_m[2])
         g_loc = self._gravity(est.pos_enu_m[2])
-        vz_down = max(0.0, -est.vel_enu_m_s[2])
+        h_vref = max(0.0, h)
+        if self._asds_mode_active:
+            deck_now = self._current_deck_pred(est.time_s)
+            p_d = deck_now.pos_enu_m
+            v_d = deck_now.vel_enu_m_s
+            n_d = deck_now.normal_enu
+            w_dvel = _smoothstep((30.0 - h_vref) / 18.0)
+            p_rel_xy = (est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1])
+            v_rel_xy = (
+                est.vel_enu_m_s[0] - v_d[0] * w_dvel,
+                est.vel_enu_m_s[1] - v_d[1] * w_dvel,
+            )
+            vz_eff = est.vel_enu_m_s[2] - v_d[2] * w_dvel
+            vz_down = max(0.0, -vz_eff)
+        else:
+            p_d = (0.0, 0.0, 0.0)
+            v_d = (0.0, 0.0, 0.0)
+            n_d = (0.0, 0.0, 1.0)
+            p_rel_xy = (est.pos_enu_m[0], est.pos_enu_m[1])
+            v_rel_xy = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
+            vz_eff = est.vel_enu_m_s[2]
+            vz_down = max(0.0, -est.vel_enu_m_s[2])
 
         # Smooth causal horizontal/vertical acceleration bias compensation
         blend_b = _smoothstep((950.0 - h) / 250.0)
@@ -1494,13 +1567,15 @@ class RtlsController3D:
             max(a_lo + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk)),
         )
         h_shape = 680.0
-        h_vref = max(0.0, h)
         h_c = min(h_vref, h_shape)
-        v_td = (
-            0.38
-            if self.gnc_v2.use_online_mpc
-            else (0.50 if self.gnc_v2.use_strapdown_mekf else s.landing_touchdown_speed_m_s)
-        )
+        if self._asds_mode_active:
+            v_td = 0.50
+        else:
+            v_td = (
+                0.38
+                if self.gnc_v2.use_online_mpc
+                else (0.50 if self.gnc_v2.use_strapdown_mekf else s.landing_touchdown_speed_m_s)
+            )
         v_stage_b_cap = sqrt(
             v_td * v_td
             + 2.0 * a_lo * h_vref
@@ -1543,11 +1618,11 @@ class RtlsController3D:
             self.landing_single_engine = True
             if s.use_socp_reference and (not is_abort) and h > 30.0:
                 prob = Gfold3DProblem(
-                    pos0_enu_m=(est.pos_enu_m[0], est.pos_enu_m[1], max(h, 5.0)),
+                    pos0_enu_m=(p_rel_xy[0], p_rel_xy[1], max(h, 5.0)),
                     vel0_enu_m_s=(
-                        est.vel_enu_m_s[0],
-                        est.vel_enu_m_s[1],
-                        min(est.vel_enu_m_s[2], -2.0),
+                        v_rel_xy[0],
+                        v_rel_xy[1],
+                        min(vz_eff, -2.0),
                     ),
                     a_min_m_s2=t_min_1 / mass,
                     a_max_m_s2=t_max_1 / mass,
@@ -1643,8 +1718,8 @@ class RtlsController3D:
                 )
             else:
                 p_lead, v_lead = predict_zero_tilt_state_3d(
-                    (est.pos_enu_m[0], est.pos_enu_m[1]),
-                    (est.vel_enu_m_s[0], est.vel_enu_m_s[1]),
+                    p_rel_xy,
+                    v_rel_xy,
                     (tilt_x, tilt_y),
                     (rate_tx, rate_ty),
                     a_t_sm,
@@ -1723,7 +1798,7 @@ class RtlsController3D:
                 # when a severe EO/blackout leaves r_xy >= 4.0 m at h=40 m, keep MPC active down
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
                 # instead of discontinuously jumping to v1 guidance!
-                r_xy_pre = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
+                r_xy_pre = hypot(p_rel_xy[0], p_rel_xy[1])
                 if (h_vref <= 40.0 and r_xy_pre < 4.0) or h_vref <= 22.0:
                     self._mpc_terminal_latched = True
                 if (
@@ -1757,33 +1832,78 @@ class RtlsController3D:
                         t_min_1 + 25_000.0,
                         min(t_max_1, mass * (g_loc + a_hi + 1.0)),
                     )
-                    mpc_sol = self.online_mpc.solve(
-                        time_s=est.time_s,
-                        pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref),
-                        vel0_enu_m_s=(
-                            v_lead_mpc[0],
-                            v_lead_mpc[1],
-                            min(est.vel_enu_m_s[2], -0.5),
-                        ),
-                        mass0_kg=mass,
-                        dry_mass_kg=self.vehicle.booster_dry_mass_kg,
-                        t_min_n=t_min_1,
-                        t_max_n=t_max_mpc,
-                        isp_eff_s=self.vehicle.propulsion.sea_level_isp_s,
-                        gravity_m_s2=g_loc,
-                        v_touchdown_m_s=v_tgt_mpc,
-                        a_aero_now_enu_m_s2=(
-                            float(a_aero_est[0]),
-                            float(a_aero_est[1]),
-                            float(a_aero_est[2]),
-                        ),
-                        ground_effect_coeff=(
-                            self.gnc_v2.ground_effect_nominal_coeff
-                            if self.gnc_v2.use_ground_effect_feedforward
-                            else 0.0
-                        ),
-                        z_target_m=z_tgt_mpc,
-                    )
+                    if self._asds_mode_active and self.wave_predictor is not None:
+                        t_kin_m = (
+                            2.0
+                            * max(h_vref - z_tgt_mpc, 1.0)
+                            / (max(-est.vel_enu_m_s[2], 0.5) + max(v_tgt_mpc, 0.2))
+                        )
+                        t_vb_est = 2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td)
+                        probes = []
+                        for dt_off in (-1.5, -0.75, 0.0, 0.75, 1.5):
+                            tf_c = max(1.2, t_kin_m + dt_off)
+                            pr_c = self.wave_predictor.predict(est.time_s + tf_c + t_vb_est)
+                            probes.append((tf_c, pr_c.pos_enu_m, pr_c.vel_enu_m_s, pr_c.normal_enu))
+                        mpc_sol = self.online_mpc.solve(
+                            time_s=est.time_s,
+                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref + p_d[2]),
+                            vel0_enu_m_s=(
+                                v_lead_mpc[0],
+                                v_lead_mpc[1],
+                                min(est.vel_enu_m_s[2], -0.5),
+                            ),
+                            mass0_kg=mass,
+                            dry_mass_kg=self.vehicle.booster_dry_mass_kg,
+                            t_min_n=t_min_1,
+                            t_max_n=t_max_mpc,
+                            isp_eff_s=self.vehicle.propulsion.sea_level_isp_s,
+                            gravity_m_s2=g_loc,
+                            v_touchdown_m_s=v_tgt_mpc,
+                            a_aero_now_enu_m_s2=(
+                                float(a_aero_est[0]),
+                                float(a_aero_est[1]),
+                                float(a_aero_est[2]),
+                            ),
+                            ground_effect_coeff=(
+                                self.gnc_v2.ground_effect_nominal_coeff
+                                if self.gnc_v2.use_ground_effect_feedforward
+                                else 0.0
+                            ),
+                            z_target_m=z_tgt_mpc,
+                            p_target_enu_m=p_d,
+                            v_target_enu_m_s=v_d,
+                            n_target_enu=n_d,
+                            deck_probes=probes,
+                            wave_sync_weight=self.gnc_v2.asds_wave_sync_weight,
+                        )
+                    else:
+                        mpc_sol = self.online_mpc.solve(
+                            time_s=est.time_s,
+                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref),
+                            vel0_enu_m_s=(
+                                v_lead_mpc[0],
+                                v_lead_mpc[1],
+                                min(est.vel_enu_m_s[2], -0.5),
+                            ),
+                            mass0_kg=mass,
+                            dry_mass_kg=self.vehicle.booster_dry_mass_kg,
+                            t_min_n=t_min_1,
+                            t_max_n=t_max_mpc,
+                            isp_eff_s=self.vehicle.propulsion.sea_level_isp_s,
+                            gravity_m_s2=g_loc,
+                            v_touchdown_m_s=v_tgt_mpc,
+                            a_aero_now_enu_m_s2=(
+                                float(a_aero_est[0]),
+                                float(a_aero_est[1]),
+                                float(a_aero_est[2]),
+                            ),
+                            ground_effect_coeff=(
+                                self.gnc_v2.ground_effect_nominal_coeff
+                                if self.gnc_v2.use_ground_effect_feedforward
+                                else 0.0
+                            ),
+                            z_target_m=z_tgt_mpc,
+                        )
                     self._last_step_mpc_solved = True
                     if mpc_sol is not None:
                         self._last_step_mpc_solve_ms = float(mpc_sol.solve_ms)
@@ -1797,8 +1917,8 @@ class RtlsController3D:
                         self.online_mpc.last_valid_solution.solve_ms
                     )
 
-            v_xy_mag_now = hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1])
-            r_xy_now = hypot(est.pos_enu_m[0], est.pos_enu_m[1])
+            v_xy_mag_now = hypot(v_rel_xy[0], v_rel_xy[1])
+            r_xy_now = hypot(p_rel_xy[0], p_rel_xy[1])
             if self.online_mpc is not None and not is_abort:
                 # CDR C6 unconditional safety floor handoff to Vertical Body (30 m capture gate);
                 # keeps MPC smoothly active down to h=14..22 m only if r_xy >= 4.0 m after EO.
@@ -1845,8 +1965,8 @@ class RtlsController3D:
                     raw_wt - self._vb_wind_trim_xy
                 )
 
-                p_xy = np.array([est.pos_enu_m[0], est.pos_enu_m[1]], dtype=np.float64)
-                v_xy = np.array([est.vel_enu_m_s[0], est.vel_enu_m_s[1]], dtype=np.float64)
+                p_xy = np.array([p_rel_xy[0], p_rel_xy[1]], dtype=np.float64)
+                v_xy = np.array([v_rel_xy[0], v_rel_xy[1]], dtype=np.float64)
                 r_xy = float(np.linalg.norm(p_xy))
                 # Gentle off-pad centering lean (<= 2.40 deg, smoothly zeroed before final braking;
                 # v2 CSI loop uses longer 2.4 s velocity lead & h > 5 m fade so body unwinds early)
@@ -1903,9 +2023,25 @@ class RtlsController3D:
                 else:
                     wt_taper = 1.0
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper + th_vb_mid
+                if self._asds_mode_active:
+                    # Smoothly match causal deck normal below 12 m so all 4 legs touch down nearly
+                    # simultaneously on a pitching/rolling barge deck (capped <= 2.6 deg).
+                    w_n_align = _smoothstep((12.0 - h_vref) / 8.0)
+                    d_tilt = np.array(
+                        [
+                            atan2(float(n_d[0]), max(float(n_d[2]), 0.5)),
+                            atan2(float(n_d[1]), max(float(n_d[2]), 0.5)),
+                        ],
+                        dtype=np.float64,
+                    )
+                    dt_nrm = float(np.linalg.norm(d_tilt))
+                    if dt_nrm > radians(2.60) and dt_nrm > 1e-12:
+                        d_tilt *= radians(2.60) / dt_nrm
+                    vb_dir_xy = vb_dir_xy + d_tilt * w_n_align
+                vb_cap_deg = 3.20 if self._asds_mode_active else 2.55
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
-                if vb_nrm > radians(2.55) and vb_nrm > 1e-12:
-                    vb_dir_xy *= radians(2.55) / vb_nrm
+                if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:
+                    vb_dir_xy *= radians(vb_cap_deg) / vb_nrm
 
                 ax_lim_rcs = (
                     0.90 * self.vehicle.propulsion.rcs_torque_limit_nm / max(lever * mass, 1.0)
@@ -1983,15 +2119,15 @@ class RtlsController3D:
                     ty_rel_eff = ty_rel
 
                 p_lead, v_lead = predict_zero_tilt_state_3d(
-                    (est.pos_enu_m[0], est.pos_enu_m[1]),
-                    (est.vel_enu_m_s[0], est.vel_enu_m_s[1]),
+                    p_rel_xy,
+                    v_rel_xy,
                     (tx_rel_eff, ty_rel_eff),
                     (rate_tx, rate_ty),
                     a_t_sm,
                     a_att_b,
                     x_horizon_cap_s=(3.0 if self.gnc_v2.use_structural_filter else 2.4),
                 )
-                r_err = max(hypot(est.pos_enu_m[0], est.pos_enu_m[1]), hypot(p_lead[0], p_lead[1]))
+                r_err = max(hypot(p_rel_xy[0], p_rel_xy[1]), hypot(p_lead[0], p_lead[1]))
                 v_err = hypot(v_lead[0], v_lead[1])
                 tilt_frac = _smoothstep(
                     (h_vref - s.landing_vertical_body_height_m)
@@ -2031,7 +2167,7 @@ class RtlsController3D:
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
                 float(a_ref[2])
-                + 0.45 * (float(p_ref[2]) - h_vref)
+                + 0.45 * (float(p_ref[2]) - (h_vref + p_d[2]))
                 + 1.35 * (float(v_ref[2]) - est.vel_enu_m_s[2])
                 - float(a_cor[2])
             )
@@ -2047,7 +2183,7 @@ class RtlsController3D:
             )
             u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1
             fz_req = max(t_min * 0.9, mass * u_z)
-            r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0], p_lead_mpc[1]))
+            r_err_mpc = max(r_xy_now, hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]))
             max_tilt = max(
                 radians(2.0) + radians(9.5) * _smoothstep((h_vref - 32.0) / 55.0),
                 radians(2.0)
@@ -2148,7 +2284,11 @@ class RtlsController3D:
             f_mag / max(full_t, 1.0), active_engines
         )
 
-        meco3 = self.landing_single_engine and h_vref <= 0.25 and est.vel_enu_m_s[2] >= 0.05
+        if self._asds_mode_active:
+            vz_rel_td = est.vel_enu_m_s[2] - v_d[2]
+            meco3 = self.landing_single_engine and h_vref <= 0.15 and vz_rel_td >= 0.20
+        else:
+            meco3 = self.landing_single_engine and h_vref <= 0.25 and est.vel_enu_m_s[2] >= 0.05
         if (
             meco3
             and self.gnc_v2.use_strapdown_mekf
@@ -2176,8 +2316,12 @@ class RtlsController3D:
             q_des = pointing_dir_to_quat_wxyz(dir_des)
 
         land_rate_lim = 9.0
-        if vertical_body and degrees(tilt_angle_rad(est.quat_wxyz)) < 2.9:
-            if self.gnc_v2.use_structural_filter:
+        if vertical_body and degrees(tilt_angle_rad(est.quat_wxyz)) < (
+            4.5 if self._asds_mode_active else 2.9
+        ):
+            if self._asds_mode_active:
+                land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
+            elif self.gnc_v2.use_structural_filter:
                 # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
                 # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
                 land_rate_lim = 0.06 + 5.94 * _smoothstep((h_vref - 2.00) / 4.50)
@@ -2265,7 +2409,7 @@ class RtlsController3D:
             engine_mask_7=(
                 (False, False, False, False, False, False, False) if meco3 else land_mask_7
             ),
-            mission_mode=(self.fdir.mission_mode if self.fdir is not None else "RTLS"),
+            mission_mode=self._effective_mission_mode(),
             fdir_state=(
                 self._fdir_status.fdir_state if self._fdir_status is not None else "NOMINAL"
             ),
@@ -2284,8 +2428,30 @@ class RtlsController3D:
                 time_s=telemetry.time_s,
             )
             self._was_upper_attached = False
+            if self.gnc_v2.use_asds_landing and (not self._asds_mode_selected):
+                self._asds_mode_selected = True
+                if self.gnc_v2.asds_auto_select:
+                    self._asds_mode_active = (
+                        telemetry.main_propellant_kg < self.gnc_v2.asds_rtls_min_prop_kg
+                    )
+                else:
+                    self._asds_mode_active = True
 
         est = self.estimator.observe(telemetry)
+
+        # v2.3.0 strictly causal ASDS wave predictor ingestion from RF barge datalink
+        if (
+            self.wave_predictor is not None
+            and telemetry.deck_datalink_valid
+            and (not telemetry.packet_dropped)
+        ):
+            self.wave_predictor.observe(
+                telemetry.deck_datalink_time_s,
+                telemetry.deck_pos_enu_m,
+                telemetry.deck_vel_enu_m_s,
+                telemetry.deck_quat_wxyz,
+                telemetry.deck_omega_world_rad_s,
+            )
 
         # M3 Strictly Causal FDIR update (Engine-Out & Grid-Fin Jam)
         if self.fdir is not None:
@@ -2370,7 +2536,7 @@ class RtlsController3D:
                             )
             return cmd_out
 
-        m_mode = self.fdir.mission_mode if self.fdir is not None else "RTLS"
+        m_mode = self._effective_mission_mode()
         f_state = self._fdir_status.fdir_state if self._fdir_status is not None else "NOMINAL"
 
         # Phase 8: Touchdown Settle (immediate MECO + 5 s 4-leg upright settle)
@@ -2378,26 +2544,35 @@ class RtlsController3D:
             self.phase = "touchdown_settle"
             if self._td_started_s is None:
                 self._td_started_s = est.time_s
-            # In v2 sloped-pad landings, brief cold-gas nitrogen RCS rate damping during the first
-            # 3.5 s after MECO (strictly 0.0 during final 1.5 s passive standing check; main engine
-            # 100% OFF!) damps 2.5-deg sloped-pad leg rocking (Falcon 9 ASDS standard practice).
+            # In v2 sloped-pad / ASDS landings, brief cold-gas nitrogen RCS rate damping during the
+            # first 3.5 s after MECO (strictly 0.0 during final 1.5 s passive standing check; main
+            # engine 100% OFF!) damps deck-relative leg rocking (Falcon 9 ASDS standard practice).
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
             if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                # Settle-then-Freeze touchdown damping (strictly 0.0 during final 1.5 s passive):
-                # 1) Early phase (0..1.85 s): critical damping (850 kN*m*s/rad, 45 kN*m) lets
-                #    sloped-pad landings reach static leg equilibrium rapidly without creep-lag
-                #    release recoil, while a smooth rate/tilt guard boosts up to 2.2 MN*m*s/rad
-                #    when |omega| > 0.85 deg/s or tilt > 3.3 deg to cap peak-tilt overshoots.
-                # 2) Freeze phase (1.85..3.25 s, fade 3.25..3.50 s): ramps smoothly to full
-                #    2.2 MN*m*s/rad (95 kN*m) to dead-stop rebound and Dryden-gust velocity
-                #    right before the passive [3.5, 5.0 s] standing check.
                 fade_end = 1.0 - _smoothstep((dt_td - 3.25) / 0.25)
                 ramp_freeze = _smoothstep((dt_td - 1.85) / 0.55)
-                om_xy_deg_s = degrees(
-                    hypot(float(est.omega_body_rad_s[0]), float(est.omega_body_rad_s[1]))
-                )
-                tilt_td_deg = degrees(tilt_angle_rad(est.quat_wxyz))
+                if self._asds_mode_active:
+                    # Damp deck-relative angular rate so RCS never fights the pitching/rolling deck!
+                    pred_td = self._current_deck_pred(est.time_s)
+                    r_wb_td = quat_to_rotmat(est.quat_wxyz)
+                    om_deck_b = r_wb_td.T @ np.asarray(pred_td.omega_world_rad_s, dtype=np.float64)
+                    om_rel_x = float(est.omega_body_rad_s[0]) - float(om_deck_b[0])
+                    om_rel_y = float(est.omega_body_rad_s[1]) - float(om_deck_b[1])
+                    q_deck_n = pointing_dir_to_quat_wxyz(
+                        np.asarray(pred_td.normal_enu, dtype=np.float64)
+                    )
+                    dq_td = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_deck_n)
+                    if dq_td[0] < 0.0:
+                        dq_td = -dq_td
+                    tilt_td_deg = degrees(
+                        2.0 * atan2(hypot(float(dq_td[1]), float(dq_td[2])), abs(float(dq_td[0])))
+                    )
+                else:
+                    om_rel_x = float(est.omega_body_rad_s[0])
+                    om_rel_y = float(est.omega_body_rad_s[1])
+                    tilt_td_deg = degrees(tilt_angle_rad(est.quat_wxyz))
+                om_xy_deg_s = degrees(hypot(om_rel_x, om_rel_y))
                 w_guard = max(
                     ramp_freeze,
                     _smoothstep((om_xy_deg_s - 0.85) / 0.75),
@@ -2409,8 +2584,8 @@ class RtlsController3D:
                     * fade_end
                 )
                 td_rcs = (
-                    max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[0]))),
-                    max(-td_lim, min(td_lim, -k_td_damp * float(est.omega_body_rad_s[1]))),
+                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_x)),
+                    max(-td_lim, min(td_lim, -k_td_damp * om_rel_y)),
                     0.0,
                 )
             cmd = ActuatorCommand3D(
@@ -2456,7 +2631,8 @@ class RtlsController3D:
         mass = self._nominal_mass(est)
         mp = self._mass_props(mass, est.gear_extension, False, est.rcs_propellant_kg)
         cg = mp.cg_station_m
-        h = self._foot_height_m(est, cg)
+        z_surf = self._current_deck_pred(est.time_s).pos_enu_m[2] if self._asds_mode_active else 0.0
+        h = self._foot_height_m(est, cg) - z_surf
         r_wb = quat_to_rotmat(est.quat_wxyz)
         _, _, q_pa, _, _, _, _ = compute_body_aero_3d(
             altitude_m=est.pos_enu_m[2],
@@ -2498,42 +2674,46 @@ class RtlsController3D:
                         return _finish(cmd)
                     self.flip_started_s = est.time_s
                     self._plan_boostback_3d(est)
+                    if self._asds_mode_active and self.boost_end_s <= est.time_s + 0.15:
+                        # Ballistic trajectory already lands within ASDS corridor -> skip flip/BB
+                        self.phase = "coast"
 
-                q_des = pointing_dir_to_quat_wxyz(
-                    np.array([float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0])
-                )
-                q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_des)
-                err_ang_deg = degrees(
-                    2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
-                )
-                om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
-                if err_ang_deg < 2.0 and om_mag_deg < 1.0:
-                    self.phase = "boostback"
-                    self.boost_started_s = est.time_s
-                    self._plan_boostback_3d(est)
-                else:
-                    gim, rcs, fins = self._attitude_allocate_3d(
-                        est,
-                        q_des,
-                        0.0,
-                        rate_limit_deg_s=s.flip_rate_limit_deg_s,
-                        accel_limit_deg_s2=s.flip_accel_limit_deg_s2,
-                        high_q_guard=False,
+                if self.phase == "flip":
+                    q_des = pointing_dir_to_quat_wxyz(
+                        np.array([float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), 0.0])
                     )
-                    cmd = ActuatorCommand3D(
-                        gimbal_rad=gim,
-                        rcs_torque_nm=rcs,
-                        fin_deflection_rad=fins,
-                        phase="flip",
-                        mission_mode=m_mode,
-                        fdir_state=f_state,
+                    q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_des)
+                    err_ang_deg = degrees(
+                        2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
                     )
-                    self.last_diag = GuidanceDiagnostics3D(
-                        phase="flip",
-                        tilt_target_deg=degrees(tilt_angle_rad(q_des)),
-                        roll_deg=degrees(roll_angle_rad(est.quat_wxyz)),
-                    )
-                    return _finish(cmd)
+                    om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
+                    if err_ang_deg < 2.0 and om_mag_deg < 1.0:
+                        self.phase = "boostback"
+                        self.boost_started_s = est.time_s
+                        self._plan_boostback_3d(est)
+                    else:
+                        gim, rcs, fins = self._attitude_allocate_3d(
+                            est,
+                            q_des,
+                            0.0,
+                            rate_limit_deg_s=s.flip_rate_limit_deg_s,
+                            accel_limit_deg_s2=s.flip_accel_limit_deg_s2,
+                            high_q_guard=False,
+                        )
+                        cmd = ActuatorCommand3D(
+                            gimbal_rad=gim,
+                            rcs_torque_nm=rcs,
+                            fin_deflection_rad=fins,
+                            phase="flip",
+                            mission_mode=m_mode,
+                            fdir_state=f_state,
+                        )
+                        self.last_diag = GuidanceDiagnostics3D(
+                            phase="flip",
+                            tilt_target_deg=degrees(tilt_angle_rad(q_des)),
+                            roll_deg=degrees(roll_angle_rad(est.quat_wxyz)),
+                        )
+                        return _finish(cmd)
 
         # Phase 3: 3-Engine 3D Boostback Burn (Restart #1)
         if self.phase == "boostback":
@@ -2711,7 +2891,15 @@ class RtlsController3D:
                 eb_el = est.time_s - (self.entry_burn_started_s or est.time_s)
                 eb_ramp = _smoothstep(eb_el / 0.85)
                 eb_lim = 9.0 if q_pa < 14_000.0 else (6.0 if q_pa < 24_000.0 else 3.5)
-                err_xy = np.array([self.cached_iip_xy_m[0] + 150.0, self.cached_iip_xy_m[1]])
+                if self._asds_mode_active:
+                    err_xy = np.array(
+                        [
+                            self.cached_iip_xy_m[0] - self._asds_target_xy[0],
+                            self.cached_iip_xy_m[1] - self._asds_target_xy[1],
+                        ]
+                    )
+                else:
+                    err_xy = np.array([self.cached_iip_xy_m[0] + 150.0, self.cached_iip_xy_m[1]])
                 if m_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
                     raw_st = np.zeros(2, dtype=np.float64)
                     tau_eb_st = 0.70
@@ -2858,7 +3046,11 @@ class RtlsController3D:
 
                 # Causal 3D upwind drift lead compensating 24 s Hoverslam wind exposure
                 # (scaled down smoothly in thin/low-drag air to avoid over-leading)
-                glide_target_xy = np.zeros(2, dtype=np.float64)
+                glide_target_xy = (
+                    np.array([self._asds_target_xy[0], self._asds_target_xy[1]], dtype=np.float64)
+                    if self._asds_mode_active
+                    else np.zeros(2, dtype=np.float64)
+                )
                 if est.pos_enu_m[2] < 14_000.0:
                     dense_w = max(0.0, min(1.3, (self.cached_drag_scale - 0.85) / 0.15))
                     w_gnd = self.forecast_wind.at(150.0, est.time_s)
@@ -2867,7 +3059,7 @@ class RtlsController3D:
                     for ax_i in range(2):
                         if w_gnd[ax_i] * w_mid[ax_i] > 0.0 and w_gnd[ax_i] * w_hi[ax_i] > 0.0:
                             w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i]
-                            glide_target_xy[ax_i] = max(-55.0, min(55.0, -4.5 * w_low * dense_w))
+                            glide_target_xy[ax_i] += max(-55.0, min(55.0, -4.5 * w_low * dense_w))
 
                 gl_ramp = _smoothstep((est.time_s - (self.glide_started_s or est.time_s)) / 2.5)
                 iip_vec = np.array(self.cached_iip_xy_m, dtype=np.float64) - glide_target_xy

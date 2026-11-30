@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from dm100_3d.physics.asds_wave_3d import (
+    SEA_STATE_PRESETS,
+    AsdsDatalink3D,
+    AsdsWaveConfig3D,
+    AsdsWaveModel3D,
+    DeckDatalinkPacket3D,
+    DeckState3D,
+)
 from dm100_3d.physics.atmosphere_3d import (
     Atmosphere3DSettings,
     AtmosphereLUT,
@@ -72,6 +80,7 @@ from dm100_3d.physics.ground_effect_3d import (
     GroundEffect3DSample,
     GroundEffect3DSettings,
     compute_ground_effect_3d,
+    compute_ground_effect_asds_3d,
     ground_effect_nominal_lift_n,
 )
 from dm100_3d.physics.orbit_3d import (
@@ -113,8 +122,14 @@ from dm100_3d.physics.turbulence_3d import (
 )
 
 __all__ = [
+    "SEA_STATE_PRESETS",
+    "AsdsDatalink3D",
+    "AsdsWaveConfig3D",
+    "AsdsWaveModel3D",
     "Atmosphere3DSettings",
     "AtmosphereLUT",
+    "DeckDatalinkPacket3D",
+    "DeckState3D",
     "DrydenTurbulence3D",
     "DrydenTurbulenceSettings",
     "DualTankSloshResponse",
@@ -168,6 +183,7 @@ __all__ = [
     "compute_flex_modal_properties",
     "compute_forces_and_torques_3d",
     "compute_ground_effect_3d",
+    "compute_ground_effect_asds_3d",
     "compute_srp_effects",
     "compute_stagnation_heat_flux_w_m2",
     "dual_slosh_3d_response",

@@ -172,6 +172,61 @@ struct GroundEffectOut {
     return {f_world, tau_body, h_noz, f_mag};
 }
 
+/// Rectangular moving ASDS deck ground effect with C1 smoothstep edge taper to ocean z = 0.
+[[nodiscard]] inline GroundEffectOut compute_ground_effect_asds_3d(
+    const Vec3& pos_com_enu_m,
+    const Mat3& rot_wb,
+    double cg_station_m,
+    double nozzle_station_m,
+    double thrust_n,
+    bool upper_attached,
+    const Vec3& deck_pos_enu_m,
+    const Mat3& deck_rot_wb,
+    double deck_half_x_m,
+    double deck_half_y_m,
+    double c_ge,
+    double c_lat,
+    double d_eff_m,
+    double taper_start_m,
+    double taper_end_m
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0 || c_ge <= 0.0) {
+        return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, std::numeric_limits<double>::infinity(), 0.0};
+    }
+    const double rz = nozzle_station_m - cg_station_m;
+    const Vec3 r_noz_b{0.0, 0.0, rz};
+    const Vec3 zb_w{rot_wb[2], rot_wb[5], rot_wb[8]};
+    const Vec3 p_noz{
+        pos_com_enu_m[0] + rz * zb_w[0],
+        pos_com_enu_m[1] + rz * zb_w[1],
+        pos_com_enu_m[2] + rz * zb_w[2],
+    };
+    const Vec3 rel_w = v3_sub(p_noz, deck_pos_enu_m);
+    const Vec3 p_loc = m3_tmul_v3(deck_rot_wb, rel_w);
+    const double d_edge = std::max(std::abs(p_loc[0]) - deck_half_x_m, std::abs(p_loc[1]) - deck_half_y_m);
+    const double blend_outer = smoothstep((d_edge + 2.0) / 4.0);
+    const Vec3 n_deck{deck_rot_wb[2], deck_rot_wb[5], deck_rot_wb[8]};
+    Vec3 n_eff{
+        (1.0 - blend_outer) * n_deck[0],
+        (1.0 - blend_outer) * n_deck[1],
+        (1.0 - blend_outer) * n_deck[2] + blend_outer,
+    };
+    n_eff = v3_scale(n_eff, 1.0 / std::max(v3_norm(n_eff), 1e-12));
+    const double h_noz = (1.0 - blend_outer) * p_loc[2] + blend_outer * p_noz[2];
+    if (h_noz >= taper_end_m) {
+        return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, h_noz, 0.0};
+    }
+    const double w_ge =
+        1.0 - smoothstep((h_noz - taper_start_m) / std::max(taper_end_m - taper_start_m, 1e-6));
+    const double f_mag = w_ge * thrust_n * c_ge * std::exp(-std::max(0.0, h_noz) / (2.4 * d_eff_m));
+    const double zb_dot_n = v3_dot(zb_w, n_eff);
+    const Vec3 zb_tan = v3_sub(zb_w, v3_scale(n_eff, zb_dot_n));
+    const Vec3 f_world = v3_scale(v3_add(n_eff, v3_scale(zb_tan, c_lat)), f_mag);
+    const Vec3 f_body = m3_tmul_v3(rot_wb, f_world);
+    const Vec3 tau_body = v3_cross(r_noz_b, f_body);
+    return {f_world, tau_body, h_noz, f_mag};
+}
+
 // --- SRP gating & nominal drag/CP ---
 [[nodiscard]] inline double srp_gating_weight(
     double mach,

@@ -10,11 +10,12 @@
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/wave_predictor.hpp"
 
 namespace dm100::fsw {
 
 int fsw_abi_version() noexcept {
-    return 220;
+    return 230;
 }
 
 std::size_t fsw_controller_sizeof() noexcept {

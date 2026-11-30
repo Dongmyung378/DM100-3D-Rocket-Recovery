@@ -664,10 +664,38 @@ struct RadarHitCpp {
     const Vec3& pad_normal_enu,
     double pad_radius_m,
     bool upper_attached,
-    bool sloped_pad_enabled
+    bool sloped_pad_enabled,
+    bool asds_enabled = false,
+    const Vec3& asds_pos_enu_m = {0.0, 0.0, 0.0},
+    const Mat3* asds_rot_wb = nullptr,
+    double asds_half_x_m = 45.0,
+    double asds_half_y_m = 26.0
 ) noexcept {
     const Vec3 d{-rot_wb[2], -rot_wb[5], -rot_wb[8]};
     if (d[2] >= -0.25) return {false, 0.0, 0.0};
+    if ((!upper_attached) && asds_enabled && asds_rot_wb != nullptr) {
+        const Mat3& r_d = *asds_rot_wb;
+        const Vec3 n_deck{r_d[2], r_d[5], r_d[8]};
+        const double denom = v3_dot(n_deck, d);
+        if (denom < -1e-6) {
+            const Vec3 dp{
+                asds_pos_enu_m[0] - p0[0], asds_pos_enu_m[1] - p0[1], asds_pos_enu_m[2] - p0[2]
+            };
+            const double t_deck = v3_dot(n_deck, dp) / denom;
+            if (t_deck >= 0.0) {
+                const Vec3 dh{
+                    p0[0] + t_deck * d[0] - asds_pos_enu_m[0],
+                    p0[1] + t_deck * d[1] - asds_pos_enu_m[1],
+                    p0[2] + t_deck * d[2] - asds_pos_enu_m[2],
+                };
+                const double lx = r_d[0] * dh[0] + r_d[3] * dh[1] + r_d[6] * dh[2];
+                const double ly = r_d[1] * dh[0] + r_d[4] * dh[1] + r_d[7] * dh[2];
+                if (std::abs(lx) <= asds_half_x_m && std::abs(ly) <= asds_half_y_m) {
+                    return {true, t_deck, std::hypot(lx, ly)};
+                }
+            }
+        }
+    }
     if ((!upper_attached) && sloped_pad_enabled) {
         const double denom = v3_dot(pad_normal_enu, d);
         if (denom < -1e-6) {
@@ -701,6 +729,7 @@ struct SensorV2Sample50HzCpp {
     Vec4 star_tracker_quat_wxyz{1.0, 0.0, 0.0, 0.0};
     bool radar_alt_valid{false};
     double radar_range_m{0.0};
+    double radar_range_rate_m_s{0.0};
     Vec4 fin_deflection_rad{};
     double main_propellant_kg{0.0};
     std::array<double, 7> chamber_pressure_ratio_7{};
@@ -795,7 +824,13 @@ public:
         const Vec4& true_fin_deflection_rad,
         double true_main_prop_kg,
         const std::array<double, 7>& true_chamber_ratios_7,
-        double dt_ctrl_s
+        double dt_ctrl_s,
+        bool asds_enabled = false,
+        const Vec3& asds_pos_enu_m = {0.0, 0.0, 0.0},
+        const Vec3& asds_vel_enu_m_s = {0.0, 0.0, 0.0},
+        const Mat3* asds_rot_wb = nullptr,
+        double asds_half_x_m = 45.0,
+        double asds_half_y_m = 26.0
     ) {
         SensorV2Sample50HzCpp out{};
         const auto& s = settings;
@@ -881,12 +916,36 @@ public:
                 pos_com_enu_m[2] - rot_wb[8] * cg_station_m,
             };
             const auto hit = compute_base_slant_radar_range_m(
-                p_base, rot_wb, pad_normal_enu, s.pad_radius_m, upper_attached, sloped_pad_enabled
+                p_base,
+                rot_wb,
+                pad_normal_enu,
+                s.pad_radius_m,
+                upper_attached,
+                sloped_pad_enabled,
+                asds_enabled,
+                asds_pos_enu_m,
+                asds_rot_wb,
+                asds_half_x_m,
+                asds_half_y_m
             );
             if (hit.valid && hit.true_range_m <= s.radar_max_alt_m * 1.3) {
                 out.radar_alt_valid = true;
                 const double sig_r = s.radar_sigma_m * s.radar_alt_noise_scale;
                 out.radar_range_m = std::max(0.0, hit.true_range_m + rng->next_normal() * sig_r);
+                if (asds_enabled && asds_rot_wb != nullptr) {
+                    const Mat3& r_d = *asds_rot_wb;
+                    const Vec3 d_ray{-rot_wb[2], -rot_wb[5], -rot_wb[8]};
+                    const Vec3 n_deck{r_d[2], r_d[5], r_d[8]};
+                    const double denom = v3_dot(n_deck, d_ray);
+                    if (denom < -1e-6) {
+                        const Vec3 dv{
+                            vel_com_enu_m_s[0] - asds_vel_enu_m_s[0],
+                            vel_com_enu_m_s[1] - asds_vel_enu_m_s[1],
+                            vel_com_enu_m_s[2] - asds_vel_enu_m_s[2],
+                        };
+                        out.radar_range_rate_m_s = v3_dot(n_deck, dv) / (-denom);
+                    }
+                }
             }
         }
 

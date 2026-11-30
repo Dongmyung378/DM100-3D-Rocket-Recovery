@@ -147,10 +147,12 @@ struct ContactSampleCpp {
     bool any_contact{false};
     bool body_ground_collision{false};
     double contact_load_g{0.0};
+    bool asds_deck_contact{false};
+    bool ocean_ground_contact{false};
 };
 
 /// Direct C++20 mirror of `MuJoCoRocketBody` operating on Python-owned `mjModel*`/`mjData*`.
-/// Uses `booster_qpos_adr`/`booster_dof_adr` (ready for v2.3.0 multi-body ASDS barge!).
+/// Uses `booster_qpos_adr`/`booster_dof_adr` and supports v2.3.0 `<freejoint>` ASDS barge!
 class MuJoCoBodyBridge {
 public:
     static constexpr double kFootBodyMassKg = 50.0;
@@ -158,6 +160,8 @@ public:
     static constexpr double kFootRadiusM = 0.15;
     static constexpr double kFinBodyMassKg = 1e-3;
     static constexpr double kFinBodyInertiaKgM2 = 1e-3;
+    static constexpr double kAsdsBargeMassKg = 1.0e8;
+    static constexpr Vec3 kAsdsBargeInertiaDiag{5.0e10, 5.0e10, 1.0e11};
 
     mjModel* m{nullptr};
     mjData* d{nullptr};
@@ -169,6 +173,10 @@ public:
     int booster_dof_adr{0};
     int ground_gid{0};
     int sloped_pad_gid{-1};
+    int asds_bid{-1};
+    int asds_gid{-1};
+    int asds_qpos_adr{-1};
+    int asds_dof_adr{-1};
     int hull_gid_0{-1};
     int hull_gid_1{-1};
     int upper_vis_gid{-1};
@@ -185,6 +193,19 @@ public:
     double pad_radius_m{15.0};
     Vec3 pad_normal_enu{0.0, 0.0, 1.0};
     Vec4 leg_stiffness_scale_4{1.0, 1.0, 1.0, 1.0};
+
+    // v2.3.0 ASDS moving deck state
+    bool asds_enabled{false};
+    double asds_half_x_m{45.0};
+    double asds_half_y_m{26.0};
+    Vec3 asds_pos_enu{358'000.0, -5'600.0, 4.0};
+    Vec3 asds_vel_enu{0.0, 0.0, 0.0};
+    Vec3 asds_accel_enu{0.0, 0.0, 0.0};
+    Vec4 asds_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 asds_omega_world{0.0, 0.0, 0.0};
+    Vec3 asds_alpha_world{0.0, 0.0, 0.0};
+    Vec3 asds_normal_enu{0.0, 0.0, 1.0};
+    Mat3 asds_rot_wb{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
 
     double gear_extension{0.0};
     bool upper_attached{true};
@@ -259,10 +280,79 @@ public:
         }
     }
 
+    inline void set_asds_state(
+        const Vec3& pos_enu,
+        const Vec3& vel_enu,
+        const Vec3& accel_enu,
+        const Vec4& quat_wxyz,
+        const Vec3& omega_world,
+        const Vec3& alpha_world,
+        bool is_upper_attached,
+        bool has_booster_xy = false,
+        double bx = 0.0,
+        double by = 0.0
+    ) noexcept {
+        if (!asds_enabled || asds_bid < 0) return;
+        asds_pos_enu = pos_enu;
+        asds_vel_enu = vel_enu;
+        asds_accel_enu = accel_enu;
+        asds_quat_wxyz = coords::normalize_quat_wxyz(quat_wxyz, true);
+        asds_omega_world = omega_world;
+        asds_alpha_world = alpha_world;
+        asds_rot_wb = coords::quat_to_rotmat(asds_quat_wxyz);
+        asds_normal_enu = {asds_rot_wb[2], asds_rot_wb[5], asds_rot_wb[8]};
+
+        if (is_upper_attached) {
+            m->geom_contype[ground_gid] = 1;
+            m->geom_conaffinity[ground_gid] = 6;
+            m->geom_contype[asds_gid] = 8;
+            m->geom_conaffinity[asds_gid] = 0;
+        } else {
+            m->geom_contype[asds_gid] = 1;
+            m->geom_conaffinity[asds_gid] = 6;
+            bool inside_deck = false;
+            if (has_booster_xy) {
+                const double dx = bx - asds_pos_enu[0];
+                const double dy = by - asds_pos_enu[1];
+                const double lx = asds_rot_wb[0] * dx + asds_rot_wb[3] * dy;
+                const double ly = asds_rot_wb[1] * dx + asds_rot_wb[4] * dy;
+                inside_deck =
+                    (std::abs(lx) < asds_half_x_m - 0.5) && (std::abs(ly) < asds_half_y_m - 0.5);
+            }
+            if (inside_deck) {
+                m->geom_contype[ground_gid] = 8;
+                m->geom_conaffinity[ground_gid] = 0;
+            } else {
+                m->geom_contype[ground_gid] = 1;
+                m->geom_conaffinity[ground_gid] = 6;
+            }
+        }
+    }
+
     inline void surface_height_and_normal(
         double x_m, double y_m, bool is_upper_attached, double& z_out, Vec3& n_out
     ) const noexcept {
-        if (is_upper_attached || !sloped_pad_enabled || std::hypot(x_m, y_m) > pad_radius_m) {
+        if (is_upper_attached) {
+            z_out = 0.0;
+            n_out = {0.0, 0.0, 1.0};
+            return;
+        }
+        if (asds_enabled) {
+            const double dx = x_m - asds_pos_enu[0];
+            const double dy = y_m - asds_pos_enu[1];
+            const double lx = asds_rot_wb[0] * dx + asds_rot_wb[3] * dy;
+            const double ly = asds_rot_wb[1] * dx + asds_rot_wb[4] * dy;
+            if (std::abs(lx) <= asds_half_x_m && std::abs(ly) <= asds_half_y_m) {
+                const double nz = std::max(asds_normal_enu[2], 1e-6);
+                z_out = asds_pos_enu[2] - (asds_normal_enu[0] * dx + asds_normal_enu[1] * dy) / nz;
+                n_out = asds_normal_enu;
+                return;
+            }
+            z_out = 0.0;
+            n_out = {0.0, 0.0, 1.0};
+            return;
+        }
+        if (!sloped_pad_enabled || std::hypot(x_m, y_m) > pad_radius_m) {
             z_out = 0.0;
             n_out = {0.0, 0.0, 1.0};
             return;
@@ -441,14 +531,19 @@ public:
             const mjContact& con = d->contact[c_idx];
             const int g1 = con.geom1;
             const int g2 = con.geom2;
-            const bool g1_ground = (g1 == ground_gid || (sloped_pad_gid >= 0 && g1 == sloped_pad_gid));
-            const bool g2_ground = (g2 == ground_gid || (sloped_pad_gid >= 0 && g2 == sloped_pad_gid));
+            const bool g1_ground = (g1 == ground_gid || (sloped_pad_gid >= 0 && g1 == sloped_pad_gid) ||
+                                    (asds_gid >= 0 && g1 == asds_gid));
+            const bool g2_ground = (g2 == ground_gid || (sloped_pad_gid >= 0 && g2 == sloped_pad_gid) ||
+                                    (asds_gid >= 0 && g2 == asds_gid));
+            int surf_gid = -1;
             int other = -1;
             double sign = 1.0;
             if (g1_ground) {
+                surf_gid = g1;
                 other = g2;
                 sign = 1.0;
             } else if (g2_ground) {
+                surf_gid = g2;
                 other = g1;
                 sign = -1.0;
             } else {
@@ -457,6 +552,11 @@ public:
 
             if (other == hull_gid_0 || other == hull_gid_1) {
                 out.body_ground_collision = true;
+            }
+            if (asds_gid >= 0 && surf_gid == asds_gid) {
+                out.asds_deck_contact = true;
+            } else if (asds_enabled && surf_gid == ground_gid) {
+                out.ocean_ground_contact = true;
             }
 
             api.mj_contactForce(m, d, c_idx, wrench);
@@ -528,6 +628,44 @@ public:
         xfrc[3] = torque_world_nm[0] + (dy * fz - dz * fy);
         xfrc[4] = torque_world_nm[1] + (dz * fx - dx * fz);
         xfrc[5] = torque_world_nm[2] + (dx * fy - dy * fx);
+
+        if (asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
+            mjtNum* aqp = d->qpos + asds_qpos_adr;
+            mjtNum* aqv = d->qvel + asds_dof_adr;
+            aqp[0] = asds_pos_enu[0];
+            aqp[1] = asds_pos_enu[1];
+            aqp[2] = asds_pos_enu[2];
+            aqp[3] = asds_quat_wxyz[0];
+            aqp[4] = asds_quat_wxyz[1];
+            aqp[5] = asds_quat_wxyz[2];
+            aqp[6] = asds_quat_wxyz[3];
+            const Vec3 om_b = mat3_t_vec(asds_rot_wb, asds_omega_world);
+            const Vec3 al_b = mat3_t_vec(asds_rot_wb, asds_alpha_world);
+            aqv[0] = asds_vel_enu[0];
+            aqv[1] = asds_vel_enu[1];
+            aqv[2] = asds_vel_enu[2];
+            aqv[3] = om_b[0];
+            aqv[4] = om_b[1];
+            aqv[5] = om_b[2];
+            mjtNum* axfrc = d->xfrc_applied + 6 * asds_bid;
+            axfrc[0] = kAsdsBargeMassKg * asds_accel_enu[0];
+            axfrc[1] = kAsdsBargeMassKg * asds_accel_enu[1];
+            axfrc[2] = kAsdsBargeMassKg * (asds_accel_enu[2] + g_mag);
+            const Vec3 i_om{
+                kAsdsBargeInertiaDiag[0] * om_b[0],
+                kAsdsBargeInertiaDiag[1] * om_b[1],
+                kAsdsBargeInertiaDiag[2] * om_b[2],
+            };
+            const Vec3 tau_b_barge{
+                kAsdsBargeInertiaDiag[0] * al_b[0] + (om_b[1] * i_om[2] - om_b[2] * i_om[1]),
+                kAsdsBargeInertiaDiag[1] * al_b[1] + (om_b[2] * i_om[0] - om_b[0] * i_om[2]),
+                kAsdsBargeInertiaDiag[2] * al_b[2] + (om_b[0] * i_om[1] - om_b[1] * i_om[0]),
+            };
+            const Vec3 tau_w_barge = mat3_vec(asds_rot_wb, tau_b_barge);
+            axfrc[3] = tau_w_barge[0];
+            axfrc[4] = tau_w_barge[1];
+            axfrc[5] = tau_w_barge[2];
+        }
 
         MuJoCoApi::instance().mj_step(m, d);
         lock_stowed_legs();

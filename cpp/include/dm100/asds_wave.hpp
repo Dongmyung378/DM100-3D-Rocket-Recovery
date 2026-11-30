@@ -1,0 +1,446 @@
+#pragma once
+
+/// Pure C++20 JONSWAP Irregular Ocean Wave Spectrum & 6DOF ASDS Barge Hydrodynamics.
+///
+/// Strictly IEEE-754 float64, zero external dependencies, deterministic SplitMix64 phases.
+/// Models a Marmac-304 class Autonomous Spaceport Drone Ship (90 m x 52 m, freeboard 4.0 m)
+/// under Sea States 2-5 with linear 2nd-order hydrodynamic RAOs and spatial diffraction.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+#include "dm100/coords.hpp"
+#include "dm100/linalg.hpp"
+
+namespace dm100::asds {
+
+struct AsdsWaveConfigCpp {
+    bool enabled{false};
+    int sea_state{3};
+    double hs_m{1.25};
+    double tp_s{8.0};
+    double gamma{3.3};
+    double wave_heading_deg{35.0};
+    double barge_heading_deg{0.0};
+    Vec2 anchor_xy_m{358'000.0, -5'600.0};
+    double deck_mean_z_m{4.0};
+    double deck_half_x_m{45.0};
+    double deck_half_y_m{26.0};
+    double deck_half_thickness_m{1.75};
+    std::uint64_t seed{23001};
+    double rao_scale{1.0};
+};
+
+struct DeckStateCpp {
+    double time_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 4.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec3 accel_enu_m_s2{0.0, 0.0, 0.0};
+    Vec4 quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 omega_world_rad_s{0.0, 0.0, 0.0};
+    Vec3 alpha_world_rad_s2{0.0, 0.0, 0.0};
+    Vec3 normal_enu{0.0, 0.0, 1.0};
+    Mat3 rot_wb{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    double roll_rad{0.0};
+    double pitch_rad{0.0};
+    double yaw_rad{0.0};
+    double heave_m{0.0};
+    double tilt_deg{0.0};
+};
+
+/// Deterministic SplitMix64 PRNG -> uniform double in [0, 1) (bit-exact in C++ and Python).
+[[nodiscard]] inline double splitmix64_uniform01(std::uint64_t& state) noexcept {
+    state += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31);
+    return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
+}
+
+[[nodiscard]] inline double sinc_unnorm(double x) noexcept {
+    if (std::abs(x) < 1e-8) return 1.0 - (x * x) / 6.0;
+    return std::sin(x) / x;
+}
+
+/// Complex 2nd-order RAO transfer function: H(w) = 1 / ((1 - r^2) + j*(2*zeta*r)).
+inline void eval_rao_2nd_order(
+    double omega, double omega_n, double zeta, double& mag_out, double& phase_out
+) noexcept {
+    const double r = omega / std::max(omega_n, 1e-6);
+    const double re = 1.0 - r * r;
+    const double im = 2.0 * zeta * r;
+    const double denom = re * re + im * im;
+    mag_out = 1.0 / std::sqrt(std::max(denom, 1e-12));
+    phase_out = -std::atan2(im, re);
+}
+
+class AsdsWaveModelCpp {
+public:
+    static constexpr int kNumComp = 24;
+
+    AsdsWaveConfigCpp cfg{};
+    std::array<double, kNumComp> omega_{};
+    std::array<double, kNumComp> wavenumber_{};
+    std::array<double, kNumComp> amp_wave_{};
+    std::array<double, kNumComp> phase_wave_{};
+
+    // Precomputed per-component 6DOF response amplitudes & phases (local barge frame)
+    std::array<double, kNumComp> a_surge_{}, ph_surge_{};
+    std::array<double, kNumComp> a_sway_{}, ph_sway_{};
+    std::array<double, kNumComp> a_heave_{}, ph_heave_{};
+    std::array<double, kNumComp> a_roll_{}, ph_roll_{};
+    std::array<double, kNumComp> a_pitch_{}, ph_pitch_{};
+    std::array<double, kNumComp> a_yaw_{}, ph_yaw_{};
+
+    double cos_barge_{1.0};
+    double sin_barge_{0.0};
+    double cos_wave_{1.0};
+    double sin_wave_{0.0};
+
+    void init(const AsdsWaveConfigCpp& c) noexcept {
+        cfg = c;
+        const double b_rad = deg2rad(cfg.barge_heading_deg);
+        const double w_rad = deg2rad(cfg.wave_heading_deg);
+        cos_barge_ = std::cos(b_rad);
+        sin_barge_ = std::sin(b_rad);
+        cos_wave_ = std::cos(w_rad);
+        sin_wave_ = std::sin(w_rad);
+
+        const double rel_rad = w_rad - b_rad;
+        const double cos_rel = std::cos(rel_rad);
+        const double sin_rel = std::sin(rel_rad);
+
+        const double hs = std::max(0.0, cfg.hs_m);
+        const double tp = std::max(2.0, cfg.tp_s);
+        const double fp = 1.0 / tp;
+        const double gamma = std::max(1.0, cfg.gamma);
+
+        // Non-uniformly jittered frequency grid in [0.45*fp, 2.80*fp] (prevents periodicity)
+        std::uint64_t rng_state = cfg.seed ^ 0xA5D5202600000001ULL;
+        const double f_min = 0.45 * fp;
+        const double f_max = 2.80 * fp;
+        const double df_nom = (f_max - f_min) / static_cast<double>(kNumComp);
+
+        std::array<double, kNumComp> freqs{};
+        std::array<double, kNumComp> raw_e{};
+        double sum_e = 0.0;
+        for (int i = 0; i < kNumComp; ++i) {
+            const double jitter = (splitmix64_uniform01(rng_state) - 0.5) * 0.40 * df_nom;
+            const double f = f_min + (static_cast<double>(i) + 0.5) * df_nom + jitter;
+            freqs[static_cast<std::size_t>(i)] = f;
+            const double sigma = (f <= fp) ? 0.07 : 0.09;
+            const double u = (f - fp) / (sigma * fp);
+            const double r_peak = std::exp(-0.5 * u * u);
+            const double pm = std::pow(f, -5.0) * std::exp(-1.25 * std::pow(fp / f, 4.0));
+            const double s_f = pm * std::pow(gamma, r_peak);
+            const double e_i = s_f * df_nom;
+            raw_e[static_cast<std::size_t>(i)] = e_i;
+            sum_e += e_i;
+        }
+
+        const double target_m0 = (hs / 4.0) * (hs / 4.0);
+        const double norm_scale = (sum_e > 1e-30 && hs > 0.0) ? (target_m0 / sum_e) : 0.0;
+
+        // Marmac 304 (90 m x 52 m, ~5,000 t) hydrodynamic RAO natural frequencies & damping
+        const double wn_heave = (2.0 * kPi) / 7.5;
+        const double wn_roll = (2.0 * kPi) / 9.5;
+        const double wn_pitch = (2.0 * kPi) / 7.0;
+        const double L = 2.0 * cfg.deck_half_x_m;
+        const double B = 2.0 * cfg.deck_half_y_m;
+
+        for (int i = 0; i < kNumComp; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const double w = 2.0 * kPi * freqs[ui];
+            const double k = (w * w) / kG0;
+            const double a = std::sqrt(2.0 * raw_e[ui] * norm_scale);
+            const double ph = 2.0 * kPi * splitmix64_uniform01(rng_state);
+
+            omega_[ui] = w;
+            wavenumber_[ui] = k;
+            amp_wave_[ui] = a;
+            phase_wave_[ui] = ph;
+
+            // Spatial hull-footprint diffraction averaging (short waves average out over 90x52 m)
+            const double kx = k * cos_rel;
+            const double ky = k * sin_rel;
+            const double diff_x = sinc_unnorm(0.5 * kx * L);
+            const double diff_y = sinc_unnorm(0.5 * ky * B);
+            const double diff_heave = std::abs(diff_x * diff_y);
+
+            double mag_h = 0.0, ph_h = 0.0;
+            eval_rao_2nd_order(w, wn_heave, 0.42, mag_h, ph_h);
+            a_heave_[ui] = cfg.rao_scale * a * std::min(1.05, mag_h * diff_heave);
+            ph_heave_[ui] = ph + ph_h;
+
+            // Wave slope ka drives roll (beam component) and pitch (head component)
+            const double ka = k * a;
+            double mag_r = 0.0, ph_r = 0.0;
+            eval_rao_2nd_order(w, wn_roll, 0.30, mag_r, ph_r);
+            // Roll diffraction averages over length L and beam B
+            const double diff_roll = std::abs(diff_x) * std::abs(sinc_unnorm(0.35 * ky * B));
+            a_roll_[ui] = cfg.rao_scale * 0.58 * ka * sin_rel * std::min(1.45, mag_r * diff_roll);
+            ph_roll_[ui] = ph + ph_r + 0.5 * kPi;
+
+            double mag_p = 0.0, ph_p = 0.0;
+            eval_rao_2nd_order(w, wn_pitch, 0.35, mag_p, ph_p);
+            const double diff_pitch = std::abs(diff_y) * std::abs(sinc_unnorm(0.35 * kx * L));
+            a_pitch_[ui] = -cfg.rao_scale * 0.42 * ka * cos_rel * std::min(1.25, mag_p * diff_pitch);
+            ph_pitch_[ui] = ph + ph_p + 0.5 * kPi;
+
+            // Surge & sway wave-orbital response attenuated by DP thrusters + hull inertia
+            const double surge_att = 0.30 * diff_heave / (1.0 + 0.12 * w * w);
+            a_surge_[ui] = cfg.rao_scale * a * cos_rel * surge_att;
+            ph_surge_[ui] = ph - 0.5 * kPi;
+
+            const double sway_att = 0.36 * diff_heave / (1.0 + 0.12 * w * w);
+            a_sway_[ui] = cfg.rao_scale * a * sin_rel * sway_att;
+            ph_sway_[ui] = ph - 0.5 * kPi;
+
+            // Small quartering-sea yaw excursion (DP yaw-hold keeps < ~1 deg)
+            const double yaw_gain = 0.08 * ka * sin_rel * cos_rel * diff_heave;
+            a_yaw_[ui] = cfg.rao_scale * yaw_gain;
+            ph_yaw_[ui] = ph + 0.25 * kPi;
+        }
+    }
+
+    [[nodiscard]] double wave_elevation_at(double x_enu_m, double y_enu_m, double t_s) const noexcept {
+        if (!cfg.enabled || cfg.hs_m <= 0.0) return 0.0;
+        const double dx = x_enu_m - cfg.anchor_xy_m[0];
+        const double dy = y_enu_m - cfg.anchor_xy_m[1];
+        const double proj = dx * cos_wave_ + dy * sin_wave_;
+        double eta = 0.0;
+        for (int i = 0; i < kNumComp; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            eta += amp_wave_[ui] * std::cos(omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui]);
+        }
+        return eta;
+    }
+
+    [[nodiscard]] DeckStateCpp evaluate(double t_s) const noexcept {
+        DeckStateCpp out{};
+        out.time_s = t_s;
+        if (!cfg.enabled) {
+            out.pos_enu_m = {cfg.anchor_xy_m[0], cfg.anchor_xy_m[1], cfg.deck_mean_z_m};
+            return out;
+        }
+
+        double sx = 0.0, sx_d = 0.0, sx_dd = 0.0;
+        double sy = 0.0, sy_d = 0.0, sy_dd = 0.0;
+        double sz = 0.0, sz_d = 0.0, sz_dd = 0.0;
+        double phi = 0.0, phi_d = 0.0, phi_dd = 0.0;
+        double th = 0.0, th_d = 0.0, th_dd = 0.0;
+        double psi = 0.0, psi_d = 0.0, psi_dd = 0.0;
+
+        for (int i = 0; i < kNumComp; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const double w = omega_[ui];
+            const double w2 = w * w;
+            const double wt = w * t_s;
+
+            auto accum = [&](double amp, double ph, double& v0, double& v1, double& v2) noexcept {
+                if (amp == 0.0) return;
+                const double ang = wt + ph;
+                const double c = std::cos(ang);
+                const double s = std::sin(ang);
+                v0 += amp * c;
+                v1 -= amp * w * s;
+                v2 -= amp * w2 * c;
+            };
+
+            accum(a_surge_[ui], ph_surge_[ui], sx, sx_d, sx_dd);
+            accum(a_sway_[ui], ph_sway_[ui], sy, sy_d, sy_dd);
+            accum(a_heave_[ui], ph_heave_[ui], sz, sz_d, sz_dd);
+            accum(a_roll_[ui], ph_roll_[ui], phi, phi_d, phi_dd);
+            accum(a_pitch_[ui], ph_pitch_[ui], th, th_d, th_dd);
+            accum(a_yaw_[ui], ph_yaw_[ui], psi, psi_d, psi_dd);
+        }
+
+        // Rotate surge/sway from barge-heading frame into ENU world frame
+        const double ex = cfg.anchor_xy_m[0] + cos_barge_ * sx - sin_barge_ * sy;
+        const double ey = cfg.anchor_xy_m[1] + sin_barge_ * sx + cos_barge_ * sy;
+        const double ez = cfg.deck_mean_z_m + sz;
+        const double vx = cos_barge_ * sx_d - sin_barge_ * sy_d;
+        const double vy = sin_barge_ * sx_d + cos_barge_ * sy_d;
+        const double vz = sz_d;
+        const double ax = cos_barge_ * sx_dd - sin_barge_ * sy_dd;
+        const double ay = sin_barge_ * sx_dd + cos_barge_ * sy_dd;
+        const double az = sz_dd;
+
+        // Exact ZYX Euler (yaw_tot = barge_heading + psi, pitch = th, roll = phi)
+        const double yaw_tot = deg2rad(cfg.barge_heading_deg) + psi;
+        const double cy = std::cos(yaw_tot), syaw = std::sin(yaw_tot);
+        const double cp = std::cos(th), sp = std::sin(th);
+        const double cr = std::cos(phi), sr = std::sin(phi);
+
+        // R_wb = Rz(yaw_tot) * Ry(th) * Rx(phi)
+        const Mat3 r_wb{
+            cy * cp, cy * sp * sr - syaw * cr, cy * sp * cr + syaw * sr,
+            syaw * cp, syaw * sp * sr + cy * cr, syaw * sp * cr - cy * sr,
+            -sp, cp * sr, cp * cr,
+        };
+
+        // Exact quaternion q_wxyz = qz(yaw_tot) * qy(th) * qx(phi)
+        const double cy2 = std::cos(0.5 * yaw_tot), sy2 = std::sin(0.5 * yaw_tot);
+        const double cp2 = std::cos(0.5 * th), sp2 = std::sin(0.5 * th);
+        const double cr2 = std::cos(0.5 * phi), sr2 = std::sin(0.5 * phi);
+        const Vec4 q = coords::normalize_quat_wxyz(
+            {
+                cr2 * cp2 * cy2 + sr2 * sp2 * sy2,
+                sr2 * cp2 * cy2 - cr2 * sp2 * sy2,
+                cr2 * sp2 * cy2 + sr2 * cp2 * sy2,
+                cr2 * cp2 * sy2 - sr2 * sp2 * cy2,
+            },
+            true
+        );
+
+        // Exact world-frame angular velocity omega_w = [0,0,psi_d] + Rz*[0,th_d,0] + Rz*Ry*[phi_d,0,0]
+        const Vec3 om_w{
+            -syaw * th_d + (cy * cp) * phi_d,
+            cy * th_d + (syaw * cp) * phi_d,
+            psi_d - sp * phi_d,
+        };
+
+        // Exact time derivative alpha_w = d(omega_w)/dt
+        const Vec3 al_w{
+            -cy * psi_d * th_d - syaw * th_dd + (-syaw * psi_d * cp - cy * sp * th_d) * phi_d +
+                (cy * cp) * phi_dd,
+            -syaw * psi_d * th_d + cy * th_dd + (cy * psi_d * cp - syaw * sp * th_d) * phi_d +
+                (syaw * cp) * phi_dd,
+            psi_dd - cp * th_d * phi_d - sp * phi_dd,
+        };
+
+        out.pos_enu_m = {ex, ey, ez};
+        out.vel_enu_m_s = {vx, vy, vz};
+        out.accel_enu_m_s2 = {ax, ay, az};
+        out.quat_wxyz = q;
+        out.omega_world_rad_s = om_w;
+        out.alpha_world_rad_s2 = al_w;
+        out.rot_wb = r_wb;
+        out.normal_enu = {r_wb[2], r_wb[5], r_wb[8]};
+        out.roll_rad = phi;
+        out.pitch_rad = th;
+        out.yaw_rad = psi;
+        out.heave_m = sz;
+        out.tilt_deg = rad2deg(std::acos(clamp_val(out.normal_enu[2], -1.0, 1.0)));
+        return out;
+    }
+};
+
+struct DeckDatalinkPacketCpp {
+    bool valid{false};
+    double time_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec4 quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 omega_world_rad_s{0.0, 0.0, 0.0};
+};
+
+class AsdsDatalinkCpp {
+public:
+    static constexpr std::size_t kMaxBuf = 16;
+
+    int delay_steps{3};
+    double pos_noise_m{0.02};
+    double vel_noise_m_s{0.015};
+    double att_noise_deg{0.05};
+    double omega_noise_deg_s{0.05};
+    double dropout_prob{0.02};
+
+    std::uint64_t rng_state_{0};
+    std::array<DeckDatalinkPacketCpp, kMaxBuf> buf_{};
+    std::size_t head_{0};
+    std::size_t count_{0};
+
+    void init(
+        int seed,
+        int delay_steps_in = 3,
+        double pos_noise_m_in = 0.02,
+        double vel_noise_m_s_in = 0.015,
+        double att_noise_deg_in = 0.05,
+        double omega_noise_deg_s_in = 0.05,
+        double dropout_prob_in = 0.02
+    ) noexcept {
+        delay_steps = std::max(0, std::min(delay_steps_in, static_cast<int>(kMaxBuf) - 1));
+        pos_noise_m = std::max(0.0, pos_noise_m_in);
+        vel_noise_m_s = std::max(0.0, vel_noise_m_s_in);
+        att_noise_deg = std::max(0.0, att_noise_deg_in);
+        omega_noise_deg_s = std::max(0.0, omega_noise_deg_s_in);
+        dropout_prob = clamp_val(dropout_prob_in, 0.0, 1.0);
+        rng_state_ = static_cast<std::uint64_t>(seed) ^ 0xA5D5'DA7A'117C'0001ULL;
+        head_ = 0;
+        count_ = 0;
+    }
+
+    [[nodiscard]] DeckDatalinkPacketCpp sample(const DeckStateCpp& deck) noexcept {
+        auto next_pair = [&]() noexcept -> std::pair<double, double> {
+            double u1 = splitmix64_uniform01(rng_state_);
+            if (u1 < 1e-15) u1 = 1e-15;
+            const double u2 = splitmix64_uniform01(rng_state_);
+            const double r = std::sqrt(-2.0 * std::log(u1));
+            const double th = 2.0 * kPi * u2;
+            return {r * std::cos(th), r * std::sin(th)};
+        };
+
+        const auto [n0, n1] = next_pair();
+        const auto [n2, n3] = next_pair();
+        const auto [n4, n5] = next_pair();
+        const auto [n6, n7] = next_pair();
+        const auto [n8, n9] = next_pair();
+        const auto [n10, n11] = next_pair();
+
+        DeckDatalinkPacketCpp pkt{};
+        pkt.valid = true;
+        pkt.time_s = deck.time_s;
+        pkt.pos_enu_m = {
+            deck.pos_enu_m[0] + n0 * pos_noise_m,
+            deck.pos_enu_m[1] + n1 * pos_noise_m,
+            deck.pos_enu_m[2] + n2 * pos_noise_m,
+        };
+        pkt.vel_enu_m_s = {
+            deck.vel_enu_m_s[0] + n3 * vel_noise_m_s,
+            deck.vel_enu_m_s[1] + n4 * vel_noise_m_s,
+            deck.vel_enu_m_s[2] + n5 * vel_noise_m_s,
+        };
+        const double sig_att = deg2rad(att_noise_deg);
+        if (sig_att > 0.0) {
+            const Vec3 dth{n6 * sig_att, n7 * sig_att, n8 * sig_att};
+            pkt.quat_wxyz = coords::normalize_quat_wxyz(
+                coords::quat_multiply_wxyz(
+                    deck.quat_wxyz, coords::axis_angle_to_quat_wxyz(dth, norm3(dth))
+                ),
+                true
+            );
+        } else {
+            pkt.quat_wxyz = deck.quat_wxyz;
+        }
+        const double sig_om = deg2rad(omega_noise_deg_s);
+        pkt.omega_world_rad_s = {
+            deck.omega_world_rad_s[0] + n9 * sig_om,
+            deck.omega_world_rad_s[1] + n10 * sig_om,
+            deck.omega_world_rad_s[2] + n11 * sig_om,
+        };
+
+        const std::size_t cap = static_cast<std::size_t>(delay_steps) + 1;
+        if (count_ < cap) {
+            buf_[(head_ + count_) % cap] = pkt;
+            ++count_;
+        } else {
+            buf_[head_] = pkt;
+            head_ = (head_ + 1) % cap;
+        }
+        const DeckDatalinkPacketCpp delayed = buf_[head_];
+
+        const double u_drop = splitmix64_uniform01(rng_state_);
+        if (dropout_prob > 0.0 && u_drop < dropout_prob) {
+            DeckDatalinkPacketCpp dropped{};
+            dropped.valid = false;
+            return dropped;
+        }
+        return delayed;
+    }
+};
+
+}  // namespace dm100::asds

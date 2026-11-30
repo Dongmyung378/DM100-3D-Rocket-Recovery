@@ -181,12 +181,12 @@ def main() -> None:
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full"],
+        choices=["legacy", "m1", "m2", "full", "asds"],
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full"],
+        choices=["legacy", "m1", "m2", "full", "asds"],
     )
     parser.add_argument(
         "--replay-cases",
@@ -226,6 +226,12 @@ def main() -> None:
         default="dm100-3d-cpu-worker",
         help="Slug prefix for reusable worker notebooks when --worker-pool > 0",
     )
+    parser.add_argument(
+        "--worker-slot",
+        type=int,
+        default=None,
+        help="Optional worker slot offset (0..worker_pool-1) for parallel multi-suite waves",
+    )
     parser.add_argument("--dataset-source", default=None, help="Optional private dataset slug")
     parser.add_argument("--stage-dir", type=Path, default=Path("artifacts/kaggle_stage"))
     parser.add_argument("--dry-run", action="store_true")
@@ -236,8 +242,9 @@ def main() -> None:
     indices = select_shard_indices(
         args.shards, explicit_indices=args.shard_indices, batch=args.batch
     )
+    slot_offset = int(args.worker_slot) if args.worker_slot is not None else 0
     if args.worker_pool > 0:
-        slots = [idx % args.worker_pool for idx in indices]
+        slots = [(idx + slot_offset) % args.worker_pool for idx in indices]
         if len(set(slots)) != len(slots) and not args.dry_run:
             raise SystemExit(
                 f"Cannot push {len(indices)} shards ({indices}) onto "
@@ -253,7 +260,7 @@ def main() -> None:
 
     for idx in indices:
         if args.worker_pool > 0:
-            slot = idx % args.worker_pool
+            slot = (idx + slot_offset) % args.worker_pool
             slug = make_worker_slug(slot, prefix=args.worker_prefix)
             title = f"DM100 3D CPU Worker {slot}"
         else:

@@ -175,6 +175,12 @@ def main() -> None:
         help="Slug prefix for reusable worker notebooks when --worker-pool > 0",
     )
     parser.add_argument(
+        "--worker-slot",
+        type=int,
+        default=None,
+        help="Optional starting worker slot offset (0..worker_pool-1) matching push_kaggle_shards",
+    )
+    parser.add_argument(
         "--shard-indices",
         default=None,
         help="Optional comma-separated shard indices to pull (for reusable-worker wave collection)",
@@ -206,11 +212,13 @@ def main() -> None:
     else:
         pull_indices = list(range(args.shards))
 
+    slot_offset = int(args.worker_slot) if args.worker_slot is not None else 0
+
     def _slug_for(idx: int) -> str:
         if args.legacy_slug:
             return f"{username}/dm100-3d-{args.suite}-shard-{idx}-{args.shards}"
         if args.worker_pool > 0:
-            slot = idx % args.worker_pool
+            slot = (idx + slot_offset) % args.worker_pool
             return f"{username}/{_sanitize_slug(f'{args.worker_prefix}-{slot}')}"
         slug = _make_shard_slug(
             suite=args.suite, shard_idx=idx, num_shards=args.shards, tag=args.tag

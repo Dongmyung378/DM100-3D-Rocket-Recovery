@@ -35,6 +35,8 @@ from dm100_3d.coords import (
 )
 from dm100_3d.interfaces import ContactSample3D
 from dm100_3d.mjcf.builder import (
+    ASDS_BARGE_INERTIA_DIAG,
+    ASDS_BARGE_MASS_KG,
     FIN_BODY_INERTIA_KG_M2,
     FIN_BODY_MASS_KG,
     FIN_NAMES,
@@ -94,6 +96,12 @@ class MuJoCoRocketBody:
         pad_slope_azimuth_deg: float = 0.0,
         pad_radius_m: float = 15.0,
         leg_stiffness_scale_4: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
+        asds_enabled: bool = False,
+        asds_anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        asds_deck_mean_z_m: float = 4.0,
+        asds_deck_half_x_m: float = 45.0,
+        asds_deck_half_y_m: float = 26.0,
+        asds_deck_half_thickness_m: float = 1.75,
     ) -> None:
         self.vehicle = vehicle or DM100VehicleConfig()
         self.sloped_pad_enabled = bool(sloped_pad_enabled)
@@ -107,6 +115,21 @@ class MuJoCoRocketBody:
         self.pad_normal_enu = np.asarray(pad_n, dtype=np.float64)
         self.pad_quat_wxyz = np.asarray(pad_q, dtype=np.float64)
 
+        self.asds_enabled = bool(asds_enabled)
+        self.asds_half_x_m = float(asds_deck_half_x_m)
+        self.asds_half_y_m = float(asds_deck_half_y_m)
+        self.asds_pos_enu = np.array(
+            [float(asds_anchor_xy_m[0]), float(asds_anchor_xy_m[1]), float(asds_deck_mean_z_m)],
+            dtype=np.float64,
+        )
+        self.asds_vel_enu = np.zeros(3, dtype=np.float64)
+        self.asds_accel_enu = np.zeros(3, dtype=np.float64)
+        self.asds_quat_wxyz = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.asds_omega_world = np.zeros(3, dtype=np.float64)
+        self.asds_alpha_world = np.zeros(3, dtype=np.float64)
+        self.asds_normal_enu = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        self.asds_rot_wb = np.eye(3, dtype=np.float64)
+
         self.model, self.data = compile_dm100_model(
             self.vehicle,
             timestep_s=timestep_s,
@@ -116,21 +139,48 @@ class MuJoCoRocketBody:
             pad_slope_deg=self.pad_slope_deg,
             pad_slope_azimuth_deg=self.pad_slope_azimuth_deg,
             pad_radius_m=self.pad_radius_m,
+            asds_enabled=self.asds_enabled,
+            asds_anchor_xy_m=asds_anchor_xy_m,
+            asds_deck_mean_z_m=asds_deck_mean_z_m,
+            asds_deck_half_x_m=self.asds_half_x_m,
+            asds_deck_half_y_m=self.asds_half_y_m,
+            asds_deck_half_thickness_m=asds_deck_half_thickness_m,
         )
 
         # Resolve MuJoCo element IDs once
         self.booster_bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "booster")
+        booster_jid = int(self.model.body_jntadr[self.booster_bid])
+        self.booster_qpos_adr = int(self.model.jnt_qposadr[booster_jid])
+        self.booster_dof_adr = int(self.model.jnt_dofadr[booster_jid])
         self.ground_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "ground_plane")
         self.sloped_pad_gid = (
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "sloped_pad_geom")
             if self.sloped_pad_enabled
             else -1
         )
-        self.ground_gids: frozenset[int] = (
-            frozenset({self.ground_gid, self.sloped_pad_gid})
-            if self.sloped_pad_gid >= 0
-            else frozenset({self.ground_gid})
+        self.asds_bid = (
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "asds_deck")
+            if self.asds_enabled
+            else -1
         )
+        self.asds_gid = (
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "asds_deck_geom")
+            if self.asds_enabled
+            else -1
+        )
+        if self.asds_bid >= 0:
+            asds_jid = int(self.model.body_jntadr[self.asds_bid])
+            self.asds_qpos_adr = int(self.model.jnt_qposadr[asds_jid])
+            self.asds_dof_adr = int(self.model.jnt_dofadr[asds_jid])
+        else:
+            self.asds_qpos_adr = -1
+            self.asds_dof_adr = -1
+        gids = {self.ground_gid}
+        if self.sloped_pad_gid >= 0:
+            gids.add(self.sloped_pad_gid)
+        if self.asds_gid >= 0:
+            gids.add(self.asds_gid)
+        self.ground_gids: frozenset[int] = frozenset(gids)
         self.hull_gids = frozenset(
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, name)
             for name in ("booster_hull", "booster_nozzle")
@@ -316,10 +366,12 @@ class MuJoCoRocketBody:
         r_cg_b = np.array([0.0, 0.0, cg_m], dtype=np.float64)
         v_base = v_com - r_wb @ np.cross(omega_b, r_cg_b)
 
-        self.data.qpos[0:3] = p_base
-        self.data.qpos[3:7] = q
-        self.data.qvel[0:3] = v_base
-        self.data.qvel[3:6] = omega_b
+        qa = self.booster_qpos_adr
+        da = self.booster_dof_adr
+        self.data.qpos[qa : qa + 3] = p_base
+        self.data.qpos[qa + 3 : qa + 7] = q
+        self.data.qvel[da : da + 3] = v_base
+        self.data.qvel[da + 3 : da + 6] = omega_b
 
         for idx, (qadr, dadr) in enumerate(zip(self.fin_qpos_adrs, self.fin_dof_adrs, strict=True)):
             self.data.qpos[qadr] = float(fin_deflections_rad[idx])
@@ -349,9 +401,10 @@ class MuJoCoRocketBody:
 
     def get_base_pose(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Return (base_pos_enu_m, quat_wxyz) of the booster geometric hull base."""
+        qa = self.booster_qpos_adr
         return (
-            np.array(self.data.qpos[0:3], dtype=np.float64),
-            normalize_quat_wxyz(self.data.qpos[3:7], canonical=True),
+            np.array(self.data.qpos[qa : qa + 3], dtype=np.float64),
+            normalize_quat_wxyz(self.data.qpos[qa + 3 : qa + 7], canonical=True),
         )
 
     def get_com_state(
@@ -359,18 +412,20 @@ class MuJoCoRocketBody:
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         """Return (pos_com_enu_m, vel_com_enu_m_s, quat_wxyz, omega_body_rad_s)."""
         cg_m = self.current_mass_props.cg_station_m
+        qa = self.booster_qpos_adr
+        da = self.booster_dof_adr
         cpp = get_cpp_backend()
         if cpp is not None:
             qpos = self.data.qpos
             qvel = self.data.qvel
-            omega_b = np.array(qvel[3:6], dtype=np.float64)
+            omega_b = np.array(qvel[da + 3 : da + 6], dtype=np.float64)
             p_com, v_com, q = cpp.com_state_from_base(
-                qpos[0:3], qpos[3:7], qvel[0:3], omega_b, float(cg_m)
+                qpos[qa : qa + 3], qpos[qa + 3 : qa + 7], qvel[da : da + 3], omega_b, float(cg_m)
             )
             return p_com, v_com, q, omega_b
         p_base, q = self.get_base_pose()
-        v_base = np.array(self.data.qvel[0:3], dtype=np.float64)
-        omega_b = np.array(self.data.qvel[3:6], dtype=np.float64)
+        v_base = np.array(self.data.qvel[da : da + 3], dtype=np.float64)
+        omega_b = np.array(self.data.qvel[da + 3 : da + 6], dtype=np.float64)
         p_com = base_to_com_pos_enu(p_base, q, cg_m)
         r_wb = quat_to_rotmat(q)
         v_com = v_base + r_wb @ np.cross(omega_b, np.array([0.0, 0.0, cg_m], dtype=np.float64))
@@ -424,6 +479,8 @@ class MuJoCoRocketBody:
         leg_normals = [0.0, 0.0, 0.0, 0.0]
         leg_contact = [False, False, False, False]
         hull_collision = False
+        asds_contact = False
+        ocean_contact = False
         net_force_world = np.zeros(3, dtype=np.float64)
         net_torque_world = np.zeros(3, dtype=np.float64)
         p_com, _, q, _ = self.get_com_state()
@@ -432,9 +489,11 @@ class MuJoCoRocketBody:
             con = self.data.contact[c_idx]
             g1, g2 = int(con.geom1), int(con.geom2)
             if g1 in self.ground_gids:
+                surf_gid = g1
                 other = g2
                 sign = 1.0
             elif g2 in self.ground_gids:
+                surf_gid = g2
                 other = g1
                 sign = -1.0
             else:
@@ -442,6 +501,10 @@ class MuJoCoRocketBody:
 
             if other in self.hull_gids:
                 hull_collision = True
+            if self.asds_gid >= 0 and surf_gid == self.asds_gid:
+                asds_contact = True
+            elif self.asds_enabled and surf_gid == self.ground_gid:
+                ocean_contact = True
 
             mujoco.mj_contactForce(self.model, self.data, c_idx, self._wrench_buf)
             # Contact frame rows: [normal, tangent1, tangent2] pointing from geom1 -> geom2
@@ -480,6 +543,8 @@ class MuJoCoRocketBody:
             any_contact=any_contact,
             body_ground_collision=hull_collision,
             contact_load_g=load_g,
+            asds_deck_contact=asds_contact,
+            ocean_ground_contact=ocean_contact,
         )
 
     def update_ground_surface(self, *, upper_attached: bool, pos_xy_m: tuple[float, float]) -> None:
@@ -506,15 +571,78 @@ class MuJoCoRocketBody:
             self.model.geom_contype[self.ground_gid] = 1
             self.model.geom_conaffinity[self.ground_gid] = 7
 
+    def set_asds_state(
+        self,
+        *,
+        pos_enu_m: ArrayLike,
+        vel_enu_m_s: ArrayLike,
+        accel_enu_m_s2: ArrayLike,
+        quat_wxyz: ArrayLike,
+        omega_world_rad_s: ArrayLike,
+        alpha_world_rad_s2: ArrayLike,
+        upper_attached: bool,
+        booster_xy_m: tuple[float, float] | None = None,
+    ) -> None:
+        """Update prescribed 6DOF ASDS barge state and toggle collision masks cleanly."""
+        if not self.asds_enabled or self.asds_bid < 0:
+            return
+        self.asds_pos_enu = np.asarray(pos_enu_m, dtype=np.float64).reshape(3)
+        self.asds_vel_enu = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
+        self.asds_accel_enu = np.asarray(accel_enu_m_s2, dtype=np.float64).reshape(3)
+        self.asds_quat_wxyz = normalize_quat_wxyz(quat_wxyz, canonical=True)
+        self.asds_omega_world = np.asarray(omega_world_rad_s, dtype=np.float64).reshape(3)
+        self.asds_alpha_world = np.asarray(alpha_world_rad_s2, dtype=np.float64).reshape(3)
+        self.asds_rot_wb = quat_to_rotmat(self.asds_quat_wxyz)
+        self.asds_normal_enu = np.array(
+            [self.asds_rot_wb[0, 2], self.asds_rot_wb[1, 2], self.asds_rot_wb[2, 2]],
+            dtype=np.float64,
+        )
+
+        if upper_attached:
+            self.model.geom_contype[self.ground_gid] = 1
+            self.model.geom_conaffinity[self.ground_gid] = 6
+            self.model.geom_contype[self.asds_gid] = 8
+            self.model.geom_conaffinity[self.asds_gid] = 0
+        else:
+            self.model.geom_contype[self.asds_gid] = 1
+            self.model.geom_conaffinity[self.asds_gid] = 6
+            inside_deck = False
+            if booster_xy_m is not None:
+                dx = float(booster_xy_m[0]) - float(self.asds_pos_enu[0])
+                dy = float(booster_xy_m[1]) - float(self.asds_pos_enu[1])
+                lx = self.asds_rot_wb[0, 0] * dx + self.asds_rot_wb[1, 0] * dy
+                ly = self.asds_rot_wb[0, 1] * dx + self.asds_rot_wb[1, 1] * dy
+                inside_deck = (
+                    abs(lx) < self.asds_half_x_m - 0.5 and abs(ly) < self.asds_half_y_m - 0.5
+                )
+            if inside_deck:
+                self.model.geom_contype[self.ground_gid] = 8
+                self.model.geom_conaffinity[self.ground_gid] = 0
+            else:
+                self.model.geom_contype[self.ground_gid] = 1
+                self.model.geom_conaffinity[self.ground_gid] = 6
+
     def surface_height_and_normal(
         self, x_m: float, y_m: float, *, upper_attached: bool
     ) -> tuple[float, NDArray[np.float64]]:
-        """Return exact local ground elevation `z_surf(x, y)` and unit normal in ENU."""
-        if (
-            upper_attached
-            or (not self.sloped_pad_enabled)
-            or hypot(float(x_m), float(y_m)) > self.pad_radius_m
-        ):
+        """Return exact local ground/deck elevation `z_surf(x, y)` and unit normal in ENU."""
+        if upper_attached:
+            return 0.0, np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if self.asds_enabled:
+            dx = float(x_m) - float(self.asds_pos_enu[0])
+            dy = float(y_m) - float(self.asds_pos_enu[1])
+            lx = self.asds_rot_wb[0, 0] * dx + self.asds_rot_wb[1, 0] * dy
+            ly = self.asds_rot_wb[0, 1] * dx + self.asds_rot_wb[1, 1] * dy
+            if abs(lx) <= self.asds_half_x_m and abs(ly) <= self.asds_half_y_m:
+                nx, ny, nz = (
+                    float(self.asds_normal_enu[0]),
+                    float(self.asds_normal_enu[1]),
+                    float(self.asds_normal_enu[2]),
+                )
+                z_surf = float(self.asds_pos_enu[2]) - (nx * dx + ny * dy) / max(nz, 1e-6)
+                return float(z_surf), self.asds_normal_enu.copy()
+            return 0.0, np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if (not self.sloped_pad_enabled) or hypot(float(x_m), float(y_m)) > self.pad_radius_m:
             return 0.0, np.array([0.0, 0.0, 1.0], dtype=np.float64)
         nx, ny, nz = (
             float(self.pad_normal_enu[0]),
@@ -566,6 +694,27 @@ class MuJoCoRocketBody:
         xfrc[3] = tx + (dy * fz - dz * fy)
         xfrc[4] = ty + (dz * fx - dx * fz)
         xfrc[5] = tz + (dx * fy - dy * fx)
+
+        if self.asds_enabled and self.asds_bid >= 0:
+            aqa = self.asds_qpos_adr
+            ada = self.asds_dof_adr
+            self.data.qpos[aqa : aqa + 3] = self.asds_pos_enu
+            self.data.qpos[aqa + 3 : aqa + 7] = self.asds_quat_wxyz
+            r_wb = self.asds_rot_wb
+            om_b = r_wb.T @ self.asds_omega_world
+            al_b = r_wb.T @ self.asds_alpha_world
+            self.data.qvel[ada : ada + 3] = self.asds_vel_enu
+            self.data.qvel[ada + 3 : ada + 6] = om_b
+            axfrc = self.data.xfrc_applied[self.asds_bid]
+            axfrc[0] = ASDS_BARGE_MASS_KG * self.asds_accel_enu[0]
+            axfrc[1] = ASDS_BARGE_MASS_KG * self.asds_accel_enu[1]
+            axfrc[2] = ASDS_BARGE_MASS_KG * (self.asds_accel_enu[2] + g_mag)
+            i_diag = np.asarray(ASDS_BARGE_INERTIA_DIAG, dtype=np.float64)
+            tau_b_barge = i_diag * al_b + np.cross(om_b, i_diag * om_b)
+            tau_w_barge = r_wb @ tau_b_barge
+            axfrc[3] = tau_w_barge[0]
+            axfrc[4] = tau_w_barge[1]
+            axfrc[5] = tau_w_barge[2]
 
         mujoco.mj_step(self.model, self.data)
         self.lock_stowed_legs()

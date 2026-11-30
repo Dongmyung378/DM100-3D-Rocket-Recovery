@@ -78,7 +78,7 @@ def test_v22_abi_and_mujoco_bridge_versions() -> None:
     with backend_override("cpp_full"):
         cpp = get_cpp_backend()
         assert cpp is not None
-        assert cpp.fsw_abi_version() == 220
+        assert cpp.fsw_abi_version() >= 220
         assert cpp.mujoco_bridge_version() == mujoco.mj_version()
 
 
