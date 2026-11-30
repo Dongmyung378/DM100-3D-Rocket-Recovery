@@ -80,8 +80,11 @@ def build_shard_script(
     cases: str = "",
     legacy_shard_seed: bool = False,
     backend: str = "auto",
+    strict_fsw_isolation: bool = False,
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
+    strict_flag = "1" if strict_fsw_isolation else "0"
+    legacy_flag = "1" if legacy_shard_seed else "0"
     env_block = (
         "\nimport os as _dm100_os\n"
         f"_dm100_os.environ['DM100_SUITE'] = {suite!r}\n"
@@ -92,8 +95,9 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_GNC_V2_PRESET'] = {gnc_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_REPLAY_CASES'] = {replay_cases!r}\n"
         f"_dm100_os.environ['DM100_CASES'] = {cases!r}\n"
-        f"_dm100_os.environ['DM100_LEGACY_SHARD_SEED'] = {'1' if legacy_shard_seed else '0'!r}\n"
+        f"_dm100_os.environ['DM100_LEGACY_SHARD_SEED'] = {legacy_flag!r}\n"
         f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
+        f"_dm100_os.environ['DM100_STRICT_FSW_ISOLATION'] = {strict_flag!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
     future_line = "from __future__ import annotations\n"
@@ -202,8 +206,13 @@ def main() -> None:
     parser.add_argument(
         "--backend",
         default="auto",
-        choices=["auto", "cpp", "python"],
-        help="Runtime compute backend for DM100 3D v2.1 (auto, cpp, or python)",
+        choices=["auto", "cpp_full", "cpp", "cpp_kernels", "python"],
+        help="Runtime compute backend for DM100 3D v2.2 (auto, cpp_full, cpp, cpp_kernels, python)",
+    )
+    parser.add_argument(
+        "--strict-fsw-isolation",
+        action="store_true",
+        help="Enable Phase B strict FSW/Plant SIL isolation",
     )
     parser.add_argument(
         "--worker-pool",
@@ -268,6 +277,7 @@ def main() -> None:
                 cases=args.cases,
                 legacy_shard_seed=args.legacy_shard_seed,
                 backend=args.backend,
+                strict_fsw_isolation=args.strict_fsw_isolation,
             ),
             encoding="utf-8",
         )

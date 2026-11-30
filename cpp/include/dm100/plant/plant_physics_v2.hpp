@@ -1,0 +1,1002 @@
+#pragma once
+
+/// Pure C++20 Plant v2 Physics Subsystems for `dm100_plant`.
+///
+/// Strictly belongs to `dm100_plant` — NEVER included by `dm100_fsw`.
+/// Exact IEEE-754 float64 mirror of:
+///   - `turbulence_3d.py` (`DrydenTurbulence3D`)
+///   - `srp_3d.py` (`SrpBuffetFilter`, `compute_srp_effects`)
+///   - `faults_3d.py` (`EngineClusterFaultModel3D`)
+///   - `sensors_v2.py` (`SensorSuiteV2`, `compute_base_slant_radar_range_m`)
+///   - `feed_3d.py` (`separation_event_3d`, `ignition_ready`)
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <utility>
+
+#include "dm100/abi/wire_types.hpp"
+#include "dm100/coords.hpp"
+#include "dm100/linalg.hpp"
+#include "dm100/srp_ge_feed.hpp"
+
+namespace dm100::plant {
+
+/// Abstract bit-exact RNG stream backed by chunked NumPy PCG64 draws.
+class IRngStream {
+public:
+    virtual ~IRngStream() = default;
+    [[nodiscard]] virtual double next_normal() = 0;
+    [[nodiscard]] virtual double next_uniform() = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 1. MIL-F-8785C Clamped Dryden Turbulence + Bounded Jet Shear
+// ---------------------------------------------------------------------------
+struct DrydenSettingsCpp {
+    double sigma_m_s{1.5};
+    double min_altitude_m{15.0};
+    double min_airspeed_m_s{5.0};
+    double taper_start_alt_m{25'000.0};
+    double taper_end_alt_m{42'000.0};
+    double sigma_clip_mult{4.0};
+    double jet_shear_peak_m_s{0.0};
+    double jet_shear_azimuth_deg{0.0};
+    double jet_shear_alt_m{10'500.0};
+    double jet_shear_thickness_m{1'800.0};
+};
+
+class DrydenTurbulence3DCpp {
+public:
+    DrydenSettingsCpp settings{};
+    IRngStream* rng{nullptr};
+    double u_{0.0};
+    Vec2 v_{0.0, 0.0};
+    Vec2 w_{0.0, 0.0};
+    Vec3 last_gust_{0.0, 0.0, 0.0};
+
+    void init(const DrydenSettingsCpp& s, IRngStream* r) noexcept {
+        settings = s;
+        rng = r;
+        u_ = 0.0;
+        v_ = {0.0, 0.0};
+        w_ = {0.0, 0.0};
+        last_gust_ = {0.0, 0.0, 0.0};
+    }
+
+    [[nodiscard]] Vec3 jet_shear_wind_enu(double altitude_m) const noexcept {
+        const double peak = settings.jet_shear_peak_m_s;
+        if (std::abs(peak) <= 1e-9) return {0.0, 0.0, 0.0};
+        const double dh = altitude_m - settings.jet_shear_alt_m;
+        const double sig_z = std::max(settings.jet_shear_thickness_m, 200.0);
+        const double ratio = dh / sig_z;
+        const double val = peak * std::exp(-0.5 * ratio * ratio);
+        const double az = deg2rad(settings.jet_shear_azimuth_deg);
+        return {val * std::cos(az), val * std::sin(az), 0.0};
+    }
+
+    [[nodiscard]] Vec3 step(double altitude_m, double airspeed_m_s, double dt_s) {
+        const Vec3 jet = jet_shear_wind_enu(altitude_m);
+        if (settings.sigma_m_s <= 1e-9 || altitude_m >= settings.taper_end_alt_m) {
+            last_gust_ = jet;
+            return last_gust_;
+        }
+        const double dt = std::max(dt_s, 1e-4);
+        const double v_eff = std::max(airspeed_m_s, settings.min_airspeed_m_s);
+
+        const double h_eff = std::max(altitude_m, settings.min_altitude_m);
+        const double lw_lo = h_eff;
+        const double lu_lo = h_eff / std::pow(0.177 + 0.00270 * h_eff, 1.2);
+        const double blend = smoothstep((h_eff - 305.0) / 305.0);
+        const double lu = std::max(lu_lo + blend * (533.4 - lu_lo), 10.0);
+        const double lv = lu;
+        const double lw = std::max(lw_lo + blend * (533.4 - lw_lo), 10.0);
+
+        const double alt_env =
+            1.0 - smoothstep((altitude_m - settings.taper_start_alt_m) /
+                             std::max(settings.taper_end_alt_m - settings.taper_start_alt_m, 1.0));
+        const double sig_h = settings.sigma_m_s * alt_env;
+        const double sig_w = 0.7 * sig_h;
+
+        const double n0 = rng->next_normal();
+        const double n1 = rng->next_normal();
+        const double n2 = rng->next_normal();
+
+        const double tau_u = std::max(lu / v_eff, 0.05);
+        const double a_u = std::exp(-dt / tau_u);
+        u_ = a_u * u_ + sig_h * std::sqrt(std::max(0.0, 1.0 - a_u * a_u)) * n0;
+
+        auto step_2nd = [&](Vec2& st, double length, double sig, double noise) noexcept -> double {
+            const double om = v_eff / std::max(length, 10.0);
+            const double e = std::exp(-om * dt);
+            const double q_std = sig * std::sqrt(std::max(0.0, 1.0 - e * e));
+            const double x0 = st[0], x1 = st[1];
+            st[0] = e * x0 + q_std * noise;
+            st[1] = e * x1 + (1.0 - e) * st[0];
+            return 0.75 * st[0] + 0.55 * st[1];
+        };
+
+        const double vy = step_2nd(v_, lv, sig_h, n1);
+        const double vz = step_2nd(w_, lw, sig_w, n2);
+
+        const double cap_h = settings.sigma_clip_mult * std::max(sig_h, 1e-6);
+        const double cap_w = settings.sigma_clip_mult * std::max(sig_w, 1e-6);
+        last_gust_ = {
+            clamp_val(u_, -cap_h, cap_h) + jet[0],
+            clamp_val(vy, -cap_h, cap_h) + jet[1],
+            clamp_val(vz, -cap_w, cap_w) + jet[2],
+        };
+        return last_gust_;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 2. Supersonic Retropropulsion (SRP) Interference & 1-6 Hz Buffet Filter
+// ---------------------------------------------------------------------------
+struct SrpSettingsCpp {
+    double mach_low{0.95};
+    double mach_high{1.35};
+    double retro_speed_low_m_s{30.0};
+    double retro_speed_high_m_s{80.0};
+    double eta_min{0.25};
+    double eta_max{0.58};
+    double ct_drag_knee{1.4};
+    double ct_cp_knee{2.0};
+    double max_cp_shift_m{-1.4};
+    double shield_scale{1.0};
+    bool buffet_enabled{true};
+    double cm_rms_peak{0.0055};
+    double buffet_f_low_hz{1.0};
+    double buffet_f_high_hz{6.0};
+};
+
+struct SrpEffectCpp {
+    double weight{0.0};
+    double thrust_coeff_ct{0.0};
+    double drag_multiplier{1.0};
+    double delta_z_cp_m{0.0};
+    double cm_rms{0.0};
+    Vec3 buffet_torque_body_nm{0.0, 0.0, 0.0};
+};
+
+class SrpBuffetFilterCpp {
+public:
+    IRngStream* rng{nullptr};
+    double f_low_{1.0};
+    double f_high_{6.0};
+    Vec2 lp_{0.0, 0.0};
+    Vec2 hp_prev_in_{0.0, 0.0};
+    Vec2 hp_out_{0.0, 0.0};
+
+    void init(IRngStream* r, double f_low = 1.0, double f_high = 6.0) noexcept {
+        rng = r;
+        f_low_ = f_low;
+        f_high_ = f_high;
+        lp_ = {0.0, 0.0};
+        hp_prev_in_ = {0.0, 0.0};
+        hp_out_ = {0.0, 0.0};
+    }
+
+    [[nodiscard]] Vec2 step(double dt_s) {
+        const double dt = std::max(dt_s, 1e-4);
+        const double w_hi = 2.0 * kPi * f_high_;
+        const double w_lo = 2.0 * kPi * f_low_;
+        const double a_lp = (w_hi * dt) / (1.0 + w_hi * dt);
+        const double a_hp = 1.0 / (1.0 + w_lo * dt);
+        const double bw_hz = std::max(f_high_ - f_low_, 0.5);
+        const double gain_rms = std::sqrt((1.0 / (2.0 * dt)) / (0.5 * kPi * bw_hz));
+
+        const double raw0 = rng->next_normal() * gain_rms;
+        const double raw1 = rng->next_normal() * gain_rms;
+        lp_[0] += a_lp * (raw0 - lp_[0]);
+        lp_[1] += a_lp * (raw1 - lp_[1]);
+        const double hp0 = a_hp * (hp_out_[0] + lp_[0] - hp_prev_in_[0]);
+        const double hp1 = a_hp * (hp_out_[1] + lp_[1] - hp_prev_in_[1]);
+        hp_prev_in_ = lp_;
+        hp_out_ = {hp0, hp1};
+        return {clamp_val(hp0, -3.5, 3.5), clamp_val(hp1, -3.5, 3.5)};
+    }
+};
+
+[[nodiscard]] inline SrpEffectCpp compute_srp_effects_cpp(
+    double mach,
+    double v_air_zb_m_s,
+    double thrust_n,
+    double dynamic_pressure_pa,
+    double body_radius_m,
+    double dt_s,
+    bool upper_attached,
+    const SrpSettingsCpp& s,
+    SrpBuffetFilterCpp* buffet
+) {
+    const double w = sys::srp_gating_weight(
+        mach, v_air_zb_m_s, thrust_n, upper_attached,
+        s.mach_low, s.mach_high, s.retro_speed_low_m_s, s.retro_speed_high_m_s
+    );
+    if (w <= 1e-9 || dynamic_pressure_pa <= 1.0) {
+        return {};
+    }
+    const double s_ref = kPi * body_radius_m * body_radius_m;
+    const double diam = 2.0 * body_radius_m;
+    const double c_t = thrust_n / std::max(dynamic_pressure_pa * s_ref, 1.0);
+    const double eta_base = s.eta_min + (s.eta_max - s.eta_min) * smoothstep((mach - 1.0) / 2.2);
+    const double eta_eff = clamp_val(eta_base * s.shield_scale, 0.0, 0.85);
+    const double drag_mult = std::max(0.15, 1.0 - w * eta_eff * (c_t / (c_t + s.ct_drag_knee)));
+    const double dz_cp = s.max_cp_shift_m * w * (c_t / (c_t + s.ct_cp_knee));
+    const double ct_shape = (4.0 * c_t) / ((c_t + 2.0) * (c_t + 2.0));
+    const double cm_rms = s.cm_rms_peak * ct_shape;
+
+    Vec3 buffet_tau{0.0, 0.0, 0.0};
+    if (s.buffet_enabled && buffet != nullptr && cm_rms > 1e-9) {
+        const Vec2 xi = buffet->step(dt_s);
+        const double amp = w * (dynamic_pressure_pa * s_ref * diam) * cm_rms;
+        buffet_tau = {amp * xi[0], amp * xi[1], 0.0};
+    }
+    return {w, c_t, drag_mult, dz_cp, cm_rms, buffet_tau};
+}
+
+// ---------------------------------------------------------------------------
+// 3. 7-Engine Cluster Dynamics, Side-Loads & Engine-Out / Fin-Jam Faults
+// ---------------------------------------------------------------------------
+[[nodiscard]] inline std::array<bool, 7> default_engine_mask_for_count(
+    int active_engines
+) noexcept {
+    if (active_engines >= 7) return {true, true, true, true, true, true, true};
+    if (active_engines >= 3) return abi::kSymmetric3EngMasks[0];
+    if (active_engines >= 1) return {true, false, false, false, false, false, false};
+    return {false, false, false, false, false, false, false};
+}
+
+struct FaultSettingsCpp {
+    std::array<double, 7> engine_thrust_bias_7{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    std::array<double, 7> engine_ign_delay_s_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double side_load_peak_n{2'000.0};
+    double side_load_duration_s{0.15};
+
+    int engine_out_index{-1};  // < 0 means None
+    bool has_engine_out_time{false};
+    double engine_out_time_s{0.0};
+    bool has_engine_out_phase{false};
+    abi::PhaseId engine_out_phase{abi::PhaseId::Ascent};
+    double engine_out_phase_elapsed_s{0.0};
+    double engine_out_spindown_tau_s{0.25};
+
+    int fin_jam_index{-1};  // < 0 means None
+    bool has_fin_jam_time{false};
+    double fin_jam_time_s{0.0};
+    bool has_fin_jam_phase{false};
+    abi::PhaseId fin_jam_phase{abi::PhaseId::AeroGlide};
+    double fin_jam_phase_elapsed_s{0.0};
+    bool has_fin_jam_angle{false};
+    double fin_jam_angle_deg{0.0};
+};
+
+struct ClusterStepOutCpp {
+    std::array<double, 7> engine_throttles_7{};
+    double total_throttle_equiv{0.0};
+    double total_thrust_n{0.0};
+    double total_main_flow_kg_s{0.0};
+    Vec3 asymmetric_torque_body_nm{0.0, 0.0, 0.0};
+    Vec3 side_load_force_body_n{0.0, 0.0, 0.0};
+    Vec3 side_load_torque_body_nm{0.0, 0.0, 0.0};
+    std::array<double, 7> chamber_pressure_ratios_7{};
+};
+
+class EngineClusterFaultModel3DCpp {
+public:
+    abi::VehicleConfigCpp vehicle{};
+    FaultSettingsCpp settings{};
+
+    std::array<double, 7> engine_throttles{};
+    std::array<bool, 7> engine_failed{};
+    std::array<bool, 7> has_cmd_on_time_{};
+    std::array<double, 7> eng_cmd_on_time_{};
+    std::array<bool, 7> has_ign_pulse_start_{};
+    std::array<double, 7> eng_ign_pulse_start_{};
+    std::array<int, 7> eng_ign_batch_n_{1, 1, 1, 1, 1, 1, 1};
+    std::array<double, 7> eng_pulse_az_{};
+    std::array<bool, 7> prev_mask_{};
+
+    std::array<bool, 4> fin_jammed{};
+    std::array<bool, 4> has_fin_jam_target_{};
+    Vec4 fin_jam_target_rad_{0.0, 0.0, 0.0, 0.0};
+    std::array<bool, 4> fin_jam_locked_{};
+
+    std::array<bool, 8> phase_seen_{};
+    std::array<double, 8> phase_entry_time_{};
+    bool has_eo_triggered{false};
+    double engine_out_triggered_time_s{0.0};
+    bool has_fj_triggered{false};
+    double fin_jam_triggered_time_s{0.0};
+
+    void init(
+        const abi::VehicleConfigCpp& v,
+        const FaultSettingsCpp& s,
+        const std::array<double, 7>& pulse_az_7
+    ) noexcept {
+        *this = EngineClusterFaultModel3DCpp{};
+        vehicle = v;
+        settings = s;
+        eng_pulse_az_ = pulse_az_7;
+    }
+
+    [[nodiscard]] bool has_first_fault_time() const noexcept {
+        return has_eo_triggered || has_fj_triggered;
+    }
+
+    [[nodiscard]] double first_fault_time_s() const noexcept {
+        if (has_eo_triggered && has_fj_triggered) {
+            return std::min(engine_out_triggered_time_s, fin_jam_triggered_time_s);
+        }
+        return has_eo_triggered ? engine_out_triggered_time_s : fin_jam_triggered_time_s;
+    }
+
+    [[nodiscard]] bool any_engine_failed() const noexcept {
+        for (bool b : engine_failed) {
+            if (b) return true;
+        }
+        return false;
+    }
+
+    void record_phase(abi::PhaseId ph, double time_s) noexcept {
+        const auto idx = static_cast<std::size_t>(ph);
+        if (idx < 8 && !phase_seen_[idx]) {
+            phase_seen_[idx] = true;
+            phase_entry_time_[idx] = time_s;
+        }
+    }
+
+    [[nodiscard]] bool should_trigger(
+        double time_s,
+        abi::PhaseId ph,
+        bool has_trig_t,
+        double trig_t,
+        bool has_trig_ph,
+        abi::PhaseId trig_ph,
+        double trig_ph_el
+    ) const noexcept {
+        if (has_trig_t && time_s >= trig_t - 1e-9) return true;
+        if (has_trig_ph && ph == trig_ph) {
+            const auto idx = static_cast<std::size_t>(ph);
+            if (idx < 8 && phase_seen_[idx] && (time_s - phase_entry_time_[idx]) >= trig_ph_el - 1e-9) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] ClusterStepOutCpp step_cluster(
+        double time_s,
+        double dt_s,
+        abi::PhaseId phase,
+        double req_total_throttle,
+        int active_engines,
+        bool has_engine_mask_7,
+        const std::array<bool, 7>& engine_mask_7,
+        bool has_engine_throttles_7,
+        const std::array<double, 7>& engine_throttles_cmd_7,
+        double engine_tau_s,
+        double ambient_pressure_pa,
+        double cg_station_m,
+        const Vec2& gimbal_rad,
+        double thrust_scale,
+        double delivered_ratio,
+        double main_prop_kg,
+        bool touchdown_detected,
+        const Vec3& body_offset_body_m
+    ) noexcept {
+        record_phase(phase, time_s);
+        const auto& s = settings;
+
+        if (s.engine_out_index >= 0 && s.engine_out_index < 7 &&
+            !engine_failed[static_cast<std::size_t>(s.engine_out_index)] &&
+            should_trigger(
+                time_s,
+                phase,
+                s.has_engine_out_time,
+                s.engine_out_time_s,
+                s.has_engine_out_phase,
+                s.engine_out_phase,
+                s.engine_out_phase_elapsed_s
+            )) {
+            engine_failed[static_cast<std::size_t>(s.engine_out_index)] = true;
+            has_eo_triggered = true;
+            engine_out_triggered_time_s = time_s;
+        }
+
+        std::array<bool, 7> mask{};
+        std::array<double, 7> cmd_per{};
+        if (touchdown_detected || main_prop_kg <= 0.0 || req_total_throttle <= 1e-6) {
+            mask = {false, false, false, false, false, false, false};
+        } else {
+            mask = has_engine_mask_7 ? engine_mask_7 : default_engine_mask_for_count(active_engines);
+            int n_on = 0;
+            for (bool b : mask) {
+                if (b) ++n_on;
+            }
+            if (has_engine_throttles_7) {
+                for (std::size_t i = 0; i < 7; ++i) {
+                    cmd_per[i] = mask[i] ? clamp_val(engine_throttles_cmd_7[i], 0.0, 1.0) : 0.0;
+                }
+            } else if (n_on > 0) {
+                const double per_val =
+                    clamp_val(req_total_throttle * (7.0 / static_cast<double>(n_on)), 0.0, 1.0);
+                for (std::size_t i = 0; i < 7; ++i) {
+                    cmd_per[i] = mask[i] ? per_val : 0.0;
+                }
+            }
+        }
+
+        const double tau_nom = std::max(engine_tau_s, 1e-3);
+        const double tau_fail = std::max(s.engine_out_spindown_tau_s, 0.05);
+        const double alpha_nom = 1.0 - std::exp(-dt_s / tau_nom);
+        const double alpha_fail = 1.0 - std::exp(-dt_s / tau_fail);
+        double min_ign = s.engine_ign_delay_s_7[0];
+        for (std::size_t i = 1; i < 7; ++i) min_ign = std::min(min_ign, s.engine_ign_delay_s_7[i]);
+
+        int n_new_ign = 0;
+        for (std::size_t j = 0; j < 7; ++j) {
+            if (mask[j] && !prev_mask_[j]) ++n_new_ign;
+        }
+
+        for (std::size_t i = 0; i < 7; ++i) {
+            if (mask[i] && !prev_mask_[i]) {
+                has_cmd_on_time_[i] = true;
+                eng_cmd_on_time_[i] = time_s + std::max(0.0, s.engine_ign_delay_s_7[i] - min_ign);
+                has_ign_pulse_start_[i] = false;
+                eng_ign_batch_n_[i] = std::max(1, n_new_ign);
+            } else if (!mask[i]) {
+                has_cmd_on_time_[i] = false;
+                has_ign_pulse_start_[i] = false;
+                eng_ign_batch_n_[i] = 1;
+            }
+
+            if (engine_failed[i]) {
+                engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_fail;
+                if (engine_throttles[i] < 1e-5) engine_throttles[i] = 0.0;
+            } else if (mask[i]) {
+                if (!has_cmd_on_time_[i] || time_s >= eng_cmd_on_time_[i] - 1e-9) {
+                    if (!has_ign_pulse_start_[i] && engine_throttles[i] < 0.05) {
+                        has_ign_pulse_start_[i] = true;
+                        eng_ign_pulse_start_[i] = time_s;
+                    }
+                    engine_throttles[i] += (cmd_per[i] - engine_throttles[i]) * alpha_nom;
+                }
+            } else {
+                engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_nom;
+                if (engine_throttles[i] < 1e-6) engine_throttles[i] = 0.0;
+            }
+            prev_mask_[i] = mask[i];
+        }
+
+        if (main_prop_kg <= 0.0 || touchdown_detected) {
+            engine_throttles = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        }
+
+        const double full_t_7 =
+            (vehicle.sea_level_thrust_n + vehicle.nozzle_exit_area_m2 * (101'325.0 - ambient_pressure_pa)) *
+            thrust_scale;
+        const double full_flow_7 =
+            vehicle.sea_level_thrust_n * thrust_scale / (vehicle.sea_level_isp_s * kG0);
+        const double t_one_full = (full_t_7 / 7.0) * delivered_ratio;
+        const double flow_one_full = (full_flow_7 / 7.0) * delivered_ratio;
+
+        const double g_lim = deg2rad(vehicle.gimbal_limit_deg);
+        double gy = gimbal_rad[0], gx = gimbal_rad[1];
+        double g_mag = std::hypot(gy, gx);
+        if (g_mag > g_lim && g_mag > 1e-12) {
+            const double sc_g = g_lim / g_mag;
+            gy *= sc_g;
+            gx *= sc_g;
+            g_mag = g_lim;
+        }
+        double ug0 = 0.0, ug1 = 0.0, ug2 = 1.0;
+        if (g_mag > 1e-12) {
+            const double s_g = std::sin(g_mag) / g_mag;
+            ug0 = gy * s_g;
+            ug1 = gx * s_g;
+            ug2 = std::cos(g_mag);
+        }
+
+        double total_thrust = 0.0, total_flow = 0.0, eff_thr_sum = 0.0;
+        const double ox = body_offset_body_m[0], oy = body_offset_body_m[1], oz = body_offset_body_m[2];
+        const double z_noz_rel = vehicle.nozzle_station_m - cg_station_m + oz;
+        double at0 = 0.0, at1 = 0.0, at2 = 0.0;
+        double sf0 = 0.0, sf1 = 0.0;
+        double st0 = 0.0, st1 = 0.0, st2 = 0.0;
+        std::array<double, 7> ratios_7{};
+
+        const double p_ratio_amb = clamp_val(ambient_pressure_pa / 101'325.0, 0.0, 1.2);
+        const double dur_sl = std::max(s.side_load_duration_s, 0.02);
+
+        for (std::size_t i = 0; i < 7; ++i) {
+            const double eff_i = engine_throttles[i] * s.engine_thrust_bias_7[i];
+            eff_thr_sum += eff_i;
+            const double t_i = eff_i * t_one_full;
+            total_thrust += t_i;
+            total_flow += eff_i * flow_one_full;
+            ratios_7[i] = std::max(0.0, eff_i * delivered_ratio);
+
+            const double nx_i = abi::kEngineNozzleXyM[i][0];
+            const double ny_i = abi::kEngineNozzleXyM[i][1];
+            if (t_i > 1e-3 && (nx_i != 0.0 || ny_i != 0.0)) {
+                const double tv0 = t_i * ug0, tv1 = t_i * ug1, tv2 = t_i * ug2;
+                at0 += ny_i * tv2;
+                at1 += -nx_i * tv2;
+                at2 += nx_i * tv1 - ny_i * tv0;
+            }
+
+            if (has_ign_pulse_start_[i] && s.side_load_peak_n > 0.0 && p_ratio_amb > 1e-4 &&
+                !engine_failed[i]) {
+                const double dt_ign = time_s - eng_ign_pulse_start_[i];
+                if (dt_ign >= 0.0 && dt_ign <= dur_sl) {
+                    const double f_sl =
+                        (s.side_load_peak_n / static_cast<double>(std::max(1, eng_ign_batch_n_[i]))) *
+                        p_ratio_amb * std::sin(kPi * dt_ign / dur_sl);
+                    const double az = eng_pulse_az_[i];
+                    const double fx_sl = f_sl * std::cos(az);
+                    const double fy_sl = f_sl * std::sin(az);
+                    sf0 += fx_sl;
+                    sf1 += fy_sl;
+                    const double rx_sl = nx_i + ox;
+                    const double ry_sl = ny_i + oy;
+                    st0 += -z_noz_rel * fy_sl;
+                    st1 += z_noz_rel * fx_sl;
+                    st2 += rx_sl * fy_sl - ry_sl * fx_sl;
+                }
+            }
+        }
+
+        return {
+            engine_throttles,
+            eff_thr_sum / 7.0,
+            total_thrust,
+            total_flow,
+            {at0, at1, at2},
+            {sf0, sf1, 0.0},
+            {st0, st1, st2},
+            ratios_7,
+        };
+    }
+
+    void apply_fin_jam_dynamics(
+        double time_s,
+        double dt_s,
+        abi::PhaseId phase,
+        Vec4& fin_deflection,
+        const Vec4& cmd_fin_deflection_rad,
+        double fin_rate_rad_s,
+        double fin_tau_s,
+        double fin_limit_rad,
+        double dynamic_pressure_pa
+    ) noexcept {
+        record_phase(phase, time_s);
+        const auto& s = settings;
+        if (s.fin_jam_index >= 0 && s.fin_jam_index < 4 &&
+            !fin_jammed[static_cast<std::size_t>(s.fin_jam_index)] &&
+            should_trigger(
+                time_s,
+                phase,
+                s.has_fin_jam_time,
+                s.fin_jam_time_s,
+                s.has_fin_jam_phase,
+                s.fin_jam_phase,
+                s.fin_jam_phase_elapsed_s
+            )) {
+            const auto j = static_cast<std::size_t>(s.fin_jam_index);
+            fin_jammed[j] = true;
+            has_fj_triggered = true;
+            fin_jam_triggered_time_s = time_s;
+            has_fin_jam_target_[j] = true;
+            if (!s.has_fin_jam_angle) {
+                fin_jam_target_rad_[j] = fin_deflection[j];
+                fin_jam_locked_[j] = true;
+            } else {
+                fin_jam_target_rad_[j] = clamp_val(deg2rad(s.fin_jam_angle_deg), -fin_limit_rad, fin_limit_rad);
+                fin_jam_locked_[j] = false;
+            }
+        }
+
+        const double q_pos = std::max(0.0, dynamic_pressure_pa);
+        const double jam_rate_eff = fin_rate_rad_s / (1.0 + q_pos / 12'500.0);
+        const double tau_jam =
+            std::max(fin_tau_s * (0.25 + 1.75 * std::min(1.0, q_pos / 12'500.0)), 1e-3);
+        const double alpha_jam = 1.0 - std::exp(-dt_s / tau_jam);
+        const double alpha_nom = 1.0 - std::exp(-dt_s / fin_tau_s);
+
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (fin_jammed[i]) {
+                if (!has_fin_jam_target_[i] || fin_jam_locked_[i]) continue;
+                const double diff = fin_jam_target_rad_[i] - fin_deflection[i];
+                const double max_step = jam_rate_eff * dt_s;
+                if (std::abs(diff) <= 1e-4) {
+                    fin_deflection[i] = fin_jam_target_rad_[i];
+                    fin_jam_locked_[i] = true;
+                } else {
+                    fin_deflection[i] += clamp_val(diff * alpha_jam, -max_step, max_step);
+                }
+            } else {
+                const double df = cmd_fin_deflection_rad[i] - fin_deflection[i];
+                const double step_f =
+                    clamp_val(df * alpha_nom, -fin_rate_rad_s * dt_s, fin_rate_rad_s * dt_s);
+                fin_deflection[i] = clamp_val(fin_deflection[i] + step_f, -fin_limit_rad, fin_limit_rad);
+            }
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 4. Multi-Sensor v2 Suite (500 Hz AA IMU + GPS Blackout + Star Tracker + Radar)
+// ---------------------------------------------------------------------------
+struct SensorV2SettingsCpp {
+    double imu_rate_hz{500.0};
+    double aa_cutoff_hz{18.0};
+    double gyro_arw_scale{1.0};
+    double accel_vrw_scale{1.0};
+    double thrust_vib_rms_m_s2{0.08};
+    double gps_blackout_duration_s{0.0};
+    double gps_blackout_heat_flux_w_m2{10'000.0};
+    double gps_blackout_alt_min_m{35'000.0};
+    double gps_blackout_alt_max_m{65'000.0};
+    double star_tracker_noise_deg{0.02};
+    double radar_max_alt_m{1'500.0};
+    double radar_max_tilt_deg{35.0};
+    double radar_sigma_m{0.10};
+    double radar_alt_noise_scale{1.0};
+    double chamber_p_tau_s{0.030};
+    double chamber_p_noise_std{0.015};
+    double fin_resolver_noise_deg{0.10};
+    double prop_gauge_noise_kg{25.0};
+    double pad_radius_m{15.0};
+};
+
+struct RadarHitCpp {
+    bool valid{false};
+    double true_range_m{0.0};
+    double r_hit_xy_m{0.0};
+};
+
+[[nodiscard]] inline RadarHitCpp compute_base_slant_radar_range_m(
+    const Vec3& p0,
+    const Mat3& rot_wb,
+    const Vec3& pad_normal_enu,
+    double pad_radius_m,
+    bool upper_attached,
+    bool sloped_pad_enabled
+) noexcept {
+    const Vec3 d{-rot_wb[2], -rot_wb[5], -rot_wb[8]};
+    if (d[2] >= -0.25) return {false, 0.0, 0.0};
+    if ((!upper_attached) && sloped_pad_enabled) {
+        const double denom = v3_dot(pad_normal_enu, d);
+        if (denom < -1e-6) {
+            const double t_pad = -v3_dot(pad_normal_enu, p0) / denom;
+            if (t_pad >= 0.0) {
+                const double hx = p0[0] + t_pad * d[0];
+                const double hy = p0[1] + t_pad * d[1];
+                const double r_hit = std::hypot(hx, hy);
+                if (r_hit <= pad_radius_m) return {true, t_pad, r_hit};
+            }
+        }
+    }
+    const double t_flat = -p0[2] / d[2];
+    if (t_flat < 0.0) return {false, 0.0, 0.0};
+    const double r_hit_f = std::hypot(p0[0] + t_flat * d[0], p0[1] + t_flat * d[1]);
+    return {true, t_flat, r_hit_f};
+}
+
+struct SensorV2Sample50HzCpp {
+    Vec3 omega_body_rad_s{};
+    Vec3 accel_body_m_s2{};
+    bool gps_valid{true};
+    bool has_gps_pos{false};
+    Vec3 gps_pos_enu_m{};
+    bool has_gps_vel{false};
+    Vec3 gps_vel_enu_m_s{};
+    bool attitude_valid{false};
+    Vec4 quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    bool star_tracker_valid{false};
+    bool has_star_tracker_quat{false};
+    Vec4 star_tracker_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    bool radar_alt_valid{false};
+    double radar_range_m{0.0};
+    Vec4 fin_deflection_rad{};
+    double main_propellant_kg{0.0};
+    std::array<double, 7> chamber_pressure_ratio_7{};
+};
+
+class SensorSuiteV2Cpp {
+public:
+    SensorV2SettingsCpp settings{};
+    IRngStream* rng{nullptr};
+    double pos_noise_m_{0.0};
+    double vel_noise_m_s_{0.0};
+    double att_noise_deg_{0.0};
+    double g_std_{0.0};
+    double a_std_{0.0};
+    sys::ImuFilter500HzCpp imu_filter_{
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+        {0.0, 0.0, 0.0},
+        {0.0, 0.0, 0.0}
+    };
+
+    bool has_blackout_started_{false};
+    double blackout_started_s_{0.0};
+    bool gps_blackout_active{false};
+    std::array<double, 7> chamber_p_filt_{};
+    Vec4 prev_fin_deflection_{0.0, 0.0, 0.0, 0.0};
+    double prop_gauge_filt_err_{0.0};
+
+    void init(
+        const SensorV2SettingsCpp& s,
+        const abi::SensorConfig3DCpp& base_cfg,
+        const sys::ImuFilter500HzCpp& initialized_imu,
+        IRngStream* rng_ptr
+    ) noexcept {
+        settings = s;
+        rng = rng_ptr;
+        pos_noise_m_ = base_cfg.position_noise_m;
+        vel_noise_m_s_ = base_cfg.velocity_noise_m_s;
+        att_noise_deg_ = base_cfg.attitude_noise_deg;
+        const double bw_scale =
+            std::sqrt(s.imu_rate_hz / (2.0 * std::max(s.aa_cutoff_hz, 1.0)));
+        g_std_ = deg2rad(base_cfg.gyro_noise_deg_s) * s.gyro_arw_scale * bw_scale;
+        a_std_ = base_cfg.accel_noise_m_s2 * s.accel_vrw_scale * bw_scale;
+        imu_filter_ = initialized_imu;
+        has_blackout_started_ = false;
+        blackout_started_s_ = 0.0;
+        gps_blackout_active = false;
+        chamber_p_filt_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        prev_fin_deflection_ = {0.0, 0.0, 0.0, 0.0};
+        prop_gauge_filt_err_ = 0.0;
+    }
+
+    void step_imu_500hz_single(
+        const Vec3& om_true,
+        const Vec3& ac_true,
+        const Vec3& flex_om,
+        const Vec3& flex_ac,
+        double thrust_ratio
+    ) {
+        Vec3 g_n{0.0, 0.0, 0.0};
+        if (g_std_ > 0.0) {
+            g_n = {rng->next_normal() * g_std_, rng->next_normal() * g_std_, rng->next_normal() * g_std_};
+        }
+        Vec3 a_n{0.0, 0.0, 0.0};
+        if (a_std_ > 0.0) {
+            a_n = {rng->next_normal() * a_std_, rng->next_normal() * a_std_, rng->next_normal() * a_std_};
+        }
+        if (thrust_ratio > 1e-3 && settings.thrust_vib_rms_m_s2 > 0.0) {
+            const double vs = settings.thrust_vib_rms_m_s2 * std::min(1.0, thrust_ratio);
+            a_n[0] += rng->next_normal() * vs;
+            a_n[1] += rng->next_normal() * vs;
+            a_n[2] += rng->next_normal() * vs;
+        }
+        (void)imu_filter_.step(om_true, ac_true, flex_om, flex_ac, g_n, a_n);
+    }
+
+    [[nodiscard]] SensorV2Sample50HzCpp sample_50hz(
+        double time_s,
+        const Vec3& pos_com_enu_m,
+        const Vec3& vel_com_enu_m_s,
+        const Vec4& quat_wxyz,
+        const Mat3& rot_wb,
+        double cg_station_m,
+        double dynamic_pressure_pa,
+        double heat_flux_w_m2,
+        double thrust_n,
+        bool upper_attached,
+        bool on_pad,
+        const Vec3& pad_normal_enu,
+        bool sloped_pad_enabled,
+        const Vec4& true_fin_deflection_rad,
+        double true_main_prop_kg,
+        const std::array<double, 7>& true_chamber_ratios_7,
+        double dt_ctrl_s
+    ) {
+        SensorV2Sample50HzCpp out{};
+        const auto& s = settings;
+        const double alt_m = pos_com_enu_m[2];
+        const double vz_m_s = vel_com_enu_m_s[2];
+
+        // 1. GPS Plasma / Reentry Blackout state machine
+        const bool in_plasma = (!upper_attached) && (heat_flux_w_m2 >= s.gps_blackout_heat_flux_w_m2);
+        const bool in_alt_window =
+            (!upper_attached) && (vz_m_s < -50.0) &&
+            (alt_m >= s.gps_blackout_alt_min_m && alt_m <= s.gps_blackout_alt_max_m);
+        if (s.gps_blackout_duration_s > 0.0 && !has_blackout_started_ &&
+            (in_plasma || in_alt_window)) {
+            has_blackout_started_ = true;
+            blackout_started_s_ = time_s;
+        }
+        const bool blackout_timer =
+            has_blackout_started_ && s.gps_blackout_duration_s > 0.0 &&
+            (time_s - blackout_started_s_) < s.gps_blackout_duration_s;
+        gps_blackout_active = in_plasma || blackout_timer;
+        out.gps_valid = !gps_blackout_active;
+
+        if (out.gps_valid) {
+            out.has_gps_pos = true;
+            out.has_gps_vel = true;
+            // Exact NumPy consumption: always draw 3 + 3 normals even if noise == 0.0
+            out.gps_pos_enu_m = {
+                pos_com_enu_m[0] + rng->next_normal() * pos_noise_m_,
+                pos_com_enu_m[1] + rng->next_normal() * pos_noise_m_,
+                pos_com_enu_m[2] + rng->next_normal() * pos_noise_m_,
+            };
+            out.gps_vel_enu_m_s = {
+                vel_com_enu_m_s[0] + rng->next_normal() * vel_noise_m_s_,
+                vel_com_enu_m_s[1] + rng->next_normal() * vel_noise_m_s_,
+                vel_com_enu_m_s[2] + rng->next_normal() * vel_noise_m_s_,
+            };
+        }
+
+        // 2. Causal attitude references (pad or vacuum star tracker ONLY)
+        out.attitude_valid = on_pad;
+        if (out.attitude_valid) {
+            if (att_noise_deg_ > 0.0) {
+                const double sig_a = deg2rad(att_noise_deg_);
+                const Vec3 ang_n{
+                    rng->next_normal() * sig_a, rng->next_normal() * sig_a, rng->next_normal() * sig_a
+                };
+                out.quat_wxyz = coords::normalize_quat_wxyz(
+                    coords::quat_multiply_wxyz(
+                        quat_wxyz, coords::axis_angle_to_quat_wxyz(ang_n, norm3(ang_n))
+                    ),
+                    true
+                );
+            } else {
+                out.quat_wxyz = quat_wxyz;
+            }
+        } else {
+            out.quat_wxyz = {1.0, 0.0, 0.0, 0.0};
+        }
+
+        out.star_tracker_valid = (!upper_attached) && (!on_pad) && dynamic_pressure_pa < 1.0 &&
+                                 alt_m > 60'000.0 && thrust_n <= 1.0;
+        if (out.star_tracker_valid) {
+            const double sig_st = deg2rad(s.star_tracker_noise_deg);
+            const Vec3 ang_st{
+                rng->next_normal() * sig_st, rng->next_normal() * sig_st, rng->next_normal() * sig_st
+            };
+            out.has_star_tracker_quat = true;
+            out.star_tracker_quat_wxyz = coords::normalize_quat_wxyz(
+                coords::quat_multiply_wxyz(
+                    quat_wxyz, coords::axis_angle_to_quat_wxyz(ang_st, norm3(ang_st))
+                ),
+                true
+            );
+        }
+
+        // 3. Hull-base mounted slant radar altimeter
+        const double cos_tilt = clamp_val(rot_wb[8], -1.0, 1.0);
+        const double tilt_deg = rad2deg(std::acos(cos_tilt));
+        if ((!upper_attached) && alt_m < s.radar_max_alt_m && tilt_deg <= s.radar_max_tilt_deg) {
+            const Vec3 p_base{
+                pos_com_enu_m[0] - rot_wb[2] * cg_station_m,
+                pos_com_enu_m[1] - rot_wb[5] * cg_station_m,
+                pos_com_enu_m[2] - rot_wb[8] * cg_station_m,
+            };
+            const auto hit = compute_base_slant_radar_range_m(
+                p_base, rot_wb, pad_normal_enu, s.pad_radius_m, upper_attached, sloped_pad_enabled
+            );
+            if (hit.valid && hit.true_range_m <= s.radar_max_alt_m * 1.3) {
+                out.radar_alt_valid = true;
+                const double sig_r = s.radar_sigma_m * s.radar_alt_noise_scale;
+                out.radar_range_m = std::max(0.0, hit.true_range_m + rng->next_normal() * sig_r);
+            }
+        }
+
+        // 4. 1-step lagged fin resolver
+        const double f_sig = deg2rad(s.fin_resolver_noise_deg);
+        for (std::size_t i = 0; i < 4; ++i) {
+            out.fin_deflection_rad[i] =
+                prev_fin_deflection_[i] + (f_sig > 0.0 ? rng->next_normal() * f_sig : 0.0);
+        }
+        prev_fin_deflection_ = true_fin_deflection_rad;
+
+        // 5. Propellant slosh-gauge noise
+        if (s.prop_gauge_noise_kg > 0.0 && true_main_prop_kg > 0.0) {
+            const double a_pg = std::exp(-dt_ctrl_s / 0.8);
+            prop_gauge_filt_err_ =
+                a_pg * prop_gauge_filt_err_ +
+                s.prop_gauge_noise_kg * std::sqrt(std::max(0.0, 1.0 - a_pg * a_pg)) *
+                    rng->next_normal();
+            out.main_propellant_kg = std::max(
+                0.0,
+                true_main_prop_kg +
+                    clamp_val(prop_gauge_filt_err_, -2.5 * s.prop_gauge_noise_kg, 2.5 * s.prop_gauge_noise_kg)
+            );
+        } else {
+            out.main_propellant_kg = true_main_prop_kg;
+        }
+
+        // 6. Normalized 7-engine chamber pressure ratios (always draws 7 normals)
+        const double alpha_cp =
+            1.0 - std::exp(-std::max(dt_ctrl_s, 1e-4) / std::max(s.chamber_p_tau_s, 1e-3));
+        for (std::size_t i = 0; i < 7; ++i) {
+            chamber_p_filt_[i] += alpha_cp * (true_chamber_ratios_7[i] - chamber_p_filt_[i]);
+        }
+        for (std::size_t i = 0; i < 7; ++i) {
+            const double n_i = rng->next_normal() * s.chamber_p_noise_std;
+            out.chamber_pressure_ratio_7[i] =
+                (chamber_p_filt_[i] > 1e-3) ? std::max(0.0, chamber_p_filt_[i] + n_i) : 0.0;
+        }
+
+        out.omega_body_rad_s = imu_filter_.last_gyro();
+        out.accel_body_m_s2 = imu_filter_.last_accel();
+        return out;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 5. 6DOF Momentum-Conserving Cold Stage Separation (feed_3d.py)
+// ---------------------------------------------------------------------------
+struct SeparationResultCpp {
+    Vec3 booster_pos_enu_m{};
+    Vec3 booster_vel_enu_m_s{};
+    Vec3 booster_omega_body_rad_s{};
+    Vec3 upper_pos_enu_m{};
+    Vec3 upper_vel_enu_m_s{};
+    double linear_momentum_residual_kg_m_s{0.0};
+};
+
+[[nodiscard]] inline SeparationResultCpp separation_event_3d_cpp(
+    const Vec3& p_stack,
+    const Vec3& v_stack,
+    const Vec4& quat_wxyz,
+    const Vec3& om_b,
+    double booster_mass_kg,
+    double upper_mass_kg,
+    double booster_cg_station_m,
+    double upper_cg_station_m,
+    const Vec3& booster_inertia_diag,
+    double rel_axial_speed_m_s = 0.5,
+    double application_station_m = 20.0,
+    double lateral_offset_x_m = 0.002,
+    double lateral_offset_y_m = 0.0,
+    double impulse_misalignment_deg = 0.0
+) noexcept {
+    const Mat3 rot_wb = coords::quat_to_rotmat(quat_wxyz);
+    const double m_tot = booster_mass_kg + upper_mass_kg;
+    const double stack_cg =
+        (booster_mass_kg * booster_cg_station_m + upper_mass_kg * upper_cg_station_m) / m_tot;
+    const Vec3 r_b_rel{0.0, 0.0, booster_cg_station_m - stack_cg};
+    const Vec3 r_u_rel{0.0, 0.0, upper_cg_station_m - stack_cg};
+
+    const Vec3 p_b = p_stack + mat3_vec(rot_wb, r_b_rel);
+    const Vec3 p_u = p_stack + mat3_vec(rot_wb, r_u_rel);
+    const Vec3 v_b_pre = v_stack + mat3_vec(rot_wb, cross3(om_b, r_b_rel));
+    const Vec3 v_u_pre = v_stack + mat3_vec(rot_wb, cross3(om_b, r_u_rel));
+
+    const double m_red = (booster_mass_kg * upper_mass_kg) / m_tot;
+    const double j_mag = m_red * rel_axial_speed_m_s;
+    const double s_mis = std::sin(deg2rad(impulse_misalignment_deg));
+    const Vec3 j_body_on_upper{
+        j_mag * s_mis, 0.0, j_mag * std::sqrt(std::max(0.0, 1.0 - s_mis * s_mis))
+    };
+    const Vec3 j_world_on_upper = mat3_vec(rot_wb, j_body_on_upper);
+
+    const Vec3 v_u_post = v_u_pre + j_world_on_upper * (1.0 / upper_mass_kg);
+    const Vec3 v_b_post = v_b_pre - j_world_on_upper * (1.0 / booster_mass_kg);
+
+    const Vec3 r_app_b{
+        lateral_offset_x_m, lateral_offset_y_m, application_station_m - booster_cg_station_m
+    };
+    const Vec3 neg_j{-j_body_on_upper[0], -j_body_on_upper[1], -j_body_on_upper[2]};
+    const Vec3 d_om_num = cross3(r_app_b, neg_j);
+    const Vec3 om_b_post{
+        om_b[0] + d_om_num[0] / booster_inertia_diag[0],
+        om_b[1] + d_om_num[1] / booster_inertia_diag[1],
+        om_b[2] + d_om_num[2] / booster_inertia_diag[2],
+    };
+    const Vec3 p_lin_pre = v_stack * m_tot;
+    const Vec3 p_lin_post = v_b_post * booster_mass_kg + v_u_post * upper_mass_kg;
+    const double lin_res = norm3(p_lin_post - p_lin_pre);
+    return {p_b, v_b_post, om_b_post, p_u, v_u_post, lin_res};
+}
+
+}  // namespace dm100::plant

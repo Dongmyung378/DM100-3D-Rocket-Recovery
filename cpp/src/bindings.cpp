@@ -1158,4 +1158,7 @@ NB_MODULE(_dm100_cpp, m) {
             return std::make_tuple(out[0], out[1], out[2]);
         }
     );
+
+    extern void register_v22_bindings(nb::module_& m);
+    register_v22_bindings(m);
 }
