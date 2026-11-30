@@ -1,0 +1,388 @@
+#pragma once
+
+/// Pure C++20 Strictly Causal 3-Harmonic Ridge Wave Predictor (`CausalWavePredictor3DCpp`).
+///
+/// Strictly belongs to `dm100_fsw` — ZERO <mujoco/mujoco.h> or dm100/plant/* dependencies,
+/// zero dynamic heap allocations, strict IEEE-754 float64.
+/// Estimates future 6DOF ASDS deck state `(p_hat, v_hat, n_hat, omega_hat, sigma_heave)`
+/// for horizon `tau in [0, 12 s]` strictly from delayed, noisy RF datalink history.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+
+#include "dm100/coords.hpp"
+#include "dm100/linalg.hpp"
+
+namespace dm100::fsw {
+
+struct DeckPredictionCpp {
+    bool valid{false};
+    double target_time_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 4.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec3 normal_enu{0.0, 0.0, 1.0};
+    Vec3 omega_world_rad_s{0.0, 0.0, 0.0};
+    double sigma_heave_m{0.25};
+    double sigma_vz_m_s{0.20};
+    double deck_tilt_deg{0.0};
+};
+
+/// Scale-invariant partial-pivoting Gaussian elimination for small N x N linear systems.
+template <std::size_t N>
+[[nodiscard]] inline bool solve_small_linear(
+    std::array<std::array<double, N>, N> A,
+    std::array<double, N> b,
+    std::array<double, N>& x_out
+) noexcept {
+    double max_norm = 0.0;
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t j = 0; j < N; ++j) {
+            max_norm = std::max(max_norm, std::abs(A[i][j]));
+        }
+    }
+    const double eps = 1e-14 * std::max(max_norm, 1.0);
+
+    for (std::size_t col = 0; col < N; ++col) {
+        std::size_t piv = col;
+        double best = std::abs(A[col][col]);
+        for (std::size_t r = col + 1; r < N; ++r) {
+            const double v = std::abs(A[r][col]);
+            if (v > best) {
+                best = v;
+                piv = r;
+            }
+        }
+        if (best <= eps) return false;
+        if (piv != col) {
+            std::swap(A[col], A[piv]);
+            std::swap(b[col], b[piv]);
+        }
+        const double inv_diag = 1.0 / A[col][col];
+        for (std::size_t r = col + 1; r < N; ++r) {
+            const double f = A[r][col] * inv_diag;
+            if (f == 0.0) continue;
+            A[r][col] = 0.0;
+            for (std::size_t c = col + 1; c < N; ++c) {
+                A[r][c] -= f * A[col][c];
+            }
+            b[r] -= f * b[col];
+        }
+    }
+
+    for (std::size_t ii = N; ii > 0; --ii) {
+        const std::size_t i = ii - 1;
+        double s = b[i];
+        for (std::size_t c = i + 1; c < N; ++c) {
+            s -= A[i][c] * x_out[c];
+        }
+        x_out[i] = s / A[i][i];
+    }
+    return true;
+}
+
+class CausalWavePredictor3DCpp {
+public:
+    static constexpr std::size_t kBufCap = 72;  // 14.4 s at 5 Hz downsampled datalink
+    static constexpr std::size_t kBasisDim = 7;  // [1, cos(w1 t), sin(w1 t), ..., sin(w3 t)]
+    static constexpr double kSampleIntervalS = 0.20;
+    static constexpr double kRefitPeriodS = 0.40;
+
+    struct Sample {
+        double t{0.0};
+        Vec3 pos{0.0, 0.0, 4.0};
+        Vec3 vel{0.0, 0.0, 0.0};
+        Vec3 normal{0.0, 0.0, 1.0};
+        Vec3 omega{0.0, 0.0, 0.0};
+    };
+
+    Vec2 anchor_xy_m{0.0, 0.0};
+    double deck_mean_z_m{4.0};
+    std::array<Sample, kBufCap> buf_{};
+    std::size_t buf_head_{0};
+    std::size_t buf_count_{0};
+    bool has_latest_{false};
+    Sample latest_{};
+    double last_buf_t_{-1e9};
+    double last_fit_t_{-1e9};
+
+    // Fitted 3-harmonic model around t_ref_
+    bool fit_valid_{false};
+    double t_ref_{0.0};
+    std::array<double, 3> omegas_{0.62, 0.78, 0.97};
+    // 5 scalar channels: dx, dy, dz, nx, ny
+    std::array<std::array<double, kBasisDim>, 5> theta_{};
+    double fit_rms_z_{0.15};
+    double fit_rms_vz_{0.15};
+
+    void reset(const Vec2& anchor_xy = {0.0, 0.0}, double mean_z = 4.0) noexcept {
+        *this = CausalWavePredictor3DCpp{};
+        anchor_xy_m = anchor_xy;
+        deck_mean_z_m = mean_z;
+    }
+
+    void observe(
+        double t_meas_s,
+        const Vec3& pos_enu_m,
+        const Vec3& vel_enu_m_s,
+        const Vec4& quat_wxyz,
+        const Vec3& omega_world_rad_s
+    ) noexcept {
+        const Mat3 r_wb = coords::quat_to_rotmat(coords::normalize_quat_wxyz(quat_wxyz, true));
+        const Vec3 n_enu{r_wb[2], r_wb[5], r_wb[8]};
+        Sample smp{t_meas_s, pos_enu_m, vel_enu_m_s, n_enu, omega_world_rad_s};
+        latest_ = smp;
+        has_latest_ = true;
+
+        if (buf_count_ == 0 || t_meas_s >= last_buf_t_ + kSampleIntervalS - 1e-6) {
+            if (buf_count_ < kBufCap) {
+                buf_[(buf_head_ + buf_count_) % kBufCap] = smp;
+                ++buf_count_;
+            } else {
+                buf_[buf_head_] = smp;
+                buf_head_ = (buf_head_ + 1) % kBufCap;
+            }
+            last_buf_t_ = t_meas_s;
+        }
+
+        if (buf_count_ >= 20 && (t_meas_s >= last_fit_t_ + kRefitPeriodS - 1e-6 || !fit_valid_)) {
+            refit_harmonics();
+            last_fit_t_ = t_meas_s;
+        }
+    }
+
+    [[nodiscard]] DeckPredictionCpp predict(double target_time_s) const noexcept {
+        DeckPredictionCpp out{};
+        out.target_time_s = target_time_s;
+        if (!has_latest_) {
+            out.valid = false;
+            out.pos_enu_m = {anchor_xy_m[0], anchor_xy_m[1], deck_mean_z_m};
+            return out;
+        }
+
+        out.valid = true;
+        const double tau_latest = target_time_s - latest_.t;
+
+        if (!fit_valid_) {
+            // Cold-start damped velocity extrapolation
+            const double decay = std::exp(-std::max(0.0, tau_latest) / 2.5);
+            const double t_eff = clamp_val(tau_latest, -0.5, 4.0) * decay;
+            out.pos_enu_m = latest_.pos + latest_.vel * t_eff;
+            out.vel_enu_m_s = latest_.vel * decay;
+            out.normal_enu = latest_.normal;
+            out.omega_world_rad_s = latest_.omega * decay;
+            out.sigma_heave_m = 0.25 + 0.12 * std::abs(tau_latest);
+            out.sigma_vz_m_s = 0.20 + 0.08 * std::abs(tau_latest);
+            out.deck_tilt_deg = rad2deg(std::acos(clamp_val(out.normal_enu[2], -1.0, 1.0)));
+            return out;
+        }
+
+        const double tau = target_time_s - t_ref_;
+        // Smooth uncertainty damping for far-horizon multi-component decorrelation
+        const double env = (tau > 2.5) ? std::exp(-(tau - 2.5) / 8.5) : 1.0;
+
+        std::array<double, kBasisDim> phi{};
+        std::array<double, kBasisDim> dphi{};
+        eval_basis(tau, phi, dphi);
+
+        auto eval_ch = [&](std::size_t ch, double& val, double& dval) noexcept {
+            const auto& th = theta_[ch];
+            double osc = 0.0;
+            double dosc = 0.0;
+            for (std::size_t j = 1; j < kBasisDim; ++j) {
+                osc += th[j] * phi[j];
+                dosc += th[j] * dphi[j];
+            }
+            val = th[0] + env * osc;
+            dval = env * dosc;
+        };
+
+        double dx = 0.0, vx = 0.0;
+        double dy = 0.0, vy = 0.0;
+        double dz = 0.0, vz = 0.0;
+        double nx = 0.0, dnx = 0.0;
+        double ny = 0.0, dny = 0.0;
+        eval_ch(0, dx, vx);
+        eval_ch(1, dy, vy);
+        eval_ch(2, dz, vz);
+        eval_ch(3, nx, dnx);
+        eval_ch(4, ny, dny);
+
+        // Clamp horizontal normal components for physical validity (< 12 deg)
+        const double nxy = std::hypot(nx, ny);
+        constexpr double kMaxSinTilt = 0.20791169081775934;  // sin(12 deg)
+        if (nxy > kMaxSinTilt && nxy > 1e-12) {
+            const double sc = kMaxSinTilt / nxy;
+            nx *= sc;
+            ny *= sc;
+        }
+        const double nz = std::sqrt(std::max(1e-6, 1.0 - nx * nx - ny * ny));
+        const Vec3 n_hat{nx, ny, nz};
+
+        // Approximate deck world angular rate from dn/dt = omega x n (for small yaw rate)
+        // omega_x ≈ -dny / nz, omega_y ≈ +dnx / nz
+        const Vec3 om_hat{-dny / nz, dnx / nz, latest_.omega[2] * env};
+
+        out.pos_enu_m = {anchor_xy_m[0] + dx, anchor_xy_m[1] + dy, deck_mean_z_m + dz};
+        out.vel_enu_m_s = {vx, vy, vz};
+        out.normal_enu = n_hat;
+        out.omega_world_rad_s = om_hat;
+        const double h_pos = std::max(0.0, tau_latest);
+        out.sigma_heave_m =
+            std::sqrt(fit_rms_z_ * fit_rms_z_ + (0.06 * fit_rms_vz_ * h_pos) * (0.06 * fit_rms_vz_ * h_pos));
+        out.sigma_vz_m_s =
+            std::sqrt(fit_rms_vz_ * fit_rms_vz_ + (0.04 * fit_rms_vz_ * h_pos) * (0.04 * fit_rms_vz_ * h_pos));
+        out.deck_tilt_deg = rad2deg(std::acos(clamp_val(nz, -1.0, 1.0)));
+        return out;
+    }
+
+private:
+    void eval_basis(
+        double tau, std::array<double, kBasisDim>& phi, std::array<double, kBasisDim>& dphi
+    ) const noexcept {
+        phi[0] = 1.0;
+        dphi[0] = 0.0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const double w = omegas_[k];
+            const double c = std::cos(w * tau);
+            const double s = std::sin(w * tau);
+            phi[1 + 2 * k] = c;
+            phi[2 + 2 * k] = s;
+            dphi[1 + 2 * k] = -w * s;
+            dphi[2 + 2 * k] = w * c;
+        }
+    }
+
+    void refit_harmonics() noexcept {
+        const std::size_t n = buf_count_;
+        if (n < 20) return;
+        const auto& last_s = buf_[(buf_head_ + n - 1) % kBufCap];
+        t_ref_ = last_s.t;
+
+        // 1. Identify dominant wave angular frequency w_peak in [0.46, 1.45] rad/s (Tp in [4.3, 13.6] s)
+        // via 18-bin periodogram of heave velocity + deck normal rate
+        double mean_vz = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            mean_vz += buf_[(buf_head_ + i) % kBufCap].vel[2];
+        }
+        mean_vz /= static_cast<double>(n);
+
+        double best_w = 0.7853981633974483;  // Tp = 8.0 s fallback
+        double best_pow = -1.0;
+        constexpr int kFreqBins = 18;
+        for (int b = 0; b < kFreqBins; ++b) {
+            const double w = 0.46 + (1.45 - 0.46) * (static_cast<double>(b) / (kFreqBins - 1));
+            double re_z = 0.0, im_z = 0.0;
+            double re_n = 0.0, im_n = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& s = buf_[(buf_head_ + i) % kBufCap];
+                const double tau = s.t - t_ref_;
+                const double c = std::cos(w * tau);
+                const double sn = std::sin(w * tau);
+                const double vz = s.vel[2] - mean_vz;
+                re_z += vz * c;
+                im_z += vz * sn;
+                const double n_sig = 8.0 * (s.normal[0] + s.normal[1]);
+                re_n += n_sig * c;
+                im_n += n_sig * sn;
+            }
+            const double pwr = (re_z * re_z + im_z * im_z) + 0.35 * (re_n * re_n + im_n * im_n);
+            if (pwr > best_pow) {
+                best_pow = pwr;
+                best_w = w;
+            }
+        }
+        omegas_ = {
+            clamp_val(0.80 * best_w, 0.38, 1.35),
+            clamp_val(best_w, 0.46, 1.45),
+            clamp_val(1.24 * best_w, 0.56, 1.85),
+        };
+
+        // 2. Build ridge-regularized 7x7 normal equations (position + velocity-augmented for xyz)
+        // Exponential forgetting favors recent 6-8 s while maintaining spectral resolution
+        std::array<std::array<double, kBasisDim>, kBasisDim> ata_pos{};
+        std::array<std::array<double, kBasisDim>, kBasisDim> ata_pv{};
+        std::array<std::array<double, kBasisDim>, 5> atb{};
+
+        constexpr double kVelWeight = 1.6;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& s = buf_[(buf_head_ + i) % kBufCap];
+            const double tau = s.t - t_ref_;  // <= 0
+            const double wt = std::exp(tau / 14.0);
+            std::array<double, kBasisDim> phi{};
+            std::array<double, kBasisDim> dphi{};
+            eval_basis(tau, phi, dphi);
+
+            const double y_dx = s.pos[0] - anchor_xy_m[0];
+            const double y_dy = s.pos[1] - anchor_xy_m[1];
+            const double y_dz = s.pos[2] - deck_mean_z_m;
+            const double y_nx = s.normal[0];
+            const double y_ny = s.normal[1];
+            const double v_dx = s.vel[0];
+            const double v_dy = s.vel[1];
+            const double v_dz = s.vel[2];
+            const double v_nx = s.omega[1] * s.normal[2];
+            const double v_ny = -s.omega[0] * s.normal[2];
+
+            for (std::size_t r = 0; r < kBasisDim; ++r) {
+                const double wp = wt * phi[r];
+                const double wv = wt * kVelWeight * dphi[r];
+                atb[0][r] += wp * y_dx + wv * v_dx;
+                atb[1][r] += wp * y_dy + wv * v_dy;
+                atb[2][r] += wp * y_dz + wv * v_dz;
+                atb[3][r] += wp * y_nx + 0.5 * wv * v_nx;
+                atb[4][r] += wp * y_ny + 0.5 * wv * v_ny;
+                for (std::size_t c = 0; c < kBasisDim; ++c) {
+                    const double pp = wp * phi[c];
+                    const double vv = wv * dphi[c];
+                    ata_pv[r][c] += pp + vv;
+                    ata_pos[r][c] += pp + 0.5 * vv;
+                }
+            }
+        }
+
+        // Ridge penalty prevents collinear harmonic blow-up
+        constexpr double kRidgeDc = 1e-4;
+        constexpr double kRidgeOsc = 2.5e-2;
+        for (std::size_t d = 0; d < kBasisDim; ++d) {
+            const double reg = (d == 0) ? kRidgeDc : kRidgeOsc;
+            ata_pv[d][d] += reg;
+            ata_pos[d][d] += reg;
+        }
+
+        bool ok = true;
+        for (std::size_t ch = 0; ch < 3; ++ch) {
+            ok = ok && solve_small_linear<kBasisDim>(ata_pv, atb[ch], theta_[ch]);
+        }
+        for (std::size_t ch = 3; ch < 5; ++ch) {
+            ok = ok && solve_small_linear<kBasisDim>(ata_pos, atb[ch], theta_[ch]);
+        }
+        fit_valid_ = ok;
+
+        // 3. Compute causal in-sample fit residuals for uncertainty calibration
+        if (ok) {
+            double se_z = 0.0, se_vz = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& s = buf_[(buf_head_ + i) % kBufCap];
+                const double tau = s.t - t_ref_;
+                std::array<double, kBasisDim> phi{};
+                std::array<double, kBasisDim> dphi{};
+                eval_basis(tau, phi, dphi);
+                double zh = 0.0, vzh = 0.0;
+                for (std::size_t j = 0; j < kBasisDim; ++j) {
+                    zh += theta_[2][j] * phi[j];
+                    vzh += theta_[2][j] * dphi[j];
+                }
+                const double ez = (s.pos[2] - deck_mean_z_m) - zh;
+                const double evz = s.vel[2] - vzh;
+                se_z += ez * ez;
+                se_vz += evz * evz;
+            }
+            fit_rms_z_ = std::max(0.03, std::sqrt(se_z / static_cast<double>(n)));
+            fit_rms_vz_ = std::max(0.03, std::sqrt(se_vz / static_cast<double>(n)));
+        }
+    }
+};
+
+}  // namespace dm100::fsw

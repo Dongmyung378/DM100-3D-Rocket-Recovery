@@ -1,18 +1,40 @@
-# DM100 3D v2.2.0 — Full C++20 50 Hz Simulation Engine, FSW/Plant SIL Isolation, Online GFOLD MPC & UE 5.4 Cinematics
+# DM100 3D v2.3.0 — ASDS 6DOF Ocean Drone-Ship Landing, Full C++20 Engine, Online GFOLD MPC & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch & RTLS booster recovery simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `50.9×` faster than `v2.0` Python / `11.5×` faster than `v2.1` C++ kernels, `8.75 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster under **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **supersonic retropropulsion (SRP) interference**, **30 s plasma GPS blackout**, **2.5° finite sloped landing pad**, **Engine-Out (`7→6` / `3→2`) & Huber-IRLS IMM Grid-Fin Jam causal FDIR**, and **2 Hz online Clarabel 3D log-mass GFOLD MPC**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean recovery** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `8.71 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **JONSWAP Sea State 2–5 6DOF heaving/rolling/pitching ocean drone ship (`91 m × 52 m` ASDS)** via **causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **Octagrabber post-touchdown deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
-| Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km) | Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing |
+| ASDS Sea State 3 Nominal Drone-Ship Landing (`0.018 m`) | ASDS Sea State 4 Rough Sea + 45 s GPS Blackout (`0.061 m`) |
 | :---: | :---: |
+| ![ASDS SS3 Nominal Landing](docs/media/v23_01_asds_ss3_landing.jpg) | ![ASDS SS4 Rough Blackout Landing](docs/media/v23_02_asds_ss4_rough_landing.jpg) |
+| **Stage 2 Vacuum Ignition & Exo-Atmospheric Flip (72.4 km)** | **Nightmare 2.5° Sloped Pad + 30 s GPS Blackout Landing** |
 | ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
 | **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
 | ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
 
 ---
 
-## Verified DM100 3D v2.2.0 Statistical V&V Campaign (1,208 Strict-SIL Kaggle CPU Flights in 2.91 CPU-h)
+## Verified DM100 3D v2.3.0 ASDS 6DOF Ocean Landing V&V Campaign (630 Single-SHA Kaggle CPU Flights)
+
+All 630 `float64` RK4 closed-loop 6DOF flights (**500-case `10×50` Replicated LHS `mc-asds`**, **32-case `edge-asds`**, **50-case `asds-envelope`**, and **48-case `edge-v2` RTLS non-regression**) were executed from a single frozen commit (`9da505b`) on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, 0 GPU quota)** with `strict_fsw_isolation=True` and zero oracle leakage (`TelemetryPacket3D` deck telemetry only).
+
+| Suite | Scope | Cases | Passed | Pass Rate | 1-Sided 95% CP LCB | Catastrophic | Key Verified Metrics (`v2.3.0`) |
+| --- | --- | ---: | ---: | :---: | :---: | :---: | --- |
+| **`mc-asds`** | `10×50` LHS (SS2–SS4, `Hs = 0.5–2.5 m`) | 500 | **492** | **`98.40%`** | **`97.13%`** | **`0 / 500`** | **`CEP50 = 0.0812 m`**, `CEP95 = 0.2073 m`, `Vz med = 0.789 m/s`, `Tilt med = 0.131°`, `FDIR FP = 0`, `8.71 s/flight`, **500/500 upright on deck** |
+| — **SS2** | `Hs = 0.50–1.00 m` | 127 | **127** | **`100.00%`** | `97.67%` | `0` | `CEP50 = 0.0675 m`, `P95 = 0.1497 m` |
+| — **SS3** | `Hs = 1.00–1.75 m` | 183 | **182** | **`99.45%`** | `97.43%` | `0` | `CEP50 = 0.0763 m`, `P95 = 0.1744 m` |
+| — **SS4** | `Hs = 1.75–2.50 m` | 190 | **183** | **`96.32%`** | `93.19%` | `0` | `CEP50 = 0.1040 m`, `P95 = 0.2735 m` |
+| **`edge-asds`** | 30 SS2–SS4 + 2 SS5 (`Hs = 3.75 m`) corners | 32 | **28** | `87.50%` (`93.33%` SS2–SS4) | — | **`0 / 32`** | `4/4` ASDS EO & Fin-Jam PASS, `2/2` Auto-Select (`ASDS`/`RTLS`) PASS, `45 s` blackout `0.040 m`, both SS5 storms upright (`0.028 m`, `0.249 m`) |
+| **`asds-envelope`** | `10 Hs (0.5–4.0 m) × 5 Wind (0–18 m/s)` | 50 | **29** | `58.0%` | — | `20` | Crisp survival boundary through `Hs = 4.0 m` (`SS5+`) up to `9.0 m/s` surface crosswind (`v_a = 16.2 m/s`) |
+| **`edge-v2`** | 48 worst-corner RTLS non-regression | 48 | **47** | **`97.92%`** | — | **`0 / 48`** | Exact zero-regression parity vs `v2.2.0` (`cat = 0`, `FP = 0`) |
+
+Full `v2.3.0` ASDS 6DOF V&V report & publication charts: [docs/results/v2_3_asds_landing_report.md](docs/results/v2_3_asds_landing_report.md) · **UE 5.4 ASDS 1080p 30 fps CFR Showcase Videos**:
+- `dm100_v23_01_asds_ss3_nominal.mp4` (`74.67 s`, SS3 nominal drone-ship landing, `0.018 m` deck-relative error)
+- `dm100_v23_02_asds_ss4_rough_blackout.mp4` (`74.20 s`, SS4 rough sea + 45 s plasma blackout + dynamic barge HUD gauges, `0.061 m` error)
+
+---
+
+## Verified DM100 3D v2.2.0 RTLS Statistical V&V Campaign (1,208 Strict-SIL Kaggle CPU Flights in 2.91 CPU-h)
 
 All 1,208 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replicated LHS `mc-1000`**, **160-case stratified `fault-mc-160`**, and **48-case `edge-v2`**) were executed on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, 0 GPU quota)** in **2.91 CPU-hours total** (`mc-1000` completed in a single ~10-minute 4-worker wave!) with **compile-time & runtime `strict_fsw_isolation=True`**, **100% shard-invariant global sensor seeds**, and **21 frozen aerospace safety criteria**.
 
@@ -94,6 +116,8 @@ python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-di
 
 ## Documentation & Benchmarks
 
+- [v2.3.0 ASDS 6DOF Ocean Landing V&V Report & Charts (docs/results/v2_3_asds_landing_report.md)](docs/results/v2_3_asds_landing_report.md)
+- [v2.2.0 Full C++20 50 Hz Engine & FSW/Plant SIL Report (docs/results/v2_2_cpp20_full_engine_report.md)](docs/results/v2_2_cpp20_full_engine_report.md)
 - [v2.1.1 Baseline Hardening, Shard-Invariant Determinism & Margin Audit Report (docs/results/v2_1_1_hardening_report.md)](docs/results/v2_1_1_hardening_report.md)
 - [v2.1.0 C++20 Core Port & Kaggle CPU Benchmark Report (docs/results/v2_1_cpp20_benchmark.md)](docs/results/v2_1_cpp20_benchmark.md)
 - [v2.0.0 1,260건 대규모 V&V 리포트 (docs/results/v2_vv_report.md)](docs/results/v2_vv_report.md)

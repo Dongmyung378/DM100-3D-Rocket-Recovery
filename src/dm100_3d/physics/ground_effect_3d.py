@@ -160,3 +160,62 @@ def compute_ground_effect_3d(
         nozzle_height_m=float(h_noz),
         cushion_force_n=float(f_mag),
     )
+
+
+def compute_ground_effect_asds_3d(
+    *,
+    pos_com_enu_m: ArrayLike,
+    rot_wb: NDArray[np.float64],
+    cg_station_m: float,
+    nozzle_station_m: float,
+    thrust_n: float,
+    upper_attached: bool,
+    deck_pos_enu_m: ArrayLike,
+    deck_rot_wb: NDArray[np.float64],
+    deck_half_x_m: float = 45.0,
+    deck_half_y_m: float = 26.0,
+    settings: GroundEffect3DSettings = GroundEffect3DSettings(),
+) -> GroundEffect3DSample:
+    """Evaluate rectangular moving ASDS deck ground-effect cushion with C1 ocean edge taper."""
+    if upper_attached or thrust_n <= 1.0 or settings.c_ge <= 0.0:
+        return GroundEffect3DSample(
+            force_world_n=(0.0, 0.0, 0.0),
+            torque_body_nm=(0.0, 0.0, 0.0),
+            nozzle_height_m=float("inf"),
+            cushion_force_n=0.0,
+        )
+    p_com = np.asarray(pos_com_enu_m, dtype=np.float64).reshape(3)
+    r_noz_b = np.array([0.0, 0.0, float(nozzle_station_m) - float(cg_station_m)], dtype=np.float64)
+    p_noz = p_com + rot_wb @ r_noz_b
+    p_deck = np.asarray(deck_pos_enu_m, dtype=np.float64).reshape(3)
+    p_loc = deck_rot_wb.T @ (p_noz - p_deck)
+    d_edge = max(
+        abs(float(p_loc[0])) - float(deck_half_x_m), abs(float(p_loc[1])) - float(deck_half_y_m)
+    )
+    blend_outer = _smoothstep((d_edge + 2.0) / 4.0)
+    n_deck = np.array([deck_rot_wb[0, 2], deck_rot_wb[1, 2], deck_rot_wb[2, 2]], dtype=np.float64)
+    n_eff = (1.0 - blend_outer) * n_deck + blend_outer * np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    n_eff /= max(float(np.linalg.norm(n_eff)), 1e-12)
+    h_noz = (1.0 - blend_outer) * float(p_loc[2]) + blend_outer * float(p_noz[2])
+    if h_noz >= settings.taper_end_m:
+        return GroundEffect3DSample(
+            force_world_n=(0.0, 0.0, 0.0),
+            torque_body_nm=(0.0, 0.0, 0.0),
+            nozzle_height_m=float(h_noz),
+            cushion_force_n=0.0,
+        )
+    w_ge = 1.0 - _smoothstep(
+        (h_noz - settings.taper_start_m) / max(settings.taper_end_m - settings.taper_start_m, 1e-6)
+    )
+    f_mag = w_ge * thrust_n * settings.c_ge * exp(-max(0.0, h_noz) / (2.4 * settings.d_eff_m))
+    zb_w = rot_wb[:, 2]
+    zb_tan = zb_w - float(zb_w @ n_eff) * n_eff
+    f_world = f_mag * (n_eff + settings.c_lat * zb_tan)
+    f_body = rot_wb.T @ f_world
+    tau_body = np.cross(r_noz_b, f_body)
+    return GroundEffect3DSample(
+        force_world_n=(float(f_world[0]), float(f_world[1]), float(f_world[2])),
+        torque_body_nm=(float(tau_body[0]), float(tau_body[1]), float(tau_body[2])),
+        nozzle_height_m=float(h_noz),
+        cushion_force_n=float(f_mag),
+    )

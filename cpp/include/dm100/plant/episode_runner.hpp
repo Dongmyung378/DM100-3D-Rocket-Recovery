@@ -19,6 +19,7 @@
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
+#include "dm100/asds_wave.hpp"
 #include "dm100/atmosphere_wind.hpp"
 #include "dm100/coords.hpp"
 #include "dm100/earth_wgs84.hpp"
@@ -126,6 +127,7 @@ struct PlantPhysicsFlagsCpp {
     bool sloped_pad{false};
     bool sensors_v2{false};
     bool faults_v2{false};
+    bool asds_enabled{false};
     bool gnc_v2_any{false};
     bool strict_fsw_isolation{false};
 
@@ -136,10 +138,14 @@ struct PlantPhysicsFlagsCpp {
     double ground_effect_taper_end_m{15.0};
     double ground_effect_blend_inner_m{14.0};
     double ground_effect_blend_outer_m{16.0};
+    double asds_deck_mean_z_m{4.0};
+    double asds_deck_half_x_m{45.0};
+    double asds_deck_half_y_m{26.0};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
-               flex_body || dryden_turbulence || sloped_pad || sensors_v2 || faults_v2;
+               flex_body || dryden_turbulence || sloped_pad || sensors_v2 || faults_v2 ||
+               asds_enabled;
     }
 };
 
@@ -242,6 +248,11 @@ struct ReplayFrameCpp {
     bool has_mpc_traj{false};
     int mpc_traj_len{0};
     std::array<Vec3, 16> mpc_traj_enu{};
+    bool has_deck_state{false};
+    Vec3 deck_pos_enu_m{0.0, 0.0, 0.0};
+    Vec4 deck_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 deck_vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec3 deck_omega_enu_rad_s{0.0, 0.0, 0.0};
 };
 
 struct EpisodeResultCpp {
@@ -310,6 +321,10 @@ struct EpisodeResultCpp {
     double engine_out_triggered_time_s{0.0};
     bool has_fj_triggered{false};
     double fin_jam_triggered_time_s{0.0};
+    double asds_touchdown_deck_tilt_deg{0.0};
+    double asds_touchdown_heave_m{0.0};
+    double asds_touchdown_heave_vel_m_s{0.0};
+    bool asds_ocean_contact{false};
 
     // Records
     bool has_separation_time{false};
@@ -366,6 +381,9 @@ public:
     EngineClusterFaultModel3DCpp fault_model{};
     bool has_sensors_v2{false};
     SensorSuiteV2Cpp sensors_v2{};
+    bool has_asds{false};
+    asds::AsdsWaveModelCpp asds_wave{};
+    asds::AsdsDatalinkCpp asds_datalink{};
 
     // Dynamic state (initialized from MuJoCoPlant3D)
     double airframe_mass_offset_kg{0.0};
@@ -651,6 +669,13 @@ private:
             }
         }
 
+        asds::DeckStateCpp deck_now{};
+        asds::DeckDatalinkPacketCpp dl_pkt{};
+        if (has_asds) {
+            deck_now = asds_wave.evaluate(time_s);
+            dl_pkt = asds_datalink.sample(deck_now);
+        }
+
         const auto s_out = sensors_v2.sample_50hz(
             time_s,
             p_com,
@@ -668,7 +693,13 @@ private:
             fin_deflection,
             main_prop_kg,
             ratios_7,
-            timing.control_dt_s
+            timing.control_dt_s,
+            has_asds,
+            deck_now.pos_enu_m,
+            deck_now.vel_enu_m_s,
+            has_asds ? &deck_now.rot_wb : nullptr,
+            flags.asds_deck_half_x_m,
+            flags.asds_deck_half_y_m
         );
         if (sensors_v2.gps_blackout_active) {
             res.gps_blackout_total_s += timing.control_dt_s;
@@ -753,6 +784,7 @@ private:
             pkt.star_tracker_quat_wxyz = s_out.star_tracker_quat_wxyz;
             pkt.radar_alt_valid = s_out.radar_alt_valid;
             pkt.radar_range_m = s_out.radar_range_m;
+            pkt.radar_range_rate_m_s = s_out.radar_range_rate_m_s;
             pkt.has_chamber_p_7 = true;
             pkt.engine_chamber_pressure_ratio_7 = s_out.chamber_pressure_ratio_7;
             last_pkt_ = pkt;
@@ -773,6 +805,14 @@ private:
         delayed.touchdown_detected = res.has_touchdown_time;
         delayed.active_engines = active_engines;
         delayed.restarts_used = restarts_used;
+        if (has_asds) {
+            delayed.deck_datalink_valid = dl_pkt.valid;
+            delayed.deck_datalink_time_s = dl_pkt.time_s;
+            delayed.deck_pos_enu_m = dl_pkt.pos_enu_m;
+            delayed.deck_vel_enu_m_s = dl_pkt.vel_enu_m_s;
+            delayed.deck_quat_wxyz = dl_pkt.quat_wxyz;
+            delayed.deck_omega_world_rad_s = dl_pkt.omega_world_rad_s;
+        }
         return delayed;
     }
 
@@ -1023,7 +1063,66 @@ private:
         fc.tilt_pad_deg = tilt_pad_deg;
         fc.contact_rate_deg_s = rate_deg_s;
 
-        if (mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
+        if (mission_mode == abi::MissionModeId::Asds && has_asds) {
+            const asds::DeckStateCpp deck = asds_wave.evaluate(time_s);
+            res.asds_touchdown_deck_tilt_deg = deck.tilt_deg;
+            res.asds_touchdown_heave_m = deck.heave_m;
+            res.asds_touchdown_heave_vel_m_s = deck.vel_enu_m_s[2];
+            const Vec3 dp_com = p_com - deck.pos_enu_m;
+            const Vec3 dp_loc = mat3_t_vec(deck.rot_wb, dp_com);
+            const double rel_pos_err = std::hypot(dp_loc[0], dp_loc[1]);
+            const double hx_guard = flags.asds_deck_half_x_m - 1.5;
+            const double hy_guard = flags.asds_deck_half_y_m - 1.5;
+            bool deck_feet_ok = true;
+            double v_dn_max = 0.0;
+            double v_dt_max = 0.0;
+            for (const auto& [ux, uy] : abi::kLegUnitDirs) {
+                const Vec3 r_f_b{
+                    ux * vehicle.gear_half_span_m,
+                    uy * vehicle.gear_half_span_m,
+                    vehicle.gear_foot_station_m - cg,
+                };
+                const Vec3 p_f = p_com + mat3_vec(r_wb, r_f_b);
+                const Vec3 v_f = v_com + mat3_vec(r_wb, cross3(om_b, r_f_b));
+                const Vec3 v_df = deck.vel_enu_m_s + cross3(deck.omega_world_rad_s, p_f - deck.pos_enu_m);
+                const Vec3 v_rel = v_f - v_df;
+                const double vd = v3_dot(v_rel, deck.normal_enu);
+                const double vn = -vd;
+                const Vec3 vt_v = v_rel - deck.normal_enu * vd;
+                v_dn_max = std::max(v_dn_max, std::max(0.0, vn));
+                v_dt_max = std::max(v_dt_max, norm3(vt_v));
+                const Vec3 fp_loc = mat3_t_vec(deck.rot_wb, p_f - deck.pos_enu_m);
+                if (std::abs(fp_loc[0]) > hx_guard || std::abs(fp_loc[1]) > hy_guard) {
+                    deck_feet_ok = false;
+                }
+            }
+            const double zb_dn =
+                r_wb[2] * deck.normal_enu[0] + r_wb[5] * deck.normal_enu[1] + r_wb[8] * deck.normal_enu[2];
+            const double rel_tilt_deg = rad2deg(std::acos(clamp_val(zb_dn, -1.0, 1.0)));
+            const Vec3 om_rel_b = om_b - mat3_t_vec(r_wb, deck.omega_world_rad_s);
+            const double rel_rate_deg_s = rad2deg(norm3(om_rel_b));
+
+            fc.position_error_m = rel_pos_err;
+            fc.vertical_foot_speed_m_s = v_dn_max;
+            fc.horizontal_foot_speed_m_s = v_dt_max;
+            fc.pad_normal_speed_m_s = v_dn_max;
+            fc.pad_tangent_speed_m_s = v_dt_max;
+            fc.tilt_deg = rel_tilt_deg;
+            fc.tilt_pad_deg = rel_tilt_deg;
+            fc.contact_rate_deg_s = rel_rate_deg_s;
+            fc.is_abort_criteria = false;
+            fc.criteria = {
+                rel_pos_err <= timing.max_position_error_m,
+                v_dn_max <= timing.max_vertical_foot_speed_m_s,
+                v_dt_max <= timing.max_horizontal_contact_speed_m_s,
+                rel_tilt_deg <= timing.max_contact_tilt_deg,
+                rel_rate_deg_s <= timing.max_contact_rate_deg_s,
+                main_prop_kg > 0.0,
+                rcs_prop_kg >= 0.0,
+                gear_extension >= 0.99,
+                deck_feet_ok && (!last_contact_.ocean_ground_contact),
+            };
+        } else if (mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
             fc.is_abort_criteria = true;
             fc.criteria = {
                 true,  // unused pos
@@ -1067,6 +1166,9 @@ private:
         phase = cmd.phase;
         if (cmd.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
             mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
+        } else if (cmd.mission_mode == abi::MissionModeId::Asds &&
+                   mission_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
+            mission_mode = abi::MissionModeId::Asds;
         }
         fdir_state = cmd.fdir_state;
 
@@ -1113,12 +1215,14 @@ private:
         Vec3 p_c0{}, v_u0{}, om_u0{};
         Vec4 q_u0{};
         body.get_com_state(p_c0, v_u0, q_u0, om_u0);
-        const bool in_contact_zone = (!upper_attached) && (p_c0[2] < 35.0);
+        const double z_zone_off = flags.asds_enabled ? (flags.asds_deck_mean_z_m + 5.0) : 0.0;
+        const bool in_contact_zone = (!upper_attached) && (p_c0[2] < 35.0 + z_zone_off);
         const double sub_dt = in_contact_zone ? timing.contact_dt_s : timing.integration_dt_s;
         const int n_sub = std::max(1, static_cast<int>(std::llround(duration_s / sub_dt)));
         const double dt = duration_s / static_cast<double>(n_sub);
 
-        const bool struts_on = (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0);
+        const bool struts_on =
+            (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0 + z_zone_off);
         abi::MassProperties3DCpp mp = body.current_mp;
         if (time_s >= last_mass_update_s_ + 0.10 - 1e-9 || struts_on != last_struts_on_ ||
             (gear_extension > 0.0 && gear_extension < 1.0)) {
@@ -1252,8 +1356,10 @@ private:
                 for (double& cr : last_chamber_ratios_7) cr *= delivered_ratio;
             }
 
+            const double td_rcs_lim_s =
+                (has_asds && cmd.mission_mode == abi::MissionModeId::Asds) ? 4.75 : 3.5;
             const bool td_rcs_ok =
-                pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= 3.5);
+                pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= td_rcs_lim_s);
             const Vec3 rcs_cmd =
                 (rcs_prop_kg > 0.0 && (!res.has_touchdown_time || td_rcs_ok))
                     ? cmd.rcs_torque_nm
@@ -1343,15 +1449,38 @@ private:
             }
 
             double ge_force_sub = 0.0;
-            if (flags.ground_effect && (!upper_attached) && ft.thrust_n > 1.0 && p_com[2] < 35.0) {
-                const auto ge = sys::compute_ground_effect_3d(
-                    p_com, r_wb, mp.cg_station_m, vehicle.nozzle_station_m, ft.thrust_n,
-                    upper_attached, body.pad_normal_enu, {0.0, 0.0, 0.0},
-                    flags.ground_effect_coeff, flags.ground_effect_lat_coeff,
-                    flags.ground_effect_d_eff_m, flags.ground_effect_taper_start_m,
-                    flags.ground_effect_taper_end_m, flags.ground_effect_blend_inner_m,
-                    flags.ground_effect_blend_outer_m
-                );
+            if (flags.ground_effect && (!upper_attached) && ft.thrust_n > 1.0 &&
+                p_com[2] < 35.0 + z_zone_off) {
+                sys::GroundEffectOut ge{};
+                if (has_asds) {
+                    const asds::DeckStateCpp deck_ge = asds_wave.evaluate(time_s);
+                    ge = sys::compute_ground_effect_asds_3d(
+                        p_com,
+                        r_wb,
+                        mp.cg_station_m,
+                        vehicle.nozzle_station_m,
+                        ft.thrust_n,
+                        upper_attached,
+                        deck_ge.pos_enu_m,
+                        deck_ge.rot_wb,
+                        flags.asds_deck_half_x_m,
+                        flags.asds_deck_half_y_m,
+                        flags.ground_effect_coeff,
+                        flags.ground_effect_lat_coeff,
+                        flags.ground_effect_d_eff_m,
+                        flags.ground_effect_taper_start_m,
+                        flags.ground_effect_taper_end_m
+                    );
+                } else {
+                    ge = sys::compute_ground_effect_3d(
+                        p_com, r_wb, mp.cg_station_m, vehicle.nozzle_station_m, ft.thrust_n,
+                        upper_attached, body.pad_normal_enu, {0.0, 0.0, 0.0},
+                        flags.ground_effect_coeff, flags.ground_effect_lat_coeff,
+                        flags.ground_effect_d_eff_m, flags.ground_effect_taper_start_m,
+                        flags.ground_effect_taper_end_m, flags.ground_effect_blend_inner_m,
+                        flags.ground_effect_blend_outer_m
+                    );
+                }
                 if (ge.cushion_force_n > 0.0) {
                     f_w_ext = f_w_ext + ge.force_world_n;
                     tau_b = tau_b + ge.torque_body_nm;
@@ -1545,6 +1674,22 @@ private:
                 }
             }
 
+            if (has_asds && (!upper_attached) && in_contact_zone) {
+                const asds::DeckStateCpp deck_sub = asds_wave.evaluate(time_s);
+                body.set_asds_state(
+                    deck_sub.pos_enu_m,
+                    deck_sub.vel_enu_m_s,
+                    deck_sub.accel_enu_m_s2,
+                    deck_sub.quat_wxyz,
+                    deck_sub.omega_world_rad_s,
+                    deck_sub.alpha_world_rad_s2,
+                    upper_attached,
+                    true,
+                    p_com[0],
+                    p_com[1]
+                );
+            }
+
             const Vec3 f_tot_w = f_w_ext + a_cor * tot_m;
             const Vec3 tau_w = mat3_vec(r_wb, tau_b);
             body.step_physics(dt, f_tot_w, tau_w, has_g_step, g_step, p_com);
@@ -1683,6 +1828,13 @@ private:
                     outcome = "body_ground_collision";
                     return;
                 }
+                if (cs.ocean_ground_contact && mission_mode == abi::MissionModeId::Asds) {
+                    res.asds_ocean_contact = true;
+                    res.body_ground_collision = true;
+                    res.standing_stable = 0;
+                    outcome = "ocean_miss";
+                    return;
+                }
                 if (cs.any_contact) {
                     if (!res.has_touchdown_time) {
                         res.has_touchdown_time = true;
@@ -1704,7 +1856,18 @@ private:
                     }
                 }
                 if (res.has_touchdown_time) {
-                    const double tilt_now = rad2deg(coords::tilt_angle_rad(q_after));
+                    double tilt_now = rad2deg(coords::tilt_angle_rad(q_after));
+                    asds::DeckStateCpp deck_chk{};
+                    Mat3 r_wb_chk{};
+                    const bool is_asds_td = (mission_mode == abi::MissionModeId::Asds && has_asds);
+                    if (is_asds_td) {
+                        deck_chk = asds_wave.evaluate(time_s);
+                        r_wb_chk = coords::quat_to_rotmat(q_after);
+                        const double zdn = r_wb_chk[2] * deck_chk.normal_enu[0] +
+                                           r_wb_chk[5] * deck_chk.normal_enu[1] +
+                                           r_wb_chk[8] * deck_chk.normal_enu[2];
+                        tilt_now = rad2deg(std::acos(clamp_val(zdn, -1.0, 1.0)));
+                    }
                     res.post_contact_max_tilt_deg = std::max(res.post_contact_max_tilt_deg, tilt_now);
                     if (tilt_now > 35.0) {
                         res.standing_stable = 0;
@@ -1712,17 +1875,38 @@ private:
                         return;
                     }
                     if (time_s - res.touchdown_time_s >= vehicle.gear_settle_duration_s) {
-                        const double spd = norm3(v_after);
-                        const double rate = rad2deg(norm3(om_after));
+                        double spd = norm3(v_after);
+                        double rate = rad2deg(norm3(om_after));
+                        bool on_deck_ok = true;
+                        double spd_lim = timing.max_standing_speed_m_s;
+                        double rate_lim = timing.max_standing_rate_deg_s;
+                        if (is_asds_td) {
+                            const Vec3 dp_dk = p_after - deck_chk.pos_enu_m;
+                            const Vec3 dp_loc = mat3_t_vec(deck_chk.rot_wb, dp_dk);
+                            const Vec3 v_dk_com =
+                                deck_chk.vel_enu_m_s + cross3(deck_chk.omega_world_rad_s, dp_dk);
+                            spd = norm3(v_after - v_dk_com);
+                            rate = rad2deg(
+                                norm3(om_after - mat3_t_vec(r_wb_chk, deck_chk.omega_world_rad_s))
+                            );
+                            const bool inside_deck =
+                                (std::abs(dp_loc[0]) <= flags.asds_deck_half_x_m - 1.5) &&
+                                (std::abs(dp_loc[1]) <= flags.asds_deck_half_y_m - 1.5);
+                            on_deck_ok =
+                                cs.asds_deck_contact && (!cs.ocean_ground_contact) && inside_deck;
+                            // Moving 6DOF ocean ship elastic-strut wave-heave standing envelope
+                            spd_lim = 0.45;
+                            rate_lim = 1.80;
+                        }
                         int legs_down = 0;
                         for (bool lc : cs.leg_in_contact) {
                             if (lc) ++legs_down;
                         }
                         const bool stable =
-                            (!res.body_ground_collision) && (engine_throttle <= 1e-3) &&
+                            (!res.body_ground_collision) && on_deck_ok &&
+                            (engine_throttle <= 1e-3) &&
                             (tilt_now <= timing.max_standing_tilt_deg) &&
-                            (spd <= timing.max_standing_speed_m_s) &&
-                            (rate <= timing.max_standing_rate_deg_s) && (legs_down == 4);
+                            (spd <= spd_lim) && (rate <= rate_lim) && (legs_down == 4);
                         res.standing_stable = stable ? 1 : 0;
                         outcome = stable ? "landed" : "standing_unstable";
                         return;
@@ -1805,6 +1989,14 @@ private:
             rf.has_mpc_traj = step_has_mpc_traj_;
             rf.mpc_traj_len = step_mpc_traj_len_;
             rf.mpc_traj_enu = step_mpc_traj_enu_;
+            if (has_asds) {
+                const asds::DeckStateCpp dk_rep = asds_wave.evaluate(time_s);
+                rf.has_deck_state = true;
+                rf.deck_pos_enu_m = dk_rep.pos_enu_m;
+                rf.deck_quat_wxyz = dk_rep.quat_wxyz;
+                rf.deck_vel_enu_m_s = dk_rep.vel_enu_m_s;
+                rf.deck_omega_enu_rad_s = dk_rep.omega_world_rad_s;
+            }
             res.replay_frames.push_back(rf);
             next_replay_s_ += replay_dt_s_;
         }

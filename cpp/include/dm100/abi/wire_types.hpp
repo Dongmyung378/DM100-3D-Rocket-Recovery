@@ -115,8 +115,17 @@ struct TelemetryPacket3DCpp {
     Vec4 star_tracker_quat_wxyz{1.0, 0.0, 0.0, 0.0};
     bool radar_alt_valid{false};
     double radar_range_m{0.0};
+    double radar_range_rate_m_s{0.0};
     bool has_chamber_p_7{false};
     std::array<double, 7> engine_chamber_pressure_ratio_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+    // DM100 3D v2.3 causal ASDS barge RF datalink (delayed, noisy, dropout-prone)
+    bool deck_datalink_valid{false};
+    double deck_datalink_time_s{0.0};
+    Vec3 deck_pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 deck_vel_enu_m_s{0.0, 0.0, 0.0};
+    Vec4 deck_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    Vec3 deck_omega_world_rad_s{0.0, 0.0, 0.0};
 };
 
 /// 6DOF actuator commands issued by FSW to the Plant.
@@ -194,6 +203,14 @@ struct MpcRequestCpp {
     Vec3 a_aero_now_enu_m_s2{0.0, 0.0, 0.0};
     double ground_effect_coeff{0.0};
     double z_target_m{30.0};
+    // v2.3.0 Moving-Deck GFOLD MPC fields (unused when moving_deck == false)
+    bool moving_deck{false};
+    int n_deck_probes{0};
+    std::array<double, 5> probe_tfs_s{};
+    std::array<Vec3, 5> probe_deck_pos_enu{};
+    std::array<Vec3, 5> probe_deck_vel_enu{};
+    std::array<Vec3, 5> probe_deck_normal_enu{};
+    double wave_sync_weight{12.0};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
@@ -453,6 +470,13 @@ struct GncV2ConfigCpp {
     double ground_effect_nominal_coeff{0.06};
     DualTankGeomCpp dual_tank_geometry{};
     bool strict_fsw_isolation{false};
+    // v2.3.0 ASDS moving-deck landing configuration
+    bool use_asds_landing{false};
+    bool asds_auto_select{false};
+    Vec2 asds_anchor_xy_m{358'000.0, -5'600.0};
+    double asds_deck_mean_z_m{4.0};
+    double asds_rtls_min_prop_kg{11'800.0};
+    double asds_wave_sync_weight{12.0};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

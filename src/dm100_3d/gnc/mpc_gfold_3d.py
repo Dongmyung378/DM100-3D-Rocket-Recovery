@@ -17,8 +17,9 @@ Implements DM100 3D v2 CDR Rev 3.1 §3.3, CDR-C6, and CDR-H3:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from math import cos, exp, log, radians, sqrt, tan
+from math import cos, exp, hypot, log, radians, sqrt, tan
 from time import perf_counter
 
 import clarabel
@@ -51,6 +52,7 @@ class MpcGfold3DConfig:
     sigma_quad_weight: float = 2.50
     lat_control_weight: float = 0.15
     control_reg_weight: float = 1e-7
+    moving_deck_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,10 +244,18 @@ class OnlineGfoldMpc3D:
             self._cones.append(clarabel.SecondOrderConeT(4))
 
         # 4. SecondOrderConeT(3): ||(ux, uy)||_2 <= tan(theta_lim(k)) * uz
+        #    When moving_deck_enabled, pre-register full 3-axis projection rows so
+        #    arbitrary deck tilt normal n_deck(t_f) updates in-place with zero CSC rebuild.
         for k in range(n):
-            add_pat([self._ua(k, 2)])
-            add_pat([self._ua(k, 0)])
-            add_pat([self._ua(k, 1)])
+            if self.cfg.moving_deck_enabled:
+                cols_u = [self._ua(k, 0), self._ua(k, 1), self._ua(k, 2)]
+                add_pat(cols_u)
+                add_pat(cols_u)
+                add_pat(cols_u)
+            else:
+                add_pat([self._ua(k, 2)])
+                add_pat([self._ua(k, 0)])
+                add_pat([self._ua(k, 1)])
             self._cones.append(clarabel.SecondOrderConeT(3))
 
         # 5. SecondOrderConeT(3): ||(x_k, y_k)||_2 <= tan(gamma_gs)*z_k + pad_margin + s_gs_k
@@ -297,6 +307,9 @@ class OnlineGfoldMpc3D:
         a_ext_nodes: NDArray[np.float64],
         plan_start_s: float,
         z_target_m: float = 0.0,
+        p_target_enu_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        v_target_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        n_target_enu: tuple[float, float, float] = (0.0, 0.0, 1.0),
     ) -> MpcGfold3DSolution | None:
         t0 = perf_counter()
         n = self.cfg.n_steps
@@ -306,13 +319,50 @@ class OnlineGfoldMpc3D:
         z0_init = log(max(mass0_kg, dry_mass_kg + 1.0))
         z_dry = log(max(dry_mass_kg, 100.0))
 
+        # Shift horizontal origin to p_target XY so downrange ASDS targets (e.g. 358 km)
+        # preserve exact RTLS numerical conditioning inside Clarabel; 0.0 shift for RTLS.
+        ox = float(p_target_enu_m[0])
+        oy = float(p_target_enu_m[1])
+        z_targ_abs = float(p_target_enu_m[2]) + float(z_target_m)
+        vx_targ = float(v_target_enu_m_s[0])
+        vy_targ = float(v_target_enu_m_s[1])
+        vz_targ = float(v_target_enu_m_s[2]) - abs(v_touchdown_m_s)
+        vz_ceil = (
+            max(0.0, float(v_target_enu_m_s[2]) + 0.5) if self.cfg.moving_deck_enabled else 0.0
+        )
+
+        # Orthonormal basis (e1, e2, n_ax) for deck-aligned terminal tilt cone
+        if self.cfg.moving_deck_enabled:
+            nx_t, ny_t, nz_t = (
+                float(n_target_enu[0]),
+                float(n_target_enu[1]),
+                float(n_target_enu[2]),
+            )
+            nn = sqrt(nx_t * nx_t + ny_t * ny_t + nz_t * nz_t)
+            if nn > 1e-9 and nz_t > 0.85:
+                nx_t /= nn
+                ny_t /= nn
+                nz_t /= nn
+            else:
+                nx_t, ny_t, nz_t = 0.0, 0.0, 1.0
+            e1_n = hypot(nz_t, nx_t)
+            e1x, e1y, e1z = nz_t / e1_n, 0.0, -nx_t / e1_n
+            e2x = ny_t * e1z - nz_t * e1y
+            e2y = nz_t * e1x - nx_t * e1z
+            e2z = nx_t * e1y - ny_t * e1x
+        else:
+            nx_t, ny_t, nz_t = 0.0, 0.0, 1.0
+            e1x, e1y, e1z = 1.0, 0.0, 0.0
+            e2x, e2y, e2z = 0.0, 1.0, 0.0
+
         # Populate P diagonal [ux, uy, uz, sigma] and q linear objective in-place:
         # Minimizing sum (w_sig*sigma_k + 0.5*w_sig2*sigma_k^2)*dt has ZERO constant-offset
         # scaling pollution (unlike -25000*ln(m_N)), strictly enforces ||u_k|| == sigma_k
         # losslessness (dJ/dsigma_k > 0 everywhere), and by Cauchy-Schwarz produces a smooth
         # non-cliff-dive deceleration profile matching the v1 Stage-B landing envelope!
         p_data = np.empty(4 * n, dtype=np.float64)
-        p_lat = self.cfg.lat_control_weight * dt
+        eff_lat_w = 1.80 if self.cfg.moving_deck_enabled else self.cfg.lat_control_weight
+        p_lat = eff_lat_w * dt
         p_z = self.cfg.control_reg_weight * dt
         p_sig = self.cfg.sigma_quad_weight * dt
         q_obj = np.zeros(self._n_vars, dtype=np.float64)
@@ -328,8 +378,9 @@ class OnlineGfoldMpc3D:
             q_obj[self._sgs(k)] = self.cfg.slack_gs_weight * dt
         q_obj[self._s_xy_off] = self.cfg.slack_xy_weight
         q_obj[self._s_xy_off + 1] = self.cfg.slack_xy_weight
-        q_obj[self._s_vxy_off] = self.cfg.slack_vxy_weight
-        q_obj[self._s_vxy_off + 1] = self.cfg.slack_vxy_weight
+        w_vxy = 14_000.0 if self.cfg.moving_deck_enabled else self.cfg.slack_vxy_weight
+        q_obj[self._s_vxy_off] = w_vxy
+        q_obj[self._s_vxy_off + 1] = w_vxy
 
         a_data = np.zeros_like(self._a_template.data)
         b_vec = np.zeros(self._n_rows, dtype=np.float64)
@@ -345,8 +396,8 @@ class OnlineGfoldMpc3D:
 
         # 1. ZeroConeT
         init_vals = (
-            pos0[0],
-            pos0[1],
+            pos0[0] - ox,
+            pos0[1] - oy,
             pos0[2],
             vel0[0],
             vel0[1],
@@ -386,13 +437,13 @@ class OnlineGfoldMpc3D:
                 0.0,
             )
 
-        set_row([(self._sp(n, 2), 1.0)], z_target_m)
-        set_row([(self._sv(n, 2), 1.0)], -abs(v_touchdown_m_s))
+        set_row([(self._sp(n, 2), 1.0)], z_targ_abs)
+        set_row([(self._sv(n, 2), 1.0)], vz_targ)
 
         # 2. NonnegativeConeT
         for k in range(1, n):
-            set_row([(self._sp(k, 2), -1.0)], -z_target_m)
-            set_row([(self._sv(k, 2), 1.0)], 0.0)
+            set_row([(self._sp(k, 2), -1.0)], -z_targ_abs)
+            set_row([(self._sv(k, 2), 1.0)], vz_ceil)
             set_row([(self._sgs(k), -1.0)], 0.0)
 
         set_row([(self._sp(n, 0), 1.0), (self._s_xy_off, -1.0)], 0.0)
@@ -402,17 +453,27 @@ class OnlineGfoldMpc3D:
         set_row([(self._s_xy_off, -1.0)], 0.0)
         set_row([(self._s_xy_off + 1, -1.0)], 0.0)
 
-        set_row([(self._sv(n, 0), 1.0), (self._s_vxy_off, -1.0)], 0.0)
-        set_row([(self._sv(n, 0), -1.0), (self._s_vxy_off, -1.0)], 0.0)
-        set_row([(self._sv(n, 1), 1.0), (self._s_vxy_off + 1, -1.0)], 0.0)
-        set_row([(self._sv(n, 1), -1.0), (self._s_vxy_off + 1, -1.0)], 0.0)
+        set_row([(self._sv(n, 0), 1.0), (self._s_vxy_off, -1.0)], vx_targ)
+        set_row([(self._sv(n, 0), -1.0), (self._s_vxy_off, -1.0)], -vx_targ)
+        set_row([(self._sv(n, 1), 1.0), (self._s_vxy_off + 1, -1.0)], vy_targ)
+        set_row([(self._sv(n, 1), -1.0), (self._s_vxy_off + 1, -1.0)], -vy_targ)
         set_row([(self._s_vxy_off, -1.0)], 0.0)
         set_row([(self._s_vxy_off + 1, -1.0)], 0.0)
 
         for k in range(1, n + 1):
             set_row([(self._sz(k), -1.0)], -z_dry)
 
-        cos_max = cos(radians(self.cfg.max_tilt_deg))
+        r_xy_0 = hypot(
+            float(pos0[0]) - float(p_target_enu_m[0]),
+            float(pos0[1]) - float(p_target_enu_m[1]),
+        )
+        u_rt = min(1.0, max(0.0, (r_xy_0 - 80.0) / 80.0))
+        eff_max_tilt_deg = (
+            (11.5 + 1.8 * (u_rt * u_rt * (3.0 - 2.0 * u_rt)))
+            if self.cfg.moving_deck_enabled
+            else self.cfg.max_tilt_deg
+        )
+        cos_max = cos(radians(eff_max_tilt_deg))
         max_mdot = alpha_isp * t_max_n
         for k in range(n):
             m_ref_k = max(dry_mass_kg, mass0_kg - max_mdot * k * dt)
@@ -436,9 +497,23 @@ class OnlineGfoldMpc3D:
         # Tapers smoothly with initial altitude AND remaining horizon down to final_tilt_deg so
         # the 4.5 s CSI-certified attitude loop finishes unwinding well before h = 30 m handoff.
         tan_fin = tan(radians(self.cfg.final_tilt_deg))
-        alt_frac = min(1.0, max(0.0, (float(pos0[2]) - 48.0) / 70.0))
-        top_tilt_deg = 3.0 + (self.cfg.max_tilt_deg - 3.0) * alt_frac
-        mid_tilt_deg = min(3.5, top_tilt_deg)
+        alt_rel = float(pos0[2]) - float(p_target_enu_m[2])
+        if self.cfg.moving_deck_enabled:
+            alt_frac = min(1.0, max(0.0, (alt_rel - 34.0) / 52.0))
+            r_stop_0 = hypot(
+                (float(pos0[0]) - float(p_target_enu_m[0])) + 1.8 * (float(vel0[0]) - vx_targ),
+                (float(pos0[1]) - float(p_target_enu_m[1])) + 1.8 * (float(vel0[1]) - vy_targ),
+            )
+            u_emg_t = min(1.0, max(0.0, (r_stop_0 - 3.5) / 6.0))
+            emg_tilt_floor = 3.0 + 4.5 * (u_emg_t * u_emg_t * (3.0 - 2.0 * u_emg_t)) * min(
+                1.0, max(0.0, (alt_rel - 18.0) / 20.0)
+            )
+            top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_tilt_floor)
+            mid_tilt_deg = min(max(4.8, emg_tilt_floor), top_tilt_deg)
+        else:
+            alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
+            top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
+            mid_tilt_deg = min(3.5, top_tilt_deg)
         for k in range(n):
             if k >= k_vert:
                 t_lim = tan_fin
@@ -446,16 +521,56 @@ class OnlineGfoldMpc3D:
                 frac_rem = (k_vert - k) / max(k_vert, 1)
                 theta_k_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
                 t_lim = tan(radians(theta_k_deg))
-            set_row([(self._ua(k, 2), -t_lim)], 0.0)
-            set_row([(self._ua(k, 0), -1.0)], 0.0)
-            set_row([(self._ua(k, 1), -1.0)], 0.0)
+            if self.cfg.moving_deck_enabled:
+                if k >= k_vert:
+                    set_row(
+                        [
+                            (self._ua(k, 0), -t_lim * nx_t),
+                            (self._ua(k, 1), -t_lim * ny_t),
+                            (self._ua(k, 2), -t_lim * nz_t),
+                        ],
+                        0.0,
+                    )
+                    set_row(
+                        [
+                            (self._ua(k, 0), -e1x),
+                            (self._ua(k, 1), -e1y),
+                            (self._ua(k, 2), -e1z),
+                        ],
+                        0.0,
+                    )
+                    set_row(
+                        [
+                            (self._ua(k, 0), -e2x),
+                            (self._ua(k, 1), -e2y),
+                            (self._ua(k, 2), -e2z),
+                        ],
+                        0.0,
+                    )
+                else:
+                    set_row(
+                        [(self._ua(k, 0), 0.0), (self._ua(k, 1), 0.0), (self._ua(k, 2), -t_lim)],
+                        0.0,
+                    )
+                    set_row(
+                        [(self._ua(k, 0), -1.0), (self._ua(k, 1), 0.0), (self._ua(k, 2), 0.0)],
+                        0.0,
+                    )
+                    set_row(
+                        [(self._ua(k, 0), 0.0), (self._ua(k, 1), -1.0), (self._ua(k, 2), 0.0)],
+                        0.0,
+                    )
+            else:
+                set_row([(self._ua(k, 2), -t_lim)], 0.0)
+                set_row([(self._ua(k, 0), -1.0)], 0.0)
+                set_row([(self._ua(k, 1), -1.0)], 0.0)
 
         # 5. SecondOrderConeT(3): glide-slope cone with slack
         tan_gs = tan(radians(self.cfg.glide_slope_max_deg))
         for k in range(1, n):
             set_row(
                 [(self._sp(k, 2), -tan_gs), (self._sgs(k), -1.0)],
-                self.cfg.pad_margin_m - tan_gs * z_target_m,
+                self.cfg.pad_margin_m - tan_gs * z_targ_abs,
             )
             set_row([(self._sp(k, 0), -1.0)], 0.0)
             set_row([(self._sp(k, 1), -1.0)], 0.0)
@@ -503,8 +618,8 @@ class OnlineGfoldMpc3D:
         times = tuple(k * dt for k in range(n + 1))
         positions = tuple(
             (
-                float(x_opt[self._sp(k, 0)]),
-                float(x_opt[self._sp(k, 1)]),
+                float(x_opt[self._sp(k, 0)]) + ox,
+                float(x_opt[self._sp(k, 1)]) + oy,
                 float(x_opt[self._sp(k, 2)]),
             )
             for k in range(n + 1)
@@ -547,7 +662,11 @@ class OnlineGfoldMpc3D:
         )
 
     def _compute_k_vert(
-        self, h0_m: float, prev_sol: MpcGfold3DSolution | None, z_target_m: float = 0.0
+        self,
+        h0_m: float,
+        prev_sol: MpcGfold3DSolution | None,
+        z_target_m: float = 0.0,
+        z_deck_ref_m: float = 0.0,
     ) -> int:
         n = self.cfg.n_steps
         align_h = max(self.cfg.vertical_align_alt_m, z_target_m + 12.0)
@@ -555,7 +674,7 @@ class OnlineGfoldMpc3D:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
         if prev_sol is not None and len(prev_sol.pos_enu_m) == n + 1:
             for k in range(1, n):
-                if prev_sol.pos_enu_m[k][2] <= align_h:
+                if (prev_sol.pos_enu_m[k][2] - z_deck_ref_m) <= align_h:
                     return max(1, min(n - 2, k))
         return max(1, min(n - 2, int(round(0.75 * n))))
 
@@ -575,6 +694,19 @@ class OnlineGfoldMpc3D:
         a_aero_now_enu_m_s2: tuple[float, float, float] = (0.0, 0.0, 0.0),
         ground_effect_coeff: float = 0.06,
         z_target_m: float = 0.0,
+        p_target_enu_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        v_target_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        n_target_enu: tuple[float, float, float] = (0.0, 0.0, 1.0),
+        deck_probes: Sequence[
+            tuple[
+                float,
+                tuple[float, float, float],
+                tuple[float, float, float],
+                tuple[float, float, float],
+            ]
+        ]
+        | None = None,
+        wave_sync_weight: float = 0.0,
     ) -> MpcGfold3DSolution | None:
         """Run one 2 Hz receding-horizon time-budgeted log-mass GFOLD MPC solve (< 12 ms)."""
         t_all = perf_counter()
@@ -582,8 +714,14 @@ class OnlineGfoldMpc3D:
         self.last_solve_time_s = time_s
 
         n = self.cfg.n_steps
-        z0 = max(float(pos0_enu_m[2]), z_target_m + 1.0)
-        dz = max(z0 - z_target_m, 1.0)
+        z_deck_ref = (
+            float(deck_probes[0][1][2])
+            if (deck_probes is not None and len(deck_probes) > 0)
+            else float(p_target_enu_m[2])
+        )
+        z_targ_abs = z_deck_ref + z_target_m
+        z0 = max(float(pos0_enu_m[2]), z_targ_abs + 1.0)
+        dz = max(z0 - z_targ_abs, 1.0)
         vz_down = max(-float(vel0_enu_m_s[2]), 0.5)
         a_max_net = max(t_max_n / max(mass0_kg, 1.0) - gravity_m_s2, 1.5)
         t_kin = 2.0 * dz / (vz_down + max(abs(v_touchdown_m_s), 0.2))
@@ -601,7 +739,7 @@ class OnlineGfoldMpc3D:
         for k in range(n):
             frac = 1.0 - (k + 0.5) / n
             a_ext[k, 2] = a_aero[2] * (frac * frac)
-            # Terminal ground-effect cushion lift for estimated h < 15 m
+            # Terminal ground-effect cushion lift for estimated h < 15 m above landing plane
             h_est = z_target_m + dz * (frac * frac)
             if ground_effect_coeff > 0.0 and h_est < 15.0:
                 w_ge = 1.0 if h_est <= 12.0 else (15.0 - h_est) / 3.0
@@ -612,16 +750,28 @@ class OnlineGfoldMpc3D:
                     * exp(-max(h_est, 0.0) / 3.744)
                 )
 
-        k_vert = self._compute_k_vert(z0, self.last_valid_solution, z_target_m=z_target_m)
+        k_vert = self._compute_k_vert(
+            z0 - z_deck_ref,
+            self.last_valid_solution,
+            z_target_m=z_target_m,
+            z_deck_ref_m=z_deck_ref,
+        )
 
         # Time-budgeted Bellman receding-horizon solve (guaranteed < 12 ms on Kaggle CPU):
         # - Try primary tf first (1 Clarabel call ~2-4 ms); only probe 1 fuel-refinement neighbor
         #   if wall time < 4.5 ms, or probe fallback mid-point if primary tf was infeasible/lossy.
         best: MpcGfold3DSolution | None = None
+        best_score = 1e18
         max_it = 0
 
-        def _try_tf(tf_val: float) -> MpcGfold3DSolution | None:
-            nonlocal best, max_it
+        def _try_tf(
+            tf_val: float,
+            p_targ: tuple[float, float, float] = p_target_enu_m,
+            v_targ: tuple[float, float, float] = v_target_enu_m_s,
+            n_targ: tuple[float, float, float] = n_target_enu,
+            wave_pen: float = 0.0,
+        ) -> MpcGfold3DSolution | None:
+            nonlocal best, best_score, max_it
             sol_i = self._solve_fixed_tf(
                 tf=tf_val,
                 pos0=pos0_enu_m,
@@ -637,16 +787,49 @@ class OnlineGfoldMpc3D:
                 a_ext_nodes=a_ext,
                 plan_start_s=time_s,
                 z_target_m=z_target_m,
+                p_target_enu_m=p_targ,
+                v_target_enu_m_s=v_targ,
+                n_target_enu=n_targ,
             )
             if sol_i is not None:
                 max_it = max(max_it, sol_i.iterations)
-                if sol_i.lossless_ok and (
-                    best is None or sol_i.fuel_burned_kg < best.fuel_burned_kg
-                ):
+                score_i = sol_i.fuel_burned_kg + wave_pen
+                if sol_i.lossless_ok and (best is None or score_i < best_score):
                     best = sol_i
+                    best_score = score_i
             return sol_i
 
-        if self.last_valid_solution is not None:
+        if deck_probes is not None and len(deck_probes) > 0:
+            # Wave-phase synchronized Moving-Deck candidate probe evaluation (bounded < 8 ms)
+            w_sync = max(0.0, float(wave_sync_weight))
+            scored_probes: list[
+                tuple[
+                    float,
+                    float,
+                    float,
+                    tuple[float, float, float],
+                    tuple[float, float, float],
+                    tuple[float, float, float],
+                ]
+            ] = []
+            for tf_p, p_p, v_p, n_p in deck_probes:
+                tf_cl = max(tf_lo, min(tf_hi * 1.15, float(tf_p)))
+                sin_tilt = hypot(float(n_p[0]), float(n_p[1]))
+                wave_pen = w_sync * (abs(float(v_p[2])) + 2.5 * sin_tilt)
+                rank = wave_pen + 12.0 * abs(tf_cl - t_kin)
+                scored_probes.append((rank, wave_pen, tf_cl, p_p, v_p, n_p))
+            scored_probes.sort(key=lambda item: item[0])
+
+            for idx_p, (_, wave_pen, tf_cl, p_p, v_p, n_p) in enumerate(scored_probes[:3]):
+                el_ms = (perf_counter() - t_all) * 1000.0
+                if idx_p > 0 and ((best is not None and el_ms > 5.0) or el_ms > 7.5):
+                    break
+                _try_tf(tf_cl, p_p, v_p, n_p, wave_pen)
+
+            if best is None and (perf_counter() - t_all) * 1000.0 < 7.5:
+                _, wave_pen, _, p_p, v_p, n_p = scored_probes[0]
+                _try_tf(float(0.5 * (tf_lo + tf_hi)), p_p, v_p, n_p, wave_pen)
+        elif self.last_valid_solution is not None:
             dt_el = max(0.0, time_s - self.last_valid_solution.plan_start_s)
             tf_pred = self.last_valid_solution.flight_time_s - dt_el
             # Smoothly track kinematic time-to-go in 1 call (~3-7 ms on Kaggle CPU);

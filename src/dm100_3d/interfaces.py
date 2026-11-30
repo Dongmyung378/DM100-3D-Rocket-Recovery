@@ -48,9 +48,17 @@ class TelemetryPacket3D:
     star_tracker_quat_wxyz: tuple[float, float, float, float] | None = None
     radar_alt_valid: bool = False
     radar_range_m: float = 0.0
+    radar_range_rate_m_s: float = 0.0
     engine_chamber_pressure_ratio_7: (
         tuple[float, float, float, float, float, float, float] | None
     ) = None
+    # Optional DM100 3D v2.3 causal ASDS barge RF datalink (noisy, delayed, dropout-prone)
+    deck_datalink_valid: bool = False
+    deck_datalink_time_s: float = 0.0
+    deck_pos_enu_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    deck_vel_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    deck_quat_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    deck_omega_world_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +112,8 @@ class ContactSample3D:
     any_contact: bool = False
     body_ground_collision: bool = False
     contact_load_g: float = 0.0
+    asds_deck_contact: bool = False
+    ocean_ground_contact: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +153,11 @@ class ReplayFrame3D:
     mpc_solve_ms: float | None = None
     ground_effect_force_n: float | None = None
     mpc_predicted_traj_enu: tuple[tuple[float, float, float], ...] | None = None
+    # Optional dm100_replay_3d_v2.3 ASDS 6DOF barge pose fields (omitted when None)
+    deck_pos_enu_m: tuple[float, float, float] | None = None
+    deck_quat_wxyz: tuple[float, float, float, float] | None = None
+    deck_vel_enu_m_s: tuple[float, float, float] | None = None
+    deck_omega_enu_rad_s: tuple[float, float, float] | None = None
 
     def has_v2_fields(self) -> bool:
         """Return True if any dm100_replay_3d_v2 optional field is populated."""
@@ -154,6 +169,7 @@ class ReplayFrame3D:
             or self.mpc_solve_ms is not None
             or self.ground_effect_force_n is not None
             or self.mpc_predicted_traj_enu is not None
+            or self.deck_pos_enu_m is not None
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -211,6 +227,14 @@ class ReplayFrame3D:
             payload["mpc_predicted_traj_enu"] = [
                 [float(p[0]), float(p[1]), float(p[2])] for p in self.mpc_predicted_traj_enu
             ]
+        if self.deck_pos_enu_m is not None:
+            payload["deck_pos_enu_m"] = [float(v) for v in self.deck_pos_enu_m]
+        if self.deck_quat_wxyz is not None:
+            payload["deck_quat_wxyz"] = [float(v) for v in self.deck_quat_wxyz]
+        if self.deck_vel_enu_m_s is not None:
+            payload["deck_vel_enu_m_s"] = [float(v) for v in self.deck_vel_enu_m_s]
+        if self.deck_omega_enu_rad_s is not None:
+            payload["deck_omega_enu_rad_s"] = [float(v) for v in self.deck_omega_enu_rad_s]
         return payload
 
     @classmethod
@@ -289,6 +313,18 @@ class ReplayFrame3D:
             if raw.get("ground_effect_force_n") is not None
             else None,
             mpc_predicted_traj_enu=parsed_traj,
+            deck_pos_enu_m=_t3(raw["deck_pos_enu_m"])
+            if raw.get("deck_pos_enu_m") is not None
+            else None,
+            deck_quat_wxyz=_t4(raw["deck_quat_wxyz"])
+            if raw.get("deck_quat_wxyz") is not None
+            else None,
+            deck_vel_enu_m_s=_t3(raw["deck_vel_enu_m_s"])
+            if raw.get("deck_vel_enu_m_s") is not None
+            else None,
+            deck_omega_enu_rad_s=_t3(raw["deck_omega_enu_rad_s"])
+            if raw.get("deck_omega_enu_rad_s") is not None
+            else None,
         )
 
 

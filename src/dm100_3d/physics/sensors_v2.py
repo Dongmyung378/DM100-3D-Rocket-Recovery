@@ -81,8 +81,13 @@ def compute_base_slant_radar_range_m(
     pad_radius_m: float = 15.0,
     upper_attached: bool = False,
     sloped_pad_enabled: bool = False,
+    asds_enabled: bool = False,
+    asds_pos_enu_m: ArrayLike = (0.0, 0.0, 0.0),
+    asds_rot_wb: NDArray[np.float64] | None = None,
+    asds_half_x_m: float = 45.0,
+    asds_half_y_m: float = 26.0,
 ) -> tuple[bool, float, float]:
-    """Intersect `-z_b` ray from hull base `z_radar_b=0` with finite pad or z=0 outer plane.
+    """Intersect `-z_b` ray from hull base `z_radar_b=0` with ASDS deck, sloped pad, or z=0 plane.
 
     Returns `(valid_hit, true_slant_range_m, r_hit_xy_m)`.
     """
@@ -91,7 +96,22 @@ def compute_base_slant_radar_range_m(
     if float(d[2]) >= -0.25:  # Pointing upward or > ~75 deg off vertical
         return False, 0.0, 0.0
 
-    # Check finite tilted landing pad first when post-separation and sloped pad enabled
+    # Check moving rectangular ASDS deck first when active post-separation
+    if (not upper_attached) and asds_enabled and asds_rot_wb is not None:
+        p_deck = np.asarray(asds_pos_enu_m, dtype=np.float64).reshape(3)
+        n_deck = np.array(
+            [asds_rot_wb[0, 2], asds_rot_wb[1, 2], asds_rot_wb[2, 2]], dtype=np.float64
+        )
+        denom = float(n_deck @ d)
+        if denom < -1e-6:
+            t_deck = float(n_deck @ (p_deck - p0)) / denom
+            if t_deck >= 0.0:
+                p_hit = p0 + t_deck * d
+                p_loc = asds_rot_wb.T @ (p_hit - p_deck)
+                if abs(float(p_loc[0])) <= asds_half_x_m and abs(float(p_loc[1])) <= asds_half_y_m:
+                    return True, float(t_deck), hypot(float(p_loc[0]), float(p_loc[1]))
+
+    # Check finite tilted landing pad when post-separation and sloped pad enabled
     if (not upper_attached) and sloped_pad_enabled:
         n_pad = np.asarray(pad_normal_enu, dtype=np.float64).reshape(3)
         denom = float(n_pad @ d)
@@ -103,7 +123,7 @@ def compute_base_slant_radar_range_m(
                 if r_hit <= pad_radius_m:
                     return True, float(t_pad), float(r_hit)
 
-    # Outer terrain / flat launchpad at exact z = 0.0 m
+    # Outer terrain / flat launchpad / ocean surface at exact z = 0.0 m
     t_flat = -float(p0[2]) / float(d[2])
     if t_flat < 0.0:
         return False, 0.0, 0.0
@@ -390,6 +410,12 @@ class SensorSuiteV2:
         true_main_prop_kg: float,
         true_chamber_ratios_7: tuple[float, float, float, float, float, float, float],
         dt_ctrl_s: float = 0.02,
+        asds_enabled: bool = False,
+        asds_pos_enu_m: ArrayLike = (0.0, 0.0, 0.0),
+        asds_vel_enu_m_s: ArrayLike = (0.0, 0.0, 0.0),
+        asds_rot_wb: NDArray[np.float64] | None = None,
+        asds_half_x_m: float = 45.0,
+        asds_half_y_m: float = 26.0,
     ) -> dict[str, object]:
         """Produce all 50 Hz decimated v2 sensor channels (zero oracle leaks)."""
         s = self.settings
@@ -474,6 +500,7 @@ class SensorSuiteV2:
         tilt_deg = float(np.degrees(np.arccos(cos_tilt)))
         radar_valid = False
         radar_range = 0.0
+        radar_range_rate = 0.0
         if (not upper_attached) and alt_m < s.radar_max_alt_m and tilt_deg <= s.radar_max_tilt_deg:
             p_base = pos_com_enu_m - rot_wb @ np.array([0.0, 0.0, cg_station_m], dtype=np.float64)
             hit_ok, true_rng, _ = compute_base_slant_radar_range_m(
@@ -483,11 +510,23 @@ class SensorSuiteV2:
                 pad_radius_m=s.pad_radius_m,
                 upper_attached=upper_attached,
                 sloped_pad_enabled=sloped_pad_enabled,
+                asds_enabled=asds_enabled,
+                asds_pos_enu_m=asds_pos_enu_m,
+                asds_rot_wb=asds_rot_wb,
+                asds_half_x_m=asds_half_x_m,
+                asds_half_y_m=asds_half_y_m,
             )
             if hit_ok and true_rng <= s.radar_max_alt_m * 1.3:
                 radar_valid = True
                 sig_r = s.radar_sigma_m * s.radar_alt_noise_scale
                 radar_range = max(0.0, true_rng + float(self._rng.normal(0.0, sig_r)))
+                if asds_enabled and asds_rot_wb is not None:
+                    d_ray = -rot_wb[:, 2]
+                    n_deck = asds_rot_wb[:, 2]
+                    denom = float(n_deck @ d_ray)
+                    if denom < -1e-6:
+                        v_deck = np.asarray(asds_vel_enu_m_s, dtype=np.float64).reshape(3)
+                        radar_range_rate = float(n_deck @ (vel_com_enu_m_s - v_deck)) / (-denom)
 
         # 4. 1-step lagged fin resolver with +/-0.10 deg error
         f_sig = radians(s.fin_resolver_noise_deg)
@@ -543,6 +582,7 @@ class SensorSuiteV2:
             "star_tracker_quat_wxyz": st_quat,
             "radar_alt_valid": radar_valid,
             "radar_range_m": float(radar_range),
+            "radar_range_rate_m_s": float(radar_range_rate),
             "fin_deflection_rad": fin_meas,
             "main_propellant_kg": float(prop_meas),
             "engine_chamber_pressure_ratio_7": pc_ratios,

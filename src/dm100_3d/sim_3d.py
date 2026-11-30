@@ -47,8 +47,12 @@ from dm100_3d.interfaces import (
 )
 from dm100_3d.mjcf.builder import LEG_UNIT_DIRS
 from dm100_3d.physics import (
+    AsdsDatalink3D,
+    AsdsWaveConfig3D,
+    AsdsWaveModel3D,
     Atmosphere3DSettings,
     AtmosphereLUT,
+    DeckState3D,
     DrydenTurbulence3D,
     DrydenTurbulenceSettings,
     DualTankSloshSettings,
@@ -76,6 +80,7 @@ from dm100_3d.physics import (
     compute_flex_modal_properties,
     compute_forces_and_torques_3d,
     compute_ground_effect_3d,
+    compute_ground_effect_asds_3d,
     compute_srp_effects,
     dual_slosh_3d_response,
     dual_slosh_body_offset_3d,
@@ -138,6 +143,7 @@ class Scenario3D:
     sensors: SensorConfig3D = field(default_factory=SensorConfig3D)
     seed: int = 378
     physics_v2: PhysicsV2Config | None = None
+    gnc_v2: GncV2Config | None = None
     expected_mission_mode: str | None = None
     suite_metadata: dict[str, Any] | None = None
 
@@ -258,6 +264,49 @@ class MuJoCoPlant3D:
         self.mission_mode: str = "RTLS"
         self.fdir_state: str = "NOMINAL"
         self.fault_transient_peak_accel_deg_s2: float = 0.0
+        # v2.3.0 ASDS 6DOF ocean wave & causal RF datalink models
+        self.asds_wave: AsdsWaveModel3D | None = (
+            AsdsWaveModel3D(
+                AsdsWaveConfig3D(
+                    enabled=True,
+                    sea_state=pv2.asds_sea_state,
+                    hs_m=pv2.asds_hs_m,
+                    tp_s=pv2.asds_tp_s,
+                    gamma=pv2.asds_gamma,
+                    wave_heading_deg=pv2.asds_wave_heading_deg,
+                    barge_heading_deg=pv2.asds_barge_heading_deg,
+                    anchor_xy_m=pv2.asds_anchor_xy_m,
+                    deck_mean_z_m=pv2.asds_deck_mean_z_m,
+                    deck_half_x_m=pv2.asds_deck_half_x_m,
+                    deck_half_y_m=pv2.asds_deck_half_y_m,
+                    deck_half_thickness_m=pv2.asds_deck_half_thickness_m,
+                    seed=pv2.asds_wave_seed,
+                    rao_scale=pv2.asds_rao_scale,
+                )
+            )
+            if pv2.asds_enabled
+            else None
+        )
+        self.asds_datalink: AsdsDatalink3D | None = (
+            AsdsDatalink3D(
+                seed=self.config.sensor_seed,
+                delay_steps=pv2.asds_datalink_delay_steps,
+                pos_noise_m=pv2.asds_datalink_pos_noise_m,
+                vel_noise_m_s=pv2.asds_datalink_vel_noise_m_s,
+                att_noise_deg=pv2.asds_datalink_att_noise_deg,
+                omega_noise_deg_s=pv2.asds_datalink_omega_noise_deg_s,
+                dropout_prob=pv2.asds_datalink_dropout_rate,
+            )
+            if pv2.asds_enabled
+            else None
+        )
+        self._last_deck_state: DeckState3D | None = (
+            self.asds_wave.evaluate(0.0) if self.asds_wave is not None else None
+        )
+        self.asds_touchdown_deck_tilt_deg: float = 0.0
+        self.asds_touchdown_heave_m: float = 0.0
+        self.asds_touchdown_heave_vel_m_s: float = 0.0
+        self.asds_ocean_contact: bool = False
         self._last_engine_throttles_7: tuple[float, float, float, float, float, float, float] = (
             0.0,
             0.0,
@@ -338,7 +387,25 @@ class MuJoCoPlant3D:
             pad_slope_azimuth_deg=pv2.pad_slope_azimuth_deg,
             pad_radius_m=pv2.pad_radius_m,
             leg_stiffness_scale_4=pv2.leg_stiffness_scale_4,
+            asds_enabled=pv2.asds_enabled,
+            asds_anchor_xy_m=pv2.asds_anchor_xy_m,
+            asds_deck_mean_z_m=pv2.asds_deck_mean_z_m,
+            asds_deck_half_x_m=pv2.asds_deck_half_x_m,
+            asds_deck_half_y_m=pv2.asds_deck_half_y_m,
+            asds_deck_half_thickness_m=pv2.asds_deck_half_thickness_m,
         )
+        if self.asds_wave is not None and self._last_deck_state is not None:
+            d0 = self._last_deck_state
+            self.body.set_asds_state(
+                pos_enu_m=d0.pos_enu_m,
+                vel_enu_m_s=d0.vel_enu_m_s,
+                accel_enu_m_s2=d0.accel_enu_m_s2,
+                quat_wxyz=d0.quat_wxyz,
+                omega_world_rad_s=d0.omega_world_rad_s,
+                alpha_world_rad_s2=d0.alpha_world_rad_s2,
+                upper_attached=True,
+                booster_xy_m=(0.0, 0.0),
+            )
         mp0 = self.body.update_mass_properties(
             self._total_mass(),
             0.0,
@@ -604,6 +671,10 @@ class MuJoCoPlant3D:
             else:
                 ratios_7 = (0.0,) * 7
 
+        deck_now = self.asds_wave.evaluate(self.time_s) if self.asds_wave is not None else None
+        if deck_now is not None:
+            self._last_deck_state = deck_now
+
         s_out = self.sensors_v2.sample_50hz(
             time_s=self.time_s,
             pos_com_enu_m=p_com,
@@ -627,6 +698,17 @@ class MuJoCoPlant3D:
             true_main_prop_kg=self.main_prop_kg,
             true_chamber_ratios_7=ratios_7,
             dt_ctrl_s=self.config.control_dt_s,
+            asds_enabled=self.physics_v2.asds_enabled,
+            asds_pos_enu_m=deck_now.pos_enu_m if deck_now is not None else (0.0, 0.0, 0.0),
+            asds_vel_enu_m_s=deck_now.vel_enu_m_s if deck_now is not None else (0.0, 0.0, 0.0),
+            asds_rot_wb=deck_now.rot_wb if deck_now is not None else None,
+            asds_half_x_m=self.physics_v2.asds_deck_half_x_m,
+            asds_half_y_m=self.physics_v2.asds_deck_half_y_m,
+        )
+        dl_pkt = (
+            self.asds_datalink.sample(deck_now)
+            if (self.asds_datalink is not None and deck_now is not None)
+            else None
         )
         if self.sensors_v2.gps_blackout_active:
             self.gps_blackout_total_s += self.config.control_dt_s
@@ -710,6 +792,7 @@ class MuJoCoPlant3D:
                 star_tracker_quat_wxyz=s_out["star_tracker_quat_wxyz"],  # type: ignore[arg-type]
                 radar_alt_valid=bool(s_out["radar_alt_valid"]),
                 radar_range_m=float(s_out["radar_range_m"]),
+                radar_range_rate_m_s=float(s_out["radar_range_rate_m_s"]),
                 engine_chamber_pressure_ratio_7=s_out["engine_chamber_pressure_ratio_7"],  # type: ignore[arg-type]
             )
             self._last_packet = pkt
@@ -745,7 +828,16 @@ class MuJoCoPlant3D:
             star_tracker_quat_wxyz=delayed.star_tracker_quat_wxyz,
             radar_alt_valid=delayed.radar_alt_valid,
             radar_range_m=delayed.radar_range_m,
+            radar_range_rate_m_s=delayed.radar_range_rate_m_s,
             engine_chamber_pressure_ratio_7=delayed.engine_chamber_pressure_ratio_7,
+            deck_datalink_valid=dl_pkt.valid if dl_pkt is not None else False,
+            deck_datalink_time_s=dl_pkt.time_s if dl_pkt is not None else 0.0,
+            deck_pos_enu_m=dl_pkt.pos_enu_m if dl_pkt is not None else (0.0, 0.0, 0.0),
+            deck_vel_enu_m_s=dl_pkt.vel_enu_m_s if dl_pkt is not None else (0.0, 0.0, 0.0),
+            deck_quat_wxyz=dl_pkt.quat_wxyz if dl_pkt is not None else (1.0, 0.0, 0.0, 0.0),
+            deck_omega_world_rad_s=(
+                dl_pkt.omega_world_rad_s if dl_pkt is not None else (0.0, 0.0, 0.0)
+            ),
         )
 
     def _upper_stage_pose_at(
@@ -931,7 +1023,57 @@ class MuJoCoPlant3D:
         tilt_pad_deg = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_surf)))))
 
         lim = self.vehicle.safety
-        if self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
+        if self.mission_mode == "ASDS" and self.asds_wave is not None:
+            deck = self.asds_wave.evaluate(self.time_s)
+            self.asds_touchdown_deck_tilt_deg = float(deck.tilt_deg)
+            self.asds_touchdown_heave_m = float(deck.heave_m)
+            self.asds_touchdown_heave_vel_m_s = float(deck.vel_enu_m_s[2])
+            p_deck = np.asarray(deck.pos_enu_m, dtype=np.float64)
+            v_deck = np.asarray(deck.vel_enu_m_s, dtype=np.float64)
+            om_deck = np.asarray(deck.omega_world_rad_s, dtype=np.float64)
+            n_deck = np.asarray(deck.normal_enu, dtype=np.float64)
+            r_deck = deck.rot_wb
+
+            dp_com_loc = r_deck.T @ (p_com - p_deck)
+            pos_err = hypot(float(dp_com_loc[0]), float(dp_com_loc[1]))
+            hx_guard = self.physics_v2.asds_deck_half_x_m - 1.5
+            hy_guard = self.physics_v2.asds_deck_half_y_m - 1.5
+            feet_on_pad = True
+            v_pad_norm_max = 0.0
+            v_pad_tan_max = 0.0
+            for ux, uy in LEG_UNIT_DIRS:
+                r_f_b = np.array(
+                    [ux * gear.half_span_m, uy * gear.half_span_m, gear.foot_station_m - cg]
+                )
+                p_f = p_com + r_wb @ r_f_b
+                v_f = v_com + r_wb @ np.cross(om_b, r_f_b)
+                v_df = v_deck + np.cross(om_deck, p_f - p_deck)
+                v_rel = v_f - v_df
+                vn = -float(v_rel @ n_deck)
+                vt = float(np.linalg.norm(v_rel - float(v_rel @ n_deck) * n_deck))
+                v_pad_norm_max = max(v_pad_norm_max, max(0.0, vn))
+                v_pad_tan_max = max(v_pad_tan_max, vt)
+                fp_loc = r_deck.T @ (p_f - p_deck)
+                if abs(float(fp_loc[0])) > hx_guard or abs(float(fp_loc[1])) > hy_guard:
+                    feet_on_pad = False
+            foot_v_vert_max = v_pad_norm_max
+            foot_v_horiz_max = v_pad_tan_max
+            tilt_pad_deg = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_deck)))))
+            tilt_deg = tilt_pad_deg
+            om_rel_b = om_b - r_wb.T @ om_deck
+            rate_deg_s = degrees(float(np.linalg.norm(om_rel_b)))
+            criteria = {
+                "position": pos_err <= lim.max_position_error_m,
+                "vertical_foot_speed": foot_v_vert_max <= lim.max_vertical_foot_speed_m_s,
+                "horizontal_foot_speed": foot_v_horiz_max <= lim.max_horizontal_contact_speed_m_s,
+                "tilt": tilt_deg <= lim.max_contact_tilt_deg,
+                "angular_rate": rate_deg_s <= lim.max_contact_rate_deg_s,
+                "main_propellant": self.main_prop_kg > 0.0,
+                "rcs_propellant": self.rcs_prop_kg >= 0.0,
+                "gear_deployed": self.gear_extension >= 0.99,
+                "feet_on_pad": feet_on_pad and (not self._last_contact.ocean_ground_contact),
+            }
+        elif self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
             criteria = {
                 "vertical_foot_speed": foot_v_vert_max <= lim.max_vertical_foot_speed_m_s,
                 "horizontal_foot_speed": foot_v_horiz_max <= 0.8,
@@ -976,6 +1118,8 @@ class MuJoCoPlant3D:
         self.phase = cmd.phase
         if cmd.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
             self.mission_mode = "DOWNRANGE_SPLASHDOWN_ABORT"
+        elif cmd.mission_mode == "ASDS" and self.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT":
+            self.mission_mode = "ASDS"
         self.fdir_state = cmd.fdir_state
 
         # Enforce engine restart readiness, ignition delay (0.2 s), and max 3 restarts
@@ -1018,16 +1162,19 @@ class MuJoCoPlant3D:
 
         # Choose integration dt: 0.002 s in landing contact zone (h < 25 m), else 0.01 s
         p_c0, _, _, _ = self.body.get_com_state()
-        in_contact_zone = (not self.upper_attached) and (float(p_c0[2]) < 35.0)
+        pv2 = self.physics_v2
+        z_zone_off = (pv2.asds_deck_mean_z_m + 5.0) if pv2.asds_enabled else 0.0
+        in_contact_zone = (not self.upper_attached) and (float(p_c0[2]) < 35.0 + z_zone_off)
         sub_dt = self.config.contact_dt_s if in_contact_zone else self.config.integration_dt_s
         n_sub = max(1, int(round(duration_s / sub_dt)))
         dt = duration_s / n_sub
 
         # Dynamic mass/COM/3-axis inertia update via scratch MjData (10 Hz or on gear/strut change)
         dist = self.scenario.disturbances
-        pv2 = self.physics_v2
         struts_on = (
-            (not self.upper_attached) and (self.gear_extension >= 0.85) and (float(p_c0[2]) < 45.0)
+            (not self.upper_attached)
+            and (self.gear_extension >= 0.85)
+            and (float(p_c0[2]) < 45.0 + z_zone_off)
         )
         if (
             self.time_s >= self._last_mass_update_s + 0.10 - 1e-9
@@ -1192,10 +1339,13 @@ class MuJoCoPlant3D:
                     v * delivered_ratio for v in self._last_chamber_ratios_7
                 )  # type: ignore[assignment]
 
+            td_rcs_lim_s = (
+                4.75 if (self.asds_wave is not None and cmd.mission_mode == "ASDS") else 3.5
+            )
             td_rcs_ok = (
                 pv2.any_enabled()
                 and self.touchdown_time_s is not None
-                and (self.time_s - self.touchdown_time_s) <= 3.5
+                and (self.time_s - self.touchdown_time_s) <= td_rcs_lim_s
             )
             rcs_cmd = (
                 cmd.rcs_torque_nm
@@ -1316,18 +1466,34 @@ class MuJoCoPlant3D:
                 pv2.ground_effect
                 and (not self.upper_attached)
                 and ft.thrust_n > 1.0
-                and float(p_com[2]) < 35.0
+                and float(p_com[2]) < 35.0 + z_zone_off
             ):
-                ge = compute_ground_effect_3d(
-                    pos_com_enu_m=p_com,
-                    rot_wb=r_wb,
-                    cg_station_m=mp.cg_station_m,
-                    nozzle_station_m=self.vehicle.geometry.nozzle_station_m,
-                    thrust_n=ft.thrust_n,
-                    upper_attached=self.upper_attached,
-                    pad_normal_enu=self.body.pad_normal_enu,
-                    settings=self.ground_effect_settings,
-                )
+                if pv2.asds_enabled and self.asds_wave is not None:
+                    deck_ge = self.asds_wave.evaluate(self.time_s)
+                    ge = compute_ground_effect_asds_3d(
+                        pos_com_enu_m=p_com,
+                        rot_wb=r_wb,
+                        cg_station_m=mp.cg_station_m,
+                        nozzle_station_m=self.vehicle.geometry.nozzle_station_m,
+                        thrust_n=ft.thrust_n,
+                        upper_attached=self.upper_attached,
+                        deck_pos_enu_m=deck_ge.pos_enu_m,
+                        deck_rot_wb=deck_ge.rot_wb,
+                        deck_half_x_m=pv2.asds_deck_half_x_m,
+                        deck_half_y_m=pv2.asds_deck_half_y_m,
+                        settings=self.ground_effect_settings,
+                    )
+                else:
+                    ge = compute_ground_effect_3d(
+                        pos_com_enu_m=p_com,
+                        rot_wb=r_wb,
+                        cg_station_m=mp.cg_station_m,
+                        nozzle_station_m=self.vehicle.geometry.nozzle_station_m,
+                        thrust_n=ft.thrust_n,
+                        upper_attached=self.upper_attached,
+                        pad_normal_enu=self.body.pad_normal_enu,
+                        settings=self.ground_effect_settings,
+                    )
                 if ge.cushion_force_n > 0.0:
                     f_w_ext = f_w_ext + np.asarray(ge.force_world_n, dtype=np.float64)
                     tau_b = tau_b + np.asarray(ge.torque_body_nm, dtype=np.float64)
@@ -1568,6 +1734,20 @@ class MuJoCoPlant3D:
                         thrust_ratio=self.engine_throttle,
                     )
 
+            if self.asds_wave is not None and (not self.upper_attached) and in_contact_zone:
+                deck_sub = self.asds_wave.evaluate(self.time_s)
+                self._last_deck_state = deck_sub
+                self.body.set_asds_state(
+                    pos_enu_m=deck_sub.pos_enu_m,
+                    vel_enu_m_s=deck_sub.vel_enu_m_s,
+                    accel_enu_m_s2=deck_sub.accel_enu_m_s2,
+                    quat_wxyz=deck_sub.quat_wxyz,
+                    omega_world_rad_s=deck_sub.omega_world_rad_s,
+                    alpha_world_rad_s2=deck_sub.alpha_world_rad_s2,
+                    upper_attached=self.upper_attached,
+                    booster_xy_m=(float(p_com[0]), float(p_com[1])),
+                )
+
             f_tot_w = f_w_ext + tot_m * a_cor
             tau_w = r_wb @ tau_b
             self.body.step_physics(
@@ -1746,6 +1926,12 @@ class MuJoCoPlant3D:
                     self.standing_stable = False
                     self.outcome = "body_ground_collision"
                     return
+                if cs.ocean_ground_contact and self.mission_mode == "ASDS":
+                    self.asds_ocean_contact = True
+                    self.body_ground_collision = True
+                    self.standing_stable = False
+                    self.outcome = "ocean_miss"
+                    return
                 if cs.any_contact:
                     if self.touchdown_time_s is None:
                         self.touchdown_time_s = self.time_s
@@ -1765,7 +1951,15 @@ class MuJoCoPlant3D:
                         return
 
                 if self.touchdown_time_s is not None:
-                    tilt_now = degrees(tilt_angle_rad(q_after))
+                    if self.mission_mode == "ASDS" and self.asds_wave is not None:
+                        deck_chk = self.asds_wave.evaluate(self.time_s)
+                        r_wb_chk = quat_to_rotmat(q_after)
+                        n_chk = np.asarray(deck_chk.normal_enu, dtype=np.float64)
+                        tilt_now = degrees(acos(max(-1.0, min(1.0, float(r_wb_chk[:, 2] @ n_chk)))))
+                    else:
+                        deck_chk = None
+                        r_wb_chk = None
+                        tilt_now = degrees(tilt_angle_rad(q_after))
                     self.post_contact_max_tilt_deg = max(self.post_contact_max_tilt_deg, tilt_now)
                     if tilt_now > 35.0:
                         self.standing_stable = False
@@ -1776,15 +1970,42 @@ class MuJoCoPlant3D:
                         >= self.vehicle.landing_gear.settle_duration_s
                     ):
                         gear = self.vehicle.landing_gear
-                        spd = float(np.linalg.norm(v_after))
-                        rate = degrees(float(np.linalg.norm(om_after)))
+                        spd_lim = gear.max_standing_speed_m_s
+                        rate_lim = gear.max_standing_rate_deg_s
+                        if deck_chk is not None and r_wb_chk is not None:
+                            p_dk = np.asarray(deck_chk.pos_enu_m, dtype=np.float64)
+                            v_dk = np.asarray(deck_chk.vel_enu_m_s, dtype=np.float64)
+                            om_dk = np.asarray(deck_chk.omega_world_rad_s, dtype=np.float64)
+                            dp_dk = p_after - p_dk
+                            dp_loc = deck_chk.rot_wb.T @ dp_dk
+                            v_dk_com = v_dk + np.cross(om_dk, dp_dk)
+                            spd = float(np.linalg.norm(v_after - v_dk_com))
+                            rate = degrees(float(np.linalg.norm(om_after - r_wb_chk.T @ om_dk)))
+                            inside_deck = (
+                                abs(float(dp_loc[0])) <= self.physics_v2.asds_deck_half_x_m - 1.5
+                                and abs(float(dp_loc[1]))
+                                <= self.physics_v2.asds_deck_half_y_m - 1.5
+                            )
+                            on_deck_ok = (
+                                cs.asds_deck_contact
+                                and (not cs.ocean_ground_contact)
+                                and inside_deck
+                            )
+                            # Moving 6DOF ocean ship elastic-strut wave-heave standing envelope
+                            spd_lim = 0.45
+                            rate_lim = 1.80
+                        else:
+                            spd = float(np.linalg.norm(v_after))
+                            rate = degrees(float(np.linalg.norm(om_after)))
+                            on_deck_ok = True
                         legs_down = sum(1 for c in cs.leg_in_contact if c)
                         self.standing_stable = (
                             not self.body_ground_collision
+                            and on_deck_ok
                             and self.engine_throttle <= 1e-3
                             and tilt_now <= gear.max_standing_tilt_deg
-                            and spd <= gear.max_standing_speed_m_s
-                            and rate <= gear.max_standing_rate_deg_s
+                            and spd <= spd_lim
+                            and rate <= rate_lim
                             and legs_down == 4
                         )
                         self.outcome = "landed" if self.standing_stable else "standing_unstable"
@@ -1836,6 +2057,7 @@ class MuJoCoPlant3D:
                         else 0.0
                     )
                     eng_thr_7 = tuple(per_e if m else 0.0 for m in mask_7)  # type: ignore[assignment]
+            deck_rep = self.asds_wave.evaluate(self.time_s) if self.asds_wave is not None else None
             self.replay_frames.append(
                 ReplayFrame3D(
                     time_s=self.time_s,
@@ -1875,6 +2097,12 @@ class MuJoCoPlant3D:
                     mpc_solve_ms=self._step_mpc_solve_ms if v2_replay else None,
                     ground_effect_force_n=self._last_ge_force_n if v2_replay else None,
                     mpc_predicted_traj_enu=self._step_mpc_traj_enu if v2_replay else None,
+                    deck_pos_enu_m=deck_rep.pos_enu_m if deck_rep is not None else None,
+                    deck_quat_wxyz=deck_rep.quat_wxyz if deck_rep is not None else None,
+                    deck_vel_enu_m_s=deck_rep.vel_enu_m_s if deck_rep is not None else None,
+                    deck_omega_enu_rad_s=(
+                        deck_rep.omega_world_rad_s if deck_rep is not None else None
+                    ),
                 )
             )
             self._next_replay_s += self._replay_dt_s
@@ -1934,7 +2162,32 @@ class MuJoCoPlant3D:
         expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
         passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
         fc = self.first_contact_record or {}
-        _, v_end, q_end, om_end = self.body.get_com_state()
+        p_end, v_end, q_end, om_end = self.body.get_com_state()
+        if self.mission_mode == "ASDS" and self.asds_wave is not None:
+            dk_end = self.asds_wave.evaluate(self.time_s)
+            r_wb_end = quat_to_rotmat(q_end)
+            p_dk_e = np.asarray(dk_end.pos_enu_m, dtype=np.float64)
+            v_dk_e = np.asarray(dk_end.vel_enu_m_s, dtype=np.float64)
+            om_dk_e = np.asarray(dk_end.omega_world_rad_s, dtype=np.float64)
+            final_spd_m_s = float(
+                np.linalg.norm(v_end - (v_dk_e + np.cross(om_dk_e, p_end - p_dk_e)))
+            )
+            final_rate_deg_s = degrees(float(np.linalg.norm(om_end - r_wb_end.T @ om_dk_e)))
+            final_tilt_deg = degrees(
+                acos(
+                    max(
+                        -1.0,
+                        min(
+                            1.0,
+                            float(r_wb_end[:, 2] @ np.asarray(dk_end.normal_enu, dtype=np.float64)),
+                        ),
+                    )
+                )
+            )
+        else:
+            final_spd_m_s = float(np.linalg.norm(v_end))
+            final_rate_deg_s = degrees(float(np.linalg.norm(om_end)))
+            final_tilt_deg = degrees(tilt_angle_rad(q_end))
         catastrophic = (
             self.outcome
             in {
@@ -1944,6 +2197,7 @@ class MuJoCoPlant3D:
                 "timeout",
                 "separation_gate_missed",
                 "hard_splashdown",
+                "ocean_miss",
             }
             or (not criteria["upper_stage_orbit"])
             or (not criteria.get("structural_integrity", True))
@@ -2003,10 +2257,26 @@ class MuJoCoPlant3D:
                 "max_contact_load_g": self.max_contact_load_g,
                 "max_tilt_deg": self.post_contact_max_tilt_deg,
                 "standing_stable": self.standing_stable,
-                "final_speed_m_s": float(np.linalg.norm(v_end)),
-                "final_rate_deg_s": degrees(float(np.linalg.norm(om_end))),
-                "final_tilt_deg": degrees(tilt_angle_rad(q_end)),
+                "final_speed_m_s": final_spd_m_s,
+                "final_rate_deg_s": final_rate_deg_s,
+                "final_tilt_deg": final_tilt_deg,
             },
+            "asds_metrics": (
+                {
+                    "sea_state": self.physics_v2.asds_sea_state,
+                    "hs_m": self.physics_v2.asds_hs_m,
+                    "tp_s": self.physics_v2.asds_tp_s,
+                    "wave_heading_deg": self.physics_v2.asds_wave_heading_deg,
+                    "barge_heading_deg": self.physics_v2.asds_barge_heading_deg,
+                    "anchor_xy_m": list(self.physics_v2.asds_anchor_xy_m),
+                    "touchdown_deck_tilt_deg": self.asds_touchdown_deck_tilt_deg,
+                    "touchdown_heave_m": self.asds_touchdown_heave_m,
+                    "touchdown_heave_vel_m_s": self.asds_touchdown_heave_vel_m_s,
+                    "ocean_contact": self.asds_ocean_contact,
+                }
+                if self.asds_wave is not None
+                else None
+            ),
             "upper_stage_orbit": (
                 {
                     "orbit_inserted": self.upper_orbit_result.orbit_inserted,
