@@ -2635,8 +2635,9 @@ class RtlsController3D:
             # engine 100% OFF!) damps deck-relative leg rocking (Falcon 9 ASDS standard practice).
             td_rcs = (0.0, 0.0, 0.0)
             dt_td = est.time_s - self._td_started_s
-            if self.gnc_v2.use_online_mpc and dt_td <= 3.5 and est.rcs_propellant_kg > 0.0:
-                fade_end = 1.0 - _smoothstep((dt_td - 3.25) / 0.25)
+            td_rcs_dur = 4.75 if self._asds_mode_active else 3.50
+            if self.gnc_v2.use_online_mpc and dt_td <= td_rcs_dur and est.rcs_propellant_kg > 0.0:
+                fade_end = 1.0 - _smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25)
                 ramp_freeze = _smoothstep((dt_td - 1.85) / 0.55)
                 if self._asds_mode_active:
                     # Damp deck-relative angular rate so RCS never fights the pitching/rolling deck!
@@ -2980,11 +2981,15 @@ class RtlsController3D:
                 )
                 q_des = pointing_dir_to_quat_wxyz(coast_dir)
                 coast_rlim: float | None = None
+                coast_alim: float | None = None
+                coast_aguard = 3.5
                 coast_roll_rlim: float | None = None
                 coast_om_ff = (0.0, 0.0, 0.0)
                 if self._asds_mode_active:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 4.2 / max(0.35, mer_gain))
+                    coast_alim = 1.8
+                    coast_aguard = 2.2
                     coast_roll_rlim = 6.5
                     coast_om_ff = (
                         0.0,
@@ -2997,8 +3002,10 @@ class RtlsController3D:
                     0.0,
                     rate_limit_deg_s=coast_rlim,
                     roll_rate_limit_deg_s=coast_roll_rlim,
+                    accel_limit_deg_s2=coast_alim,
                     allow_fin=deploy_fins,
                     rcs_deadband_nm=150.0 if q_pa < 100.0 else 0.0,
+                    accel_guard_deg_s2=coast_aguard,
                     target_omega_body_rad_s=coast_om_ff,
                 )
                 cmd = ActuatorCommand3D(
@@ -3156,7 +3163,11 @@ class RtlsController3D:
                     rate_limit_deg_s=6.5,
                     accel_limit_deg_s2=1.6,
                     allow_fin=True,
-                    accel_guard_deg_s2=(2.2 if self.gnc_v2.use_structural_filter else 3.5),
+                    accel_guard_deg_s2=(
+                        (1.80 if (self._asds_mode_active and eb_el < 1.5) else 2.2)
+                        if self.gnc_v2.use_structural_filter
+                        else 3.5
+                    ),
                     use_xy_torque_bias=(eb_el > 1.2),
                     engine_mask_7=eb_mask_7,
                 )

@@ -531,8 +531,9 @@ public:
             }
             Vec3 td_rcs{0.0, 0.0, 0.0};
             const double dt_td = est.time_s - td_started_s_;
-            if (gnc_v2.use_online_mpc && dt_td <= 3.5 && est.rcs_propellant_kg > 0.0) {
-                const double fade_end = 1.0 - smoothstep((dt_td - 3.25) / 0.25);
+            const double td_rcs_dur = asds_mode_active_ ? 4.75 : 3.50;
+            if (gnc_v2.use_online_mpc && dt_td <= td_rcs_dur && est.rcs_propellant_kg > 0.0) {
+                const double fade_end = 1.0 - smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25);
                 const double ramp_freeze = smoothstep((dt_td - 1.85) / 0.55);
                 double om_rel_x = est.omega_body_rad_s[0];
                 double om_rel_y = est.omega_body_rad_s[1];
@@ -873,6 +874,9 @@ public:
                     opts.has_rate_limit = true;
                     opts.rate_limit_deg_s =
                         std::min(s.attitude_rate_limit_deg_s, 4.2 / std::max(0.35, mer_gain));
+                    opts.has_accel_limit = true;
+                    opts.accel_limit_deg_s2 = 1.8;
+                    opts.accel_guard_deg_s2 = 2.2;
                     opts.has_roll_rate_limit = true;
                     opts.roll_rate_limit_deg_s = 6.5;
                     opts.target_omega_body_rad_s = {
@@ -1027,7 +1031,10 @@ public:
                 opts.has_accel_limit = true;
                 opts.accel_limit_deg_s2 = 1.6;
                 opts.allow_fin = true;
-                opts.accel_guard_deg_s2 = gnc_v2.use_structural_filter ? 2.2 : 3.5;
+                opts.accel_guard_deg_s2 =
+                    gnc_v2.use_structural_filter
+                        ? ((asds_mode_active_ && eb_el < 1.5) ? 1.80 : 2.2)
+                        : 3.5;
                 opts.use_xy_torque_bias = (eb_el > 1.2);
                 opts.has_engine_mask_7 = has_eb_mask;
                 opts.engine_mask_7 = eb_mask_7;

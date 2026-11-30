@@ -1339,10 +1339,13 @@ class MuJoCoPlant3D:
                     v * delivered_ratio for v in self._last_chamber_ratios_7
                 )  # type: ignore[assignment]
 
+            td_rcs_lim_s = (
+                4.75 if (self.asds_wave is not None and cmd.mission_mode == "ASDS") else 3.5
+            )
             td_rcs_ok = (
                 pv2.any_enabled()
                 and self.touchdown_time_s is not None
-                and (self.time_s - self.touchdown_time_s) <= 3.5
+                and (self.time_s - self.touchdown_time_s) <= td_rcs_lim_s
             )
             rcs_cmd = (
                 cmd.rcs_torque_nm

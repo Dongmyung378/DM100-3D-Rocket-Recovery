@@ -1356,8 +1356,10 @@ private:
                 for (double& cr : last_chamber_ratios_7) cr *= delivered_ratio;
             }
 
+            const double td_rcs_lim_s =
+                (has_asds && cmd.mission_mode == abi::MissionModeId::Asds) ? 4.75 : 3.5;
             const bool td_rcs_ok =
-                pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= 3.5);
+                pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= td_rcs_lim_s);
             const Vec3 rcs_cmd =
                 (rcs_prop_kg > 0.0 && (!res.has_touchdown_time || td_rcs_ok))
                     ? cmd.rcs_torque_nm
