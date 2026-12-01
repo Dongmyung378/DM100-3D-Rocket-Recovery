@@ -244,9 +244,9 @@ class DM100VehicleConfig:
           - Forged titanium lattice grid fins (mass-neutral): compact 0.95 m^2/fin (vs 1.50 m^2)
             with high-pressure electro-hydraulic servo (tau=0.045 s, rate=90 deg/s), slashing
             high-q Dryden gust weathercock torque and fin hinge loads by ~36%.
-          - High-Pc Methalox engines: S1 sea-level Isp 325 -> 344 s, S2 vac Isp 380 -> 393 s.
-          - Stage 2 carbon-composite cryo tank (5.05% SMF): dry mass 1,550 -> 1,120 kg (-430 kg)
-            reallocated to +430 kg S2 vac propellant (20,650 -> 21,080 kg; S2 total = 24,000 kg).
+          - High-Pc Methalox engines: S1 sea-level Isp 325 -> 344 s, S2 vac Isp 380 -> 395 s.
+          - Stage 2 carbon-composite cryo tank (4.82% SMF): dry mass 1,550 -> 1,070 kg (-480 kg)
+            reallocated to +480 kg S2 vac propellant (20,650 -> 21,130 kg; S2 total = 24,000 kg).
           - Stage 1 RTLS recovery reserve staging: separation_min_main_propellant_kg = 15,000 kg.
         """
         return cls(
@@ -265,10 +265,10 @@ class DM100VehicleConfig:
                 per_leg_damping_n_s_m=26_000.0,
             ),
             upper_stage=UpperStageConfig(
-                dry_mass_kg=1_120.0,
-                propellant_mass_kg=21_080.0,
+                dry_mass_kg=1_070.0,
+                propellant_mass_kg=21_130.0,
                 payload_mass_kg=1_800.0,
-                vacuum_isp_s=393.0,
+                vacuum_isp_s=395.0,
             ),
             ascent_gate=AscentGateConfig(separation_min_main_propellant_kg=15_000.0),
         )

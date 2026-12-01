@@ -821,7 +821,9 @@ public:
                     const double lo3 = vehicle.throttle_bounds(bb_eng).first;
                     const double bb_el =
                         est.time_s - (has_boost_started ? boost_started_s : est.time_s);
-                    const double ramp = smoothstep((bb_el - 0.15) / 2.0);
+                    const double bb_ramp_dur =
+                        (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) ? 3.0 : 2.0;
+                    const double ramp = smoothstep((bb_el - 0.15) / bb_ramp_dur);
                     const double bb_req = lo3 + ramp * std::max(0.0, s.boostback_throttle_total - lo3);
                     const double throttle =
                         vehicle.quantize_throttle(std::min(bb_req, max_bb_t / std::max(full_t, 1.0)), bb_eng);
@@ -830,12 +832,18 @@ public:
                     opts.has_rate_limit = true;
                     opts.rate_limit_deg_s = 6.0;
                     opts.has_accel_limit = true;
-                    opts.accel_limit_deg_s2 = 1.0;
+                    opts.accel_limit_deg_s2 =
+                        (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) ? 0.70 : 1.0;
                     opts.high_q_guard = false;
                     opts.use_xy_torque_bias =
-                        gnc_v2.use_structural_filter && ((!asds_mode_active_) || bb_el > 0.60);
+                        gnc_v2.use_structural_filter &&
+                        (!gnc_v2.use_block2_margin_hardening) &&
+                        ((!asds_mode_active_) || bb_el > 0.60);
                     opts.has_engine_mask_7 = has_bb_mask;
                     opts.engine_mask_7 = bb_mask_7;
+                    if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) {
+                        opts.accel_guard_deg_s2 = 1.10;
+                    }
                     if (asds_mode_active_) {
                         opts.accel_guard_deg_s2 = 1.6;
                         opts.has_roll_rate_limit = true;
@@ -1281,7 +1289,7 @@ public:
                         smoothstep((roll_rate_gl - 0.40) / 0.80)
                     );
                     if (gnc_v2.use_block2_margin_hardening) {
-                        gl_acc_guard = std::max(gl_acc_guard, 1.35 + 1.00 * roll_urge);
+                        gl_acc_guard = std::max(gl_acc_guard, 1.35 + 0.55 * roll_urge);
                     } else {
                         gl_acc_guard = std::max(gl_acc_guard, 1.40 + 1.35 * roll_urge);
                     }
@@ -1825,8 +1833,8 @@ private:
             double kp = 0.0, kd = 0.0;
             if (gnc_v2.use_structural_filter) {
                 if (ax == 2) {
-                    kp = gnc_v2.use_block2_margin_hardening ? 1.45 : 1.20;
-                    kd = gnc_v2.use_block2_margin_hardening ? 3.40 : 2.50;
+                    kp = gnc_v2.use_block2_margin_hardening ? 1.35 : 1.20;
+                    kd = gnc_v2.use_block2_margin_hardening ? 3.10 : 2.50;
                 } else if (est.upper_attached) {
                     kp = gnc_v2.use_block2_margin_hardening ? 0.38 : 0.40;
                     kd = gnc_v2.use_block2_margin_hardening ? 1.15 : 1.20;

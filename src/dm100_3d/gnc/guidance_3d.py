@@ -1122,8 +1122,8 @@ class RtlsController3D:
             if self.gnc_v2.use_structural_filter:
                 # Locked CDR Rev 3.1 §3.1 CSI-certified gains (all 9 regimes GM>=6 dB, PM>=35 deg)
                 if ax == 2:
-                    kp = 1.45 if self.gnc_v2.use_block2_margin_hardening else 1.20
-                    kd = 3.40 if self.gnc_v2.use_block2_margin_hardening else 2.50
+                    kp = 1.35 if self.gnc_v2.use_block2_margin_hardening else 1.20
+                    kd = 3.10 if self.gnc_v2.use_block2_margin_hardening else 2.50
                 elif est.upper_attached:
                     kp = 0.38 if self.gnc_v2.use_block2_margin_hardening else 0.40
                     kd = 1.15 if self.gnc_v2.use_block2_margin_hardening else 1.20
@@ -3258,7 +3258,14 @@ class RtlsController3D:
                         bb_mask_7, bb_eng = None, 3
                     lo3, _ = self.vehicle.propulsion.throttle_bounds(bb_eng)
                     bb_el = est.time_s - (self.boost_started_s or est.time_s)
-                    ramp = _smoothstep((bb_el - 0.15) / 2.0)
+                    bb_ramp_dur = (
+                        3.0
+                        if (
+                            self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active)
+                        )
+                        else 2.0
+                    )
+                    ramp = _smoothstep((bb_el - 0.15) / bb_ramp_dur)
                     bb_req = lo3 + ramp * max(0.0, s.boostback_throttle_total - lo3)
                     throttle = self.vehicle.propulsion.quantize_throttle(
                         min(bb_req, max_bb_t / max(full_t, 1.0)), bb_eng
@@ -3268,12 +3275,24 @@ class RtlsController3D:
                         q_des,
                         throttle,
                         rate_limit_deg_s=6.0,
-                        accel_limit_deg_s2=1.0,
+                        accel_limit_deg_s2=(
+                            0.70
+                            if (
+                                self.gnc_v2.use_block2_margin_hardening
+                                and (not self._asds_mode_active)
+                            )
+                            else 1.0
+                        ),
                         roll_rate_limit_deg_s=4.0 if self._asds_mode_active else None,
                         high_q_guard=False,
-                        accel_guard_deg_s2=1.6 if self._asds_mode_active else 3.5,
+                        accel_guard_deg_s2=(
+                            1.6
+                            if self._asds_mode_active
+                            else (1.10 if self.gnc_v2.use_block2_margin_hardening else 3.5)
+                        ),
                         use_xy_torque_bias=(
                             self.gnc_v2.use_structural_filter
+                            and (not self.gnc_v2.use_block2_margin_hardening)
                             and ((not self._asds_mode_active) or bb_el > 0.60)
                         ),
                         engine_mask_7=bb_mask_7,
@@ -3758,7 +3777,7 @@ class RtlsController3D:
                         _smoothstep((roll_rate_gl - 0.40) / 0.80),
                     )
                     if self.gnc_v2.use_block2_margin_hardening:
-                        gl_acc_guard = max(gl_acc_guard, 1.35 + 1.00 * roll_urge)
+                        gl_acc_guard = max(gl_acc_guard, 1.35 + 0.55 * roll_urge)
                     else:
                         gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
                 if has_fj_gl and (

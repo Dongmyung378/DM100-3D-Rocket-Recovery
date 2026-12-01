@@ -280,7 +280,7 @@ def test_mc_asds_wet_suite_and_presets() -> None:
     for reg in CDR_NINE_REGIMES:
         rcs_cap = min(reg.rcs_prop_kg, b2.propellant.rcs_propellant_kg)
         if reg.axis == "roll":
-            b2_regimes.append(_dc_replace(reg, rcs_prop_kg=rcs_cap, kp=1.45, kd=3.40))
+            b2_regimes.append(_dc_replace(reg, rcs_prop_kg=rcs_cap, kp=1.35, kd=3.10))
         elif reg.upper_attached:
             b2_regimes.append(_dc_replace(reg, rcs_prop_kg=rcs_cap, kp=0.38, kd=1.15))
         else:
