@@ -128,6 +128,8 @@ struct PlantPhysicsFlagsCpp {
     bool sensors_v2{false};
     bool faults_v2{false};
     bool asds_enabled{false};
+    bool use_crush_core_gear{false};
+    bool use_hydraulic_lockout{false};
     bool gnc_v2_any{false};
     bool strict_fsw_isolation{false};
 
@@ -145,7 +147,7 @@ struct PlantPhysicsFlagsCpp {
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
                flex_body || dryden_turbulence || sloped_pad || sensors_v2 || faults_v2 ||
-               asds_enabled;
+               asds_enabled || use_crush_core_gear || use_hydraulic_lockout;
     }
 };
 
@@ -916,6 +918,8 @@ private:
         } else if (eo_active) {
             sep_min_prop = 9'500.0;
             sep_alt_tol = 20'000.0;
+        } else if (flags.asds_enabled && sep_min_prop > 12'300.0) {
+            sep_min_prop = 12'300.0;
         }
 
         const std::array<bool, 8> checks = {
@@ -1217,12 +1221,15 @@ private:
         body.get_com_state(p_c0, v_u0, q_u0, om_u0);
         const double z_zone_off = flags.asds_enabled ? (flags.asds_deck_mean_z_m + 5.0) : 0.0;
         const bool in_contact_zone = (!upper_attached) && (p_c0[2] < 35.0 + z_zone_off);
-        const double sub_dt = in_contact_zone ? timing.contact_dt_s : timing.integration_dt_s;
+        const bool struts_on =
+            (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0 + z_zone_off);
+        const bool block2_gear_on =
+            (flags.use_crush_core_gear || flags.use_hydraulic_lockout) && struts_on;
+        const double sub_dt =
+            (in_contact_zone || block2_gear_on) ? timing.contact_dt_s : timing.integration_dt_s;
         const int n_sub = std::max(1, static_cast<int>(std::llround(duration_s / sub_dt)));
         const double dt = duration_s / static_cast<double>(n_sub);
 
-        const bool struts_on =
-            (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0 + z_zone_off);
         abi::MassProperties3DCpp mp = body.current_mp;
         if (time_s >= last_mass_update_s_ + 0.10 - 1e-9 || struts_on != last_struts_on_ ||
             (gear_extension > 0.0 && gear_extension < 1.0)) {
@@ -1687,6 +1694,13 @@ private:
                     true,
                     p_com[0],
                     p_com[1]
+                );
+            }
+
+            if (in_contact_zone) {
+                body.step_block2_gear_mechanics(
+                    res.has_touchdown_time,
+                    res.has_touchdown_time ? (time_s - res.touchdown_time_s) : 0.0
                 );
             }
 

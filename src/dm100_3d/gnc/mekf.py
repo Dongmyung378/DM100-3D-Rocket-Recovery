@@ -1043,7 +1043,7 @@ class CausalEstimator3D:
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds
             asds_glide_dob = (
-                self.gnc_v2.use_asds_landing
+                (self.gnc_v2.use_asds_landing or self.gnc_v2.use_block2_margin_hardening)
                 and (not pkt.upper_attached)
                 and (pkt.engine_throttle < 0.01)
                 and (pkt.fin_extension > 0.5)
@@ -1054,10 +1054,24 @@ class CausalEstimator3D:
                 and (0.01 <= pkt.engine_throttle < 0.12)
                 and (pkt.fin_extension > 0.5)
             )
+            block2_ign_dob = (
+                self.gnc_v2.use_block2_margin_hardening
+                and (not pkt.upper_attached)
+                and (pkt.engine_throttle >= 0.01)
+                and (float(ft.dynamic_pressure_pa) > 3_500.0)
+            )
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
-            tau_gl = 0.08 + 0.10 * s_q_gl
-            tau_xy = 0.08 if asds_eb_idle_dob else (tau_gl if asds_glide_dob else 0.50)
+            tau_gl = (
+                0.08 + 0.04 * s_q_gl
+                if self.gnc_v2.use_block2_margin_hardening
+                else 0.08 + 0.10 * s_q_gl
+            )
+            tau_xy = (
+                0.08
+                if asds_eb_idle_dob
+                else (tau_gl if asds_glide_dob else (0.14 if block2_ign_dob else 0.50))
+            )
             tau_z = 0.25
             bounds = (
                 (700_000.0, 700_000.0, 18_000.0)

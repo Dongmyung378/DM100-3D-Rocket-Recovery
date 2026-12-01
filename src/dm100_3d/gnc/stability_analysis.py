@@ -423,6 +423,7 @@ def verify_all_nine_regimes(
     *,
     vehicle: DM100VehicleConfig | None = None,
     filter_cfg: StructuralFilterConfig | None = None,
+    regimes: tuple[FlightRegimeSpec, ...] | None = None,
     gm_min_db: float = 6.0,
     pm_min_deg: float = 35.0,
     flex_max_db: float = -10.0,
@@ -433,7 +434,7 @@ def verify_all_nine_regimes(
     freqs = np.geomspace(0.02, 24.8, 1600)
     reports: list[RegimeMarginReport] = []
 
-    for reg in CDR_NINE_REGIMES:
+    for reg in regimes if regimes is not None else CDR_NINE_REGIMES:
         worst_gm = 999.0
         worst_pm = 999.0
         worst_f1 = -999.0

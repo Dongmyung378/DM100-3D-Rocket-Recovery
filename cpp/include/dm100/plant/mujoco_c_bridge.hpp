@@ -194,6 +194,17 @@ public:
     Vec3 pad_normal_enu{0.0, 0.0, 1.0};
     Vec4 leg_stiffness_scale_4{1.0, 1.0, 1.0, 1.0};
 
+    // v3.1.0 Block 2 honeycomb crush-core & post-touchdown hydraulic collet lockout
+    bool use_crush_core_gear{false};
+    double gear_crush_yield_m{0.24};
+    double gear_crush_max_plastic_m{0.25};
+    bool use_hydraulic_lockout{false};
+    double gear_lockout_delay_s{0.45};
+    double gear_lockout_stiffness_mult{2.8};
+    double gear_lockout_damping_mult{1.5};
+    Vec4 leg_plastic_crush_m{0.0, 0.0, 0.0, 0.0};
+    double lockout_blend{0.0};
+
     // v2.3.0 ASDS moving deck state
     bool asds_enabled{false};
     double asds_half_x_m{45.0};
@@ -405,6 +416,9 @@ public:
         double child_izz = 0.0;
         const double cg_tot = mp.cg_station_m;
 
+        const double k_mult = 1.0 + (gear_lockout_stiffness_mult - 1.0) * lockout_blend;
+        const double c_mult = 1.0 + (gear_lockout_damping_mult - 1.0) * lockout_blend;
+
         for (int i = 0; i < 4; ++i) {
             const double lx = abi::kLegUnitDirs[i][0] * span;
             const double ly = abi::kLegUnitDirs[i][1] * span;
@@ -422,8 +436,12 @@ public:
             m->jnt_range[2 * jid + 0] = 0.0;
             m->jnt_range[2 * jid + 1] = active ? vehicle.gear_max_leg_stroke_m : 1e-6;
             m->jnt_stiffness[jid] =
-                active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i]) : 0.0;
-            m->dof_damping[dof_adr] = active ? vehicle.gear_per_leg_damping_n_s_m : 0.0;
+                active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_mult)
+                       : 0.0;
+            m->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_mult) : 0.0;
+            if (active && use_crush_core_gear) {
+                m->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
+            }
 
             const double dz = lz - cg_tot;
             child_mass += kFootBodyMassKg;
@@ -669,6 +687,42 @@ public:
 
         MuJoCoApi::instance().mj_step(m, d);
         lock_stowed_legs();
+    }
+
+    inline void step_block2_gear_mechanics(bool has_touchdown, double t_since_td_s) noexcept {
+        if (!struts_active || (!use_crush_core_gear && !use_hydraulic_lockout)) {
+            return;
+        }
+        if (use_crush_core_gear) {
+            const double y_m = gear_crush_yield_m;
+            const double p_max = gear_crush_max_plastic_m;
+            for (int i = 0; i < 4; ++i) {
+                const double s_i = d->qpos[leg_qpos_adrs[i]];
+                const double sd_i = d->qvel[leg_dof_adrs[i]];
+                if (sd_i > 0.0 && (s_i - leg_plastic_crush_m[i]) > y_m) {
+                    const double new_p = std::min(s_i - y_m, p_max);
+                    if (new_p > leg_plastic_crush_m[i]) {
+                        leg_plastic_crush_m[i] = new_p;
+                    }
+                }
+                m->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
+            }
+        }
+        if (use_hydraulic_lockout) {
+            if (has_touchdown && t_since_td_s >= gear_lockout_delay_s) {
+                const double u = clamp_val((t_since_td_s - gear_lockout_delay_s) / 0.40, 0.0, 1.0);
+                lockout_blend = u * u * (3.0 - 2.0 * u);
+            } else {
+                lockout_blend = 0.0;
+            }
+            const double k_mult = 1.0 + (gear_lockout_stiffness_mult - 1.0) * lockout_blend;
+            const double c_mult = 1.0 + (gear_lockout_damping_mult - 1.0) * lockout_blend;
+            for (int i = 0; i < 4; ++i) {
+                m->jnt_stiffness[leg_jids[i]] =
+                    vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_mult;
+                m->dof_damping[leg_dof_adrs[i]] = vehicle.gear_per_leg_damping_n_s_m * c_mult;
+            }
+        }
     }
 };
 

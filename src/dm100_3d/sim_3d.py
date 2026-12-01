@@ -282,6 +282,9 @@ class MuJoCoPlant3D:
                     deck_half_thickness_m=pv2.asds_deck_half_thickness_m,
                     seed=pv2.asds_wave_seed,
                     rao_scale=pv2.asds_rao_scale,
+                    directional_spread_deg=pv2.asds_directional_spread_deg,
+                    dp_drift_amp_m=pv2.asds_dp_drift_amp_m,
+                    dp_drift_period_s=pv2.asds_dp_drift_period_s,
                 )
             )
             if pv2.asds_enabled
@@ -393,6 +396,14 @@ class MuJoCoPlant3D:
             asds_deck_half_x_m=pv2.asds_deck_half_x_m,
             asds_deck_half_y_m=pv2.asds_deck_half_y_m,
             asds_deck_half_thickness_m=pv2.asds_deck_half_thickness_m,
+            asds_deck_friction_mu=pv2.asds_deck_friction_mu,
+            use_crush_core_gear=pv2.use_crush_core_gear,
+            gear_crush_yield_m=pv2.gear_crush_yield_m,
+            gear_crush_max_plastic_m=pv2.gear_crush_max_plastic_m,
+            use_hydraulic_lockout=pv2.use_hydraulic_lockout,
+            gear_lockout_delay_s=pv2.gear_lockout_delay_s,
+            gear_lockout_stiffness_mult=pv2.gear_lockout_stiffness_mult,
+            gear_lockout_damping_mult=pv2.gear_lockout_damping_mult,
         )
         if self.asds_wave is not None and self._last_deck_state is not None:
             d0 = self._last_deck_state
@@ -871,7 +882,11 @@ class MuJoCoPlant3D:
             sep_min_prop = 9_500.0
             sep_alt_tol = 20_000.0
         else:
-            sep_min_prop = ag.separation_min_main_propellant_kg
+            sep_min_prop = (
+                min(ag.separation_min_main_propellant_kg, 12_300.0)
+                if self.physics_v2.asds_enabled
+                else ag.separation_min_main_propellant_kg
+            )
             sep_alt_tol = ag.separation_tolerance_m
         checks = {
             "altitude": abs(float(p_com[2]) - ag.separation_altitude_m) <= sep_alt_tol,
@@ -1165,17 +1180,22 @@ class MuJoCoPlant3D:
         pv2 = self.physics_v2
         z_zone_off = (pv2.asds_deck_mean_z_m + 5.0) if pv2.asds_enabled else 0.0
         in_contact_zone = (not self.upper_attached) and (float(p_c0[2]) < 35.0 + z_zone_off)
-        sub_dt = self.config.contact_dt_s if in_contact_zone else self.config.integration_dt_s
-        n_sub = max(1, int(round(duration_s / sub_dt)))
-        dt = duration_s / n_sub
-
-        # Dynamic mass/COM/3-axis inertia update via scratch MjData (10 Hz or on gear/strut change)
-        dist = self.scenario.disturbances
         struts_on = (
             (not self.upper_attached)
             and (self.gear_extension >= 0.85)
             and (float(p_c0[2]) < 45.0 + z_zone_off)
         )
+        block2_gear_on = (pv2.use_crush_core_gear or pv2.use_hydraulic_lockout) and struts_on
+        sub_dt = (
+            self.config.contact_dt_s
+            if (in_contact_zone or block2_gear_on)
+            else self.config.integration_dt_s
+        )
+        n_sub = max(1, int(round(duration_s / sub_dt)))
+        dt = duration_s / n_sub
+
+        # Dynamic mass/COM/3-axis inertia update via scratch MjData (10 Hz or on gear/strut change)
+        dist = self.scenario.disturbances
         if (
             self.time_s >= self._last_mass_update_s + 0.10 - 1e-9
             or struts_on != self._last_struts_on
@@ -1748,6 +1768,14 @@ class MuJoCoPlant3D:
                     booster_xy_m=(float(p_com[0]), float(p_com[1])),
                 )
 
+            if in_contact_zone:
+                self.body.step_block2_gear_mechanics(
+                    self.touchdown_time_s is not None,
+                    (self.time_s - self.touchdown_time_s)
+                    if self.touchdown_time_s is not None
+                    else 0.0,
+                )
+
             f_tot_w = f_w_ext + tot_m * a_cor
             tau_w = r_wb @ tau_b
             self.body.step_physics(
@@ -2273,8 +2301,22 @@ class MuJoCoPlant3D:
                     "touchdown_heave_m": self.asds_touchdown_heave_m,
                     "touchdown_heave_vel_m_s": self.asds_touchdown_heave_vel_m_s,
                     "ocean_contact": self.asds_ocean_contact,
+                    "deck_friction_mu": self.physics_v2.asds_deck_friction_mu,
+                    "directional_spread_deg": self.physics_v2.asds_directional_spread_deg,
+                    "dp_drift_amp_m": self.physics_v2.asds_dp_drift_amp_m,
                 }
                 if self.asds_wave is not None
+                else None
+            ),
+            "block2_gear_metrics": (
+                {
+                    "use_crush_core_gear": self.physics_v2.use_crush_core_gear,
+                    "use_hydraulic_lockout": self.physics_v2.use_hydraulic_lockout,
+                    "leg_plastic_crush_m": [float(v) for v in self.body.leg_plastic_crush_m],
+                    "max_plastic_crush_m": max(float(v) for v in self.body.leg_plastic_crush_m),
+                    "lockout_blend": float(self.body.lockout_blend),
+                }
+                if (self.physics_v2.use_crush_core_gear or self.physics_v2.use_hydraulic_lockout)
                 else None
             ),
             "upper_stage_orbit": (

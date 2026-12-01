@@ -190,7 +190,17 @@ class RtlsController3D:
         self.forecast_atmo = AtmosphereLUT(self.forecast_atmo_settings, step_m=100.0)
         self.forecast_wind = Wind3DLUT(wind_config or Wind3DConfig(), forecast=True)
         self.sensor_config = sensor_config or SensorConfig3D()
-        if guidance_settings is None and self.gnc_v2.use_structural_filter:
+        if (
+            guidance_settings is None
+            and self.gnc_v2.use_block2_margin_hardening
+            and (not self.gnc_v2.use_asds_landing)
+        ):
+            self.settings = replace(
+                Guidance3DSettings(),
+                entry_q_trigger_pa=19_000.0,
+                entry_q_cutoff_pa=18_000.0,
+            )
+        elif guidance_settings is None and self.gnc_v2.use_structural_filter:
             # Size v2 entry burn using our >2,500 kg propellant reserve to cap reentry peak-q
             # near ~19.5 kPa (vs 25.5 kPa legacy), cutting high-Dryden supersonic gust torque
             # and high-q Fin-Jam runaway loads by ~21% while keeping >2,200 kg landing margin.
@@ -271,6 +281,7 @@ class RtlsController3D:
             CausalWavePredictor3D(
                 anchor_xy_m=self.gnc_v2.asds_anchor_xy_m,
                 deck_mean_z_m=self.gnc_v2.asds_deck_mean_z_m,
+                enable_dp_drift_basis=self.gnc_v2.use_block2_margin_hardening,
             )
             if self.gnc_v2.use_asds_landing
             else None
@@ -1111,9 +1122,11 @@ class RtlsController3D:
             if self.gnc_v2.use_structural_filter:
                 # Locked CDR Rev 3.1 §3.1 CSI-certified gains (all 9 regimes GM>=6 dB, PM>=35 deg)
                 if ax == 2:
-                    kp, kd = 1.20, 2.50
+                    kp = 1.45 if self.gnc_v2.use_block2_margin_hardening else 1.20
+                    kd = 3.40 if self.gnc_v2.use_block2_margin_hardening else 2.50
                 elif est.upper_attached:
-                    kp, kd = 0.40, 1.20
+                    kp = 0.38 if self.gnc_v2.use_block2_margin_hardening else 0.40
+                    kd = 1.15 if self.gnc_v2.use_block2_margin_hardening else 1.20
                 else:
                     kp, kd = 0.55, 1.65
             else:
@@ -1367,7 +1380,7 @@ class RtlsController3D:
         # Guard pre-separation RCS torque against lighter post-separation booster inertia
         fin_cmd_out = out.fin_deflection_rad
         if (
-            self._asds_mode_active
+            (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
             and allow_fin
             and (not has_fin_jam)
             and (not est.upper_attached)
@@ -1377,7 +1390,11 @@ class RtlsController3D:
         ):
             f_lim_ld = radians(self.vehicle.fins.deflection_limit_deg)
             du_cap = radians(2.5)
-            lead_g = 0.55 * (1.0 - _smoothstep((q_pa - 12_000.0) / 3_000.0))
+            lead_g = (
+                0.55 * (1.0 - 0.50 * _smoothstep((q_pa - 12_000.0) / 5_000.0))
+                if self.gnc_v2.use_block2_margin_hardening
+                else 0.55 * (1.0 - _smoothstep((q_pa - 12_000.0) / 3_000.0))
+            )
             fin_cmd_out = tuple(
                 max(
                     -f_lim_ld,
@@ -1508,6 +1525,11 @@ class RtlsController3D:
         is_abort_ascent = (
             self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         )
+        base_sep_min_prop = (
+            min(ag.separation_min_main_propellant_kg, 12_300.0)
+            if (self.gnc_v2.use_asds_landing and self.gnc_v2.use_block2_margin_hardening)
+            else ag.separation_min_main_propellant_kg
+        )
         if is_abort_ascent:
             sep_min_prop_target = 3_500.0
             v_inert_now = float(np.linalg.norm(est.vel_enu_m_s))
@@ -1523,16 +1545,16 @@ class RtlsController3D:
             if (
                 est.main_propellant_kg <= sep_min_prop_target + shutdown_res
                 or (
-                    est.main_propellant_kg <= ag.separation_min_main_propellant_kg + shutdown_res
+                    est.main_propellant_kg <= base_sep_min_prop + shutdown_res
                     and v_inert_now >= 1_635.0
                 )
                 or est.pos_enu_m[2] >= ag.separation_altitude_m + 0.75 * ag.separation_tolerance_m
             ):
                 self.cutoff_pending = True
         else:
-            sep_min_prop_target = ag.separation_min_main_propellant_kg
+            sep_min_prop_target = base_sep_min_prop
             if (
-                est.main_propellant_kg <= ag.separation_min_main_propellant_kg + shutdown_res
+                est.main_propellant_kg <= base_sep_min_prop + shutdown_res
                 or est.pos_enu_m[2] >= ag.separation_altitude_m + 0.75 * ag.separation_tolerance_m
             ):
                 self.cutoff_pending = True
@@ -1585,7 +1607,11 @@ class RtlsController3D:
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
-            ang_budget = 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+            ang_budget = (
+                16.0 - 14.3 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+                if self.gnc_v2.use_block2_margin_hardening
+                else 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+            )
             allow = radians(
                 min(ang_budget, 0.55 * self.vehicle.safety.max_q_alpha_kpa_deg * 1_000.0 / q_pa)
             )
@@ -2380,14 +2406,20 @@ class RtlsController3D:
             r_err_mpc = max(
                 r_xy_now,
                 hypot(p_lead_mpc[0] - p_d[0], p_lead_mpc[1] - p_d[1]),
-                r_stop_mpc if self._asds_mode_active else 0.0,
+                r_stop_mpc
+                if (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
+                else 0.0,
             )
             mpc_tilt_span_deg = (
                 11.5 + 1.8 * _smoothstep((r_err_mpc - 80.0) / 80.0)
                 if self._asds_mode_active
-                else 9.5
+                else (11.5 if self.gnc_v2.use_block2_margin_hardening else 9.5)
             )
-            mpc_tilt_lo_h = 16.0 if self._asds_mode_active else 22.0
+            mpc_tilt_lo_h = (
+                16.0
+                if (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
+                else 22.0
+            )
             max_tilt = max(
                 radians(2.0) + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - 32.0) / 55.0),
                 radians(2.0)
@@ -2695,7 +2727,9 @@ class RtlsController3D:
             est.engine_throttle < lit_thr
         )
         if pre_ign:
-            land_acc_lim = min(land_acc_lim, 0.65)
+            land_acc_lim = min(
+                land_acc_lim, 0.55 if self.gnc_v2.use_block2_margin_hardening else 0.65
+            )
 
         om_ff_b = (0.0, 0.0, 0.0)
         if self._asds_mode_active and vertical_body:
@@ -2707,6 +2741,7 @@ class RtlsController3D:
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[1]) * w_om_ff)),
                 0.0,
             )
+        block2_fin_handoff = est.engine_throttle < 0.18
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
@@ -2722,13 +2757,22 @@ class RtlsController3D:
                 else None
             ),
             accel_limit_deg_s2=land_acc_lim,
-            allow_fin=(est.fin_extension >= 0.05 and h > 300.0),
+            allow_fin=(
+                (block2_fin_handoff and est.fin_extension >= 0.05 and h > 300.0)
+                if self.gnc_v2.use_block2_margin_hardening
+                else (est.fin_extension >= 0.05 and h > 300.0)
+            ),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
             high_q_guard=pre_ign,
-            rcs_deadband_nm=(5_000.0 if pre_ign else 0.0),
+            rcs_deadband_nm=(
+                5_000.0
+                if (pre_ign or (self.gnc_v2.use_block2_margin_hardening and block2_fin_handoff))
+                else 0.0
+            ),
             accel_guard_deg_s2=land_acc_lim,
             use_xy_torque_bias=(
-                (not pre_ign) and ((not vertical_body) or self.gnc_v2.use_structural_filter)
+                (self.gnc_v2.use_block2_margin_hardening or (not pre_ign))
+                and ((not vertical_body) or self.gnc_v2.use_structural_filter)
             ),
             engine_mask_7=land_mask_7,
             target_omega_body_rad_s=om_ff_b,
@@ -3586,6 +3630,10 @@ class RtlsController3D:
                             - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
                         ),
                     )
+                    if self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active):
+                        q_cap -= 1.0 * _smoothstep((q_pa - 13_500.0) / 5_000.0)
+                        if h < 5_500.0 and q_pa < 9_500.0:
+                            q_cap = max(q_cap, min(hi_z_cap, 4.6))
                 else:
                     q_cap = min(
                         hi_z_cap,
@@ -3606,7 +3654,14 @@ class RtlsController3D:
                     w_mid = self.forecast_wind.at(2_000.0, est.time_s)
                     w_hi = self.forecast_wind.at(5_000.0, est.time_s)
                     for ax_i in range(2):
-                        if w_gnd[ax_i] * w_mid[ax_i] > 0.0 and w_gnd[ax_i] * w_hi[ax_i] > 0.0:
+                        sign_ok = (
+                            w_gnd[ax_i] * w_mid[ax_i] > 0.0
+                            if self.gnc_v2.use_block2_margin_hardening
+                            else (
+                                w_gnd[ax_i] * w_mid[ax_i] > 0.0 and w_gnd[ax_i] * w_hi[ax_i] > 0.0
+                            )
+                        )
+                        if sign_ok:
                             w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i]
                             glide_target_xy[ax_i] += max(-55.0, min(55.0, -4.5 * w_low * dense_w))
 
@@ -3669,26 +3724,43 @@ class RtlsController3D:
                     else 0.0
                 )
                 gl_acc_lim = (
-                    (2.00 - 0.15 * hi_q_gl if self._asds_mode_active else 1.45 - 0.35 * hi_q_gl)
+                    (
+                        2.00 - 0.15 * hi_q_gl
+                        if self._asds_mode_active
+                        else (
+                            1.18 - 0.30 * hi_q_gl
+                            if self.gnc_v2.use_block2_margin_hardening
+                            else 1.45 - 0.35 * hi_q_gl
+                        )
+                    )
                     if self.gnc_v2.use_structural_filter
                     else 2.2
                 )
                 gl_acc_guard = (
-                    (2.65 - 0.15 * hi_q_gl if self._asds_mode_active else 1.85 - 0.45 * hi_q_gl)
+                    (
+                        2.65 - 0.15 * hi_q_gl
+                        if self._asds_mode_active
+                        else (
+                            1.55 - 0.38 * hi_q_gl
+                            if self.gnc_v2.use_block2_margin_hardening
+                            else 1.85 - 0.45 * hi_q_gl
+                        )
+                    )
                     if self.gnc_v2.use_structural_filter
                     else 2.3
                 )
+                roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
                 if self.gnc_v2.use_structural_filter and not has_fj_gl:
-                    # Smoothly preserve full roll braking authority (up to 2.75 deg/s^2) during
-                    # external roll pulses or slosh-CG roll spikes so high-q P/Y guard (1.40)
-                    # never handicaps roll recovery or fights natural aerodynamic roll damping.
+                    # Smoothly preserve full roll braking authority during external roll pulses
                     roll_err_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
-                    roll_rate_gl = abs(degrees(est.omega_body_rad_s[2]))
                     roll_urge = max(
                         _smoothstep((roll_err_gl - 0.25) / 0.65),
                         _smoothstep((roll_rate_gl - 0.40) / 0.80),
                     )
-                    gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
+                    if self.gnc_v2.use_block2_margin_hardening:
+                        gl_acc_guard = max(gl_acc_guard, 1.35 + 1.00 * roll_urge)
+                    else:
+                        gl_acc_guard = max(gl_acc_guard, 1.40 + 1.35 * roll_urge)
                 if has_fj_gl and (
                     abs(degrees(roll_angle_rad(est.quat_wxyz))) > 0.8
                     or abs(degrees(est.omega_body_rad_s[2])) > 1.5
@@ -3708,6 +3780,18 @@ class RtlsController3D:
                         else (5_000.0 if (q_pa > 1_000.0 and est.fin_extension >= 0.4) else 0.0)
                     )
                 )
+                if (
+                    self.gnc_v2.use_block2_margin_hardening
+                    and (not has_fj_gl)
+                    and self.gnc_v2.use_structural_filter
+                    and q_pa > 1_000.0
+                ):
+                    om_xy_gl = degrees(hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]))
+                    db_relief = max(
+                        _smoothstep((om_xy_gl - 0.50) / 0.50),
+                        _smoothstep((roll_rate_gl - 0.25) / 0.35),
+                    )
+                    rcs_db_gl *= 1.0 - 0.85 * db_relief
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,

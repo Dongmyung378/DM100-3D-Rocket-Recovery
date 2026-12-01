@@ -233,6 +233,46 @@ class DM100VehicleConfig:
     def launch_mass_kg(self) -> float:
         return self.booster_wet_mass_kg + self.upper_stage.total_mass_kg
 
+    @classmethod
+    def block2(cls) -> DM100VehicleConfig:
+        """DM100-3D Block 2 vehicle spec (v3.1.0, exact Delta-m = 0.0 kg launch mass trade).
+
+        Mass-neutral upgrades preserving exact 100,000.0 kg launch mass & 1,800.0 kg payload:
+          - Stage 1 RCS -> Gear trade: -150 kg unused top RCS (300 -> 150 kg) reallocated to
+            +150 kg titanium-carbon crush-core + hydraulic collet lockout landing legs
+            (800 -> 950 kg; k = 80 -> 115 kN/m, c = 22.5 -> 26.0 kN*s/m).
+          - Forged titanium lattice grid fins (mass-neutral): compact 0.95 m^2/fin (vs 1.50 m^2)
+            with high-pressure electro-hydraulic servo (tau=0.045 s, rate=90 deg/s), slashing
+            high-q Dryden gust weathercock torque and fin hinge loads by ~36%.
+          - High-Pc Methalox engines: S1 sea-level Isp 325 -> 344 s, S2 vac Isp 380 -> 393 s.
+          - Stage 2 carbon-composite cryo tank (5.05% SMF): dry mass 1,550 -> 1,120 kg (-430 kg)
+            reallocated to +430 kg S2 vac propellant (20,650 -> 21,080 kg; S2 total = 24,000 kg).
+          - Stage 1 RTLS recovery reserve staging: separation_min_main_propellant_kg = 15,000 kg.
+        """
+        return cls(
+            vehicle_name="DM100-3D-Block2",
+            geometry=VehicleGeometry(gear_mass_kg=950.0),
+            propellant=PropellantBudget(main_propellant_kg=69_500.0, rcs_propellant_kg=150.0),
+            propulsion=PropulsionConfig(sea_level_isp_s=344.0),
+            fins=GridFinConfig(
+                installed_area_m2=3.8,
+                per_fin_area_m2=0.95,
+                deflection_rate_deg_s=90.0,
+                actuator_time_constant_s=0.045,
+            ),
+            landing_gear=LandingGearConfig(
+                per_leg_stiffness_n_m=115_000.0,
+                per_leg_damping_n_s_m=26_000.0,
+            ),
+            upper_stage=UpperStageConfig(
+                dry_mass_kg=1_120.0,
+                propellant_mass_kg=21_080.0,
+                payload_mass_kg=1_800.0,
+                vacuum_isp_s=393.0,
+            ),
+            ascent_gate=AscentGateConfig(separation_min_main_propellant_kg=15_000.0),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DualTankGeometry:
@@ -373,6 +413,18 @@ class PhysicsV2Config:
     asds_datalink_vel_noise_m_s: float = 0.015
     asds_datalink_att_noise_deg: float = 0.05
     asds_datalink_omega_noise_deg_s: float = 0.05
+    # v3.1.0 Block 2 landing gear (crush-core + hydraulic collet lockout) & Wet ASDS ocean realism
+    use_crush_core_gear: bool = False
+    gear_crush_yield_m: float = 0.24
+    gear_crush_max_plastic_m: float = 0.25
+    use_hydraulic_lockout: bool = False
+    gear_lockout_delay_s: float = 0.45
+    gear_lockout_stiffness_mult: float = 2.8
+    gear_lockout_damping_mult: float = 1.5
+    asds_directional_spread_deg: float = 0.0
+    asds_dp_drift_amp_m: float = 0.0
+    asds_dp_drift_period_s: float = 65.0
+    asds_deck_friction_mu: float = 0.75
 
     def any_enabled(self) -> bool:
         return any(
@@ -387,6 +439,8 @@ class PhysicsV2Config:
                 self.sensors_v2,
                 self.faults_v2,
                 self.asds_enabled,
+                self.use_crush_core_gear,
+                self.use_hydraulic_lockout,
             )
         )
 
@@ -473,6 +527,58 @@ class PhysicsV2Config:
             **overrides,  # type: ignore[arg-type]
         )
 
+    @classmethod
+    def block2_v31(cls, **overrides: object) -> PhysicsV2Config:
+        """Full v2 physics + v3.1.0 Block 2 crush-core & hydraulic collet lockout landing gear."""
+        return cls(
+            earth_wgs84_j2=True,
+            dual_tank_slosh=True,
+            srp_interference=True,
+            ground_effect=True,
+            flex_body=True,
+            dryden_turbulence=True,
+            sloped_pad=True,
+            sensors_v2=True,
+            faults_v2=True,
+            use_crush_core_gear=True,
+            use_hydraulic_lockout=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def asds_wet_v31(
+        cls,
+        *,
+        sea_state: int = 3,
+        hs_m: float | None = None,
+        tp_s: float | None = None,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        wave_seed: int = 31001,
+        deck_friction_mu: float = 0.32,
+        directional_spread_deg: float = 28.0,
+        dp_drift_amp_m: float = 1.5,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v3.1.0 Wet ASDS deck (low mu) + directional wave spread + barge DP drift + Block 2."""
+        base = cls.asds_v23(
+            sea_state=sea_state,
+            hs_m=hs_m,
+            tp_s=tp_s,
+            wave_heading_deg=wave_heading_deg,
+            barge_heading_deg=barge_heading_deg,
+            anchor_xy_m=anchor_xy_m,
+            wave_seed=wave_seed,
+            use_crush_core_gear=True,
+            use_hydraulic_lockout=True,
+            asds_deck_friction_mu=float(deck_friction_mu),
+            asds_directional_spread_deg=float(directional_spread_deg),
+            asds_dp_drift_amp_m=float(dp_drift_amp_m),
+            **overrides,
+        )
+        return base
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -509,6 +615,8 @@ class GncV2Config:
     cbf_enabled: bool = False
     rl_residual_xy_max_m_s2: float = 1.8
     rl_residual_z_max_m_s2: float = 1.2
+    # v3.1.0 Block 2 high-margin GNC hardening (opt-in; default preserves v3.0.0 exactness)
+    use_block2_margin_hardening: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -525,6 +633,7 @@ class GncV2Config:
                 self.use_asds_landing,
                 self.rl_mode != "none",
                 self.cbf_enabled,
+                self.use_block2_margin_hardening,
             )
         )
 
@@ -588,6 +697,48 @@ class GncV2Config:
             asds_anchor_xy_m=(float(anchor_xy_m[0]), float(anchor_xy_m[1])),
             asds_deck_mean_z_m=float(deck_mean_z_m),
             asds_wave_sync_weight=float(wave_sync_weight),
+        )
+
+    @classmethod
+    def block2_v31(cls) -> GncV2Config:
+        """Full v2 GNC + v3.1.0 Block 2 high-margin hardening (<=90% safety margin target)."""
+        return cls(
+            use_wgs84_gravity=True,
+            use_dual_tank_mass_props=True,
+            use_srp_iip_feedforward=True,
+            use_ground_effect_feedforward=True,
+            use_structural_filter=True,
+            use_strapdown_mekf=True,
+            use_online_mpc=True,
+            use_fdir_v2=True,
+            use_block2_margin_hardening=True,
+        )
+
+    @classmethod
+    def asds_wet_v31(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = (358_000.0, -5_600.0),
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+    ) -> GncV2Config:
+        """ASDS v2.3 GNC + v3.1.0 Block 2 high-margin hardening for wet moving decks."""
+        return cls(
+            use_wgs84_gravity=True,
+            use_dual_tank_mass_props=True,
+            use_srp_iip_feedforward=True,
+            use_ground_effect_feedforward=True,
+            use_structural_filter=True,
+            use_strapdown_mekf=True,
+            use_online_mpc=True,
+            use_fdir_v2=True,
+            use_asds_landing=True,
+            asds_auto_select=bool(auto_select),
+            asds_anchor_xy_m=(float(anchor_xy_m[0]), float(anchor_xy_m[1])),
+            asds_deck_mean_z_m=float(deck_mean_z_m),
+            asds_wave_sync_weight=float(wave_sync_weight),
+            use_block2_margin_hardening=True,
         )
 
 
