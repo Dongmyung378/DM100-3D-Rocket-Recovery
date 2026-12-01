@@ -3166,7 +3166,9 @@ private:
                 last_diag.rl_total_inference_ms += ms;
                 if (ms > last_diag.rl_max_inference_ms) last_diag.rl_max_inference_ms = ms;
                 if (rl_res.valid) {
-                    const double w_rl = smoothstep((h_vref - 2.0) / 8.0);
+                    // Smoothly hand off residual to certified vertical-body flare near deck
+                    const double w_rl =
+                        vertical_body ? 0.0 : smoothstep((h_vref - 14.0) / 14.0);
                     u_des = {
                         u_nom[0] + w_rl * gnc_v2.rl_residual_xy_max_m_s2 * rl_res.action[0],
                         u_nom[1] + w_rl * gnc_v2.rl_residual_xy_max_m_s2 * rl_res.action[1],

@@ -2498,7 +2498,7 @@ class RtlsController3D:
                     float(self._v3_ai_metrics["rl_max_inference_ms"]), ms
                 )
                 if ok_rl:
-                    w_rl = _smoothstep((h_vref - 2.0) / 8.0)
+                    w_rl = 0.0 if vertical_body else _smoothstep((h_vref - 14.0) / 14.0)
                     u_des = (
                         u_nom[0] + w_rl * self.gnc_v2.rl_residual_xy_max_m_s2 * act[0],
                         u_nom[1] + w_rl * self.gnc_v2.rl_residual_xy_max_m_s2 * act[1],

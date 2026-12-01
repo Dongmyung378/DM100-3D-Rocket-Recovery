@@ -120,7 +120,7 @@ public:
 
         const double a_min = std::max(0.5, in.a_min_m_s2);
         const double a_max = std::max(a_min + 0.5, in.a_max_m_s2);
-        const double tan_th = std::tan(clamp_val(in.max_tilt_rad, 0.005, 0.65));
+        double tan_th = std::tan(clamp_val(in.max_tilt_rad, 0.005, 0.65));
         const double cos_th = std::cos(clamp_val(in.max_tilt_rad, 0.005, 0.65));
         const double n_norm = v3_norm(in.deck_normal_enu);
         const Vec3 n_unit = (n_norm > 1e-9)
@@ -130,6 +130,19 @@ public:
                                       in.deck_normal_enu[2] / n_norm,
                                   }
                                 : Vec3{0.0, 0.0, 1.0};
+        // Certified nominal containment: never fight a valid u_nominal's tilt cone
+        const double z_nom_c = v3_dot(in.u_nominal_enu, n_unit);
+        if (z_nom_c > 1.0) {
+            const Vec3 p_nom_c{
+                in.u_nominal_enu[0] - z_nom_c * n_unit[0],
+                in.u_nominal_enu[1] - z_nom_c * n_unit[1],
+                in.u_nominal_enu[2] - z_nom_c * n_unit[2],
+            };
+            const double tan_nom = v3_norm(p_nom_c) / z_nom_c;
+            if (tan_nom > tan_th) {
+                tan_th = std::min(tan_nom + 1e-4, 0.55);
+            }
+        }
 
         // 1. Vertical Stopping-Distance HOCBF:
         //    h_z = h_rel - v_down_ex^2 / (2 * a_dec_safe) >= 0
@@ -149,7 +162,10 @@ public:
             // Enforce dh_z/dt + kGammaZ * h_z >= 0
             const double rhs = (-in.vz_rel_m_s - kGammaZ * h_vert) * a_dec_safe /
                                std::max(v_down_ex, 0.35);
-            const double uz_cbf = in.gravity_m_s2 - in.a_aero_enu[2] + rhs;
+            double uz_cbf = in.gravity_m_s2 - in.a_aero_enu[2] + rhs;
+            if (h_vert >= 0.0 && in.u_nominal_enu[2] >= uz_min) {
+                uz_cbf = std::min(uz_cbf, in.u_nominal_enu[2]);
+            }
             if (uz_cbf > uz_min) {
                 uz_min = std::min(uz_cbf, a_max);
                 out.vert_barrier_active = true;
@@ -193,11 +209,15 @@ public:
             // Keep half-space feasible with respect to nominal authority
             const double min_feasible_br = -a_max * std::sin(clamp_val(in.max_tilt_rad, 0.01, 0.65));
             b_r = std::max(b_r, min_feasible_br);
+            if (h_lat >= 0.0) {
+                const double nom_r = n_r[0] * in.u_nominal_enu[0] + n_r[1] * in.u_nominal_enu[1];
+                b_r = std::max(b_r, nom_r);
+            }
             use_lat_hs = true;
         }
 
         // 3. Rotational Rate & Angular-Acceleration CBF Trust Region on thrust tilt:
-        //    Limits delta thrust direction per tick so RL never excites flex / alpha > 5 deg/s^2
+        //    Limits RL residual step per tick while always containing certified u_nominal
         bool use_rot_box = false;
         Vec2 th_lo{-1.0, -1.0};
         Vec2 th_hi{1.0, 1.0};
@@ -208,13 +228,17 @@ public:
                 std::atan2(in.prev_u_enu[0], in.prev_u_enu[2]),
                 std::atan2(in.prev_u_enu[1], in.prev_u_enu[2]),
             };
+            const Vec2 nom_th{
+                std::atan2(in.u_nominal_enu[0], std::max(in.u_nominal_enu[2], 1.0)),
+                std::atan2(in.u_nominal_enu[1], std::max(in.u_nominal_enu[2], 1.0)),
+            };
             const double w_lim = std::max(0.02, in.max_tilt_rate_rad_s);
             const double a_lim = std::max(0.01, in.max_tilt_accel_rad_s2);
             for (std::size_t k = 0; k < 2; ++k) {
                 const double wd_lo = std::max(-w_lim, in.prev_theta_dot_rad_s[k] - a_lim * dt);
                 const double wd_hi = std::min(w_lim, in.prev_theta_dot_rad_s[k] + a_lim * dt);
-                th_lo[k] = prev_th[k] + wd_lo * dt;
-                th_hi[k] = prev_th[k] + wd_hi * dt;
+                th_lo[k] = std::min(prev_th[k] + wd_lo * dt, nom_th[k]);
+                th_hi[k] = std::max(prev_th[k] + wd_hi * dt, nom_th[k]);
             }
             use_rot_box = true;
         }

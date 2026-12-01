@@ -148,6 +148,17 @@ class CbfSafetyFilter3D:
             if n_norm > 1e-9
             else (0.0, 0.0, 1.0)
         )
+        # Certified nominal containment: never fight a valid u_nominal's tilt cone
+        z_nom_c = _v3_dot(inp.u_nominal_enu, n_unit)
+        if z_nom_c > 1.0:
+            p_nom_c = (
+                inp.u_nominal_enu[0] - z_nom_c * n_unit[0],
+                inp.u_nominal_enu[1] - z_nom_c * n_unit[1],
+                inp.u_nominal_enu[2] - z_nom_c * n_unit[2],
+            )
+            tan_nom = _v3_norm(p_nom_c) / z_nom_c
+            if tan_nom > tan_th:
+                tan_th = min(tan_nom + 1e-4, 0.55)
 
         # 1. Vertical Stopping-Distance HOCBF
         a_dec_safe = max(1.5, 0.88 * (a_max * cos_th - inp.gravity_m_s2))
@@ -160,6 +171,8 @@ class CbfSafetyFilter3D:
         if v_down_ex > 0.25 and h_vert < 18.0:
             rhs = (-inp.vz_rel_m_s - 1.60 * h_vert) * a_dec_safe / max(v_down_ex, 0.35)
             uz_cbf = inp.gravity_m_s2 - inp.a_aero_enu[2] + rhs
+            if h_vert >= 0.0 and inp.u_nominal_enu[2] >= uz_min:
+                uz_cbf = min(uz_cbf, inp.u_nominal_enu[2])
             if uz_cbf > uz_min:
                 uz_min = min(uz_cbf, a_max)
                 vert_active = True
@@ -190,9 +203,12 @@ class CbfSafetyFilter3D:
             a_aero_r = n_r[0] * inp.a_aero_enu[0] + n_r[1] * inp.a_aero_enu[1]
             b_r = (gamma_xy * h_lat + tan_gs * inp.vz_rel_m_s - vr_dot) / tau_br - a_aero_r
             b_r = max(b_r, -a_max * sin(_clamp(inp.max_tilt_rad, 0.01, 0.65)))
+            if h_lat >= 0.0:
+                nom_r = n_r[0] * inp.u_nominal_enu[0] + n_r[1] * inp.u_nominal_enu[1]
+                b_r = max(b_r, nom_r)
             use_lat_hs = True
 
-        # 3. Rotational CBF trust box
+        # 3. Rotational CBF trust box (always contains certified u_nominal)
         use_rot_box = False
         th_lo = (-1.0, -1.0)
         th_hi = (1.0, 1.0)
@@ -203,6 +219,10 @@ class CbfSafetyFilter3D:
                 atan2(inp.prev_u_enu[0], inp.prev_u_enu[2]),
                 atan2(inp.prev_u_enu[1], inp.prev_u_enu[2]),
             )
+            nom_th = (
+                atan2(inp.u_nominal_enu[0], max(inp.u_nominal_enu[2], 1.0)),
+                atan2(inp.u_nominal_enu[1], max(inp.u_nominal_enu[2], 1.0)),
+            )
             w_lim = max(0.02, inp.max_tilt_rate_rad_s)
             a_lim = max(0.01, inp.max_tilt_accel_rad_s2)
             lo_list = []
@@ -210,8 +230,8 @@ class CbfSafetyFilter3D:
             for k in range(2):
                 wd_lo = max(-w_lim, inp.prev_theta_dot_rad_s[k] - a_lim * dt)
                 wd_hi = min(w_lim, inp.prev_theta_dot_rad_s[k] + a_lim * dt)
-                lo_list.append(prev_th[k] + wd_lo * dt)
-                hi_list.append(prev_th[k] + wd_hi * dt)
+                lo_list.append(min(prev_th[k] + wd_lo * dt, nom_th[k]))
+                hi_list.append(max(prev_th[k] + wd_hi * dt, nom_th[k]))
             th_lo = (lo_list[0], lo_list[1])
             th_hi = (hi_list[0], hi_list[1])
             use_rot_box = True
