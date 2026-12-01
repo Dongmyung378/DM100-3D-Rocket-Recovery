@@ -1660,7 +1660,28 @@ class RtlsController3D:
                 pitch_x = flow_inert_x + max(
                     -trim_lim, min(trim_lim, 1.60 * (target_gt - flow_inert_x))
                 )
-                pitch_y = flow_inert_y + max(-trim_lim, min(trim_lim, 1.60 * (0.0 - flow_inert_y)))
+                if self.gnc_v2.use_hold_down_sequencer and q_pa < 18_000.0:
+                    p_cr = (
+                        est.pos_enu_m[0] * u_cr_x + est.pos_enu_m[1] * u_cr_y
+                        if has_custom_az
+                        else est.pos_enu_m[1]
+                    )
+                    z_f = max(0.0, est.pos_enu_m[2])
+                    vz_f = est.vel_enu_m_s[2]
+                    t_imp_f = (vz_f + sqrt(max(0.0, vz_f * vz_f + 2.0 * G0 * z_f))) / G0
+                    iip_cr = p_cr + v_in_cr * t_imp_f
+                    fts_trim = max(radians(-12.0), min(radians(12.0), -radians(iip_cr / 1_800.0)))
+                    y_trim_lim = max(
+                        trim_lim,
+                        radians(3.2 + 13.8 * _smoothstep((16_000.0 - q_pa) / 10_000.0)),
+                    )
+                    pitch_y = flow_inert_y + max(
+                        -y_trim_lim, min(y_trim_lim, 2.80 * (0.0 - flow_inert_y) + fts_trim)
+                    )
+                else:
+                    pitch_y = flow_inert_y + max(
+                        -trim_lim, min(trim_lim, 1.60 * (0.0 - flow_inert_y))
+                    )
 
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
@@ -1670,6 +1691,12 @@ class RtlsController3D:
                 if (self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active))
                 else 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             )
+            if (
+                self.gnc_v2.use_hold_down_sequencer
+                and est.pos_enu_m[2] > 14_000.0
+                and q_pa < 18_000.0
+            ):
+                ang_budget = max(ang_budget, 16.0 - 12.2 * _smoothstep((q_pa - 3_000.0) / 8_000.0))
             allow = radians(
                 min(ang_budget, 0.55 * self.vehicle.safety.max_q_alpha_kpa_deg * 1_000.0 / q_pa)
             )
@@ -3823,6 +3850,14 @@ class RtlsController3D:
                         q_cap -= 1.0 * _smoothstep((q_pa - 13_500.0) / 5_000.0)
                         if h < 5_500.0 and q_pa < 9_500.0:
                             q_cap = max(q_cap, min(hi_z_cap, 4.6))
+                        if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0:
+                            iip_err_gl = hypot(self.cached_iip_xy_m[0], self.cached_iip_xy_m[1])
+                            divert_boost = (
+                                2.8
+                                * _smoothstep((iip_err_gl - 60.0) / 140.0)
+                                * (1.0 - _smoothstep((q_pa - 14_500.0) / 4_500.0))
+                            )
+                            q_cap = min(hi_z_cap, q_cap + divert_boost)
                     elif self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active:
                         iip_err_gl = hypot(
                             self.cached_iip_xy_m[0] - self._asds_target_xy[0],
