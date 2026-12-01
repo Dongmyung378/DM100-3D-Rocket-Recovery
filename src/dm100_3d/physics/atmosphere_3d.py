@@ -9,9 +9,20 @@ from dataclasses import dataclass
 from math import cos, exp, log, pi, sin
 
 from dm100_3d._backend import _CPP_MOD, get_cpp_backend
-from dm100_3d.config import G0, R_AIR
+from dm100_3d.config import EARTH_RADIUS_M, G0, R_AIR
 
 PROFILE_TOP_M = 100_000.0
+
+
+def fast_gravity(altitude_m: float) -> float:
+    """Spherical-Earth altitude-varying gravitational acceleration [m/s^2]."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.fast_gravity(float(altitude_m)))
+    h = altitude_m if altitude_m > 0.0 else 0.0
+    ratio = EARTH_RADIUS_M / (EARTH_RADIUS_M + h)
+    return G0 * ratio * ratio
+
 
 # 1976 US Standard Atmosphere base layers: (altitude_m, base_temp_K, lapse_K_per_m)
 _STD_LAYERS: tuple[tuple[float, float, float], ...] = (

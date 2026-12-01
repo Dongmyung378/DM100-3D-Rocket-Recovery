@@ -605,7 +605,7 @@ public:
             abi::ActuatorCommand3DCpp cmd{};
             cmd.rcs_torque_nm = td_rcs;
             cmd.deploy_fins = true;
-            cmd.deploy_gear = true;
+            cmd.deploy_gear = !gnc_v2.use_chopstick_catch;
             cmd.phase = abi::PhaseId::TouchdownSettle;
             cmd.mission_mode = m_mode;
             cmd.fdir_state = f_state;
@@ -1466,7 +1466,7 @@ public:
                 cmd.rcs_torque_nm = att.rcs_torque_body_nm;
                 cmd.fin_deflection_rad = att.fin_deflection_rad;
                 cmd.deploy_fins = deploy_fins_gl;
-                cmd.deploy_gear = (h <= s.gear_deploy_height_m);
+                cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
                 cmd.phase = abi::PhaseId::AeroGlide;
                 cmd.mission_mode = m_mode;
                 cmd.fdir_state = f_state;
@@ -1568,11 +1568,15 @@ private:
     [[nodiscard]] double foot_height_m(
         const abi::EstimatedState3DCpp& est, double cg_m
     ) const noexcept {
+        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+        if (gnc_v2.use_chopstick_catch) {
+            return (est.pos_enu_m[2] + r_wb[8] * (gnc_v2.chopstick_pin_station_m - cg_m)) -
+                   gnc_v2.chopstick_rail_height_m;
+        }
         const double dep = clamp_val(est.gear_extension, 0.0, 1.0);
         const double span = vehicle.body_radius_m + dep * (vehicle.gear_half_span_m - vehicle.body_radius_m);
         const double f_st =
             vehicle.gear_anchor_station_m + dep * (vehicle.gear_foot_station_m - vehicle.gear_anchor_station_m);
-        const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
         const double z_com = est.pos_enu_m[2];
         double min_h = std::numeric_limits<double>::infinity();
         const double dz_b = f_st - cg_m;
@@ -3572,8 +3576,8 @@ private:
             asds_mode_active_
                 ? (landing_single_engine && h_vref <= 0.15 && (est.vel_enu_m_s[2] - v_d[2]) >= 0.20)
                 : (landing_single_engine && h_vref <= 0.25 && est.vel_enu_m_s[2] >= 0.05);
-        if (meco3 && gnc_v2.use_strapdown_mekf && est.has_radar_foot_height &&
-            est.radar_foot_height_m > 0.15) {
+        if (meco3 && (!gnc_v2.use_chopstick_catch) && gnc_v2.use_strapdown_mekf &&
+            est.has_radar_foot_height && est.radar_foot_height_m > 0.15) {
             meco3 = false;
         }
         if (meco3) {
@@ -3699,7 +3703,7 @@ private:
         cmd.rcs_torque_nm = att.rcs_torque_body_nm;
         cmd.fin_deflection_rad = att.fin_deflection_rad;
         cmd.deploy_fins = false;
-        cmd.deploy_gear = (h <= s.gear_deploy_height_m);
+        cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
         cmd.phase = abi::PhaseId::LandingBurn;
         cmd.has_engine_mask_7 = has_land_mask || meco3;
         cmd.engine_mask_7 =

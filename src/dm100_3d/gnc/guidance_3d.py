@@ -26,6 +26,7 @@ from dm100_3d._backend import _CPP_MOD, get_cpp_backend
 from dm100_3d.config import (
     EARTH_RADIUS_M,
     G0,
+    LEG_UNIT_DIRS,
     OMEGA_EARTH,
     R_AIR,
     DM100VehicleConfig,
@@ -54,7 +55,6 @@ from dm100_3d.gnc.socp_gfold import (
 )
 from dm100_3d.gnc.wave_predictor_3d import CausalWavePredictor3D, DeckPrediction3D
 from dm100_3d.interfaces import ActuatorCommand3D, GuidanceDiagnostics3D, TelemetryPacket3D
-from dm100_3d.mjcf.builder import LEG_UNIT_DIRS
 from dm100_3d.physics import (
     Atmosphere3DSettings,
     AtmosphereLUT,
@@ -72,7 +72,7 @@ from dm100_3d.physics import (
     wgs84_normal_gravity,
     wgs84_radii_of_curvature,
 )
-from dm100_3d.plant_mujoco import fast_gravity
+from dm100_3d.physics.atmosphere_3d import fast_gravity
 from dm100_3d.rl.cbf_safety_filter import CbfFilterInput, CbfSafetyFilter3D
 from dm100_3d.rl.mlp_policy import (
     MlpPolicy3D,
@@ -449,12 +449,17 @@ class RtlsController3D:
         )
 
     def _foot_height_m(self, est: EstimatedState3D, cg_m: float) -> float:
+        r_wb = quat_to_rotmat(est.quat_wxyz)
+        if self.gnc_v2.use_chopstick_catch:
+            return (
+                float(est.pos_enu_m[2])
+                + float(r_wb[2, 2]) * (self.gnc_v2.chopstick_pin_station_m - cg_m)
+            ) - self.gnc_v2.chopstick_rail_height_m
         g = self.vehicle.geometry
         gear = self.vehicle.landing_gear
         dep = max(0.0, min(1.0, est.gear_extension))
         span = g.body_radius_m + dep * (gear.half_span_m - g.body_radius_m)
         f_st = gear.anchor_station_m + dep * (gear.foot_station_m - gear.anchor_station_m)
-        r_wb = quat_to_rotmat(est.quat_wxyz)
         z_com = est.pos_enu_m[2]
         return min(
             z_com + float((r_wb @ np.array([ux * span, uy * span, f_st - cg_m]))[2])
@@ -2762,6 +2767,7 @@ class RtlsController3D:
             meco3 = self.landing_single_engine and h_vref <= 0.25 and est.vel_enu_m_s[2] >= 0.05
         if (
             meco3
+            and (not self.gnc_v2.use_chopstick_catch)
             and self.gnc_v2.use_strapdown_mekf
             and est.radar_foot_height_m is not None
             and est.radar_foot_height_m > 0.15
@@ -2913,7 +2919,7 @@ class RtlsController3D:
             rcs_torque_nm=rcs,
             fin_deflection_rad=fins,
             deploy_fins=False,
-            deploy_gear=(h <= s.gear_deploy_height_m),
+            deploy_gear=(not self.gnc_v2.use_chopstick_catch) and (h <= s.gear_deploy_height_m),
             phase="landing_burn",
             engine_mask_7=(
                 (False, False, False, False, False, False, False) if meco3 else land_mask_7
@@ -3114,7 +3120,7 @@ class RtlsController3D:
                 rcs_torque_nm=td_rcs,
                 fin_deflection_rad=(0.0, 0.0, 0.0, 0.0),
                 deploy_fins=True,
-                deploy_gear=True,
+                deploy_gear=not self.gnc_v2.use_chopstick_catch,
                 phase="touchdown_settle",
                 mission_mode=m_mode,
                 fdir_state=f_state,
@@ -4045,7 +4051,8 @@ class RtlsController3D:
                     rcs_torque_nm=rcs,
                     fin_deflection_rad=fins,
                     deploy_fins=deploy_fins_gl,
-                    deploy_gear=(h <= s.gear_deploy_height_m),
+                    deploy_gear=(not self.gnc_v2.use_chopstick_catch)
+                    and (h <= s.gear_deploy_height_m),
                     phase="aero_glide",
                     mission_mode=m_mode,
                     fdir_state=f_state,

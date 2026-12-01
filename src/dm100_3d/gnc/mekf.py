@@ -45,7 +45,7 @@ from dm100_3d.physics import (
     wgs84_coriolis_and_transport_enu,
     wgs84_normal_gravity,
 )
-from dm100_3d.plant_mujoco import fast_gravity
+from dm100_3d.physics.atmosphere_3d import fast_gravity
 
 
 def _skew(v: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -670,7 +670,7 @@ class CausalEstimator3D:
                 self._radar_foot_height_m = None
                 if pkt.radar_alt_valid and (not pkt.upper_attached) and (not pkt.on_pad):
                     radar_allowed = True
-                    if self.gnc_v2.use_sensor_fdir:
+                    if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
                         if self.sensor_fdir_radar_fault:
                             radar_allowed = False
                         else:
@@ -813,7 +813,7 @@ class CausalEstimator3D:
                                     )
                                     y_rad_eff = y_rad
                                     allow_upd = True
-                                    if self.gnc_v2.use_sensor_fdir:
+                                    if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
                                         h_est_base = float(self.p[2]) - mp_r.cg_station_m * cos_th
                                         if h_est_base < 12.0 and pkt.engine_throttle > 0.05:
                                             u_pw = max(0.0, min(1.0, (12.0 - h_est_base) / 8.0))

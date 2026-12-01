@@ -2851,6 +2851,135 @@ def build_fault_sensor_120_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_catch_mc_100_suite() -> list[Scenario3D]:
+    """100-case v4.0.0 Track A Mechazilla Chopstick Tower Catch Monte Carlo suite.
+
+    Full 6DOF legless Block 2 booster (`-830 kg` dry mass savings) with full v3.2 launch
+    realism (hold-down, tower clearance, ullage, POGO, transonic CP, TPS, FTS, sensor FDIR)
+    returning to mid-air compliant twin-pin chopstick capture at z = 32.0 m.
+    """
+    rng = np.random.default_rng(401_000)
+    base_phys = PhysicsV2Config.chopstick_v40()
+    base_gnc = GncV2Config.chopstick_v40()
+    cases: list[Scenario3D] = []
+    for i in range(100):
+        az_w = float(rng.uniform(0.0, 2.0 * pi))
+        w_surf = float(rng.uniform(0.0, 5.8))
+        w_jet = float(rng.uniform(w_surf, max(w_surf + 2.0, 14.0)))
+        wx0, wy0 = w_surf * cos(az_w), w_surf * sin(az_w)
+        wx10, wy10 = w_jet * cos(az_w), w_jet * sin(az_w)
+        ex, ey = float(rng.normal(0.0, 0.85)), float(rng.normal(0.0, 0.85))
+        wx_a, wx_f = _prof_unclipped(wx0, wx10, ex)
+        wy_a, wy_f = _prof_unclipped(wy0, wy10, ey)
+        atmo = Atmosphere3DSettings(
+            latitude_deg=37.0,
+            coriolis_enabled=True,
+            density_scale=float(np.clip(rng.normal(1.0, 0.03), 0.92, 1.08)),
+        )
+        wind = Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, float(rng.normal(0.0, 0.3))), (10_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+            gust_amplitude_m_s=float(rng.uniform(0.2, 1.8)),
+            gust_azimuth_rad=float(rng.uniform(0.0, 2.0 * pi)),
+            gust_start_s=float(rng.uniform(240.0, 480.0)),
+            gust_altitude_center_m=float(rng.uniform(1_500.0, 9_500.0)),
+        )
+        dist = Disturbances3D(
+            thrust_scale=float(np.clip(rng.normal(1.0, 0.008), 0.975, 1.025)),
+            drag_scale=float(np.clip(rng.normal(1.0, 0.03), 0.92, 1.08)),
+            initial_mass_scale=float(np.clip(rng.normal(1.0, 0.004), 0.99, 1.01)),
+            inertia_scale=float(np.clip(rng.normal(1.0, 0.03), 0.92, 1.08)),
+            engine_lag_s=float(rng.uniform(0.0, 0.015)),
+        )
+        sens = SensorConfig3D(
+            position_noise_m=float(rng.uniform(0.15, 0.65)),
+            velocity_noise_m_s=float(rng.uniform(0.04, 0.16)),
+            attitude_noise_deg=float(rng.uniform(0.02, 0.06)),
+            gyro_noise_deg_s=float(rng.uniform(0.02, 0.05)),
+            accel_noise_m_s2=float(rng.uniform(0.02, 0.06)),
+            gyro_bias_deg_s=(
+                float(rng.normal(0.0, 0.015)),
+                float(rng.normal(0.0, 0.015)),
+                float(rng.normal(0.0, 0.015)),
+            ),
+            dropout_rate=float(rng.uniform(0.01, 0.05)),
+            observation_delay_steps=int(rng.choice([0, 1])),
+            action_delay_steps=int(rng.choice([0, 1])),
+        )
+        pv2 = replace(
+            base_phys,
+            dryden_sigma_m_s=float(rng.uniform(0.8, 2.0)),
+            pogo_freq_hz=float(rng.uniform(15.0, 21.0)),
+            pogo_coupling_gain=float(rng.uniform(0.018, 0.032)),
+            transonic_cp_shift_m=float(rng.uniform(1.0, 1.65)),
+        )
+        cases.append(
+            Scenario3D(
+                name=f"catch100-{i + 1:03d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=401_000 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="CHOPSTICK_CATCH",
+                suite_metadata={"suite": "catch-mc-100", "case_index": i},
+            )
+        )
+    return cases
+
+
+def build_mars_srp_100_suite() -> list[Scenario3D]:
+    """100-case v4.0.0 Track B Mars 0.38g Supersonic Retro-Propulsion Monte Carlo suite.
+
+    Disperses Mars Mach 2.15–2.80 entry corridor, CO2 density (+/-18%), dust-storm opacity
+    tau in [0.3, 3.0], Martian jet wind shear, gusts, regolith slope [0, 3.5 deg], thrust
+    scale (+/-3%), and dust-degraded optical/radar TRN sensor noise.
+    """
+    rng = np.random.default_rng(402_000)
+    cases: list[Scenario3D] = []
+    for i in range(100):
+        x0 = float(rng.uniform(-13_800.0, -11_200.0))
+        y0 = float(rng.uniform(-950.0, 950.0))
+        z0 = float(rng.uniform(14_200.0, 16_800.0))
+        vx0 = float(rng.uniform(450.0, 540.0))
+        vy0 = float(rng.uniform(-38.0, 38.0))
+        vz0 = float(rng.uniform(-260.0, -210.0))
+        mars_dict = {
+            "seed": 402_000 + i,
+            "init_pos_enu_m": (x0, y0, z0),
+            "init_vel_enu_m_s": (vx0, vy0, vz0),
+            "init_propellant_kg": 14_000.0,
+            "dry_mass_kg": 8_550.0,
+            "density_scale": float(rng.uniform(0.82, 1.18)),
+            "dust_opacity_tau": float(rng.uniform(0.30, 3.00)),
+            "wind_x_m_s": float(rng.uniform(-22.0, 22.0)),
+            "wind_y_m_s": float(rng.uniform(-18.0, 18.0)),
+            "gust_amp_m_s": float(rng.uniform(1.5, 8.5)),
+            "regolith_slope_deg": float(rng.uniform(0.0, 3.5)),
+            "latitude_deg": 18.4,
+            "thrust_scale": float(rng.uniform(0.97, 1.03)),
+            "sensor_noise_scale": float(rng.uniform(0.70, 1.45)),
+        }
+        cases.append(
+            Scenario3D(
+                name=f"marssrp100-{i + 1:03d}",
+                seed=402_000 + i,
+                expected_mission_mode="MARS_SRP",
+                suite_metadata={
+                    "suite": "mars-srp-100",
+                    "case_index": i,
+                    "mars_scenario": mars_dict,
+                },
+            )
+        )
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -2868,11 +2997,13 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "asds-envelope",
     "gnc-bench-indist",
     "gnc-bench-ood",
+    "catch-mc-100",
+    "mars-srp-100",
 )
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, and v3.2 sensor FDIR suites."""
+    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, v3.2 FDIR, and v4.0 suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -2905,6 +3036,10 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_gnc_bench_indist_suite()
     if name == "gnc-bench-ood":
         return build_gnc_bench_ood_suite()
+    if name == "catch-mc-100":
+        return build_catch_mc_100_suite()
+    if name == "mars-srp-100":
+        return build_mars_srp_100_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )

@@ -519,6 +519,10 @@ struct GncV2ConfigCpp {
     bool use_ullage_sequencer{false};
     bool use_sensor_fdir{false};
     double launch_azimuth_deg{90.0};
+    // v4.0.0 Next-Gen Track A Mechazilla Chopstick Tower Catch (opt-in)
+    bool use_chopstick_catch{false};
+    double chopstick_rail_height_m{32.0};
+    double chopstick_pin_station_m{23.2};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.
