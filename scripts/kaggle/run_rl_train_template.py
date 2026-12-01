@@ -129,11 +129,11 @@ def train_ppo_policy(
     n_updates = max(1, total_steps // batch_size)
     gamma = 0.995
     gae_lambda = 0.95
-    clip_eps = 0.15
-    ent_coef = 0.001 if mode == "pure_rl" else 0.0005
+    clip_eps = 0.12
+    ent_coef = 0.0005 if mode == "pure_rl" else 0.0002
     vf_coef = 0.5
     max_grad_norm = 0.5
-    lr_init = 1.5e-4 if mode == "pure_rl" else 1.2e-4
+    lr_init = 8e-5 if mode == "pure_rl" else 6e-5
 
     class ActorCritic(nn.Module):
         def __init__(self) -> None:
@@ -144,14 +144,14 @@ def train_ppo_policy(
             self.v1 = nn.Linear(RL_OBS_DIM, hidden)
             self.v2 = nn.Linear(hidden, hidden)
             self.v3 = nn.Linear(hidden, 1)
-            init_log_std = -1.6 if mode == "pure_rl" else -2.0
+            init_log_std = -1.8 if mode == "pure_rl" else -2.2
             self.log_std = nn.Parameter(torch.full((RL_ACT_DIM,), init_log_std))
 
             for layer in (self.fc1, self.fc2, self.v1, self.v2):
                 nn.init.orthogonal_(layer.weight, gain=math.sqrt(2.0))
                 nn.init.zeros_(layer.bias)
-            # Residual policy starts near delta_rl = 0 (certified v2.3.0 GFOLD MPC!)
-            nn.init.orthogonal_(self.fc3.weight, gain=0.01)
+            # Pure RL uses responsive head; Residual starts near delta_rl = 0 (certified MPC!)
+            nn.init.orthogonal_(self.fc3.weight, gain=0.5 if mode == "pure_rl" else 0.01)
             nn.init.zeros_(self.fc3.bias)
             nn.init.orthogonal_(self.v3.weight, gain=1.0)
             nn.init.zeros_(self.v3.bias)
@@ -238,37 +238,50 @@ def train_ppo_policy(
             e_rew_sum / max(n_steps_eval, 1),
         )
 
-    # Phase 2 (Pure RL only): Fast In-Dist Behavioral Cloning warmstart before 4M PPO fine-tuning
+    # Phase 2 (Pure RL only): 4-round In-Dist DAgger warmstart before 4M PPO fine-tuning
     if mode == "pure_rl" and warmup_obs_list:
-        bc_obs_np = obs_norm.normalize(np.concatenate(warmup_obs_list, axis=0)).astype(np.float32)
-        bc_act_np = np.concatenate(warmup_act_list, axis=0).astype(np.float32)
-        bc_opt = torch.optim.Adam(
-            [
-                *model.fc1.parameters(),
-                *model.fc2.parameters(),
-                *model.fc3.parameters(),
-            ],
-            lr=2.5e-3,
-        )
-        bc_n = bc_obs_np.shape[0]
-        bc_idx = np.arange(bc_n)
-        for _ in range(30):
-            np.random.shuffle(bc_idx)
-            for s0 in range(0, bc_n, 1024):
-                mb = bc_idx[s0 : s0 + 1024]
-                xb = torch.from_numpy(bc_obs_np[mb]).to(device)
-                yb = torch.from_numpy(bc_act_np[mb]).to(device)
-                pred = model.forward_mean(xb)
-                bc_loss = torch.mean((pred - yb) ** 2)
-                bc_opt.zero_grad()
-                bc_loss.backward()
-                bc_opt.step()
-        p_bc, c_bc, r_bc = eval_deterministic()
-        print(
-            f"[{mode:10s}] BC warmstart (In-Dist only): "
-            f"det_pass={100 * p_bc:5.1f}% det_crash={100 * c_bc:4.1f}% rew={r_bc:+6.3f}",
-            flush=True,
-        )
+        dagger_obs = list(warmup_obs_list)
+        dagger_act = list(warmup_act_list)
+        bc_params = [*model.fc1.parameters(), *model.fc2.parameters(), *model.fc3.parameters()]
+        for d_round, beta in enumerate((1.0, 0.5, 0.25, 0.0), start=1):
+            if d_round > 1:
+                d_obs = env.reset()
+                model.eval()
+                for _ in range(256):
+                    a_exp = env.nominal_pure_rl_action()
+                    dagger_obs.append(d_obs.copy())
+                    dagger_act.append(a_exp.copy())
+                    with torch.no_grad():
+                        xn = torch.from_numpy(obs_norm.normalize(d_obs).astype(np.float32)).to(
+                            device
+                        )
+                        a_pol = model.forward_mean(xn).cpu().numpy().astype(np.float64)
+                    a_exec = np.clip(beta * a_exp + (1.0 - beta) * a_pol, -1.0, 1.0)
+                    d_obs, _, _, _ = env.step(a_exec)
+                model.train()
+            bc_obs_np = obs_norm.normalize(np.concatenate(dagger_obs, axis=0)).astype(np.float32)
+            bc_act_np = np.concatenate(dagger_act, axis=0).astype(np.float32)
+            bc_lr = 3.0e-3 if d_round == 1 else (1.5e-3 if d_round == 2 else 8.0e-4)
+            bc_opt = torch.optim.Adam(bc_params, lr=bc_lr)
+            bc_n = bc_obs_np.shape[0]
+            bc_idx = np.arange(bc_n)
+            for _ in range(25):
+                np.random.shuffle(bc_idx)
+                for s0 in range(0, bc_n, 1024):
+                    mb = bc_idx[s0 : s0 + 1024]
+                    xb = torch.from_numpy(bc_obs_np[mb]).to(device)
+                    yb = torch.from_numpy(bc_act_np[mb]).to(device)
+                    pred = model.forward_mean(xb)
+                    bc_loss = torch.mean((pred - yb) ** 2)
+                    bc_opt.zero_grad()
+                    bc_loss.backward()
+                    bc_opt.step()
+            p_bc, c_bc, r_bc = eval_deterministic()
+            print(
+                f"[{mode:10s}] DAgger r{d_round} (beta={beta:.2f}, N={bc_n:,}): "
+                f"det_pass={100 * p_bc:5.1f}% det_crash={100 * c_bc:4.1f}% rew={r_bc:+6.3f}",
+                flush=True,
+            )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr_init, eps=1e-5)
 
@@ -369,7 +382,7 @@ def train_ppo_policy(
         pass_rate = ep_pass / max(ep_done, 1.0)
         crash_rate = ep_crash / max(ep_done, 1.0)
         mean_rew = float(np.mean(rew_buf))
-        if upd == 1 or upd % 10 == 0 or upd == n_updates:
+        if upd == 1 or upd % 5 == 0 or upd == n_updates:
             det_p, det_c, det_r = eval_deterministic()
             score = det_p - 2.0 * det_c + 0.05 * det_r
             if score > best_score:

@@ -434,6 +434,9 @@ class VectorizedTerminalLandingEnv:
             p_rel = self.pos - p_d
             v_rel = self.vel - v_d
             h = np.maximum(0.0, p_rel[:, 2])
+            r_xy_s = np.hypot(p_rel[:, 0], p_rel[:, 1])
+            v_xy_s = np.hypot(v_rel[:, 0], v_rel[:, 1])
+            self.in_vb |= ((h <= 28.0) & (r_xy_s < 3.5) & (v_xy_s < 3.0)) | (h <= 14.0)
 
             mass = self.dry_mass + np.maximum(0.0, self.prop_kg)
             has_prop = self.prop_kg > 5.0

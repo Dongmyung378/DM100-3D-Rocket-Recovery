@@ -1242,7 +1242,7 @@ public:
                 const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
 
                 const bool deploy_fins_gl =
-                    h > h_ignite + (asds_mode_active_ ? 100.0 : 240.0);
+                    h > h_ignite + ((asds_mode_active_ || gnc_v2.use_structural_filter) ? 100.0 : 240.0);
                 const double hi_q_gl = (gnc_v2.use_structural_filter && !has_fj_gl)
                                            ? smoothstep((q_pa - 6'000.0) / 7'000.0)
                                            : 0.0;
@@ -3361,8 +3361,9 @@ private:
                 0.85 + 1.95 * ign_acc_ramp * smoothstep((est.engine_throttle - lit_thr) / 0.030);
         }
 
-        const bool asds_pre_ign = asds_mode_active_ && (est.engine_throttle < lit_thr);
-        if (asds_pre_ign) {
+        const bool pre_ign =
+            (asds_mode_active_ || gnc_v2.use_structural_filter) && (est.engine_throttle < lit_thr);
+        if (pre_ign) {
             land_acc_lim = std::min(land_acc_lim, 0.65);
         }
         AttAllocOpts opts{};
@@ -3381,10 +3382,10 @@ private:
         opts.allow_fin = (est.fin_extension >= 0.05 && h > 300.0);
         opts.has_thrust_tilt = has_thrust_tilt;
         opts.thrust_tilt_cmd_body_xy = thrust_tilt_body_xy;
-        opts.high_q_guard = asds_pre_ign;
-        opts.rcs_deadband_nm = asds_pre_ign ? 5'000.0 : 0.0;
+        opts.high_q_guard = pre_ign;
+        opts.rcs_deadband_nm = pre_ign ? 5'000.0 : 0.0;
         opts.accel_guard_deg_s2 = land_acc_lim;
-        opts.use_xy_torque_bias = (!vertical_body) || gnc_v2.use_structural_filter;
+        opts.use_xy_torque_bias = (!pre_ign) && ((!vertical_body) || gnc_v2.use_structural_filter);
         opts.has_engine_mask_7 = has_land_mask;
         opts.engine_mask_7 = land_mask_7;
         if (asds_mode_active_ && vertical_body) {

@@ -2691,8 +2691,10 @@ class RtlsController3D:
         else:
             land_acc_lim = 3.05
 
-        asds_pre_ign = self._asds_mode_active and (est.engine_throttle < lit_thr)
-        if asds_pre_ign:
+        pre_ign = (self._asds_mode_active or self.gnc_v2.use_structural_filter) and (
+            est.engine_throttle < lit_thr
+        )
+        if pre_ign:
             land_acc_lim = min(land_acc_lim, 0.65)
 
         om_ff_b = (0.0, 0.0, 0.0)
@@ -2722,10 +2724,12 @@ class RtlsController3D:
             accel_limit_deg_s2=land_acc_lim,
             allow_fin=(est.fin_extension >= 0.05 and h > 300.0),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
-            high_q_guard=asds_pre_ign,
-            rcs_deadband_nm=(5_000.0 if asds_pre_ign else 0.0),
+            high_q_guard=pre_ign,
+            rcs_deadband_nm=(5_000.0 if pre_ign else 0.0),
             accel_guard_deg_s2=land_acc_lim,
-            use_xy_torque_bias=(not vertical_body) or self.gnc_v2.use_structural_filter,
+            use_xy_torque_bias=(
+                (not pre_ign) and ((not vertical_body) or self.gnc_v2.use_structural_filter)
+            ),
             engine_mask_7=land_mask_7,
             target_omega_body_rad_s=om_ff_b,
         )
@@ -3654,7 +3658,11 @@ class RtlsController3D:
                 d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
                 q_des = pointing_dir_to_quat_wxyz(d_des)
 
-                deploy_fins_gl = h > h_ignite + (100.0 if self._asds_mode_active else 240.0)
+                deploy_fins_gl = h > h_ignite + (
+                    100.0
+                    if (self._asds_mode_active or self.gnc_v2.use_structural_filter)
+                    else 240.0
+                )
                 hi_q_gl = (
                     _smoothstep((q_pa - 6_000.0) / 7_000.0)
                     if (self.gnc_v2.use_structural_filter and not has_fj_gl)
