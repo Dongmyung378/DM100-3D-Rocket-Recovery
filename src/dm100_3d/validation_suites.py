@@ -2173,6 +2173,44 @@ def build_mc_asds_2000_suite() -> list[Scenario3D]:
     )
 
 
+def build_mc_asds_wet_suite() -> list[Scenario3D]:
+    """500-case v3.1.0 Wet ASDS suite (10x50 LHS, mu in [0.25, 0.40], wave spread, DP drift)."""
+    base_cases = build_mc_asds_suite(
+        n_replicates=10,
+        per_replicate=50,
+        root_seed=2026310,
+        name_prefix="mcasdswet",
+        suite_name="mc-asds-wet",
+        wave_seed_base=410_000,
+    )
+    rng = np.random.default_rng(2026311)
+    out: list[Scenario3D] = []
+    for sc in base_cases:
+        mu_wet = float(rng.uniform(0.25, 0.40))
+        spread_deg = float(rng.uniform(20.0, 35.0))
+        dp_amp = float(rng.uniform(0.8, 2.2))
+        dp_per = float(rng.uniform(55.0, 80.0))
+        pv2 = replace(
+            sc.physics_v2 or PhysicsV2Config.asds_v23(),
+            use_crush_core_gear=True,
+            use_hydraulic_lockout=True,
+            asds_deck_friction_mu=mu_wet,
+            asds_directional_spread_deg=spread_deg,
+            asds_dp_drift_amp_m=dp_amp,
+            asds_dp_drift_period_s=dp_per,
+        )
+        gv2 = replace(
+            sc.gnc_v2 or GncV2Config.asds_v23(),
+            use_block2_margin_hardening=True,
+        )
+        meta = dict(sc.suite_metadata or {})
+        meta["deck_friction_mu"] = mu_wet
+        meta["directional_spread_deg"] = spread_deg
+        meta["dp_drift_amp_m"] = dp_amp
+        out.append(replace(sc, physics_v2=pv2, gnc_v2=gv2, suite_metadata=meta))
+    return out
+
+
 def build_asds_envelope_suite() -> list[Scenario3D]:
     """50-case deterministic ASDS destruction-boundary grid (10 Hs x 5 crosswind)."""
     base_phys = PhysicsV2Config.asds_v23(sea_state=3)
@@ -2549,6 +2587,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-asds",
     "mc-asds",
     "mc-asds-2000",
+    "mc-asds-wet",
     "asds-envelope",
     "gnc-bench-indist",
     "gnc-bench-ood",
@@ -2579,6 +2618,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_mc_asds_suite()
     if name == "mc-asds-2000":
         return build_mc_asds_2000_suite()
+    if name == "mc-asds-wet":
+        return build_mc_asds_wet_suite()
     if name == "asds-envelope":
         return build_asds_envelope_suite()
     if name == "gnc-bench-indist":

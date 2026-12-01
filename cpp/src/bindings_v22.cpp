@@ -260,6 +260,7 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.cbf_enabled = nb::cast<bool>(gv2_obj.attr("cbf_enabled"));
     g.rl_residual_xy_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_xy_max_m_s2"));
     g.rl_residual_z_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_z_max_m_s2"));
+    g.use_block2_margin_hardening = nb::cast<bool>(gv2_obj.attr("use_block2_margin_hardening"));
     return g;
 }
 
@@ -341,6 +342,15 @@ void bind_body_bridge_from_python(
     br.pad_radius_m = nb::cast<double>(body_obj.attr("pad_radius_m"));
     br.pad_normal_enu = read_vec_v22<3>(body_obj.attr("pad_normal_enu"));
     br.leg_stiffness_scale_4 = read_vec_v22<4>(body_obj.attr("leg_stiffness_scale_4"));
+    br.use_crush_core_gear = nb::cast<bool>(body_obj.attr("use_crush_core_gear"));
+    br.gear_crush_yield_m = nb::cast<double>(body_obj.attr("gear_crush_yield_m"));
+    br.gear_crush_max_plastic_m = nb::cast<double>(body_obj.attr("gear_crush_max_plastic_m"));
+    br.use_hydraulic_lockout = nb::cast<bool>(body_obj.attr("use_hydraulic_lockout"));
+    br.gear_lockout_delay_s = nb::cast<double>(body_obj.attr("gear_lockout_delay_s"));
+    br.gear_lockout_stiffness_mult = nb::cast<double>(body_obj.attr("gear_lockout_stiffness_mult"));
+    br.gear_lockout_damping_mult = nb::cast<double>(body_obj.attr("gear_lockout_damping_mult"));
+    br.leg_plastic_crush_m = read_vec_v22<4>(body_obj.attr("leg_plastic_crush_m"));
+    br.lockout_blend = nb::cast<double>(body_obj.attr("lockout_blend"));
     br.asds_enabled = nb::cast<bool>(body_obj.attr("asds_enabled"));
     br.asds_bid = nb::cast<int>(body_obj.attr("asds_bid"));
     br.asds_gid = nb::cast<int>(body_obj.attr("asds_gid"));
@@ -712,6 +722,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.sensors_v2 = nb::cast<bool>(pv2.attr("sensors_v2"));
     runner.flags.faults_v2 = nb::cast<bool>(pv2.attr("faults_v2"));
     runner.flags.asds_enabled = nb::cast<bool>(pv2.attr("asds_enabled"));
+    runner.flags.use_crush_core_gear = nb::cast<bool>(pv2.attr("use_crush_core_gear"));
+    runner.flags.use_hydraulic_lockout = nb::cast<bool>(pv2.attr("use_hydraulic_lockout"));
     runner.flags.asds_deck_mean_z_m = nb::cast<double>(pv2.attr("asds_deck_mean_z_m"));
     runner.flags.asds_deck_half_x_m = nb::cast<double>(pv2.attr("asds_deck_half_x_m"));
     runner.flags.asds_deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));
@@ -734,6 +746,9 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         wc.deck_half_thickness_m = nb::cast<double>(pv2.attr("asds_deck_half_thickness_m"));
         wc.seed = static_cast<std::uint64_t>(nb::cast<std::int64_t>(pv2.attr("asds_wave_seed")));
         wc.rao_scale = nb::cast<double>(pv2.attr("asds_rao_scale"));
+        wc.directional_spread_deg = nb::cast<double>(pv2.attr("asds_directional_spread_deg"));
+        wc.dp_drift_amp_m = nb::cast<double>(pv2.attr("asds_dp_drift_amp_m"));
+        wc.dp_drift_period_s = nb::cast<double>(pv2.attr("asds_dp_drift_period_s"));
         runner.asds_wave.init(wc);
         runner.asds_datalink.init(
             static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed"))),
@@ -1161,6 +1176,13 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("asds_touchdown_heave_m") = r.asds_touchdown_heave_m;
     plant_obj.attr("asds_touchdown_heave_vel_m_s") = r.asds_touchdown_heave_vel_m_s;
     plant_obj.attr("asds_ocean_contact") = r.asds_ocean_contact;
+    {
+        nb::object body_py = plant_obj.attr("body");
+        nb::list crush_l;
+        for (int i = 0; i < 4; ++i) crush_l.append(runner.body.leg_plastic_crush_m[i]);
+        body_py.attr("leg_plastic_crush_m") = crush_l;
+        body_py.attr("lockout_blend") = runner.body.lockout_blend;
+    }
 
     if (!fm_obj.is_none()) {
         if (r.has_eo_triggered) fm_obj.attr("engine_out_triggered_time_s") = r.engine_out_triggered_time_s;
@@ -1529,7 +1551,10 @@ void register_v22_bindings(nb::module_& m) {
                double deck_half_y_m,
                double deck_half_thickness_m,
                int seed,
-               double rao_scale) {
+               double rao_scale,
+               double directional_spread_deg,
+               double dp_drift_amp_m,
+               double dp_drift_period_s) {
                 new (self) asds::AsdsWaveModelCpp();
                 asds::AsdsWaveConfigCpp c{};
                 c.enabled = enabled;
@@ -1546,8 +1571,28 @@ void register_v22_bindings(nb::module_& m) {
                 c.deck_half_thickness_m = deck_half_thickness_m;
                 c.seed = seed;
                 c.rao_scale = rao_scale;
+                c.directional_spread_deg = directional_spread_deg;
+                c.dp_drift_amp_m = dp_drift_amp_m;
+                c.dp_drift_period_s = dp_drift_period_s;
                 self->init(c);
-            }
+            },
+            nb::arg("enabled"),
+            nb::arg("sea_state"),
+            nb::arg("hs_m"),
+            nb::arg("tp_s"),
+            nb::arg("gamma"),
+            nb::arg("wave_heading_deg"),
+            nb::arg("barge_heading_deg"),
+            nb::arg("anchor_xy"),
+            nb::arg("deck_mean_z_m"),
+            nb::arg("deck_half_x_m"),
+            nb::arg("deck_half_y_m"),
+            nb::arg("deck_half_thickness_m"),
+            nb::arg("seed"),
+            nb::arg("rao_scale"),
+            nb::arg("directional_spread_deg") = 0.0,
+            nb::arg("dp_drift_amp_m") = 0.0,
+            nb::arg("dp_drift_period_s") = 65.0
         )
         .def("wave_elevation_at", &asds::AsdsWaveModelCpp::wave_elevation_at)
         .def("evaluate_tuple", [](const asds::AsdsWaveModelCpp& self, double t_s) {
@@ -1572,14 +1617,29 @@ void register_v22_bindings(nb::module_& m) {
     nb::class_<fsw::CausalWavePredictor3DCpp>(m, "CausalWavePredictor3DCpp")
         .def(
             "__init__",
-            [](fsw::CausalWavePredictor3DCpp* self, nb::handle anchor_xy, double deck_mean_z_m) {
+            [](fsw::CausalWavePredictor3DCpp* self,
+               nb::handle anchor_xy,
+               double deck_mean_z_m,
+               bool dp_drift_basis) {
                 new (self) fsw::CausalWavePredictor3DCpp();
-                self->reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m);
-            }
+                self->reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis);
+            },
+            nb::arg("anchor_xy"),
+            nb::arg("deck_mean_z_m"),
+            nb::arg("dp_drift_basis") = false
         )
-        .def("reset", [](fsw::CausalWavePredictor3DCpp& self, nb::handle anchor_xy, double deck_mean_z_m) {
-            self.reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m);
-        })
+        .def(
+            "reset",
+            [](fsw::CausalWavePredictor3DCpp& self,
+               nb::handle anchor_xy,
+               double deck_mean_z_m,
+               bool dp_drift_basis) {
+                self.reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis);
+            },
+            nb::arg("anchor_xy"),
+            nb::arg("deck_mean_z_m"),
+            nb::arg("dp_drift_basis") = false
+        )
         .def(
             "observe",
             [](fsw::CausalWavePredictor3DCpp& self,

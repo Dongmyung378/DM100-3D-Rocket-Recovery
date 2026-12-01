@@ -77,6 +77,10 @@ class AsdsWaveConfig3D:
     deck_half_thickness_m: float = 1.75
     seed: int = 23001
     rao_scale: float = 1.0
+    # v3.1.0 opt-in realistic ocean & barge DP extensions (0.0 == bit-exact v2.3.0)
+    directional_spread_deg: float = 0.0
+    dp_drift_amp_m: float = 0.0
+    dp_drift_period_s: float = 65.0
 
     @classmethod
     def from_sea_state(
@@ -91,6 +95,9 @@ class AsdsWaveConfig3D:
         tp_s: float | None = None,
         gamma: float = 3.3,
         rao_scale: float = 1.0,
+        directional_spread_deg: float = 0.0,
+        dp_drift_amp_m: float = 0.0,
+        dp_drift_period_s: float = 65.0,
     ) -> AsdsWaveConfig3D:
         hs_def, tp_def = SEA_STATE_PRESETS.get(int(sea_state), (1.25, 8.0))
         return cls(
@@ -104,6 +111,9 @@ class AsdsWaveConfig3D:
             anchor_xy_m=(float(anchor_xy_m[0]), float(anchor_xy_m[1])),
             seed=int(seed),
             rao_scale=float(rao_scale),
+            directional_spread_deg=float(directional_spread_deg),
+            dp_drift_amp_m=float(dp_drift_amp_m),
+            dp_drift_period_s=float(dp_drift_period_s),
         )
 
 
@@ -152,6 +162,9 @@ class AsdsWaveModel3D:
                 float(config.deck_half_thickness_m),
                 int(config.seed),
                 float(config.rao_scale),
+                float(config.directional_spread_deg),
+                float(config.dp_drift_amp_m),
+                float(config.dp_drift_period_s),
             )
 
         b_rad = radians(config.barge_heading_deg)
@@ -164,6 +177,25 @@ class AsdsWaveModel3D:
         rel_rad = w_rad - b_rad
         cos_rel = cos(rel_rad)
         sin_rel = sin(rel_rad)
+
+        if float(config.dp_drift_amp_m) > 0.0:
+            dp_rng = (int(config.seed) & _MASK64) ^ 0xA5D5202631000002
+            dp_rng, u_dpx = _splitmix64_step(dp_rng)
+            dp_rng, u_dpy = _splitmix64_step(dp_rng)
+            self._dp_ph_x = 2.0 * pi * u_dpx
+            self._dp_ph_y = 2.0 * pi * u_dpy
+            t_dp = max(15.0, float(config.dp_drift_period_s))
+            self._dp_w_x = (2.0 * pi) / t_dp
+            self._dp_w_y = (2.0 * pi) / (1.37 * t_dp)
+            self._dp_amp_x = float(config.dp_drift_amp_m)
+            self._dp_amp_y = 0.85 * float(config.dp_drift_amp_m)
+        else:
+            self._dp_ph_x = 0.0
+            self._dp_ph_y = 0.0
+            self._dp_w_x = 0.0
+            self._dp_w_y = 0.0
+            self._dp_amp_x = 0.0
+            self._dp_amp_y = 0.0
 
         hs = max(0.0, float(config.hs_m))
         tp = max(2.0, float(config.tp_s))
@@ -201,10 +233,19 @@ class AsdsWaveModel3D:
         length = 2.0 * float(config.deck_half_x_m)
         beam = 2.0 * float(config.deck_half_y_m)
 
+        dir_rng = (int(config.seed) & _MASK64) ^ 0xA5D5202631000001
+        spread_rad = (
+            radians(float(config.directional_spread_deg))
+            if float(config.directional_spread_deg) > 0.0
+            else 0.0
+        )
+
         self.omega: list[float] = []
         self.wavenumber: list[float] = []
         self.amp_wave: list[float] = []
         self.phase_wave: list[float] = []
+        self._cos_wave_i: list[float] = []
+        self._sin_wave_i: list[float] = []
         self._a_surge: list[float] = []
         self._ph_surge: list[float] = []
         self._a_sway: list[float] = []
@@ -230,8 +271,25 @@ class AsdsWaveModel3D:
             self.amp_wave.append(a)
             self.phase_wave.append(ph)
 
-            kx = k * cos_rel
-            ky = k * sin_rel
+            if spread_rad > 0.0:
+                dir_rng, u1 = _splitmix64_step(dir_rng)
+                dir_rng, u2 = _splitmix64_step(dir_rng)
+                dir_rng, u3 = _splitmix64_step(dir_rng)
+                d_th = max(-0.5 * pi, min(0.5 * pi, spread_rad * (2.0 * (u1 + u2 + u3 - 1.5))))
+                w_rad_i = w_rad + d_th
+                self._cos_wave_i.append(cos(w_rad_i))
+                self._sin_wave_i.append(sin(w_rad_i))
+                rel_i = w_rad_i - b_rad
+                cos_rel_i = cos(rel_i)
+                sin_rel_i = sin(rel_i)
+            else:
+                self._cos_wave_i.append(self._cos_wave)
+                self._sin_wave_i.append(self._sin_wave)
+                cos_rel_i = cos_rel
+                sin_rel_i = sin_rel
+
+            kx = k * cos_rel_i
+            ky = k * sin_rel_i
             diff_x = _sinc_unnorm(0.5 * kx * length)
             diff_y = _sinc_unnorm(0.5 * ky * beam)
             diff_heave = abs(diff_x * diff_y)
@@ -244,26 +302,26 @@ class AsdsWaveModel3D:
             mag_r, ph_r = _eval_rao_2nd_order(w, wn_roll, 0.30)
             diff_roll = abs(diff_x) * abs(_sinc_unnorm(0.35 * ky * beam))
             self._a_roll.append(
-                config.rao_scale * 0.58 * ka * sin_rel * min(1.45, mag_r * diff_roll)
+                config.rao_scale * 0.58 * ka * sin_rel_i * min(1.45, mag_r * diff_roll)
             )
             self._ph_roll.append(ph + ph_r + 0.5 * pi)
 
             mag_p, ph_p = _eval_rao_2nd_order(w, wn_pitch, 0.35)
             diff_pitch = abs(diff_y) * abs(_sinc_unnorm(0.35 * kx * length))
             self._a_pitch.append(
-                -config.rao_scale * 0.42 * ka * cos_rel * min(1.25, mag_p * diff_pitch)
+                -config.rao_scale * 0.42 * ka * cos_rel_i * min(1.25, mag_p * diff_pitch)
             )
             self._ph_pitch.append(ph + ph_p + 0.5 * pi)
 
             surge_att = 0.30 * diff_heave / (1.0 + 0.12 * w * w)
-            self._a_surge.append(config.rao_scale * a * cos_rel * surge_att)
+            self._a_surge.append(config.rao_scale * a * cos_rel_i * surge_att)
             self._ph_surge.append(ph - 0.5 * pi)
 
             sway_att = 0.36 * diff_heave / (1.0 + 0.12 * w * w)
-            self._a_sway.append(config.rao_scale * a * sin_rel * sway_att)
+            self._a_sway.append(config.rao_scale * a * sin_rel_i * sway_att)
             self._ph_sway.append(ph - 0.5 * pi)
 
-            self._a_yaw.append(config.rao_scale * 0.08 * ka * sin_rel * cos_rel * diff_heave)
+            self._a_yaw.append(config.rao_scale * 0.08 * ka * sin_rel_i * cos_rel_i * diff_heave)
             self._ph_yaw.append(ph + 0.25 * pi)
 
     def wave_elevation_at(self, x_enu_m: float, y_enu_m: float, t_s: float) -> float:
@@ -276,9 +334,9 @@ class AsdsWaveModel3D:
             return 0.0
         dx = float(x_enu_m) - self.cfg.anchor_xy_m[0]
         dy = float(y_enu_m) - self.cfg.anchor_xy_m[1]
-        proj = dx * self._cos_wave + dy * self._sin_wave
         eta = 0.0
         for i in range(self.NUM_COMP):
+            proj = dx * self._cos_wave_i[i] + dy * self._sin_wave_i[i]
             eta += self.amp_wave[i] * cos(
                 self.omega[i] * float(t_s) - self.wavenumber[i] * proj + self.phase_wave[i]
             )
@@ -399,6 +457,18 @@ class AsdsWaveModel3D:
         ax = cb * sx_dd - sb * sy_dd
         ay = sb * sx_dd + cb * sy_dd
         az = sz_dd
+
+        if self._dp_amp_x > 0.0:
+            anx = self._dp_w_x * t + self._dp_ph_x
+            any_ = self._dp_w_y * t + self._dp_ph_y
+            cx_dp, sx_dp = cos(anx), sin(anx)
+            cy_dp, sy_dp = cos(any_), sin(any_)
+            ex += self._dp_amp_x * cx_dp
+            vx -= self._dp_amp_x * self._dp_w_x * sx_dp
+            ax -= self._dp_amp_x * self._dp_w_x * self._dp_w_x * cx_dp
+            ey += self._dp_amp_y * cy_dp
+            vy -= self._dp_amp_y * self._dp_w_y * sy_dp
+            ay -= self._dp_amp_y * self._dp_w_y * self._dp_w_y * cy_dp
 
         yaw_tot = radians(self.cfg.barge_heading_deg) + psi
         cy, syaw = cos(yaw_tot), sin(yaw_tot)

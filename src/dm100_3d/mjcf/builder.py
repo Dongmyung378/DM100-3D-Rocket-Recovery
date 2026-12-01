@@ -80,6 +80,7 @@ def build_dm100_mjcf_xml(
     asds_deck_half_x_m: float = 45.0,
     asds_deck_half_y_m: float = 26.0,
     asds_deck_half_thickness_m: float = 1.75,
+    asds_deck_friction_mu: float | None = None,
 ) -> str:
     """Generate parametric float64 RK4 MJCF XML string for DM100 3D."""
     cfg = vehicle or DM100VehicleConfig()
@@ -393,20 +394,27 @@ def build_dm100_mjcf_xml(
         )
         asds_contype = "8" if upper_attached else "1"
         asds_conaffinity = "0" if upper_attached else "6"
-        ET.SubElement(
-            barge,
-            "geom",
-            name="asds_deck_geom",
-            type="box",
-            pos=f"0 0 {-hz:.4f}",
-            size=f"{hx:.4f} {hy:.4f} {hz:.4f}",
-            material="pad_mat",
-            contype=asds_contype,
-            conaffinity=asds_conaffinity,
-            friction=f"{gear.friction_coefficient:.4f} 0.005 0.0001",
-            solref="0.006 1.0",
-            solimp="0.95 0.99 0.001",
+        deck_mu = (
+            float(asds_deck_friction_mu)
+            if asds_deck_friction_mu is not None
+            else float(gear.friction_coefficient)
         )
+        asds_geom_attrs: dict[str, str] = {
+            "name": "asds_deck_geom",
+            "type": "box",
+            "pos": f"0 0 {-hz:.4f}",
+            "size": f"{hx:.4f} {hy:.4f} {hz:.4f}",
+            "material": "pad_mat",
+            "contype": asds_contype,
+            "conaffinity": asds_conaffinity,
+            "friction": f"{deck_mu:.4f} 0.005 0.0001",
+            "solref": "0.006 1.0",
+            "solimp": "0.95 0.99 0.001",
+        }
+        if abs(deck_mu - float(gear.friction_coefficient)) > 1e-6:
+            # Override MuJoCo default max(geom1, geom2) friction combiner so wet deck mu applies
+            asds_geom_attrs["priority"] = "1"
+        ET.SubElement(barge, "geom", **asds_geom_attrs)
 
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode")
@@ -428,6 +436,7 @@ def compile_dm100_model(
     asds_deck_half_x_m: float = 45.0,
     asds_deck_half_y_m: float = 26.0,
     asds_deck_half_thickness_m: float = 1.75,
+    asds_deck_friction_mu: float | None = None,
 ) -> tuple[mujoco.MjModel, mujoco.MjData]:
     """Build and compile the DM100 3D MuJoCo model and data pair."""
     xml = build_dm100_mjcf_xml(
@@ -445,6 +454,7 @@ def compile_dm100_model(
         asds_deck_half_x_m=asds_deck_half_x_m,
         asds_deck_half_y_m=asds_deck_half_y_m,
         asds_deck_half_thickness_m=asds_deck_half_thickness_m,
+        asds_deck_friction_mu=asds_deck_friction_mu,
     )
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)

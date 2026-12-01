@@ -86,6 +86,7 @@ class CausalWavePredictor3DCpp {
 public:
     static constexpr std::size_t kBufCap = 72;  // 14.4 s at 5 Hz downsampled datalink
     static constexpr std::size_t kBasisDim = 7;  // [1, cos(w1 t), sin(w1 t), ..., sin(w3 t)]
+    static constexpr std::size_t kBasisDimDp = 8;  // + linear drift basis `tau` for horizontal DP
     static constexpr double kSampleIntervalS = 0.20;
     static constexpr double kRefitPeriodS = 0.40;
 
@@ -99,6 +100,7 @@ public:
 
     Vec2 anchor_xy_m{0.0, 0.0};
     double deck_mean_z_m{4.0};
+    bool enable_dp_drift_basis{false};
     std::array<Sample, kBufCap> buf_{};
     std::size_t buf_head_{0};
     std::size_t buf_count_{0};
@@ -113,13 +115,20 @@ public:
     std::array<double, 3> omegas_{0.62, 0.78, 0.97};
     // 5 scalar channels: dx, dy, dz, nx, ny
     std::array<std::array<double, kBasisDim>, 5> theta_{};
+    // Optional 8-dim horizontal channels [dx, dy] with linear barge DP drift term
+    std::array<std::array<double, kBasisDimDp>, 2> theta_xy_dp_{};
     double fit_rms_z_{0.15};
     double fit_rms_vz_{0.15};
 
-    void reset(const Vec2& anchor_xy = {0.0, 0.0}, double mean_z = 4.0) noexcept {
+    void reset(
+        const Vec2& anchor_xy = {0.0, 0.0},
+        double mean_z = 4.0,
+        bool dp_drift_basis = false
+    ) noexcept {
         *this = CausalWavePredictor3DCpp{};
         anchor_xy_m = anchor_xy;
         deck_mean_z_m = mean_z;
+        enable_dp_drift_basis = dp_drift_basis;
     }
 
     void observe(
@@ -197,14 +206,31 @@ public:
             val = th[0] + env * osc;
             dval = env * dosc;
         };
+        auto eval_xy_dp = [&](std::size_t ch, double& val, double& dval) noexcept {
+            const auto& th = theta_xy_dp_[ch];
+            double osc = 0.0;
+            double dosc = 0.0;
+            for (std::size_t j = 1; j < kBasisDim; ++j) {
+                osc += th[j] * phi[j];
+                dosc += th[j] * dphi[j];
+            }
+            const double env_dp = (tau > 0.0) ? std::exp(-tau / 16.0) : 1.0;
+            val = th[0] + (tau * env_dp) * th[7] + env * osc;
+            dval = env_dp * th[7] + env * dosc;
+        };
 
         double dx = 0.0, vx = 0.0;
         double dy = 0.0, vy = 0.0;
         double dz = 0.0, vz = 0.0;
         double nx = 0.0, dnx = 0.0;
         double ny = 0.0, dny = 0.0;
-        eval_ch(0, dx, vx);
-        eval_ch(1, dy, vy);
+        if (enable_dp_drift_basis) {
+            eval_xy_dp(0, dx, vx);
+            eval_xy_dp(1, dy, vy);
+        } else {
+            eval_ch(0, dx, vx);
+            eval_ch(1, dy, vy);
+        }
         eval_ch(2, dz, vz);
         eval_ch(3, nx, dnx);
         eval_ch(4, ny, dny);
@@ -357,6 +383,51 @@ private:
         }
         for (std::size_t ch = 3; ch < 5; ++ch) {
             ok = ok && solve_small_linear<kBasisDim>(ata_pos, atb[ch], theta_[ch]);
+        }
+        if (enable_dp_drift_basis) {
+            std::array<std::array<double, kBasisDimDp>, kBasisDimDp> ata_dp{};
+            std::array<std::array<double, kBasisDimDp>, 2> atb_dp{};
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& s = buf_[(buf_head_ + i) % kBufCap];
+                const double tau = s.t - t_ref_;
+                const double wt = std::exp(tau / 14.0);
+                std::array<double, kBasisDim> phi7{};
+                std::array<double, kBasisDim> dphi7{};
+                eval_basis(tau, phi7, dphi7);
+                std::array<double, kBasisDimDp> phi8{};
+                std::array<double, kBasisDimDp> dphi8{};
+                for (std::size_t j = 0; j < kBasisDim; ++j) {
+                    phi8[j] = phi7[j];
+                    dphi8[j] = dphi7[j];
+                }
+                phi8[7] = tau;
+                dphi8[7] = 1.0;
+                const double y_dx = s.pos[0] - anchor_xy_m[0];
+                const double y_dy = s.pos[1] - anchor_xy_m[1];
+                for (std::size_t r = 0; r < kBasisDimDp; ++r) {
+                    const double wp = wt * phi8[r];
+                    const double wv = wt * kVelWeight * dphi8[r];
+                    atb_dp[0][r] += wp * y_dx + wv * s.vel[0];
+                    atb_dp[1][r] += wp * y_dy + wv * s.vel[1];
+                    for (std::size_t c = 0; c < kBasisDimDp; ++c) {
+                        ata_dp[r][c] += wp * phi8[c] + wv * dphi8[c];
+                    }
+                }
+            }
+            for (std::size_t d = 0; d < kBasisDimDp; ++d) {
+                const double reg = (d == 0) ? kRidgeDc : ((d == 7) ? 0.05 : kRidgeOsc);
+                ata_dp[d][d] += reg;
+            }
+            bool ok_dp = true;
+            for (std::size_t ch = 0; ch < 2; ++ch) {
+                ok_dp = ok_dp && solve_small_linear<kBasisDimDp>(ata_dp, atb_dp[ch], theta_xy_dp_[ch]);
+            }
+            if (!ok_dp) {
+                for (std::size_t ch = 0; ch < 2; ++ch) {
+                    for (std::size_t j = 0; j < kBasisDim; ++j) theta_xy_dp_[ch][j] = theta_[ch][j];
+                    theta_xy_dp_[ch][7] = 0.0;
+                }
+            }
         }
         fit_valid_ = ok;
 

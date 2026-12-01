@@ -84,6 +84,7 @@ def build_shard_script(
     rl_mode: str = "none",
     rl_weights: str = "",
     cbf_enabled: bool = False,
+    vehicle_preset: str = "legacy",
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     strict_flag = "1" if strict_fsw_isolation else "0"
@@ -95,6 +96,7 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_SHARD'] = '{shard_idx}/{num_shards}'\n"
         f"_dm100_os.environ['DM100_REPO_URL'] = {repo_url!r}\n"
         f"_dm100_os.environ['DM100_REPO_REF'] = {repo_ref!r}\n"
+        f"_dm100_os.environ['DM100_VEHICLE_PRESET'] = {vehicle_preset!r}\n"
         f"_dm100_os.environ['DM100_PHYSICS_V2_PRESET'] = {physics_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_GNC_V2_PRESET'] = {gnc_v2_preset!r}\n"
         f"_dm100_os.environ['DM100_REPLAY_CASES'] = {replay_cases!r}\n"
@@ -186,14 +188,19 @@ def main() -> None:
     )
     parser.add_argument("--repo-ref", default="main")
     parser.add_argument(
+        "--vehicle-preset",
+        default="legacy",
+        choices=["legacy", "block2"],
+    )
+    parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds"],
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds"],
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
     )
     parser.add_argument(
         "--replay-cases",
@@ -308,6 +315,7 @@ def main() -> None:
                 rl_mode=args.rl_mode,
                 rl_weights=args.rl_weights,
                 cbf_enabled=args.cbf,
+                vehicle_preset=args.vehicle_preset,
             ),
             encoding="utf-8",
         )

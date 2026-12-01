@@ -19,6 +19,7 @@ REPO_REF = os.environ.get("DM100_REPO_REF", "main")
 SUITE = os.environ.get("DM100_SUITE", "edge-3d")
 SHARD = os.environ.get("DM100_SHARD", "0/4")
 WORKERS = os.environ.get("DM100_WORKERS", "4")
+VEHICLE_PRESET = os.environ.get("DM100_VEHICLE_PRESET", "legacy")
 PHYSICS_V2_PRESET = os.environ.get("DM100_PHYSICS_V2_PRESET", "legacy")
 GNC_V2_PRESET = os.environ.get("DM100_GNC_V2_PRESET", "legacy")
 REPLAY_CASES = os.environ.get("DM100_REPLAY_CASES", "")
@@ -125,6 +126,8 @@ def main() -> None:
         SHARD,
         "--workers",
         WORKERS,
+        "--vehicle-preset",
+        VEHICLE_PRESET,
         "--physics-v2-preset",
         PHYSICS_V2_PRESET,
         "--gnc-v2-preset",

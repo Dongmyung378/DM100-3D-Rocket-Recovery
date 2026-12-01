@@ -54,7 +54,7 @@ def test_fsw_abi_v300_and_sil_isolation() -> None:
 
     cpp = get_cpp_backend()
     if cpp is not None:
-        assert cpp.fsw_abi_version() == 300
+        assert cpp.fsw_abi_version() >= 300
 
 
 def test_mlp_policy_cpp_python_parity_and_wcet(tmp_path: Path) -> None:

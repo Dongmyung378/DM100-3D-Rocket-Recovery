@@ -44,13 +44,17 @@ class CausalWavePredictor3D:
         self,
         anchor_xy_m: tuple[float, float] = (0.0, 0.0),
         deck_mean_z_m: float = 4.0,
+        enable_dp_drift_basis: bool = False,
     ) -> None:
         self.anchor_xy_m = (float(anchor_xy_m[0]), float(anchor_xy_m[1]))
         self.deck_mean_z_m = float(deck_mean_z_m)
+        self.enable_dp_drift_basis = bool(enable_dp_drift_basis)
         self._cpp: Any | None = None
         cpp = get_cpp_backend()
         if cpp is not None and hasattr(cpp, "CausalWavePredictor3DCpp"):
-            self._cpp = cpp.CausalWavePredictor3DCpp(self.anchor_xy_m, self.deck_mean_z_m)
+            self._cpp = cpp.CausalWavePredictor3DCpp(
+                self.anchor_xy_m, self.deck_mean_z_m, self.enable_dp_drift_basis
+            )
 
         self._buf: deque[tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = deque(
             maxlen=self.BUF_CAP
@@ -62,6 +66,7 @@ class CausalWavePredictor3D:
         self._t_ref: float = 0.0
         self._omegas: tuple[float, float, float] = (0.62, 0.78, 0.97)
         self._theta: np.ndarray = np.zeros((5, 7), dtype=np.float64)
+        self._theta_xy_dp: np.ndarray = np.zeros((2, 8), dtype=np.float64)
         self._fit_rms_z: float = 0.15
         self._fit_rms_vz: float = 0.15
 
@@ -69,19 +74,23 @@ class CausalWavePredictor3D:
         self,
         anchor_xy_m: tuple[float, float] | None = None,
         deck_mean_z_m: float | None = None,
+        enable_dp_drift_basis: bool | None = None,
     ) -> None:
         if anchor_xy_m is not None:
             self.anchor_xy_m = (float(anchor_xy_m[0]), float(anchor_xy_m[1]))
         if deck_mean_z_m is not None:
             self.deck_mean_z_m = float(deck_mean_z_m)
+        if enable_dp_drift_basis is not None:
+            self.enable_dp_drift_basis = bool(enable_dp_drift_basis)
         if self._cpp is not None:
-            self._cpp.reset(self.anchor_xy_m, self.deck_mean_z_m)
+            self._cpp.reset(self.anchor_xy_m, self.deck_mean_z_m, self.enable_dp_drift_basis)
         self._buf.clear()
         self._latest = None
         self._last_buf_t = -1e9
         self._last_fit_t = -1e9
         self._fit_valid = False
         self._theta[:] = 0.0
+        self._theta_xy_dp[:] = 0.0
         self._fit_rms_z = 0.15
         self._fit_rms_vz = 0.15
 
@@ -195,6 +204,33 @@ class CausalWavePredictor3D:
                 self._theta[ch] = np.linalg.solve(ata_pv, atb[ch])
             for ch in range(3, 5):
                 self._theta[ch] = np.linalg.solve(ata_pos, atb[ch])
+            if self.enable_dp_drift_basis:
+                ata_dp = np.zeros((8, 8), dtype=np.float64)
+                atb_dp = np.zeros((2, 8), dtype=np.float64)
+                for s in self._buf:
+                    tau = s[0] - self._t_ref
+                    wt = exp(tau / 14.0)
+                    phi7, dphi7 = self._eval_basis(tau)
+                    phi8 = np.empty(8, dtype=np.float64)
+                    dphi8 = np.empty(8, dtype=np.float64)
+                    phi8[:7] = phi7
+                    phi8[7] = tau
+                    dphi8[:7] = dphi7
+                    dphi8[7] = 1.0
+                    wp = wt * phi8
+                    wv = wt * 1.6 * dphi8
+                    p, v = s[1], s[2]
+                    atb_dp[0] += wp * (p[0] - ax0) + wv * v[0]
+                    atb_dp[1] += wp * (p[1] - ay0) + wv * v[1]
+                    ata_dp += np.outer(wp, phi8) + np.outer(wv, dphi8)
+                reg8 = np.array([1e-4, 2.5e-2, 2.5e-2, 2.5e-2, 2.5e-2, 2.5e-2, 2.5e-2, 0.05])
+                ata_dp += np.diag(reg8)
+                try:
+                    self._theta_xy_dp[0] = np.linalg.solve(ata_dp, atb_dp[0])
+                    self._theta_xy_dp[1] = np.linalg.solve(ata_dp, atb_dp[1])
+                except np.linalg.LinAlgError:
+                    self._theta_xy_dp[:, :7] = self._theta[:2, :]
+                    self._theta_xy_dp[:, 7] = 0.0
             self._fit_valid = True
         except np.linalg.LinAlgError:
             self._fit_valid = False
@@ -271,6 +307,12 @@ class CausalWavePredictor3D:
             for ch in range(5)
         ]
         dvals = [float(env * float(self._theta[ch, 1:] @ dphi[1:])) for ch in range(5)]
+        if self.enable_dp_drift_basis:
+            env_dp = exp(-tau / 16.0) if tau > 0.0 else 1.0
+            for ch in range(2):
+                th8 = self._theta_xy_dp[ch]
+                vals[ch] = float(th8[0] + (tau * env_dp) * th8[7] + env * float(th8[1:7] @ phi[1:]))
+                dvals[ch] = float(env_dp * th8[7] + env * float(th8[1:7] @ dphi[1:]))
         dx, dy, dz, nx, ny = vals
         vx, vy, vz, dnx, dny = dvals
 

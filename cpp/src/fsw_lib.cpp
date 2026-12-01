@@ -17,7 +17,7 @@
 namespace dm100::fsw {
 
 int fsw_abi_version() noexcept {
-    return 300;
+    return 310;
 }
 
 std::size_t fsw_controller_sizeof() noexcept {

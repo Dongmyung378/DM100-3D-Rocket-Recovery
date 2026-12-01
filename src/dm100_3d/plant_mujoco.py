@@ -102,6 +102,14 @@ class MuJoCoRocketBody:
         asds_deck_half_x_m: float = 45.0,
         asds_deck_half_y_m: float = 26.0,
         asds_deck_half_thickness_m: float = 1.75,
+        asds_deck_friction_mu: float | None = None,
+        use_crush_core_gear: bool = False,
+        gear_crush_yield_m: float = 0.24,
+        gear_crush_max_plastic_m: float = 0.25,
+        use_hydraulic_lockout: bool = False,
+        gear_lockout_delay_s: float = 0.45,
+        gear_lockout_stiffness_mult: float = 2.8,
+        gear_lockout_damping_mult: float = 1.5,
     ) -> None:
         self.vehicle = vehicle or DM100VehicleConfig()
         self.sloped_pad_enabled = bool(sloped_pad_enabled)
@@ -111,11 +119,25 @@ class MuJoCoRocketBody:
         )
         self.pad_radius_m = float(pad_radius_m)
         self.leg_stiffness_scale_4 = tuple(float(v) for v in leg_stiffness_scale_4)
+        self.use_crush_core_gear = bool(use_crush_core_gear)
+        self.gear_crush_yield_m = float(gear_crush_yield_m)
+        self.gear_crush_max_plastic_m = float(gear_crush_max_plastic_m)
+        self.use_hydraulic_lockout = bool(use_hydraulic_lockout)
+        self.gear_lockout_delay_s = float(gear_lockout_delay_s)
+        self.gear_lockout_stiffness_mult = float(gear_lockout_stiffness_mult)
+        self.gear_lockout_damping_mult = float(gear_lockout_damping_mult)
+        self.leg_plastic_crush_m: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self.lockout_blend: float = 0.0
         pad_n, pad_q = compute_pad_orientation(self.pad_slope_deg, self.pad_slope_azimuth_deg)
         self.pad_normal_enu = np.asarray(pad_n, dtype=np.float64)
         self.pad_quat_wxyz = np.asarray(pad_q, dtype=np.float64)
 
         self.asds_enabled = bool(asds_enabled)
+        self.asds_deck_friction_mu = (
+            float(asds_deck_friction_mu)
+            if asds_deck_friction_mu is not None
+            else float(self.vehicle.landing_gear.friction_coefficient)
+        )
         self.asds_half_x_m = float(asds_deck_half_x_m)
         self.asds_half_y_m = float(asds_deck_half_y_m)
         self.asds_pos_enu = np.array(
@@ -145,6 +167,7 @@ class MuJoCoRocketBody:
             asds_deck_half_x_m=self.asds_half_x_m,
             asds_deck_half_y_m=self.asds_half_y_m,
             asds_deck_half_thickness_m=asds_deck_half_thickness_m,
+            asds_deck_friction_mu=self.asds_deck_friction_mu,
         )
 
         # Resolve MuJoCo element IDs once
@@ -289,6 +312,9 @@ class MuJoCoRocketBody:
         child_izz = 0.0
         cg_tot = mp.cg_station_m
 
+        k_mult = 1.0 + (self.gear_lockout_stiffness_mult - 1.0) * self.lockout_blend
+        c_mult = 1.0 + (self.gear_lockout_damping_mult - 1.0) * self.lockout_blend
+
         for i, (bid, gid, jid, dof_adr) in enumerate(
             zip(self.leg_bids, self.leg_gids, self.leg_jids, self.leg_dof_adrs, strict=True)
         ):
@@ -299,9 +325,13 @@ class MuJoCoRocketBody:
             self.model.geom_conaffinity[gid] = 1 if active else 0
             self.model.jnt_range[jid] = (0.0, gear.max_leg_stroke_m if active else 1e-6)
             self.model.jnt_stiffness[jid] = (
-                gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] if active else 0.0
+                gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_mult
+                if active
+                else 0.0
             )
-            self.model.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m if active else 0.0
+            self.model.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m * c_mult if active else 0.0
+            if active and self.use_crush_core_gear:
+                self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
 
             dz = lz - cg_tot
             child_mass += FOOT_BODY_MASS_KG
@@ -719,6 +749,39 @@ class MuJoCoRocketBody:
         mujoco.mj_step(self.model, self.data)
         self.lock_stowed_legs()
 
+    def step_block2_gear_mechanics(self, has_touchdown: bool, t_since_td_s: float) -> None:
+        """Update v3.1.0 Block 2 honeycomb plastic crush-core & hydraulic collet lockout."""
+        if not self.struts_active or (
+            not self.use_crush_core_gear and not self.use_hydraulic_lockout
+        ):
+            return
+        gear = self.vehicle.landing_gear
+        if self.use_crush_core_gear:
+            y_m = self.gear_crush_yield_m
+            p_max = self.gear_crush_max_plastic_m
+            for i in range(4):
+                s_i = float(self.data.qpos[self.leg_qpos_adrs[i]])
+                sd_i = float(self.data.qvel[self.leg_dof_adrs[i]])
+                if sd_i > 0.0 and (s_i - self.leg_plastic_crush_m[i]) > y_m:
+                    new_p = min(s_i - y_m, p_max)
+                    if new_p > self.leg_plastic_crush_m[i]:
+                        self.leg_plastic_crush_m[i] = new_p
+                self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
+
+        if self.use_hydraulic_lockout:
+            if has_touchdown and t_since_td_s >= self.gear_lockout_delay_s:
+                u = max(0.0, min(1.0, (t_since_td_s - self.gear_lockout_delay_s) / 0.40))
+                self.lockout_blend = u * u * (3.0 - 2.0 * u)
+            else:
+                self.lockout_blend = 0.0
+            k_mult = 1.0 + (self.gear_lockout_stiffness_mult - 1.0) * self.lockout_blend
+            c_mult = 1.0 + (self.gear_lockout_damping_mult - 1.0) * self.lockout_blend
+            for i in range(4):
+                self.model.jnt_stiffness[self.leg_jids[i]] = (
+                    gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_mult
+                )
+                self.model.dof_damping[self.leg_dof_adrs[i]] = gear.per_leg_damping_n_s_m * c_mult
+
 
 def run_4leg_drop_test(
     *,
@@ -729,11 +792,26 @@ def run_4leg_drop_test(
     omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
     contact_dt_s: float = 0.002,
     vehicle: DM100VehicleConfig | None = None,
+    sloped_pad_enabled: bool = False,
+    pad_slope_deg: float = 0.0,
+    use_crush_core_gear: bool = False,
+    use_hydraulic_lockout: bool = False,
 ) -> DropTestResult:
     """Run an engine-off 3D 4-leg touchdown and 5 s upright standing stability drop test."""
     cfg = vehicle or DM100VehicleConfig()
     gear = cfg.landing_gear
-    body = MuJoCoRocketBody(cfg, timestep_s=contact_dt_s, gear_deployed=True, upper_attached=False)
+    body = MuJoCoRocketBody(
+        cfg,
+        timestep_s=contact_dt_s,
+        gear_deployed=True,
+        upper_attached=False,
+        sloped_pad_enabled=sloped_pad_enabled,
+        pad_slope_deg=pad_slope_deg,
+        use_crush_core_gear=use_crush_core_gear,
+        use_hydraulic_lockout=use_hydraulic_lockout,
+    )
+    if sloped_pad_enabled:
+        body.update_ground_surface(upper_attached=False, pos_xy_m=(0.0, 0.0))
     mp = body.update_mass_properties(mass_kg, 1.0, upper_attached=False, struts_active=True)
 
     # Place lowest footpad bottom at `initial_foot_clearance_m` above z = 0
@@ -762,6 +840,7 @@ def run_4leg_drop_test(
     max_sim_s = gear.settle_duration_s + 5.0
 
     while t < max_sim_s:
+        body.step_block2_gear_mechanics(t_td is not None, (t - t_td) if t_td is not None else 0.0)
         body.step_physics(dt_s=contact_dt_s)
         t += contact_dt_s
         cs = body.sample_contact()

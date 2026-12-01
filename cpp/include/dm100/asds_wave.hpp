@@ -31,6 +31,10 @@ struct AsdsWaveConfigCpp {
     double deck_half_thickness_m{1.75};
     std::uint64_t seed{23001};
     double rao_scale{1.0};
+    // v3.1.0 opt-in realistic ocean & barge DP extensions (0.0 == bit-exact v2.3.0)
+    double directional_spread_deg{0.0};
+    double dp_drift_amp_m{0.0};
+    double dp_drift_period_s{65.0};
 };
 
 struct DeckStateCpp {
@@ -99,6 +103,14 @@ public:
     double sin_barge_{0.0};
     double cos_wave_{1.0};
     double sin_wave_{0.0};
+    std::array<double, kNumComp> cos_wave_i_{};
+    std::array<double, kNumComp> sin_wave_i_{};
+    double dp_amp_x_{0.0};
+    double dp_amp_y_{0.0};
+    double dp_w_x_{0.0};
+    double dp_w_y_{0.0};
+    double dp_ph_x_{0.0};
+    double dp_ph_y_{0.0};
 
     void init(const AsdsWaveConfigCpp& c) noexcept {
         cfg = c;
@@ -112,6 +124,24 @@ public:
         const double rel_rad = w_rad - b_rad;
         const double cos_rel = std::cos(rel_rad);
         const double sin_rel = std::sin(rel_rad);
+
+        if (cfg.dp_drift_amp_m > 0.0) {
+            std::uint64_t dp_rng = cfg.seed ^ 0xA5D5202631000002ULL;
+            dp_ph_x_ = 2.0 * kPi * splitmix64_uniform01(dp_rng);
+            dp_ph_y_ = 2.0 * kPi * splitmix64_uniform01(dp_rng);
+            const double t_dp = std::max(15.0, cfg.dp_drift_period_s);
+            dp_w_x_ = (2.0 * kPi) / t_dp;
+            dp_w_y_ = (2.0 * kPi) / (1.37 * t_dp);
+            dp_amp_x_ = cfg.dp_drift_amp_m;
+            dp_amp_y_ = 0.85 * cfg.dp_drift_amp_m;
+        } else {
+            dp_amp_x_ = 0.0;
+            dp_amp_y_ = 0.0;
+            dp_w_x_ = 0.0;
+            dp_w_y_ = 0.0;
+            dp_ph_x_ = 0.0;
+            dp_ph_y_ = 0.0;
+        }
 
         const double hs = std::max(0.0, cfg.hs_m);
         const double tp = std::max(2.0, cfg.tp_s);
@@ -151,6 +181,11 @@ public:
         const double L = 2.0 * cfg.deck_half_x_m;
         const double B = 2.0 * cfg.deck_half_y_m;
 
+        std::uint64_t dir_rng = cfg.seed ^ 0xA5D5202631000001ULL;
+        const double spread_rad = (cfg.directional_spread_deg > 0.0)
+                                      ? deg2rad(cfg.directional_spread_deg)
+                                      : 0.0;
+
         for (int i = 0; i < kNumComp; ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const double w = 2.0 * kPi * freqs[ui];
@@ -163,9 +198,29 @@ public:
             amp_wave_[ui] = a;
             phase_wave_[ui] = ph;
 
+            double cos_rel_i = cos_rel;
+            double sin_rel_i = sin_rel;
+            if (spread_rad > 0.0) {
+                const double u1 = splitmix64_uniform01(dir_rng);
+                const double u2 = splitmix64_uniform01(dir_rng);
+                const double u3 = splitmix64_uniform01(dir_rng);
+                const double d_th = clamp_val(
+                    spread_rad * (2.0 * (u1 + u2 + u3 - 1.5)), -0.5 * kPi, 0.5 * kPi
+                );
+                const double w_rad_i = w_rad + d_th;
+                cos_wave_i_[ui] = std::cos(w_rad_i);
+                sin_wave_i_[ui] = std::sin(w_rad_i);
+                const double rel_i = w_rad_i - b_rad;
+                cos_rel_i = std::cos(rel_i);
+                sin_rel_i = std::sin(rel_i);
+            } else {
+                cos_wave_i_[ui] = cos_wave_;
+                sin_wave_i_[ui] = sin_wave_;
+            }
+
             // Spatial hull-footprint diffraction averaging (short waves average out over 90x52 m)
-            const double kx = k * cos_rel;
-            const double ky = k * sin_rel;
+            const double kx = k * cos_rel_i;
+            const double ky = k * sin_rel_i;
             const double diff_x = sinc_unnorm(0.5 * kx * L);
             const double diff_y = sinc_unnorm(0.5 * ky * B);
             const double diff_heave = std::abs(diff_x * diff_y);
@@ -181,26 +236,26 @@ public:
             eval_rao_2nd_order(w, wn_roll, 0.30, mag_r, ph_r);
             // Roll diffraction averages over length L and beam B
             const double diff_roll = std::abs(diff_x) * std::abs(sinc_unnorm(0.35 * ky * B));
-            a_roll_[ui] = cfg.rao_scale * 0.58 * ka * sin_rel * std::min(1.45, mag_r * diff_roll);
+            a_roll_[ui] = cfg.rao_scale * 0.58 * ka * sin_rel_i * std::min(1.45, mag_r * diff_roll);
             ph_roll_[ui] = ph + ph_r + 0.5 * kPi;
 
             double mag_p = 0.0, ph_p = 0.0;
             eval_rao_2nd_order(w, wn_pitch, 0.35, mag_p, ph_p);
             const double diff_pitch = std::abs(diff_y) * std::abs(sinc_unnorm(0.35 * kx * L));
-            a_pitch_[ui] = -cfg.rao_scale * 0.42 * ka * cos_rel * std::min(1.25, mag_p * diff_pitch);
+            a_pitch_[ui] = -cfg.rao_scale * 0.42 * ka * cos_rel_i * std::min(1.25, mag_p * diff_pitch);
             ph_pitch_[ui] = ph + ph_p + 0.5 * kPi;
 
             // Surge & sway wave-orbital response attenuated by DP thrusters + hull inertia
             const double surge_att = 0.30 * diff_heave / (1.0 + 0.12 * w * w);
-            a_surge_[ui] = cfg.rao_scale * a * cos_rel * surge_att;
+            a_surge_[ui] = cfg.rao_scale * a * cos_rel_i * surge_att;
             ph_surge_[ui] = ph - 0.5 * kPi;
 
             const double sway_att = 0.36 * diff_heave / (1.0 + 0.12 * w * w);
-            a_sway_[ui] = cfg.rao_scale * a * sin_rel * sway_att;
+            a_sway_[ui] = cfg.rao_scale * a * sin_rel_i * sway_att;
             ph_sway_[ui] = ph - 0.5 * kPi;
 
             // Small quartering-sea yaw excursion (DP yaw-hold keeps < ~1 deg)
-            const double yaw_gain = 0.08 * ka * sin_rel * cos_rel * diff_heave;
+            const double yaw_gain = 0.08 * ka * sin_rel_i * cos_rel_i * diff_heave;
             a_yaw_[ui] = cfg.rao_scale * yaw_gain;
             ph_yaw_[ui] = ph + 0.25 * kPi;
         }
@@ -210,10 +265,10 @@ public:
         if (!cfg.enabled || cfg.hs_m <= 0.0) return 0.0;
         const double dx = x_enu_m - cfg.anchor_xy_m[0];
         const double dy = y_enu_m - cfg.anchor_xy_m[1];
-        const double proj = dx * cos_wave_ + dy * sin_wave_;
         double eta = 0.0;
         for (int i = 0; i < kNumComp; ++i) {
             const auto ui = static_cast<std::size_t>(i);
+            const double proj = dx * cos_wave_i_[ui] + dy * sin_wave_i_[ui];
             eta += amp_wave_[ui] * std::cos(omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui]);
         }
         return eta;
@@ -259,15 +314,29 @@ public:
         }
 
         // Rotate surge/sway from barge-heading frame into ENU world frame
-        const double ex = cfg.anchor_xy_m[0] + cos_barge_ * sx - sin_barge_ * sy;
-        const double ey = cfg.anchor_xy_m[1] + sin_barge_ * sx + cos_barge_ * sy;
+        double ex = cfg.anchor_xy_m[0] + cos_barge_ * sx - sin_barge_ * sy;
+        double ey = cfg.anchor_xy_m[1] + sin_barge_ * sx + cos_barge_ * sy;
         const double ez = cfg.deck_mean_z_m + sz;
-        const double vx = cos_barge_ * sx_d - sin_barge_ * sy_d;
-        const double vy = sin_barge_ * sx_d + cos_barge_ * sy_d;
+        double vx = cos_barge_ * sx_d - sin_barge_ * sy_d;
+        double vy = sin_barge_ * sx_d + cos_barge_ * sy_d;
         const double vz = sz_d;
-        const double ax = cos_barge_ * sx_dd - sin_barge_ * sy_dd;
-        const double ay = sin_barge_ * sx_dd + cos_barge_ * sy_dd;
+        double ax = cos_barge_ * sx_dd - sin_barge_ * sy_dd;
+        double ay = sin_barge_ * sx_dd + cos_barge_ * sy_dd;
         const double az = sz_dd;
+
+        // v3.1.0 low-frequency DP station-keeping drift (0.0 when disabled -> bit-exact v2.3.0)
+        if (dp_amp_x_ > 0.0) {
+            const double anx = dp_w_x_ * t_s + dp_ph_x_;
+            const double any = dp_w_y_ * t_s + dp_ph_y_;
+            const double cx = std::cos(anx), sx_dp = std::sin(anx);
+            const double cy_dp = std::cos(any), sy_dp = std::sin(any);
+            ex += dp_amp_x_ * cx;
+            vx -= dp_amp_x_ * dp_w_x_ * sx_dp;
+            ax -= dp_amp_x_ * dp_w_x_ * dp_w_x_ * cx;
+            ey += dp_amp_y_ * cy_dp;
+            vy -= dp_amp_y_ * dp_w_y_ * sy_dp;
+            ay -= dp_amp_y_ * dp_w_y_ * dp_w_y_ * cy_dp;
+        }
 
         // Exact ZYX Euler (yaw_tot = barge_heading + psi, pitch = th, roll = phi)
         const double yaw_tot = deg2rad(cfg.barge_heading_deg) + psi;

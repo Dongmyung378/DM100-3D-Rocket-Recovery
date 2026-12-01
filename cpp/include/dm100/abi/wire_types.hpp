@@ -499,6 +499,8 @@ struct GncV2ConfigCpp {
     bool cbf_enabled{false};
     double rl_residual_xy_max_m_s2{1.8};
     double rl_residual_z_max_m_s2{1.2};
+    // v3.1.0 Block 2 high-margin GNC hardening (opt-in; default false == bit-exact v3.0.0)
+    bool use_block2_margin_hardening{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

@@ -695,15 +695,22 @@ private:
         double tau_xy = 0.0, tau_z = 0.0;
         Vec3 bounds{};
         if (matched_dob) {
-            const bool asds_glide_dob = gnc_v2.use_asds_landing && (!pkt.upper_attached) &&
-                                        (pkt.engine_throttle < 0.01) && (pkt.fin_extension > 0.5);
+            const bool asds_glide_dob =
+                (gnc_v2.use_asds_landing || gnc_v2.use_block2_margin_hardening) &&
+                (!pkt.upper_attached) && (pkt.engine_throttle < 0.01) && (pkt.fin_extension > 0.5);
             const bool asds_eb_idle_dob = gnc_v2.use_asds_landing && (!pkt.upper_attached) &&
                                           (pkt.engine_throttle >= 0.01) &&
                                           (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5);
+            const bool block2_ign_dob =
+                gnc_v2.use_block2_margin_hardening && (!pkt.upper_attached) &&
+                (pkt.engine_throttle >= 0.01) && (ft.dynamic_pressure_pa > 3'500.0);
             const double u_q_gl = clamp_val((ft.dynamic_pressure_pa - 12'000.0) / 3'000.0, 0.0, 1.0);
             const double s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl);
-            const double tau_gl = 0.08 + 0.10 * s_q_gl;
-            tau_xy = asds_eb_idle_dob ? 0.08 : (asds_glide_dob ? tau_gl : 0.50);
+            const double tau_gl =
+                gnc_v2.use_block2_margin_hardening ? (0.08 + 0.04 * s_q_gl) : (0.08 + 0.10 * s_q_gl);
+            tau_xy = asds_eb_idle_dob
+                         ? 0.08
+                         : (asds_glide_dob ? tau_gl : (block2_ign_dob ? 0.14 : 0.50));
             tau_z = 0.25;
             bounds = asds_eb_idle_dob ? Vec3{700'000.0, 700'000.0, 18'000.0}
                                       : (asds_glide_dob ? Vec3{680'000.0, 680'000.0, 18'000.0}

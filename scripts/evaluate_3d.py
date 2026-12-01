@@ -29,7 +29,7 @@ for _env_var in (
 import numpy as np  # noqa: E402
 
 from dm100_3d._backend import active_backend_name, use_cpp_full_engine  # noqa: E402
-from dm100_3d.config import GncV2Config, PhysicsV2Config  # noqa: E402
+from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config  # noqa: E402
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
 from dm100_3d.validation_suites import (  # noqa: E402
@@ -46,6 +46,14 @@ HERO_REPLAY_CASES = frozenset(
 )
 
 
+def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
+    if preset == "legacy":
+        return DM100VehicleConfig()
+    if preset == "block2":
+        return DM100VehicleConfig.block2()
+    raise ValueError(f"Unknown vehicle preset: {preset!r}")
+
+
 def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
     if preset == "legacy":
         return PhysicsV2Config()
@@ -57,6 +65,10 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.full_v2()
     if preset == "asds":
         return PhysicsV2Config.asds_v23()
+    if preset == "block2":
+        return PhysicsV2Config.block2_v31()
+    if preset == "asds_wet":
+        return PhysicsV2Config.asds_wet_v31()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -71,6 +83,10 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.full_v2()
     if preset == "asds":
         return GncV2Config.asds_v23()
+    if preset == "block2":
+        return GncV2Config.block2_v31()
+    if preset == "asds_wet":
+        return GncV2Config.asds_wet_v31()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -82,7 +98,7 @@ def _derive_sensor_seed(case_seed: int, *, physics_preset: str, case_index: int)
 
 
 def _run_one(
-    payload: tuple[Scenario3D, int, str | None, frozenset[str], str, str, bool],
+    payload: tuple[Any, ...],
 ) -> dict[str, Any]:
     (
         scen,
@@ -95,20 +111,28 @@ def _run_one(
         rl_mode,
         rl_weights,
         cbf_enabled,
+        vehicle_preset,
     ) = payload
     want_replay = replay_dir_str is not None and scen.name in replay_allowlist
     t0 = perf_counter()
     try:
-        phys_v2 = (
-            scen.physics_v2
-            if (scen.physics_v2 is not None and phys_preset != "legacy")
-            else _resolve_physics_v2(phys_preset)
-        )
-        gnc_v2 = (
-            scen.gnc_v2
-            if (scen.gnc_v2 is not None and gnc_preset != "legacy")
-            else _resolve_gnc_v2(gnc_preset)
-        )
+        vehicle = _resolve_vehicle(vehicle_preset)
+        if scen.physics_v2 is not None and phys_preset != "legacy":
+            phys_v2 = scen.physics_v2
+            if phys_preset in ("block2", "asds_wet"):
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                )
+        else:
+            phys_v2 = _resolve_physics_v2(phys_preset)
+        if scen.gnc_v2 is not None and gnc_preset != "legacy":
+            gnc_v2 = scen.gnc_v2
+            if gnc_preset in ("block2", "asds_wet"):
+                gnc_v2 = replace(gnc_v2, use_block2_margin_hardening=True)
+        else:
+            gnc_v2 = _resolve_gnc_v2(gnc_preset)
         if rl_mode != "none" or cbf_enabled:
             gnc_v2 = replace(
                 gnc_v2,
@@ -121,6 +145,7 @@ def _run_one(
         )
         summary, frames = run_flight_3d(
             scen,
+            vehicle=vehicle,
             sim_config=SimConfig3D(
                 record_replay=want_replay,
                 seed=scen.seed,
@@ -131,6 +156,7 @@ def _run_one(
             ),
         )
         summary["wall_time_s"] = perf_counter() - t0
+        summary["vehicle_preset"] = vehicle_preset
         summary["physics_v2_preset"] = phys_preset
         summary["gnc_v2_preset"] = gnc_preset
         summary["strict_fsw_isolation"] = strict_fsw_isolation
@@ -261,16 +287,22 @@ def main() -> None:
         help="Use legacy shard-local case_index for sensor_seed (reproduces v2.0.0 archives)",
     )
     parser.add_argument(
+        "--vehicle-preset",
+        default="legacy",
+        choices=["legacy", "block2"],
+        help="Vehicle hardware specification ('legacy' or 'block2')",
+    )
+    parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds"],
-        help="PhysicsV2Config preset ('legacy', 'm1', 'm2', 'full', or 'asds')",
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
+        help="PhysicsV2Config preset ('legacy', 'm1', 'm2', 'full', 'asds', 'block2', 'asds_wet')",
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds"],
-        help="GncV2Config preset ('legacy', 'm1', 'm2', 'full', or 'asds')",
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
+        help="GncV2Config preset ('legacy', 'm1', 'm2', 'full', 'asds', 'block2', 'asds_wet')",
     )
     parser.add_argument(
         "--strict-fsw-isolation",
@@ -353,6 +385,7 @@ def main() -> None:
                         args.rl_mode,
                         args.rl_weights,
                         args.cbf,
+                        args.vehicle_preset,
                     ),
                 ): c.name
                 for idx, c in pending
