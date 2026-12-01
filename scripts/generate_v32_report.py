@@ -127,9 +127,8 @@ def _make_sensor_fdir_chart(sf_rows: list[dict[str, Any]], out_path: Path) -> No
     ax2.axvline(2.0, color="#d62728", linestyle="--", linewidth=1.3, label="Spec Limit (2.0 m)")
     ax2.set_xlim(0.0, 2.25)
     ax2.set_ylim(0.0, 105.0)
-    ax2.set_xlabel(
-        "Touchdown Position Error [m] (clipped at 2.5 m)", fontsize=10, fontweight="bold"
-    )
+    ax2.set_xlim(0.0, 2.15)
+    ax2.set_xlabel("Touchdown Position Error [m]", fontsize=10, fontweight="bold")
     ax2.set_ylabel("Cumulative Flights (%)", fontsize=10, fontweight="bold")
     ax2.set_title(
         "B. Precision Landing Accuracy Under Active Sensor Faults",
@@ -175,72 +174,77 @@ def _make_tps_pogo_fts_chart(mc_rows: list[dict[str, Any]], out_path: Path) -> N
     fig.patch.set_facecolor("white")
 
     ax = axes[0]
-    ax.hist(pogo_g, bins=28, color="#1f77b4", edgecolor="#1b365d", alpha=0.85)
-    ax.axvline(0.50, color="#d62728", linestyle="--", linewidth=1.6, label="Limit (0.50 g)")
+    ax.hist(pogo_g, bins=26, color="#1f77b4", edgecolor="#1b365d", alpha=0.88)
+    ax.xaxis.set_major_locator(plt.MaxNLocator(5))
+    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.34)
     ax.set_xlabel("Peak Longitudinal POGO [g]", fontsize=9.5, fontweight="bold")
-    ax.set_ylabel("Flight Count", fontsize=9.5, fontweight="bold")
+    ax.set_ylabel("Flight Count (mc-1000)", fontsize=9.5, fontweight="bold")
     ax.set_title("A. 1-Mode Longitudinal POGO (14–22 Hz)", fontsize=10.5, fontweight="bold")
     ax.grid(axis="y", alpha=0.28, linestyle=":")
+    pogo_margin = 0.50 / max(max(pogo_g), 1e-9)
     pogo_box = (
+        f"Spec Limit: 0.50 g ({pogo_margin:.1f}x margin)\n"
         f"Max: {max(pogo_g):.4f} g\nP99: {_pct(pogo_g, 99):.4f} g\nMean: {np.mean(pogo_g):.4f} g"
     )
     ax.text(
+        0.04,
         0.96,
-        0.82,
         pogo_box,
         transform=ax.transAxes,
-        ha="right",
+        ha="left",
         va="top",
-        fontsize=8.5,
-        bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "#cccccc"},
+        fontsize=8.3,
+        bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#d62728"},
     )
-    ax.legend(loc="upper center", fontsize=8.5)
 
     ax = axes[1]
-    ax.hist(tps_k, bins=28, color="#ff7f0e", edgecolor="#8c3b00", alpha=0.85)
-    ax.axvline(1550.0, color="#d62728", linestyle="--", linewidth=1.6, label="TPS Limit (1550 K)")
+    ax.hist(tps_k, bins=26, color="#ff7f0e", edgecolor="#8c3b00", alpha=0.88)
+    ax.xaxis.set_major_locator(plt.MaxNLocator(6))
+    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.34)
     ax.set_xlabel("Peak 1D TPS Surface Temperature [K]", fontsize=9.5, fontweight="bold")
-    ax.set_ylabel("Flight Count", fontsize=9.5, fontweight="bold")
+    ax.set_ylabel("Flight Count (mc-1000)", fontsize=9.5, fontweight="bold")
     ax.set_title("B. 1D TPS Temperature & Heat Load", fontsize=10.5, fontweight="bold")
     ax.grid(axis="y", alpha=0.28, linestyle=":")
+    tps_margin = 1550.0 / max(max(tps_k), 1.0)
     tps_box = (
+        f"TPS Limit: 1550 K ({tps_margin:.1f}x margin)\n"
         f"Max T: {max(tps_k):.1f} K\n"
         f"P99 T: {_pct(tps_k, 99):.1f} K\n"
         f"Max Q_tot: {max(heat_mj):.2f} MJ/m^2"
     )
     ax.text(
-        0.55,
-        0.82,
+        0.04,
+        0.96,
         tps_box,
         transform=ax.transAxes,
         ha="left",
         va="top",
-        fontsize=8.5,
-        bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "#cccccc"},
+        fontsize=8.3,
+        bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#d62728"},
     )
-    ax.legend(loc="upper right", fontsize=8.5)
 
     ax = axes[2]
-    ax.hist(fts_km, bins=28, color="#2ca02c", edgecolor="#165016", alpha=0.85)
+    ax.hist(fts_km, bins=28, color="#2ca02c", edgecolor="#165016", alpha=0.88)
     ax.axvline(25.0, color="#d62728", linestyle="--", linewidth=1.6, label="FTS Corridor (25 km)")
+    ax.set_xlim(0.0, 26.5)
     ax.set_xlabel("Max Ascent Ballistic IIP Cross-Track [km]", fontsize=9.5, fontweight="bold")
-    ax.set_ylabel("Flight Count", fontsize=9.5, fontweight="bold")
+    ax.set_ylabel("Flight Count (mc-1000)", fontsize=9.5, fontweight="bold")
     ax.set_title("C. Real-Time Ascent FTS Safety Corridor", fontsize=10.5, fontweight="bold")
     ax.grid(axis="y", alpha=0.28, linestyle=":")
     fts_box = (
         f"Max: {max(fts_km):.2f} km\nP99: {_pct(fts_km, 99):.2f} km\nMean: {np.mean(fts_km):.2f} km"
     )
     ax.text(
-        0.96,
+        0.95,
         0.78,
         fts_box,
         transform=ax.transAxes,
         ha="right",
         va="top",
-        fontsize=8.5,
-        bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "#cccccc"},
+        fontsize=8.4,
+        bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#cccccc"},
     )
-    ax.legend(loc="upper right", fontsize=8.5)
+    ax.legend(loc="upper right", fontsize=8.4)
 
     n_pass = sum(1 for r in mc_rows if r.get("requirements_passed"))
     n_cat = sum(1 for r in mc_rows if r.get("catastrophic_failure"))
@@ -293,41 +297,59 @@ def _make_tower_ullage_sso_chart(
     fig.patch.set_facecolor("white")
 
     ax1.hist(twr, bins=26, color="#17becf", edgecolor="#0f5c66", alpha=0.88)
-    ax1.axvline(0.5, color="#d62728", linestyle="--", linewidth=1.6, label="Min Clearance (0.5 m)")
-    ax1.set_xlim(0.0, max(max(twr) + 1.0, 14.0))
     ax1.set_xlabel("Minimum 3D Booster-to-Tower Clearance [m]", fontsize=10, fontweight="bold")
     ax1.set_ylabel("Flight Count (mc-1000)", fontsize=10, fontweight="bold")
     ax1.set_title(
         "A. 36 m Launch Tower Clearance (+1.2 deg Pitch-Away)", fontsize=11, fontweight="bold"
     )
     ax1.grid(axis="y", alpha=0.28, linestyle=":")
+    twr_margin = min(twr) / 0.5
     ax1.text(
         0.04,
-        0.84,
+        0.95,
+        f"Spec Min: 0.50 m ({twr_margin:.1f}x margin)\n"
         f"Min Clearance: {min(twr):.2f} m\nMean Clearance: {np.mean(twr):.2f} m\n"
         f"Zero-g Ullage 0-Cavitation: {ull_ok}/{len(mc_rows)}\n"
         f"Hold-Down Pad Aborts: {pad_ok}/{len(pad_aborts)} safe",
         transform=ax1.transAxes,
         ha="left",
         va="top",
-        fontsize=8.8,
-        bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "edgecolor": "#bbbbbb"},
+        fontsize=8.5,
+        bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "edgecolor": "#d62728"},
     )
-    ax1.legend(loc="center left", fontsize=8.5)
 
     east_lbl = f"East 90 deg LEO (n={len(east_incl)}, mean={np.mean(east_incl):.2f} deg)"
-    ax2.hist(east_incl, bins=16, color="#1f77b4", alpha=0.85, edgecolor="#103d5e", label=east_lbl)
+    east_w = np.full(len(east_incl), 100.0 / max(len(east_incl), 1))
+    ax2.hist(
+        east_incl,
+        bins=np.linspace(36.0, 38.0, 9),
+        weights=east_w,
+        color="#1f77b4",
+        alpha=0.88,
+        edgecolor="#103d5e",
+        label=east_lbl,
+    )
     if sso_incl:
         sso_lbl = f"Polar 213 deg SSO (n={len(sso_incl)}, mean={np.mean(sso_incl):.2f} deg)"
-        ax2.hist(sso_incl, bins=8, color="#9467bd", alpha=0.90, edgecolor="#4b2a68", label=sso_lbl)
-    ax2.axvline(97.8, color="#d62728", linestyle="--", linewidth=1.5, label="SSO Target (97.8 deg)")
+        sso_w = np.full(len(sso_incl), 100.0 / max(len(sso_incl), 1))
+        ax2.hist(
+            sso_incl,
+            bins=np.linspace(96.0, 99.5, 9),
+            weights=sso_w,
+            color="#9467bd",
+            alpha=0.90,
+            edgecolor="#4b2a68",
+            label=sso_lbl,
+        )
+    ax2.axvline(97.8, color="#d62728", linestyle="--", linewidth=1.6, label="SSO Target (97.8 deg)")
+    ax2.set_xlim(32.0, 102.0)
     ax2.set_xlabel("3D WGS84 J2 Stage-2 Orbital Inclination [deg]", fontsize=10, fontweight="bold")
-    ax2.set_ylabel("Flight Count", fontsize=10, fontweight="bold")
+    ax2.set_ylabel("Share of Mission Class (%)", fontsize=10, fontweight="bold")
     ax2.set_title(
         "B. Multi-Azimuth Launch Inclination Verification", fontsize=11, fontweight="bold"
     )
     ax2.grid(axis="y", alpha=0.28, linestyle=":")
-    ax2.legend(loc="upper center", fontsize=8.5, framealpha=0.95)
+    ax2.legend(loc="upper center", fontsize=8.4, framealpha=0.95)
 
     fig.suptitle(
         "DM100 3D v3.2.0 Hold-Down Pad Abort, Tower Clearance, Ullage & Multi-Azimuth SSO",
