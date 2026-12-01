@@ -316,6 +316,8 @@ def plot_margin_audit_chart(
             fontsize=7.8,
             fontweight="bold",
             color=col,
+            bbox={"facecolor": "#F8FAFC", "edgecolor": "none", "alpha": 0.85, "pad": 1.0},
+            zorder=6,
         )
 
     ax.set_yticks(y)
@@ -449,18 +451,24 @@ def plot_mass_payload_pareto(
         "S2 Vac\nPropellant",
         "NET LAUNCH\nMASS DELTA",
     ]
-    deltas = [-150.0, +150.0, -430.0, +430.0, 0.0]
+    deltas = [
+        b2.propellant.rcs_propellant_kg - leg.propellant.rcs_propellant_kg,
+        b2.geometry.gear_mass_kg - leg.geometry.gear_mass_kg,
+        b2.upper_stage.dry_mass_kg - leg.upper_stage.dry_mass_kg,
+        b2.upper_stage.propellant_mass_kg - leg.upper_stage.propellant_mass_kg,
+        b2.launch_mass_kg - leg.launch_mass_kg,
+    ]
     cols = ["#F97316", "#10B981", "#8B5CF6", "#0284C7", "#0F172A"]
     x = np.arange(len(cats))
     ax2.bar(x, deltas, color=cols, edgecolor="#0F172A", width=0.58)
     ax2.axhline(0.0, color="#334155", linewidth=1.2)
     for xi, dv in zip(x, deltas, strict=True):
         sign = "+" if dv > 0 else ""
-        off = 22.0 if dv >= 0 else -38.0
+        off = 22.0 if dv >= 0 else -42.0
         ax2.text(xi, dv + off, f"{sign}{dv:.0f} kg", ha="center", fontweight="bold", fontsize=8.8)
     ax2.set_xticks(x)
     ax2.set_xticklabels(cats, fontsize=8.5)
-    ax2.set_ylim(-520.0, 540.0)
+    ax2.set_ylim(-580.0, 580.0)
     ax2.set_ylabel("Mass Reallocation vs v3.0.0 Legacy (kg)", fontweight="bold")
     ax2.set_title(
         "Block 2 Exact Mass-Neutral Trade (Delta-m = 0.0 kg)\n"
@@ -529,12 +537,22 @@ def plot_wet_asds_comparison(
         ax.grid(axis="y", linestyle=":", alpha=0.6)
         ax.legend(loc="upper right", fontsize=7.6)
 
+    dry_pass = (
+        100.0 * sum(1 for r in dry_rows if r.get("requirements_passed")) / max(len(dry_rows), 1)
+    )
+    dry_cat = sum(1 for r in dry_rows if r.get("catastrophic_failure"))
+    wet_pass = (
+        100.0 * sum(1 for r in wet_rows if r.get("requirements_passed")) / max(len(wet_rows), 1)
+    )
+    wet_cat = sum(1 for r in wet_rows if r.get("catastrophic_failure"))
     fig.suptitle(
-        "DM100 3D v3.1.0 Block 2 Wet ASDS (Low-mu + Cosine-2s Spread + DP Drift) vs v3.0 Dry ASDS",
-        fontsize=11.0,
+        "DM100 3D v3.1.0 Block 2 Wet ASDS vs v3.0 Dry ASDS\n"
+        f"(v3.0 Dry: {dry_pass:.2f}%, {dry_cat} cat  |  "
+        f"v3.1 Wet low-mu + Spread + DP: {wet_pass:.2f}%, {wet_cat} cat)",
+        fontsize=10.6,
         fontweight="bold",
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.93])
+    fig.tight_layout(rect=[0, 0, 1, 0.90])
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=180)
     plt.close(fig)

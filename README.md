@@ -1,8 +1,12 @@
-# DM100 3D v3.0.0 — 12,000-Flight Certification, Pure C++20 CBF-QP AI-Hybrid GNC, ASDS 6DOF Ocean Landing & UE 5.4 Cinematics
+# DM100 3D v3.1.0 — Block 2 Mass-Neutral (`Δm = 0 kg`) 100% Certification, Wet ASDS, Pure C++20 CBF-QP AI-Hybrid GNC & UE 5.4 3-Way OOD Split-Screen
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `~9 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **JONSWAP Sea State 2–5 6DOF heaving/rolling/pitching ocean drone ship (`91 m × 52 m` ASDS)** via **causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **Octagrabber post-touchdown deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch, **Block 2 Mass-Neutral (`Δm = 0.0 kg`) Reusable Booster + Wet-Deck ASDS 6DOF Ocean Recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library (`ABI 310`) — `~9 s/flight` on Kaggle CPU, `31 pm–1.39 nm` Golden Reference parity, host-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **wet (`μ ∈ [0.25, 0.40]`), Cosine-2s directionally spread, DP-drifting JONSWAP Sea State 2–5 6DOF ocean drone ship (`91 m × 52 m` ASDS)** via **8-dim DP-aware causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **aluminum honeycomb crush-core + hydraulic collet lockout landing gear**, **forged titanium lattice grid fins (`0.95 m²/fin`, `τ = 45 ms`, CSI `PM ≥ 42.6°`)**, **Octagrabber deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+
+| UE 5.4 3-Way Split-Screen OOD Showcase (`Pure MPC` vs `Pure RL` vs `Hybrid RL+MPC+CBF`) |
+| :---: |
+| ![UE 5.4 3-Way Split-Screen OOD Showcase](docs/media/v31_01_3way_ood_split.jpg) |
 
 | ASDS Sea State 3 Nominal Drone-Ship Landing (`0.018 m`) | ASDS Sea State 4 Rough Sea + 45 s GPS Blackout (`0.061 m`) |
 | :---: | :---: |
@@ -11,6 +15,29 @@ High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (
 | ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
 | **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
 | ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
+
+---
+
+## Verified DM100 3D v3.1.0 — Block 2 Mass-Neutral Hardware Trade, Wet ASDS & 3-Tier Margin Certification (`1,708` Flights, `0` Catastrophic)
+
+All **1,708 `float64` RK4 closed-loop 6DOF Block 2 flights** were certified on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, strict SIL `cpp_full`, `ABI 310`)** under an exact mass-neutral trade (`Δm = 0.0 kg`, `100,000.0 kg` GLOW, `1,800.0 kg` LEO 700 km payload): `-150 kg` Stage 1 RCS → `+150 kg` honeycomb crush-core + hydraulic collet lockout legs, mass-neutral forged titanium lattice grid fins (`0.95 m²/fin`, `τ = 0.045 s`, `90°/s`, 9/9 Bode CSI `PM ≥ 42.6°`), High-Pc Methalox (`S1 Isp = 344 s`, `S2 Vac Isp = 395 s`), and `-480 kg` composite Stage 2 dry structure (`1,070 kg`) → `+480 kg` vacuum propellant (`21,130 kg`).
+
+| Suite | Vehicle / Environment | Cases | Passed | Pass Rate | 95% Wilson CI | Catastrophic | Key Certified Margins (`v3.1.0 Block 2`) |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |
+| **`mc-1000` (RTLS)** | **Block 2 (`Δm = 0.0 kg`)** | 1,000 | **1,000** | **`100.00%`** | `[99.62%, 100.00%]` | **`0 / 1,000`** | **3/3 propellants `≤ 94.82%` (`≥ 5.18%` res)**; **19/20 safety limits `≤ 90.0%`** (`999/1,000` on ang accel, `P99 = 80.1%`); `FDIR FP = 0` |
+| **`fault-mc-160`** | **Block 2 (EO + Fin-Jam FDIR)** | 160 | **160** | **`100.00%`** | `[97.66%, 100.00%]` | **`0 / 160`** | S1–S3 Engine-Out **`120/120`**, S4 Fin-Jam **`40/40`**, `FDIR FP = 0` |
+| **`edge-v2`** | **Block 2 (48 Boundary Corners)** | 48 | **48** | **`100.00%`** | `[92.59%, 100.00%]` | **`0 / 48`** | First-ever **48/48 (100%)** deterministic boundary sweep (`cat = 0`, `FP = 0`) |
+| **`mc-asds-wet`** | **Block 2 Wet ASDS (`μ ∈ [0.25, 0.40]` + Spread + DP)** | 500 | **490** | **`98.00%`** | `[96.36%, 98.91%]` | **`0 / 500`** | **500/500 upright on wet barge** (`+3.50%p` vs `v3.0` Dry ASDS `94.50%, 6 cat`); median crush-core `5.7 cm` (max `18.4 cm`); host-invariant 3-probe MPC |
+
+| Full 23-Metric Margin Audit (`v3.1` Block 2 vs `v3.0` Legacy) | Mass-Margin-Payload Pareto & Exact `Δm = 0 kg` Trade |
+| :---: | :---: |
+| ![Block 2 23-Metric Margin Audit](docs/results/charts/v31_block2_margin_audit.png) | ![Block 2 Mass-Margin-Payload Pareto](docs/results/charts/v31_mass_payload_pareto.png) |
+
+| Wet ASDS (`μ ∈ [0.25, 0.40]` + Cosine-2s Spread + DP Drift) vs `v3.0` Dry ASDS |
+| :---: |
+| ![Block 2 Wet ASDS Comparison](docs/results/charts/v31_wet_asds_comparison.png) |
+
+Full `v3.1.0` Block 2 margin audit, Pareto trade & Wet ASDS report: [docs/results/v3_1_block2_report.md](docs/results/v3_1_block2_report.md) · **UE 5.4 3-Way Split-Screen OOD Showcase Video**: `artifacts/showcase_v31/dm100_v31_3way_ood_split.mp4` (`1920×1080`, `30/1` CFR H.264, live deck-relative telemetry + real-time C++20 CBF-QP safety barrier HUD).
 
 ---
 
