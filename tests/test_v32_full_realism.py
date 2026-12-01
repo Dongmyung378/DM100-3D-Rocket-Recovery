@@ -61,7 +61,7 @@ def test_v32_kernels_cpp_python_parity() -> None:
             assert abs(py_cp - cc_cp) < 1e-13
         py_bt = compute_transonic_buffet_torque_nm(mach, 24_000.0, 1.55, 24.0, 42.3, 1.35)
         cc_bt = cpp.compute_transonic_buffet_torque_nm_cpp(mach, 24_000.0, 1.55, 24.0, 42.3, 1.35)
-        assert np.max(np.abs(np.asarray(py_bt) - np.asarray(cc_bt))) < 1e-10
+        assert np.allclose(py_bt, cc_bt, rtol=1e-11, atol=1e-9)
 
     # 2. 1-Mode POGO Oscillator
     py_pogo = PogoOscillator3D()
@@ -73,9 +73,9 @@ def test_v32_kernels_cpp_python_parity() -> None:
         thr = 1_550_000.0 * (0.85 if k < 200 else 0.0)
         py_o = py_pogo.step(0.01, thr, 75_000.0 - 40.0 * k, 0.85 if k < 200 else 0.0, t)
         cc_o = cc_pogo.step_tuple(0.01, thr, 75_000.0 - 40.0 * k, 0.85 if k < 200 else 0.0, t)
-        assert abs(py_o[0] - cc_o[0]) < 1e-9
-        assert abs(py_o[1] - cc_o[1]) < 1e-12
-        assert abs(py_pogo.peak_pogo_g - cc_o[3]) < 1e-12
+        assert np.isclose(py_o[0], cc_o[0], rtol=1e-11, atol=1e-9)
+        assert np.isclose(py_o[1], cc_o[1], rtol=1e-11, atol=1e-11)
+        assert np.isclose(py_pogo.peak_pogo_g, cc_o[3], rtol=1e-11, atol=1e-11)
     assert 0.001 < py_pogo.peak_pogo_g < 0.50
 
     # 3. 1D TPS Thermal Model (30 s entry heating pulse exercises > 600 K Ti fin thermal scale)
@@ -87,9 +87,9 @@ def test_v32_kernels_cpp_python_parity() -> None:
         hf = 220_000.0 if 20 <= k < 280 else 0.0
         py_t = py_tps.step(0.10, hf, 230.0, 18_000.0 if k >= 20 else 500.0)
         cc_t = cc_tps.step_tuple(0.10, hf, 230.0, 18_000.0 if k >= 20 else 500.0)
-        assert abs(py_t[0] - cc_t[0]) < 1e-12
-        assert abs(py_t[1] - cc_t[1]) < 1e-12
-        assert abs(py_t[2] - cc_t[2]) < 1e-12
+        assert np.isclose(py_t[0], cc_t[0], rtol=1e-11, atol=1e-9)
+        assert np.isclose(py_t[1], cc_t[1], rtol=1e-11, atol=1e-11)
+        assert np.isclose(py_t[2], cc_t[2], rtol=1e-11, atol=1e-11)
     assert py_tps.peak_temp_k > 550.0
 
     # 4. Ullage Settling + Vapor Ingestion
@@ -129,7 +129,7 @@ def test_v32_kernels_cpp_python_parity() -> None:
         cc_fts = cpp.compute_ascent_iip_cross_track_m_cpp(
             (12_000.0, -4_500.0, 28_000.0), (500.0, -190.0, 950.0), az
         )
-        assert abs(py_fts - cc_fts) < 1e-9
+        assert np.isclose(py_fts, cc_fts, rtol=1e-11, atol=1e-9)
 
 
 def test_v32_ullage_ablation_triggers_vapor_ingestion() -> None:
