@@ -129,6 +129,17 @@ from dm100_3d.physics.v32_realism import (
     compute_transonic_buffet_torque_nm,
     compute_transonic_cp_shift_m,
 )
+from dm100_3d.physics.v40_nextgen import (
+    ChopstickArmForceOut3D,
+    ChopstickCatchArms3D,
+    ChopstickCatchConfig3D,
+    MarsSrpScenario3D,
+    mars_atmosphere_at,
+    mars_gravity_at,
+    mars_srp_drag_multiplier,
+    run_mars_srp_3d,
+    run_mars_srp_episode_py,
+)
 
 __all__ = [
     "SEA_STATE_PRESETS",
@@ -230,4 +241,13 @@ __all__ = [
     "wgs84_coriolis_and_transport_enu",
     "wgs84_normal_gravity",
     "wgs84_radii_of_curvature",
+    "ChopstickArmForceOut3D",
+    "ChopstickCatchArms3D",
+    "ChopstickCatchConfig3D",
+    "MarsSrpScenario3D",
+    "mars_atmosphere_at",
+    "mars_gravity_at",
+    "mars_srp_drag_multiplier",
+    "run_mars_srp_3d",
+    "run_mars_srp_episode_py",
 ]

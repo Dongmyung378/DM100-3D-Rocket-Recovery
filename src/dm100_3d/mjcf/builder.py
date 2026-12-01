@@ -19,7 +19,13 @@ from xml.etree import ElementTree as ET
 
 import mujoco
 
-from dm100_3d.config import DM100VehicleConfig, mass_properties_3d
+from dm100_3d.config import (
+    LEG_UNIT_DIRS as LEG_UNIT_DIRS,
+)
+from dm100_3d.config import (
+    DM100VehicleConfig,
+    mass_properties_3d,
+)
 
 
 def compute_pad_orientation(
@@ -42,12 +48,6 @@ def compute_pad_orientation(
 
 LEG_NAMES: tuple[str, str, str, str] = ("leg_px", "leg_mx", "leg_py", "leg_my")
 FIN_NAMES: tuple[str, str, str, str] = ("fin_px", "fin_mx", "fin_py", "fin_my")
-LEG_UNIT_DIRS: tuple[tuple[float, float], ...] = (
-    (1.0, 0.0),
-    (-1.0, 0.0),
-    (0.0, 1.0),
-    (0.0, -1.0),
-)
 FIN_UNIT_DIRS: tuple[tuple[float, float], ...] = (
     (1.0, 0.0),
     (-1.0, 0.0),

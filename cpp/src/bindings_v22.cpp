@@ -267,6 +267,9 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_ullage_sequencer = nb::cast<bool>(gv2_obj.attr("use_ullage_sequencer"));
     g.use_sensor_fdir = nb::cast<bool>(gv2_obj.attr("use_sensor_fdir"));
     g.launch_azimuth_deg = nb::cast<double>(gv2_obj.attr("launch_azimuth_deg"));
+    g.use_chopstick_catch = nb::cast<bool>(gv2_obj.attr("use_chopstick_catch"));
+    g.chopstick_rail_height_m = nb::cast<double>(gv2_obj.attr("chopstick_rail_height_m"));
+    g.chopstick_pin_station_m = nb::cast<double>(gv2_obj.attr("chopstick_pin_station_m"));
     return g;
 }
 
@@ -783,6 +786,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.fts_corridor_enabled = nb::cast<bool>(pv2.attr("fts_corridor_enabled"));
     runner.flags.fts_corridor_half_width_m =
         nb::cast<double>(pv2.attr("fts_corridor_half_width_m"));
+    runner.flags.chopstick_catch_enabled = nb::cast<bool>(pv2.attr("chopstick_catch_enabled"));
+    runner.flags.chopstick_rail_height_m = nb::cast<double>(pv2.attr("chopstick_rail_height_m"));
+    runner.flags.chopstick_pin_station_m = nb::cast<double>(pv2.attr("chopstick_pin_station_m"));
+    runner.flags.chopstick_capture_radius_m =
+        nb::cast<double>(pv2.attr("chopstick_capture_radius_m"));
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1239,6 +1247,13 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("peak_tps_temp_k") = r.peak_tps_temp_k;
     plant_obj.attr("total_heat_load_mj_m2") = r.total_heat_load_mj_m2;
     plant_obj.attr("max_fts_corridor_err_m") = r.max_fts_corridor_err_m;
+    plant_obj.attr("chopstick_engaged") = r.chopstick_engaged;
+    plant_obj.attr("chopstick_caught_stable") = r.chopstick_caught_stable;
+    plant_obj.attr("chopstick_max_arm_stroke_m") = r.chopstick_max_arm_stroke_m;
+    plant_obj.attr("chopstick_max_pin_load_n") = r.chopstick_max_pin_load_n;
+    plant_obj.attr("chopstick_contact_pos_err_m") = r.chopstick_contact_pos_err_m;
+    plant_obj.attr("chopstick_contact_vz_m_s") = r.chopstick_contact_vz_m_s;
+    plant_obj.attr("chopstick_contact_tilt_deg") = r.chopstick_contact_tilt_deg;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;
@@ -1884,4 +1899,141 @@ void register_v22_bindings(nb::module_& m) {
             const auto o = self.step(dt_s, a_ax, thr_cmd, q_pa, on_pad, ullage_thr_n);
             return std::make_tuple(o.settled_fraction, o.thrust_mult, o.vapor_ingestion_events, self.ullage_burns_completed);
         });
+
+    // v4.0.0 Next-Gen Missions (Track A Chopstick Catch + Track B Mars 0.38g SRP)
+    nb::class_<v40::ChopstickCatchArmsCpp>(m, "ChopstickCatchArmsCpp")
+        .def(nb::init<>())
+        .def(
+            "reset",
+            [](v40::ChopstickCatchArmsCpp& self,
+               bool enabled,
+               double rail_height_m,
+               double pin_station_m,
+               double capture_radius_m) {
+                v40::ChopstickCatchConfigCpp cfg{};
+                cfg.enabled = enabled;
+                cfg.rail_height_m = rail_height_m;
+                cfg.pin_station_m = pin_station_m;
+                cfg.capture_radius_m = capture_radius_m;
+                self.reset(cfg);
+            },
+            nb::arg("enabled") = true,
+            nb::arg("rail_height_m") = 32.0,
+            nb::arg("pin_station_m") = 23.2,
+            nb::arg("capture_radius_m") = 2.40
+        )
+        .def(
+            "step_tuple",
+            [](v40::ChopstickCatchArmsCpp& self,
+               double dt,
+               double time_s,
+               nb::handle pos_com,
+               nb::handle vel_com,
+               nb::handle r_wb_flat,
+               nb::handle omega_b,
+               double cg_m,
+               double mass_kg,
+               bool descending_terminal) {
+                const auto o = self.step(
+                    dt,
+                    time_s,
+                    read_vec_v22<3>(pos_com),
+                    read_vec_v22<3>(vel_com),
+                    read_vec_v22<9>(r_wb_flat),
+                    read_vec_v22<3>(omega_b),
+                    cg_m,
+                    mass_kg,
+                    descending_terminal
+                );
+                return std::make_tuple(
+                    o.force_world_n,
+                    o.torque_body_nm,
+                    o.arm_closure,
+                    o.arm_stroke_m,
+                    o.total_vertical_load_n,
+                    o.engaged,
+                    self.engine_cutoff_latched,
+                    self.caught_stable
+                );
+            }
+        );
+
+    m.def(
+        "mars_atmosphere_at_cpp",
+        [](double altitude_m, double density_scale) {
+            const auto a = v40::mars_atmosphere_at(altitude_m, density_scale);
+            return std::make_tuple(a.density_kg_m3, a.pressure_pa, a.temperature_k, a.speed_of_sound_m_s);
+        },
+        nb::arg("altitude_m"),
+        nb::arg("density_scale") = 1.0
+    );
+    m.def("mars_gravity_at_cpp", &v40::mars_gravity_at, nb::arg("altitude_m"));
+    m.def(
+        "mars_srp_drag_multiplier_cpp",
+        &v40::mars_srp_drag_multiplier,
+        nb::arg("mach"),
+        nb::arg("thrust_coeff")
+    );
+    m.def(
+        "run_mars_srp_episode_cpp",
+        [](nb::handle sc_obj, bool record_trace) {
+            v40::MarsSrpScenarioCpp sc{};
+            sc.seed = static_cast<std::uint64_t>(nb::cast<std::int64_t>(sc_obj.attr("seed")));
+            sc.init_pos_enu_m = read_vec_v22<3>(sc_obj.attr("init_pos_enu_m"));
+            sc.init_vel_enu_m_s = read_vec_v22<3>(sc_obj.attr("init_vel_enu_m_s"));
+            sc.init_propellant_kg = nb::cast<double>(sc_obj.attr("init_propellant_kg"));
+            sc.dry_mass_kg = nb::cast<double>(sc_obj.attr("dry_mass_kg"));
+            sc.density_scale = nb::cast<double>(sc_obj.attr("density_scale"));
+            sc.dust_opacity_tau = nb::cast<double>(sc_obj.attr("dust_opacity_tau"));
+            sc.wind_x_m_s = nb::cast<double>(sc_obj.attr("wind_x_m_s"));
+            sc.wind_y_m_s = nb::cast<double>(sc_obj.attr("wind_y_m_s"));
+            sc.gust_amp_m_s = nb::cast<double>(sc_obj.attr("gust_amp_m_s"));
+            sc.regolith_slope_deg = nb::cast<double>(sc_obj.attr("regolith_slope_deg"));
+            sc.latitude_deg = nb::cast<double>(sc_obj.attr("latitude_deg"));
+            sc.thrust_scale = nb::cast<double>(sc_obj.attr("thrust_scale"));
+            sc.sensor_noise_scale = nb::cast<double>(sc_obj.attr("sensor_noise_scale"));
+            std::vector<std::array<double, 15>> trace;
+            const auto r = v40::run_mars_srp_episode_cpp(sc, record_trace ? &trace : nullptr);
+            nb::dict d;
+            d["version"] = "dm100_3d_mars_srp_v40";
+            d["scenario"] = nb::cast<std::string>(sc_obj.attr("name"));
+            d["mission_mode"] = "MARS_SRP";
+            d["requirements_passed"] = r.passed;
+            d["catastrophic_failure"] = r.catastrophic;
+            d["outcome"] = r.outcome;
+            d["flight_time_s"] = r.flight_time_s;
+            d["position_error_m"] = r.touchdown_pos_err_m;
+            d["vertical_foot_speed_m_s"] = r.touchdown_vz_m_s;
+            d["horizontal_foot_speed_m_s"] = r.touchdown_vh_m_s;
+            d["tilt_deg"] = r.touchdown_tilt_deg;
+            d["contact_rate_deg_s"] = r.touchdown_rate_deg_s;
+            d["main_remaining_kg"] = r.propellant_remaining_kg;
+            d["propellant_used_fraction"] = r.propellant_used_fraction;
+            d["srp_ignition_mach"] = r.srp_ignition_mach;
+            d["srp_ignition_alt_m"] = r.srp_ignition_alt_m;
+            d["peak_mach"] = r.peak_mach;
+            d["peak_dynamic_pressure_pa"] = r.peak_dynamic_pressure_pa;
+            d["peak_recovery_g"] = r.peak_decel_g;
+            d["peak_tps_temp_k"] = r.peak_tps_temp_k;
+            d["peak_heat_flux_w_m2"] = r.peak_heat_flux_w_m2;
+            d["min_srp_drag_mult"] = r.min_srp_drag_mult;
+            nb::list fp;
+            fp.append(r.final_pos_enu_m[0]);
+            fp.append(r.final_pos_enu_m[1]);
+            fp.append(r.final_pos_enu_m[2]);
+            d["final_pos_enu_m"] = fp;
+            d["regolith_slope_deg"] = sc.regolith_slope_deg;
+            d["dust_opacity_tau"] = sc.dust_opacity_tau;
+            d["suite_metadata"] = sc_obj.attr("metadata");
+            nb::list tr_py;
+            for (const auto& row : trace) {
+                nb::list r_py;
+                for (double v : row) r_py.append(v);
+                tr_py.append(r_py);
+            }
+            return std::make_tuple(d, tr_py);
+        },
+        nb::arg("scenario"),
+        nb::arg("record_trace") = false
+    );
 }

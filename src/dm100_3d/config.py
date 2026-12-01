@@ -21,6 +21,12 @@ EARTH_MU_M3_S2 = 3.986004418e14
 OMEGA_EARTH = 7.292115e-5
 EARTH_EQUATORIAL_SPEED_M_S = 465.101
 SUTTON_GRAVES_EARTH_K = 1.7415e-4
+LEG_UNIT_DIRS: tuple[tuple[float, float], ...] = (
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +282,27 @@ class DM100VehicleConfig:
             ),
         )
 
+    @classmethod
+    def chopstick_block2(cls) -> DM100VehicleConfig:
+        """DM100-3D v4.0.0 Mechazilla Chopstick Catch Block 2 variant (legless booster).
+
+        Hardware mass trade vs Block 2:
+          - Removes 950.0 kg landing gear (`gear_mass_kg = 0.0`)
+          - Adds +120.0 kg reinforced titanium twin catch-pin load ring (`airframe = 3,870 kg`)
+          - Net -830.0 kg Stage-1 booster dry mass savings (~+275 kg LEO payload equivalent)
+        """
+        base = cls.block2()
+        return cls(
+            vehicle_name="DM100-3D-Block2-Chopstick",
+            geometry=VehicleGeometry(airframe_mass_kg=3_870.0, gear_mass_kg=0.0),
+            propellant=base.propellant,
+            propulsion=base.propulsion,
+            fins=base.fins,
+            landing_gear=base.landing_gear,
+            upper_stage=base.upper_stage,
+            ascent_gate=base.ascent_gate,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DualTankGeometry:
@@ -459,6 +486,11 @@ class PhysicsV2Config:
     launch_azimuth_deg: float = 90.0
     fts_corridor_enabled: bool = False
     fts_corridor_half_width_m: float = 25_000.0
+    # v4.0.0 Next-Gen Track A: Mechazilla Chopstick Tower Catch (opt-in)
+    chopstick_catch_enabled: bool = False
+    chopstick_rail_height_m: float = 32.0
+    chopstick_pin_station_m: float = 23.2
+    chopstick_capture_radius_m: float = 2.40
 
     def any_enabled(self) -> bool:
         return any(
@@ -482,6 +514,7 @@ class PhysicsV2Config:
                 self.transonic_cp_jump_enabled,
                 self.tps_thermal_enabled,
                 self.fts_corridor_enabled,
+                self.chopstick_catch_enabled,
             )
         )
 
@@ -647,6 +680,19 @@ class PhysicsV2Config:
             **overrides,  # type: ignore[arg-type]
         )
 
+    @classmethod
+    def chopstick_v40(cls, **overrides: object) -> PhysicsV2Config:
+        """v4.0.0 Full v3.2 Realism + Mechazilla Chopstick Tower Catch (legless)."""
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            cls.full_v32(),
+            use_crush_core_gear=False,
+            use_hydraulic_lockout=False,
+            chopstick_catch_enabled=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -691,6 +737,10 @@ class GncV2Config:
     use_ullage_sequencer: bool = False
     use_sensor_fdir: bool = False
     launch_azimuth_deg: float = 90.0
+    # v4.0.0 Next-Gen Track A: Mechazilla Chopstick Tower Catch (opt-in)
+    use_chopstick_catch: bool = False
+    chopstick_rail_height_m: float = 32.0
+    chopstick_pin_station_m: float = 23.2
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -711,6 +761,7 @@ class GncV2Config:
                 self.use_hold_down_sequencer,
                 self.use_ullage_sequencer,
                 self.use_sensor_fdir,
+                self.use_chopstick_catch,
             )
         )
 
@@ -836,6 +887,11 @@ class GncV2Config:
             use_sensor_fdir=True,
             **overrides,  # type: ignore[arg-type]
         )
+
+    @classmethod
+    def chopstick_v40(cls, **overrides: object) -> GncV2Config:
+        """v4.0.0 Full v3.2 GNC + Mechazilla Chopstick Tower Catch terminal hover-capture."""
+        return cls.full_v32(use_chopstick_catch=True, **overrides)
 
 
 @dataclass(frozen=True, slots=True)

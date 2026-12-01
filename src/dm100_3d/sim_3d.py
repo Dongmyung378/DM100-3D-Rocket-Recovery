@@ -52,6 +52,8 @@ from dm100_3d.physics import (
     AsdsWaveModel3D,
     Atmosphere3DSettings,
     AtmosphereLUT,
+    ChopstickCatchArms3D,
+    ChopstickCatchConfig3D,
     DeckState3D,
     DrydenTurbulence3D,
     DrydenTurbulenceSettings,
@@ -528,6 +530,22 @@ class MuJoCoPlant3D:
         self.body_ground_collision: bool = False
         self.post_contact_max_tilt_deg: float = 0.0
         self.standing_stable: bool | None = None
+        # v4.0.0 Next-Gen Track A: Mechazilla Chopstick Tower Catch state & metrics
+        self.chopstick_arms = ChopstickCatchArms3D(
+            ChopstickCatchConfig3D(
+                enabled=self.physics_v2.chopstick_catch_enabled,
+                rail_height_m=self.physics_v2.chopstick_rail_height_m,
+                pin_station_m=self.physics_v2.chopstick_pin_station_m,
+                capture_radius_m=self.physics_v2.chopstick_capture_radius_m,
+            )
+        )
+        self.chopstick_engaged: bool = False
+        self.chopstick_caught_stable: bool = False
+        self.chopstick_max_arm_stroke_m: float = 0.0
+        self.chopstick_max_pin_load_n: float = 0.0
+        self.chopstick_contact_pos_err_m: float = 0.0
+        self.chopstick_contact_vz_m_s: float = 0.0
+        self.chopstick_contact_tilt_deg: float = 0.0
         self.observed_max_q_passed: bool = False
         self._peak_ascent_q: float = 0.0
         self.feed_inventory_ok: bool = True
@@ -1333,7 +1351,11 @@ class MuJoCoPlant3D:
         # Choose integration dt: 0.002 s in landing contact zone (h < 25 m), else 0.01 s
         p_c0, _, _, _ = self.body.get_com_state()
         pv2 = self.physics_v2
-        z_zone_off = (pv2.asds_deck_mean_z_m + 5.0) if pv2.asds_enabled else 0.0
+        z_zone_off = (
+            (pv2.asds_deck_mean_z_m + 5.0)
+            if pv2.asds_enabled
+            else ((pv2.chopstick_rail_height_m + 10.0) if pv2.chopstick_catch_enabled else 0.0)
+        )
         in_contact_zone = (not self.upper_attached) and (float(p_c0[2]) < 35.0 + z_zone_off)
         struts_on = (
             (not self.upper_attached)
@@ -2011,13 +2033,64 @@ class MuJoCoPlant3D:
                     booster_xy_m=(float(p_com[0]), float(p_com[1])),
                 )
 
-            if in_contact_zone:
+            if in_contact_zone and (not pv2.chopstick_catch_enabled):
                 self.body.step_block2_gear_mechanics(
                     self.touchdown_time_s is not None,
                     (self.time_s - self.touchdown_time_s)
                     if self.touchdown_time_s is not None
                     else 0.0,
                 )
+
+            if pv2.chopstick_catch_enabled and (not self.upper_attached):
+                desc_term = self.phase in ("landing_burn", "touchdown_settle", "aero_glide")
+                ch_out = self.chopstick_arms.step(
+                    dt,
+                    self.time_s,
+                    p_com,
+                    v_com,
+                    r_wb,
+                    om_b,
+                    mp.cg_station_m,
+                    tot_m,
+                    desc_term,
+                )
+                if ch_out.engaged:
+                    f_w_ext = f_w_ext + np.asarray(ch_out.force_world_n, dtype=np.float64)
+                    tau_b = tau_b + np.asarray(ch_out.torque_body_nm, dtype=np.float64)
+                    self.chopstick_engaged = True
+                    self.chopstick_max_arm_stroke_m = self.chopstick_arms.max_arm_stroke_m
+                    self.chopstick_max_pin_load_n = self.chopstick_arms.max_pin_load_n
+                    self.chopstick_contact_pos_err_m = self.chopstick_arms.contact_pos_err_m
+                    self.chopstick_contact_vz_m_s = self.chopstick_arms.contact_vz_m_s
+                    self.chopstick_contact_tilt_deg = self.chopstick_arms.contact_tilt_deg
+                    self.max_contact_load_g = max(
+                        self.max_contact_load_g, self.chopstick_arms.max_contact_load_g
+                    )
+                    if self.chopstick_arms.engine_cutoff_latched and self.touchdown_time_s is None:
+                        self.touchdown_time_s = self.chopstick_arms.first_contact_time_s
+                        self.first_contact_record = {
+                            "time_s": self.chopstick_arms.first_contact_time_s,
+                            "pos_xy_m": (float(p_com[0]), float(p_com[1])),
+                            "position_error_m": self.chopstick_arms.contact_pos_err_m,
+                            "vertical_foot_speed_m_s": self.chopstick_arms.contact_vz_m_s,
+                            "horizontal_foot_speed_m_s": self.chopstick_arms.contact_vh_m_s,
+                            "pad_normal_speed_m_s": self.chopstick_arms.contact_vz_m_s,
+                            "pad_tangent_speed_m_s": self.chopstick_arms.contact_vh_m_s,
+                            "tilt_deg": self.chopstick_arms.contact_tilt_deg,
+                            "tilt_pad_deg": self.chopstick_arms.contact_tilt_deg,
+                            "contact_rate_deg_s": self.chopstick_arms.contact_rate_deg_s,
+                            "criteria": {
+                                "position_error": self.chopstick_arms.contact_pos_err_m <= 1.50,
+                                "vertical_speed": self.chopstick_arms.contact_vz_m_s <= 1.50,
+                                "horizontal_speed": self.chopstick_arms.contact_vh_m_s <= 0.50,
+                                "tilt": self.chopstick_arms.contact_tilt_deg <= 3.0,
+                                "contact_rate": self.chopstick_arms.contact_rate_deg_s <= 1.50,
+                                "main_propellant_nonneg": self.main_prop_kg >= 0.0,
+                                "rcs_propellant_nonneg": self.rcs_prop_kg >= 0.0,
+                                "gear_deployed": True,
+                                "feet_inside_pad": True,
+                            },
+                        }
 
             f_tot_w = f_w_ext + tot_m * a_cor
             tau_w = r_wb @ tau_b
@@ -2101,6 +2174,7 @@ class MuJoCoPlant3D:
                 )
                 in_ground_contact = (
                     self.touchdown_time_s is not None
+                    or self.chopstick_arms.first_contact_recorded
                     or cs_pre.any_contact
                     or any(st > 1e-6 for st in cs_pre.leg_stroke_m)
                     or min_foot_clear <= 0.05
@@ -2259,7 +2333,21 @@ class MuJoCoPlant3D:
                         self.standing_stable = False
                         self.outcome = "tip_over"
                         return
-                    if (
+                    if pv2.chopstick_catch_enabled:
+                        if self.chopstick_arms.caught_stable or (
+                            self.time_s - self.touchdown_time_s
+                            >= self.chopstick_arms.cfg.settle_duration_s + 0.5
+                        ):
+                            stable = (
+                                (not self.body_ground_collision)
+                                and self.chopstick_arms.caught_stable
+                                and self.engine_throttle <= 1e-3
+                            )
+                            self.chopstick_caught_stable = stable
+                            self.standing_stable = stable
+                            self.outcome = "caught" if stable else "catch_unstable"
+                            return
+                    elif (
                         self.time_s - self.touchdown_time_s
                         >= self.vehicle.landing_gear.settle_duration_s
                     ):
@@ -2489,11 +2577,24 @@ class MuJoCoPlant3D:
                 criteria["fts_corridor"] = (
                     self.max_fts_corridor_err_m <= pv2.fts_corridor_half_width_m + eps
                 )
+            if pv2.chopstick_catch_enabled:
+                criteria["chopstick_arm_stroke"] = (
+                    self.chopstick_max_arm_stroke_m
+                    <= self.chopstick_arms.cfg.max_arm_stroke_m + eps
+                )
+                criteria["chopstick_pin_load"] = (
+                    self.chopstick_max_pin_load_n <= self.chopstick_arms.cfg.max_pin_load_n + eps
+                )
+                criteria["chopstick_caught_stable"] = bool(self.chopstick_caught_stable)
             if self.scenario.expected_mission_mode == "PAD_ABORT":
                 criteria["pad_abort_executed"] = False
             failed = [k for k, v in criteria.items() if not v]
             is_abort = self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
-            expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
+            expected_ok_outcome = (
+                "splashdown_abort"
+                if is_abort
+                else ("caught" if pv2.chopstick_catch_enabled else "landed")
+            )
             passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
         fc = self.first_contact_record or {}
         p_end, v_end, q_end, om_end = self.body.get_com_state()
@@ -2672,6 +2773,22 @@ class MuJoCoPlant3D:
                     "launch_azimuth_deg": pv2.launch_azimuth_deg,
                 }
                 if has_v32_phys
+                else None
+            ),
+            "v40_chopstick_metrics": (
+                {
+                    "chopstick_catch_enabled": True,
+                    "engaged": self.chopstick_engaged,
+                    "caught_stable": self.chopstick_caught_stable,
+                    "rail_height_m": pv2.chopstick_rail_height_m,
+                    "pin_station_m": pv2.chopstick_pin_station_m,
+                    "max_arm_stroke_m": self.chopstick_max_arm_stroke_m,
+                    "max_pin_load_n": self.chopstick_max_pin_load_n,
+                    "contact_pos_err_m": self.chopstick_contact_pos_err_m,
+                    "contact_vz_m_s": self.chopstick_contact_vz_m_s,
+                    "contact_tilt_deg": self.chopstick_contact_tilt_deg,
+                }
+                if pv2.chopstick_catch_enabled
                 else None
             ),
             "physics_v2_metrics": (

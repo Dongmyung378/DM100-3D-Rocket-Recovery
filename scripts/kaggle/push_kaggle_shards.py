@@ -190,17 +190,37 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2"],
+        choices=["legacy", "block2", "chopstick_block2"],
     )
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
+        choices=[
+            "legacy",
+            "m1",
+            "m2",
+            "full",
+            "asds",
+            "block2",
+            "asds_wet",
+            "full_v32",
+            "chopstick_v40",
+        ],
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
+        choices=[
+            "legacy",
+            "m1",
+            "m2",
+            "full",
+            "asds",
+            "block2",
+            "asds_wet",
+            "full_v32",
+            "chopstick_v40",
+        ],
     )
     parser.add_argument(
         "--replay-cases",

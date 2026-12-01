@@ -51,6 +51,8 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig()
     if preset == "block2":
         return DM100VehicleConfig.block2()
+    if preset == "chopstick_block2":
+        return DM100VehicleConfig.chopstick_block2()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -71,6 +73,8 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.asds_wet_v31()
     if preset == "full_v32":
         return PhysicsV2Config.full_v32()
+    if preset == "chopstick_v40":
+        return PhysicsV2Config.chopstick_v40()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -91,6 +95,8 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.asds_wet_v31()
     if preset == "full_v32":
         return GncV2Config.full_v32()
+    if preset == "chopstick_v40":
+        return GncV2Config.chopstick_v40()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -120,6 +126,23 @@ def _run_one(
     want_replay = replay_dir_str is not None and scen.name in replay_allowlist
     t0 = perf_counter()
     try:
+        if scen.expected_mission_mode == "MARS_SRP":
+            from dm100_3d.physics.v40_nextgen import MarsSrpScenario3D, run_mars_srp_3d
+
+            md = dict((scen.suite_metadata or {}).get("mars_scenario", {}))
+            msc = MarsSrpScenario3D(
+                name=scen.name,
+                metadata=dict(scen.suite_metadata or {}),
+                **md,
+            )
+            summary, _trace = run_mars_srp_3d(msc, record_trace=False)
+            summary["wall_time_s"] = perf_counter() - t0
+            summary["vehicle_preset"] = vehicle_preset
+            summary["physics_v2_preset"] = phys_preset
+            summary["gnc_v2_preset"] = gnc_preset
+            summary["backend"] = active_backend_name()
+            summary["cpp_full_engine"] = use_cpp_full_engine()
+            return summary
         vehicle = _resolve_vehicle(vehicle_preset)
         if scen.physics_v2 is not None and phys_preset != "legacy":
             phys_v2 = scen.physics_v2
@@ -142,6 +165,20 @@ def _run_one(
                     tps_thermal_enabled=True,
                     fts_corridor_enabled=True,
                 )
+            elif phys_preset == "chopstick_v40":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=False,
+                    use_hydraulic_lockout=False,
+                    hold_down_enabled=True,
+                    tower_clearance_enabled=True,
+                    ullage_enabled=True,
+                    pogo_enabled=True,
+                    transonic_cp_jump_enabled=True,
+                    tps_thermal_enabled=True,
+                    fts_corridor_enabled=True,
+                    chopstick_catch_enabled=True,
+                )
         else:
             phys_v2 = _resolve_physics_v2(phys_preset)
         if scen.gnc_v2 is not None and gnc_preset != "legacy":
@@ -155,6 +192,15 @@ def _run_one(
                     use_hold_down_sequencer=True,
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
+                )
+            elif gnc_preset == "chopstick_v40":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_hold_down_sequencer=True,
+                    use_ullage_sequencer=True,
+                    use_sensor_fdir=True,
+                    use_chopstick_catch=True,
                 )
         else:
             gnc_v2 = _resolve_gnc_v2(gnc_preset)
@@ -314,20 +360,40 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2"],
-        help="Vehicle hardware specification ('legacy' or 'block2')",
+        choices=["legacy", "block2", "chopstick_block2"],
+        help="Vehicle hardware specification ('legacy', 'block2', or 'chopstick_block2')",
     )
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
-        help="PhysicsV2Config preset (legacy/m1/m2/full/asds/block2/asds_wet/full_v32)",
+        choices=[
+            "legacy",
+            "m1",
+            "m2",
+            "full",
+            "asds",
+            "block2",
+            "asds_wet",
+            "full_v32",
+            "chopstick_v40",
+        ],
+        help="PhysicsV2Config preset",
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
-        help="GncV2Config preset (legacy/m1/m2/full/asds/block2/asds_wet/full_v32)",
+        choices=[
+            "legacy",
+            "m1",
+            "m2",
+            "full",
+            "asds",
+            "block2",
+            "asds_wet",
+            "full_v32",
+            "chopstick_v40",
+        ],
+        help="GncV2Config preset",
     )
     parser.add_argument(
         "--strict-fsw-isolation",

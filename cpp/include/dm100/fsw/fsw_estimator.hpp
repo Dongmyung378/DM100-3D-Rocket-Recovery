@@ -964,7 +964,7 @@ private:
                 has_radar_foot_height_ = false;
                 if (pkt.radar_alt_valid && (!pkt.upper_attached) && (!pkt.on_pad)) {
                     bool radar_allowed = true;
-                    if (gnc_v2.use_sensor_fdir) {
+                    if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
                         if (sensor_fdir_radar_fault) {
                             radar_allowed = false;
                         } else {
@@ -1107,7 +1107,7 @@ private:
                                 double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
                                 double y_rad_eff = y_rad;
                                 bool allow_upd = true;
-                                if (gnc_v2.use_sensor_fdir) {
+                                if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
                                     const double h_est_base = p[2] - mp_r.cg_station_m * cos_th;
                                     if (h_est_base < 12.0 && pkt.engine_throttle > 0.05) {
                                         const double pw = smoothstep((12.0 - h_est_base) / 8.0);

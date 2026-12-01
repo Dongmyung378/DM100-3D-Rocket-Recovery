@@ -34,6 +34,7 @@
 #include "dm100/slosh_3d.hpp"
 #include "dm100/srp_ge_feed.hpp"
 #include "dm100/v32_realism.hpp"
+#include "dm100/v40_nextgen.hpp"
 
 namespace dm100::plant {
 
@@ -180,6 +181,11 @@ struct PlantPhysicsFlagsCpp {
     double launch_azimuth_deg{90.0};
     bool fts_corridor_enabled{false};
     double fts_corridor_half_width_m{25'000.0};
+    // v4.0.0 Next-Gen Track A: Mechazilla Chopstick Tower Catch (opt-in)
+    bool chopstick_catch_enabled{false};
+    double chopstick_rail_height_m{32.0};
+    double chopstick_pin_station_m{23.2};
+    double chopstick_capture_radius_m{2.40};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
@@ -187,7 +193,7 @@ struct PlantPhysicsFlagsCpp {
                asds_enabled || use_crush_core_gear || use_hydraulic_lockout ||
                hold_down_enabled || tower_clearance_enabled || ullage_enabled ||
                pogo_enabled || transonic_cp_jump_enabled || tps_thermal_enabled ||
-               fts_corridor_enabled;
+               fts_corridor_enabled || chopstick_catch_enabled;
     }
 
     [[nodiscard]] bool any_v32_sensor_channels() const noexcept {
@@ -389,6 +395,15 @@ struct EpisodeResultCpp {
     bool sensor_fdir_pyro_isolated{false};
     bool sensor_fdir_plume_mitigated{false};
 
+    // v4.0.0 Next-Gen Track A: Mechazilla Chopstick Catch metrics
+    bool chopstick_engaged{false};
+    bool chopstick_caught_stable{false};
+    double chopstick_max_arm_stroke_m{0.0};
+    double chopstick_max_pin_load_n{0.0};
+    double chopstick_contact_pos_err_m{0.0};
+    double chopstick_contact_vz_m_s{0.0};
+    double chopstick_contact_tilt_deg{0.0};
+
     // Records
     bool has_separation_time{false};
     double separation_time_s{0.0};
@@ -526,6 +541,8 @@ public:
     std::uint64_t v32_aux_rng_state_{0};
     bool radar_stuck_latched_{false};
     double radar_stuck_val_m_{0.0};
+    // v4.0.0 Track A Chopstick Catch arms state
+    v40::ChopstickCatchArmsCpp chopstick_arms_{};
 
     EpisodeResultCpp res{};
 
@@ -542,6 +559,12 @@ public:
         pogo_osc_.reset(flags.pogo_freq_hz, flags.pogo_damping_zeta, flags.pogo_coupling_gain);
         tps_model_.reset(288.15);
         ullage_state_.reset(flags.ullage_min_dv_m_s);
+        v40::ChopstickCatchConfigCpp ch_cfg{};
+        ch_cfg.enabled = flags.chopstick_catch_enabled;
+        ch_cfg.rail_height_m = flags.chopstick_rail_height_m;
+        ch_cfg.pin_station_m = flags.chopstick_pin_station_m;
+        ch_cfg.capture_radius_m = flags.chopstick_capture_radius_m;
+        chopstick_arms_.reset(ch_cfg);
         v32_aux_rng_state_ = flags.sensor_seed ^ 0x56333200ULL;
         radar_stuck_latched_ = false;
         radar_stuck_val_m_ = 0.0;
@@ -1402,7 +1425,10 @@ private:
         Vec3 p_c0{}, v_u0{}, om_u0{};
         Vec4 q_u0{};
         body.get_com_state(p_c0, v_u0, q_u0, om_u0);
-        const double z_zone_off = flags.asds_enabled ? (flags.asds_deck_mean_z_m + 5.0) : 0.0;
+        const double z_zone_off =
+            flags.asds_enabled
+                ? (flags.asds_deck_mean_z_m + 5.0)
+                : (flags.chopstick_catch_enabled ? (flags.chopstick_rail_height_m + 10.0) : 0.0);
         const bool in_contact_zone = (!upper_attached) && (p_c0[2] < 35.0 + z_zone_off);
         const bool struts_on =
             (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0 + z_zone_off);
@@ -1959,11 +1985,69 @@ private:
                 );
             }
 
-            if (in_contact_zone) {
+            if (in_contact_zone && (!flags.chopstick_catch_enabled)) {
                 body.step_block2_gear_mechanics(
                     res.has_touchdown_time,
                     res.has_touchdown_time ? (time_s - res.touchdown_time_s) : 0.0
                 );
+            }
+
+            if (flags.chopstick_catch_enabled && (!upper_attached)) {
+                const bool desc_term =
+                    (phase == abi::PhaseId::LandingBurn ||
+                     phase == abi::PhaseId::TouchdownSettle ||
+                     phase == abi::PhaseId::AeroGlide);
+                const auto ch_out = chopstick_arms_.step(
+                    dt,
+                    time_s,
+                    p_com,
+                    v_com,
+                    r_wb,
+                    om_b,
+                    mp.cg_station_m,
+                    tot_m,
+                    desc_term
+                );
+                if (ch_out.engaged) {
+                    f_w_ext = f_w_ext + ch_out.force_world_n;
+                    tau_b = tau_b + ch_out.torque_body_nm;
+                    res.chopstick_engaged = true;
+                    res.chopstick_max_arm_stroke_m = chopstick_arms_.max_arm_stroke_m;
+                    res.chopstick_max_pin_load_n = chopstick_arms_.max_pin_load_n;
+                    res.chopstick_contact_pos_err_m = chopstick_arms_.contact_pos_err_m;
+                    res.chopstick_contact_vz_m_s = chopstick_arms_.contact_vz_m_s;
+                    res.chopstick_contact_tilt_deg = chopstick_arms_.contact_tilt_deg;
+                    res.max_contact_load_g =
+                        std::max(res.max_contact_load_g, chopstick_arms_.max_contact_load_g);
+                    if (chopstick_arms_.engine_cutoff_latched && (!res.has_touchdown_time)) {
+                        res.has_touchdown_time = true;
+                        res.touchdown_time_s = chopstick_arms_.first_contact_time_s;
+                        auto& fc = res.first_contact_record;
+                        fc.occurred = true;
+                        fc.time_s = chopstick_arms_.first_contact_time_s;
+                        fc.pos_xy_m = {p_com[0], p_com[1]};
+                        fc.position_error_m = chopstick_arms_.contact_pos_err_m;
+                        fc.vertical_foot_speed_m_s = chopstick_arms_.contact_vz_m_s;
+                        fc.horizontal_foot_speed_m_s = chopstick_arms_.contact_vh_m_s;
+                        fc.pad_normal_speed_m_s = chopstick_arms_.contact_vz_m_s;
+                        fc.pad_tangent_speed_m_s = chopstick_arms_.contact_vh_m_s;
+                        fc.tilt_deg = chopstick_arms_.contact_tilt_deg;
+                        fc.tilt_pad_deg = chopstick_arms_.contact_tilt_deg;
+                        fc.contact_rate_deg_s = chopstick_arms_.contact_rate_deg_s;
+                        fc.is_abort_criteria = false;
+                        fc.criteria = {
+                            fc.position_error_m <= 1.50,
+                            fc.vertical_foot_speed_m_s <= 1.50,
+                            fc.horizontal_foot_speed_m_s <= 0.50,
+                            fc.tilt_deg <= 3.0,
+                            fc.contact_rate_deg_s <= 1.50,
+                            main_prop_kg >= 0.0,
+                            rcs_prop_kg >= 0.0,
+                            true,
+                            true,
+                        };
+                    }
+                }
             }
 
             const Vec3 f_tot_w = f_w_ext + a_cor * tot_m;
@@ -2044,7 +2128,8 @@ private:
                     if (st > 1e-6) any_stroke = true;
                 }
                 in_ground_contact =
-                    res.has_touchdown_time || cs_pre.any_contact || any_stroke || (min_foot_clear <= 0.05);
+                    res.has_touchdown_time || chopstick_arms_.first_contact_recorded ||
+                    cs_pre.any_contact || any_stroke || (min_foot_clear <= 0.05);
             } else {
                 in_ground_contact =
                     res.has_touchdown_time ||
@@ -2183,7 +2268,18 @@ private:
                         outcome = "tip_over";
                         return;
                     }
-                    if (time_s - res.touchdown_time_s >= vehicle.gear_settle_duration_s) {
+                    if (flags.chopstick_catch_enabled) {
+                        if (chopstick_arms_.caught_stable ||
+                            (time_s - res.touchdown_time_s >= chopstick_arms_.cfg.settle_duration_s + 0.5)) {
+                            const bool stable = (!res.body_ground_collision) &&
+                                                chopstick_arms_.caught_stable &&
+                                                (engine_throttle <= 1e-3);
+                            res.chopstick_caught_stable = stable;
+                            res.standing_stable = stable ? 1 : 0;
+                            outcome = stable ? "caught" : "catch_unstable";
+                            return;
+                        }
+                    } else if (time_s - res.touchdown_time_s >= vehicle.gear_settle_duration_s) {
                         double spd = norm3(v_after);
                         double rate = rad2deg(norm3(om_after));
                         bool on_deck_ok = true;

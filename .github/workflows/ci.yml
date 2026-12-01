@@ -48,3 +48,34 @@ jobs:
         env:
           DM100_BACKEND: python
         run: pytest -m "not slow"
+
+  fsw-flight-qual:
+    name: FSW Flight Qualification (ASan + UBSan + clang-tidy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang-tidy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-tidy
+
+      - name: Compile & run standalone dm100_fsw under ASan + UBSan (-Wall -Wextra -Werror)
+        run: |
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Wall -Wextra -Werror \
+            -Icpp/include \
+            cpp/src/fsw_lib.cpp cpp/tests/fsw_sanitizer_test.cpp \
+            -o /tmp/fsw_sanitizer_test -lm
+          /tmp/fsw_sanitizer_test
+
+      - name: Run clang-tidy static analysis on standalone FSW library
+        run: |
+          clang-tidy \
+            --checks="-*,bugprone-*,clang-analyzer-*,performance-unnecessary-copy-initialization,performance-for-range-copy,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,-bugprone-branch-clone,-bugprone-implicit-widening-of-multiplication-result" \
+            --warnings-as-errors="*" \
+            cpp/src/fsw_lib.cpp cpp/tests/fsw_sanitizer_test.cpp \
+            -- -std=c++20 -Icpp/include

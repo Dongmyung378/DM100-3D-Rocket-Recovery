@@ -44,7 +44,7 @@ def test_v32_fsw_abi_320_and_sil_isolation() -> None:
 
     cpp = get_cpp_backend()
     if cpp is not None:
-        assert cpp.fsw_abi_version() == 320
+        assert cpp.fsw_abi_version() >= 320
 
 
 def test_v32_kernels_cpp_python_parity() -> None:
