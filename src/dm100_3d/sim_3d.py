@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from math import acos, degrees, exp, hypot, isfinite, radians, sin, sqrt
+from math import acos, cos, degrees, exp, hypot, isfinite, log, pi, radians, sin, sqrt
 from typing import Any
 
 import numpy as np
@@ -65,6 +65,7 @@ from dm100_3d.physics import (
     FlexBodyState,
     GroundEffect3DSettings,
     IgnitionSettings,
+    PogoOscillator3D,
     SensorSuiteV2,
     SensorV2Settings,
     Separation3DSettings,
@@ -72,9 +73,12 @@ from dm100_3d.physics import (
     Slosh3DState,
     Srp3DSettings,
     SrpBuffetFilter,
+    TpsThermalModel1D,
+    UllageSettlingState3D,
     UpperStageOrbitResult,
     Wind3DConfig,
     Wind3DLUT,
+    compute_ascent_iip_cross_track_m,
     compute_coriolis_and_centrifugal_3d,
     compute_engine_thrust_3d,
     compute_flex_modal_properties,
@@ -82,6 +86,9 @@ from dm100_3d.physics import (
     compute_ground_effect_3d,
     compute_ground_effect_asds_3d,
     compute_srp_effects,
+    compute_tower_clearance_m,
+    compute_transonic_buffet_torque_nm,
+    compute_transonic_cp_shift_m,
     dual_slosh_3d_response,
     dual_slosh_body_offset_3d,
     evaluate_upper_stage_orbit_3d,
@@ -443,9 +450,32 @@ class MuJoCoPlant3D:
         sc = self.scenario.sensors
         self.obs_queue: deque[TelemetryPacket3D] = deque(maxlen=sc.observation_delay_steps + 1)
         self.action_queue: deque[ActuatorCommand3D] = deque(
-            [ActuatorCommand3D()] * (sc.action_delay_steps + 1),
+            [ActuatorCommand3D(release_hold_down=not pv2.hold_down_enabled)]
+            * (sc.action_delay_steps + 1),
             maxlen=sc.action_delay_steps + 1,
         )
+        # v3.2.0 launchpad hold-down, ullage, POGO, 1D TPS, tower, FTS & sensor-fault runtime state
+        self.hold_down_clamped: bool = bool(pv2.hold_down_enabled)
+        self.pad_abort_triggered: bool = False
+        self._pad_abort_hold_s: float = 0.0
+        self.min_tower_clearance_m: float = 1e6
+        self.ullage_burns_completed: int = 0
+        self.ullage_vapor_ingestion_events: int = 0
+        self.peak_pogo_g: float = 0.0
+        self.peak_tps_temp_k: float = 288.15
+        self.total_heat_load_mj_m2: float = 0.0
+        self.max_fts_corridor_err_m: float = 0.0
+        self._pogo_osc = PogoOscillator3D()
+        self._pogo_osc.reset(pv2.pogo_freq_hz, pv2.pogo_damping_zeta, pv2.pogo_coupling_gain)
+        self._tps_model = TpsThermalModel1D()
+        self._tps_model.reset(288.15)
+        self._ullage_state = UllageSettlingState3D()
+        self._ullage_state.reset(pv2.ullage_min_dv_m_s)
+        self._v32_aux_rng_state: int = (
+            int(self.config.sensor_seed) ^ 0x56333200
+        ) & 0xFFFFFFFFFFFFFFFF
+        self._radar_stuck_latched: bool = False
+        self._radar_stuck_val_m: float = 0.0
         self._last_packet: TelemetryPacket3D | None = None
         g0_pad = (
             wgs84_normal_gravity(self.scenario.atmosphere.latitude_deg, 0.0)
@@ -543,6 +573,32 @@ class MuJoCoPlant3D:
     @property
     def done(self) -> bool:
         return self.outcome != "running"
+
+    def _v32_splitmix64_uniform01(self) -> float:
+        self._v32_aux_rng_state = (
+            self._v32_aux_rng_state + 0x9E3779B97F4A7C15
+        ) & 0xFFFFFFFFFFFFFFFF
+        z = self._v32_aux_rng_state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        z = z ^ (z >> 31)
+        return float(z >> 11) * (1.0 / 9007199254740992.0)
+
+    def _v32_next_normal(self) -> float:
+        u1 = max(self._v32_splitmix64_uniform01(), 1e-12)
+        u2 = self._v32_splitmix64_uniform01()
+        return sqrt(-2.0 * log(u1)) * cos(2.0 * pi * u2)
+
+    def _any_v32_sensor_channels(self) -> bool:
+        pv2 = self.physics_v2
+        return bool(
+            self.config.gnc_v2.use_sensor_fdir
+            or pv2.sensor_fault_radar_stuck_time_s is not None
+            or pv2.sensor_fault_radar_bias_time_s is not None
+            or pv2.sensor_fault_plume_multipath_enabled
+            or pv2.sensor_fault_pyro_imu_sat_enabled
+            or pv2.sensor_fault_gyro_ramp_time_s is not None
+        )
 
     def telemetry(self) -> TelemetryPacket3D:
         """Build strictly causal noisy/delayed TelemetryPacket3D (zero hidden truth)."""
@@ -654,6 +710,7 @@ class MuJoCoPlant3D:
             active_engines=self.active_engines,
             restarts_used=self.restarts_used,
             packet_dropped=delayed.packet_dropped,
+            hold_down_clamped=self.hold_down_clamped,
         )
 
     def _telemetry_v2(self) -> TelemetryPacket3D:
@@ -736,6 +793,83 @@ class MuJoCoPlant3D:
             pc_7 = s_out["engine_chamber_pressure_ratio_7"]
             sensed_throttle = max(0.0, min(1.0, sum(float(v) for v in pc_7) / 7.0))  # type: ignore[union-attr]
 
+        # v3.2.0 Causal TMR 3-String Gyro, Baro Altimeter & Plant-Only Sensor Fault Injection
+        pv2 = self.physics_v2
+        om_s = s_out["omega_body_rad_s"]
+        acc_s = s_out["accel_body_m_s2"]
+        om_out = [float(om_s[0]), float(om_s[1]), float(om_s[2])]  # type: ignore[index]
+        acc_out = [float(acc_s[0]), float(acc_s[1]), float(acc_s[2])]  # type: ignore[index]
+        has_tmr = False
+        gyro_ch2 = (0.0, 0.0, 0.0)
+        gyro_ch3 = (0.0, 0.0, 0.0)
+        baro_valid = False
+        baro_alt = 0.0
+        rad_valid = bool(s_out["radar_alt_valid"])
+        rad_range = float(s_out["radar_range_m"])
+        rad_rate = float(s_out["radar_range_rate_m_s"])
+
+        if self._any_v32_sensor_channels():
+            has_tmr = True
+            sig_diff = radians(0.03)
+            g2 = [
+                om_out[0] + sig_diff * self._v32_next_normal(),
+                om_out[1] + sig_diff * self._v32_next_normal(),
+                om_out[2] + sig_diff * self._v32_next_normal(),
+            ]
+            g3 = [
+                om_out[0] + sig_diff * self._v32_next_normal(),
+                om_out[1] + sig_diff * self._v32_next_normal(),
+                om_out[2] + sig_diff * self._v32_next_normal(),
+            ]
+            if (
+                pv2.sensor_fault_gyro_ramp_time_s is not None
+                and self.time_s >= pv2.sensor_fault_gyro_ramp_time_s
+            ):
+                ax = max(0, min(2, int(pv2.sensor_fault_gyro_ramp_axis)))
+                ramp_rad_s = radians(
+                    pv2.sensor_fault_gyro_ramp_deg_s2
+                    * (self.time_s - pv2.sensor_fault_gyro_ramp_time_s)
+                )
+                om_out[ax] += ramp_rad_s
+            if pv2.sensor_fault_pyro_imu_sat_enabled and self.separation_time_s is not None:
+                dt_sep = self.time_s - self.separation_time_s
+                if -1e-9 <= dt_sep <= 0.06:
+                    acc_out[2] = 140.0
+                    om_out[0] = 6.0
+                    g2[0] = 6.0
+                    g3[0] = 6.0
+            gyro_ch2 = (g2[0], g2[1], g2[2])
+            gyro_ch3 = (g3[0], g3[1], g3[2])
+            if float(p_com[2]) <= 30_000.0:
+                baro_valid = True
+                baro_alt = float(p_com[2]) + 1.2 * self._v32_next_normal()
+            if rad_valid:
+                if (
+                    pv2.sensor_fault_radar_stuck_time_s is not None
+                    and self.time_s >= pv2.sensor_fault_radar_stuck_time_s
+                ):
+                    if not self._radar_stuck_latched:
+                        self._radar_stuck_latched = True
+                        self._radar_stuck_val_m = rad_range
+                    rad_range = self._radar_stuck_val_m
+                    rad_rate = 0.0
+                if (
+                    pv2.sensor_fault_radar_bias_time_s is not None
+                    and self.time_s >= pv2.sensor_fault_radar_bias_time_s
+                ):
+                    rad_range += float(pv2.sensor_fault_radar_bias_m)
+                if (
+                    pv2.sensor_fault_plume_multipath_enabled
+                    and (not self.upper_attached)
+                    and (self.touchdown_time_s is None)
+                    and self.engine_throttle > 0.05
+                    and rad_range < 9.5
+                ):
+                    rad_range += 0.8 + 1.4 * abs(self._v32_next_normal())
+
+        om_out_t = (om_out[0], om_out[1], om_out[2])
+        acc_out_t = (acc_out[0], acc_out[1], acc_out[2])
+
         dropped = (
             self._last_packet is not None
             and sc.dropout_rate > 0.0
@@ -748,8 +882,8 @@ class MuJoCoPlant3D:
                 pos_enu_m=self._last_packet.pos_enu_m,
                 vel_enu_m_s=self._last_packet.vel_enu_m_s,
                 quat_wxyz=self._last_packet.quat_wxyz,
-                omega_body_rad_s=s_out["omega_body_rad_s"],  # type: ignore[arg-type]
-                accel_body_m_s2=s_out["accel_body_m_s2"],  # type: ignore[arg-type]
+                omega_body_rad_s=om_out_t,
+                accel_body_m_s2=acc_out_t,
                 main_propellant_kg=float(s_out["main_propellant_kg"]),
                 rcs_propellant_kg=self.rcs_prop_kg,
                 gear_extension=self.gear_extension,
@@ -772,6 +906,12 @@ class MuJoCoPlant3D:
                 radar_alt_valid=False,
                 radar_range_m=0.0,
                 engine_chamber_pressure_ratio_7=s_out["engine_chamber_pressure_ratio_7"],  # type: ignore[arg-type]
+                hold_down_clamped=self.hold_down_clamped,
+                has_tmr_imu=has_tmr,
+                gyro_ch2_body_rad_s=gyro_ch2,
+                gyro_ch3_body_rad_s=gyro_ch3,
+                baro_alt_valid=False,
+                baro_alt_m=0.0,
             )
         else:
             pkt = TelemetryPacket3D(
@@ -780,8 +920,8 @@ class MuJoCoPlant3D:
                 pos_enu_m=self._last_gps_pos,
                 vel_enu_m_s=self._last_gps_vel,
                 quat_wxyz=s_out["quat_wxyz"],  # type: ignore[arg-type]
-                omega_body_rad_s=s_out["omega_body_rad_s"],  # type: ignore[arg-type]
-                accel_body_m_s2=s_out["accel_body_m_s2"],  # type: ignore[arg-type]
+                omega_body_rad_s=om_out_t,
+                accel_body_m_s2=acc_out_t,
                 main_propellant_kg=float(s_out["main_propellant_kg"]),
                 rcs_propellant_kg=self.rcs_prop_kg,
                 gear_extension=self.gear_extension,
@@ -801,10 +941,16 @@ class MuJoCoPlant3D:
                 attitude_valid=bool(s_out["attitude_valid"]),
                 star_tracker_valid=bool(s_out["star_tracker_valid"]),
                 star_tracker_quat_wxyz=s_out["star_tracker_quat_wxyz"],  # type: ignore[arg-type]
-                radar_alt_valid=bool(s_out["radar_alt_valid"]),
-                radar_range_m=float(s_out["radar_range_m"]),
-                radar_range_rate_m_s=float(s_out["radar_range_rate_m_s"]),
+                radar_alt_valid=rad_valid,
+                radar_range_m=rad_range,
+                radar_range_rate_m_s=rad_rate,
                 engine_chamber_pressure_ratio_7=s_out["engine_chamber_pressure_ratio_7"],  # type: ignore[arg-type]
+                hold_down_clamped=self.hold_down_clamped,
+                has_tmr_imu=has_tmr,
+                gyro_ch2_body_rad_s=gyro_ch2,
+                gyro_ch3_body_rad_s=gyro_ch3,
+                baro_alt_valid=baro_valid,
+                baro_alt_m=baro_alt,
             )
             self._last_packet = pkt
 
@@ -849,6 +995,12 @@ class MuJoCoPlant3D:
             deck_omega_world_rad_s=(
                 dl_pkt.omega_world_rad_s if dl_pkt is not None else (0.0, 0.0, 0.0)
             ),
+            hold_down_clamped=self.hold_down_clamped,
+            has_tmr_imu=delayed.has_tmr_imu,
+            gyro_ch2_body_rad_s=delayed.gyro_ch2_body_rad_s,
+            gyro_ch3_body_rad_s=delayed.gyro_ch3_body_rad_s,
+            baro_alt_valid=delayed.baro_alt_valid,
+            baro_alt_m=delayed.baro_alt_m,
         )
 
     def _upper_stage_pose_at(
@@ -1133,10 +1285,17 @@ class MuJoCoPlant3D:
             self.mission_mode = "ASDS"
         self.fdir_state = cmd.fdir_state
 
+        # v3.2.0 Launchpad Hold-Down Clamps & Pad Abort Gate
+        if self.hold_down_clamped:
+            if cmd.pad_abort_commanded:
+                self.pad_abort_triggered = True
+            elif cmd.release_hold_down:
+                self.hold_down_clamped = False
+
         # Enforce engine restart readiness, ignition delay (0.2 s), and max 3 restarts
         prop = self.vehicle.propulsion
         req_thr = prop.quantize_throttle(cmd.throttle_cmd, cmd.active_engines)
-        if self.touchdown_time_s is not None:
+        if self.touchdown_time_s is not None or self.pad_abort_triggered:
             req_thr = 0.0
             cmd_engines = 0
         else:
@@ -1300,7 +1459,7 @@ class MuJoCoPlant3D:
                     upper_attached=self.upper_attached,
                     pos_xy_m=(float(p_com[0]), float(p_com[1])),
                 )
-            _, p_pa, _ = self.atmo_lut.at(float(p_com[2]))
+            t_k_cur, p_pa, rho_cur = self.atmo_lut.at(float(p_com[2]))
             if pv2.dual_tank_slosh:
                 b_off = dual_slosh_body_offset_3d(
                     tot_m, self.main_prop_kg, self.dual_slosh_state, self.dual_slosh_settings
@@ -1420,6 +1579,54 @@ class MuJoCoPlant3D:
                         self.peak_srp_drag_reduction, 1.0 - srp_drag_mult
                     )
 
+            ullage_thr_now = 0.0
+            ullage_thrust_mult = 1.0
+            ullage_flow_kg_s = 0.0
+            if pv2.ullage_enabled:
+                if (
+                    (not self.upper_attached)
+                    and (self.touchdown_time_s is None)
+                    and self.rcs_prop_kg > 0.0
+                ):
+                    ullage_thr_now = max(0.0, min(5_000.0, float(cmd.ullage_thrust_n)))
+                a_settle_in = max(float(self._last_accel_body[2]), ullage_thr_now / max(tot_m, 1.0))
+                _, ullage_thrust_mult, _ = self._ullage_state.step(
+                    dt_s=dt,
+                    axial_nongrav_accel_m_s2=a_settle_in,
+                    throttle_cmd=self.engine_throttle,
+                    q_pa=self._last_ft_q_pa,
+                    on_pad=self.on_pad,
+                    ullage_thrust_n=ullage_thr_now,
+                )
+                self.ullage_burns_completed = self._ullage_state.ullage_burns_completed
+                self.ullage_vapor_ingestion_events = self._ullage_state.vapor_ingestion_events
+                if ullage_thr_now > 0.0:
+                    ullage_flow_kg_s = ullage_thr_now / (self.vehicle.propulsion.rcs_isp_s * G0)
+
+            transonic_cp_shift = 0.0
+            transonic_buffet_tau = (0.0, 0.0, 0.0)
+            if pv2.transonic_cp_jump_enabled and (not self.on_pad):
+                wx_tr, wy_tr, wz_tr = self.wind_lut.at(float(p_com[2]), self.time_s)
+                dvx_tr = float(v_com[0]) - (wx_tr + extra_wind[0])
+                dvy_tr = float(v_com[1]) - (wy_tr + extra_wind[1])
+                dvz_tr = float(v_com[2]) - (wz_tr + extra_wind[2])
+                spd_tr = sqrt(dvx_tr * dvx_tr + dvy_tr * dvy_tr + dvz_tr * dvz_tr)
+                if spd_tr > 1.0:
+                    q_tr = 0.5 * rho_cur * spd_tr * spd_tr
+                    mach_tr = spd_tr / sqrt(1.4 * R_AIR * t_k_cur)
+                    transonic_cp_shift = compute_transonic_cp_shift_m(
+                        mach_tr, pv2.transonic_cp_shift_m, self.upper_attached
+                    )
+                    transonic_buffet_tau = compute_transonic_buffet_torque_nm(
+                        mach_tr,
+                        q_tr,
+                        self.vehicle.geometry.body_radius_m,
+                        self.vehicle.geometry.body_length_m,
+                        self.time_s,
+                        pv2.transonic_cp_shift_m,
+                    )
+
+            delivered_ratio_eff = delivered_ratio * ullage_thrust_mult
             ft = compute_forces_and_torques_3d(
                 altitude_m=float(p_com[2]),
                 vel_enu_m_s=v_com,
@@ -1443,10 +1650,10 @@ class MuJoCoPlant3D:
                 upper_attached=self.upper_attached,
                 thrust_scale=dist.thrust_scale,
                 drag_scale=dist.drag_scale,
-                delivered_ratio=delivered_ratio,
+                delivered_ratio=delivered_ratio_eff,
                 body_offset_body_m=b_off,
                 axial_drag_multiplier=srp_drag_mult,
-                cp_shift_m=srp_cp_shift,
+                cp_shift_m=srp_cp_shift + transonic_cp_shift,
                 extra_wind_enu_m_s=extra_wind,
             )
             last_ft = ft
@@ -1462,6 +1669,8 @@ class MuJoCoPlant3D:
                 tau_b = tau_b + np.asarray(cluster_side_tau, dtype=np.float64)
             if srp_buffet_tau != (0.0, 0.0, 0.0):
                 tau_b = tau_b + np.asarray(srp_buffet_tau, dtype=np.float64)
+            if transonic_buffet_tau != (0.0, 0.0, 0.0):
+                tau_b = tau_b + np.asarray(transonic_buffet_tau, dtype=np.float64)
             if (
                 dist.roll_disturbance_torque_nm != 0.0
                 and dist.roll_disturbance_start_s
@@ -1477,6 +1686,27 @@ class MuJoCoPlant3D:
             f_w_ext = np.asarray(ft.force_world_n, dtype=np.float64)
             if cluster_side_f_b != (0.0, 0.0, 0.0):
                 f_w_ext = f_w_ext + r_wb @ np.asarray(cluster_side_f_b, dtype=np.float64)
+            if ullage_thr_now > 0.0:
+                f_w_ext = f_w_ext + r_wb @ np.array([0.0, 0.0, ullage_thr_now], dtype=np.float64)
+            if pv2.tps_thermal_enabled:
+                _, hl_mj, fin_scale = self._tps_model.step(
+                    dt, ft.heat_flux_w_m2, t_k_cur, ft.dynamic_pressure_pa
+                )
+                self.peak_tps_temp_k = self._tps_model.peak_temp_k
+                self.total_heat_load_mj_m2 = hl_mj
+                fin_df = fin_scale - 1.0
+                if abs(fin_df) > 1e-12:
+                    f_w_ext = f_w_ext + np.asarray(ft.fin_force_world_n, dtype=np.float64) * fin_df
+                    tau_b = tau_b + np.asarray(ft.fin_torque_body_nm, dtype=np.float64) * fin_df
+            pogo_accel_axial = 0.0
+            if pv2.pogo_enabled and (not self.on_pad or not self.hold_down_clamped):
+                dt_pogo, a_pogo, _ = self._pogo_osc.step(
+                    dt, ft.thrust_n, tot_m, self.engine_throttle, self.time_s
+                )
+                self.peak_pogo_g = self._pogo_osc.peak_pogo_g
+                if abs(dt_pogo) > 1e-12:
+                    f_w_ext = f_w_ext + r_wb @ np.array([0.0, 0.0, dt_pogo], dtype=np.float64)
+                pogo_accel_axial = a_pogo
             ge_force_sub = 0.0
             if (
                 pv2.ground_effect
@@ -1542,9 +1772,11 @@ class MuJoCoPlant3D:
                 )
                 body_aero_b = r_wb.T @ body_aero_w
                 cp_nom = (
-                    self.vehicle.aerodynamics.pressure_center_ascent_m
+                    self.vehicle.aerodynamics.pressure_center_ascent_m + transonic_cp_shift
                     if self.upper_attached
-                    else self.vehicle.aerodynamics.pressure_center_descent_m + srp_cp_shift
+                    else self.vehicle.aerodynamics.pressure_center_descent_m
+                    + srp_cp_shift
+                    + transonic_cp_shift
                 )
                 flex_samples = step_flex_body_3d(
                     state=self.flex_state,
@@ -1672,7 +1904,9 @@ class MuJoCoPlant3D:
                 )
 
             self.main_prop_kg = max(0.0, self.main_prop_kg - fr.delivered_flow_kg_s * dt)
-            self.rcs_prop_kg = max(0.0, self.rcs_prop_kg - ft.rcs_flow_kg_s * dt)
+            self.rcs_prop_kg = max(
+                0.0, self.rcs_prop_kg - (ft.rcs_flow_kg_s + ullage_flow_kg_s) * dt
+            )
             self.feed_state = FeedState(
                 buffer_kg=max(
                     0.0,
@@ -1717,7 +1951,7 @@ class MuJoCoPlant3D:
 
             if self.on_pad and self.upper_attached:
                 g_pad = g_step if g_step is not None else fast_gravity(float(p_com[2]))
-                if f_w_ext[2] > tot_m * g_pad:
+                if (not self.hold_down_clamped) and (f_w_ext[2] > tot_m * g_pad):
                     self.on_pad = False
                 else:
                     if self.sensors_v2 is not None:
@@ -1730,14 +1964,27 @@ class MuJoCoPlant3D:
                                 thrust_ratio=self.engine_throttle,
                             )
                     self.time_s += dt
+                    if self.pad_abort_triggered:
+                        self._pad_abort_hold_s += dt
+                        if self._pad_abort_hold_s >= 0.40 and self.engine_throttle <= 0.05:
+                            self.outcome = "pad_abort"
+                            return
+                    if self.time_s >= self.config.deadline_s:
+                        self.outcome = "timeout"
+                        return
                     continue
 
             # Clock 500 Hz anti-aliased IMU filter (in lockstep with flex_samples when active)
             if self.sensors_v2 is not None:
+                a_imu_b = (
+                    a_proper_b + np.array([0.0, 0.0, pogo_accel_axial], dtype=np.float64)
+                    if pogo_accel_axial != 0.0
+                    else a_proper_b
+                )
                 if flex_samples is not None:
                     self.sensors_v2.step_imu_500hz_batch(
                         omega_true_body_rad_s=om_b,
-                        accel_true_body_m_s2=a_proper_b,
+                        accel_true_body_m_s2=a_imu_b,
                         flex_samples=flex_samples,
                         thrust_ratio=self.engine_throttle,
                     )
@@ -1745,7 +1992,7 @@ class MuJoCoPlant3D:
                     n_imu = max(1, int(round(dt / 0.002)))
                     self.sensors_v2.step_imu_500hz_batch(
                         omega_true_body_rad_s=om_b,
-                        accel_true_body_m_s2=a_proper_b,
+                        accel_true_body_m_s2=a_imu_b,
                         n_steps=n_imu,
                         thrust_ratio=self.engine_throttle,
                     )
@@ -1789,6 +2036,29 @@ class MuJoCoPlant3D:
             if not np.all(np.isfinite(p_after)) or not isfinite(float(q_after[0])):
                 self.outcome = "numerical_divergence"
                 return
+
+            if self.upper_attached and (not self.on_pad):
+                if pv2.tower_clearance_enabled and float(p_after[2]) <= pv2.tower_height_m + 35.0:
+                    r_wb_tw = quat_to_rotmat(q_after)
+                    p_base_tw = p_after - r_wb_tw[:, 2] * mp.cg_station_m
+                    if float(p_base_tw[2]) <= pv2.tower_height_m + 6.0:
+                        clr = compute_tower_clearance_m(
+                            p_base_tw,
+                            r_wb_tw,
+                            self.vehicle.geometry.body_radius_m,
+                            self.vehicle.geometry.body_length_m,
+                            pv2.tower_pos_xy_m,
+                            pv2.tower_height_m,
+                            pv2.tower_radius_m,
+                        )
+                        if clr < self.min_tower_clearance_m:
+                            self.min_tower_clearance_m = clr
+                if pv2.fts_corridor_enabled and self.time_s > 12.0:
+                    fts_err = compute_ascent_iip_cross_track_m(
+                        p_after, v_after, pv2.launch_azimuth_deg
+                    )
+                    if fts_err > self.max_fts_corridor_err_m:
+                        self.max_fts_corridor_err_m = fts_err
 
             z_surf_after = (
                 self.body.surface_height_and_normal(
@@ -2135,56 +2405,96 @@ class MuJoCoPlant3D:
         s = self.vehicle.safety
         gear = self.vehicle.landing_gear
         eps = 1e-6
+        pv2 = self.physics_v2
         sep_ok = self.separation_record is not None and all(
             self.separation_record["checks_before_separation"].values()
         )
         touch_ok = self.first_contact_record is not None and all(
             self.first_contact_record["criteria"].values()
         )
-        criteria = {
-            "dynamic_pressure": self.max_q_pa <= s.max_q_pa + eps,
-            "entry_heat_flux": self.max_heat_flux_w_m2 <= s.max_heat_flux_w_m2 + eps,
-            "ascent_q_alpha": self.max_q_alpha_kpa_deg <= s.max_q_alpha_kpa_deg + eps,
-            "ascent_high_q_alpha": self.max_ascent_high_q_alpha_deg <= s.max_high_q_alpha_deg + eps,
-            "ascent_axial_g": self.max_ascent_axial_g <= s.max_ascent_axial_g + eps,
-            "flight_load_g": self.max_recovery_g <= s.max_recovery_flight_g + eps,
-            "angular_rate": self.max_rate_deg_s <= s.max_angular_rate_deg_s + eps,
-            "angular_acceleration": self.max_accel_deg_s2
-            <= s.max_angular_acceleration_deg_s2 + eps,
-            "gimbal": self.max_gimbal_deg <= self.vehicle.propulsion.gimbal_limit_deg + eps,
-            "fin_hinge": self.max_fin_hinge_nm <= self.vehicle.fins.per_fin_hinge_limit_nm + eps,
-            "feed_inventory": self.feed_inventory_ok,
-            "slosh_domain": self.slosh_domain_ok,
-            "separation": sep_ok,
-            "upper_stage_orbit": bool(
-                self.upper_orbit_result and self.upper_orbit_result.orbit_inserted
-            ),
-            "touchdown": touch_ok,
-            "leg_stroke": self.max_leg_stroke_m <= gear.max_leg_stroke_m + eps,
-            "leg_force": self.max_leg_force_n <= gear.max_leg_force_n + eps,
-            "contact_load_g": self.max_contact_load_g <= gear.max_contact_load_g + eps,
-            "engine_off_standing": bool(self.standing_stable),
-        }
+        is_pad_abort = self.outcome == "pad_abort"
         min_bend_sf = (
             self.flex_settings.allowable_bending_moment_nm / max(self.max_bending_moment_nm, 1.0)
-            if self.physics_v2.flex_body
+            if pv2.flex_body
             else float("inf")
         )
-        if self.physics_v2.flex_body:
-            # Criterion #20 (CDR §2.1): Structural integrity (tip deflection & bending SF)
-            criteria["structural_integrity"] = (
-                self.max_flex_tip_deflection_m <= self.flex_settings.max_tip_deflection_m + eps
-                and min_bend_sf >= self.flex_settings.min_bending_safety_factor - eps
+        if is_pad_abort:
+            pad_abort_safe = bool(
+                self.on_pad
+                and self.hold_down_clamped
+                and self.engine_throttle <= 0.05
+                and (not self.body_ground_collision)
             )
-        if self.physics_v2.any_enabled():
-            # Criterion #21 (CDR §2.1): All-flight roll stability <= 5.0 deg
-            criteria["roll_stability"] = self.max_roll_deg <= 5.0 + eps
-        if self.fault_model is not None and self.fault_model.first_fault_time_s is not None:
-            criteria["fault_transient_accel"] = self.fault_transient_peak_accel_deg_s2 <= 25.0 + eps
-        failed = [k for k, v in criteria.items() if not v]
-        is_abort = self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
-        expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
-        passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
+            pad_abort_justified = bool(
+                self.fault_model is not None
+                and self.fault_model.engine_out_triggered_time_s is not None
+                and self.fault_model.engine_out_triggered_time_s < pv2.hold_down_duration_s
+            )
+            criteria = {
+                "pad_abort_safe": pad_abort_safe,
+                "pad_abort_justified": pad_abort_justified,
+                "dynamic_pressure": self.max_q_pa <= s.max_q_pa + eps,
+                "feed_inventory": self.feed_inventory_ok,
+                "slosh_domain": self.slosh_domain_ok,
+            }
+            failed = [k for k, v in criteria.items() if not v]
+            passed = len(failed) == 0
+        else:
+            criteria = {
+                "dynamic_pressure": self.max_q_pa <= s.max_q_pa + eps,
+                "entry_heat_flux": self.max_heat_flux_w_m2 <= s.max_heat_flux_w_m2 + eps,
+                "ascent_q_alpha": self.max_q_alpha_kpa_deg <= s.max_q_alpha_kpa_deg + eps,
+                "ascent_high_q_alpha": self.max_ascent_high_q_alpha_deg
+                <= s.max_high_q_alpha_deg + eps,
+                "ascent_axial_g": self.max_ascent_axial_g <= s.max_ascent_axial_g + eps,
+                "flight_load_g": self.max_recovery_g <= s.max_recovery_flight_g + eps,
+                "angular_rate": self.max_rate_deg_s <= s.max_angular_rate_deg_s + eps,
+                "angular_acceleration": self.max_accel_deg_s2
+                <= s.max_angular_acceleration_deg_s2 + eps,
+                "gimbal": self.max_gimbal_deg <= self.vehicle.propulsion.gimbal_limit_deg + eps,
+                "fin_hinge": self.max_fin_hinge_nm
+                <= self.vehicle.fins.per_fin_hinge_limit_nm + eps,
+                "feed_inventory": self.feed_inventory_ok,
+                "slosh_domain": self.slosh_domain_ok,
+                "separation": sep_ok,
+                "upper_stage_orbit": bool(
+                    self.upper_orbit_result and self.upper_orbit_result.orbit_inserted
+                ),
+                "touchdown": touch_ok,
+                "leg_stroke": self.max_leg_stroke_m <= gear.max_leg_stroke_m + eps,
+                "leg_force": self.max_leg_force_n <= gear.max_leg_force_n + eps,
+                "contact_load_g": self.max_contact_load_g <= gear.max_contact_load_g + eps,
+                "engine_off_standing": bool(self.standing_stable),
+            }
+            if pv2.flex_body:
+                # Criterion #20 (CDR §2.1): Structural integrity (tip deflection & bending SF)
+                criteria["structural_integrity"] = (
+                    self.max_flex_tip_deflection_m <= self.flex_settings.max_tip_deflection_m + eps
+                    and min_bend_sf >= self.flex_settings.min_bending_safety_factor - eps
+                )
+            if pv2.any_enabled():
+                # Criterion #21 (CDR §2.1): All-flight roll stability <= 5.0 deg
+                criteria["roll_stability"] = self.max_roll_deg <= 5.0 + eps
+            if self.fault_model is not None and self.fault_model.first_fault_time_s is not None:
+                criteria["fault_transient_accel"] = (
+                    self.fault_transient_peak_accel_deg_s2 <= 25.0 + eps
+                )
+            if pv2.tower_clearance_enabled:
+                criteria["tower_clearance"] = self.min_tower_clearance_m >= 0.5 - eps
+            if pv2.pogo_enabled:
+                criteria["pogo_stability"] = self.peak_pogo_g <= 0.50 + eps
+            if pv2.tps_thermal_enabled:
+                criteria["tps_thermal"] = self.peak_tps_temp_k <= pv2.tps_max_temp_k + eps
+            if pv2.fts_corridor_enabled:
+                criteria["fts_corridor"] = (
+                    self.max_fts_corridor_err_m <= pv2.fts_corridor_half_width_m + eps
+                )
+            if self.scenario.expected_mission_mode == "PAD_ABORT":
+                criteria["pad_abort_executed"] = False
+            failed = [k for k, v in criteria.items() if not v]
+            is_abort = self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
+            expected_ok_outcome = "splashdown_abort" if is_abort else "landed"
+            passed = (self.outcome == expected_ok_outcome) and (len(failed) == 0)
         fc = self.first_contact_record or {}
         p_end, v_end, q_end, om_end = self.body.get_com_state()
         if self.mission_mode == "ASDS" and self.asds_wave is not None:
@@ -2212,20 +2522,36 @@ class MuJoCoPlant3D:
             final_spd_m_s = float(np.linalg.norm(v_end))
             final_rate_deg_s = degrees(float(np.linalg.norm(om_end)))
             final_tilt_deg = degrees(tilt_angle_rad(q_end))
-        catastrophic = (
-            self.outcome
-            in {
-                "body_ground_collision",
-                "tip_over",
-                "numerical_divergence",
-                "timeout",
-                "separation_gate_missed",
-                "hard_splashdown",
-                "ocean_miss",
-            }
-            or (not criteria["upper_stage_orbit"])
-            or (not criteria.get("structural_integrity", True))
-            or (float(fc.get("vertical_foot_speed_m_s") or 0.0) > 3.5)
+        if is_pad_abort:
+            catastrophic = not criteria["pad_abort_safe"]
+        else:
+            catastrophic = (
+                self.outcome
+                in {
+                    "body_ground_collision",
+                    "tip_over",
+                    "numerical_divergence",
+                    "timeout",
+                    "separation_gate_missed",
+                    "hard_splashdown",
+                    "ocean_miss",
+                }
+                or (not criteria["upper_stage_orbit"])
+                or (not criteria.get("structural_integrity", True))
+                or (pv2.tower_clearance_enabled and self.min_tower_clearance_m < 0.0)
+                or (float(fc.get("vertical_foot_speed_m_s") or 0.0) > 3.5)
+            )
+        has_v32_phys = any(
+            (
+                pv2.hold_down_enabled,
+                pv2.tower_clearance_enabled,
+                pv2.ullage_enabled,
+                pv2.pogo_enabled,
+                pv2.transonic_cp_jump_enabled,
+                pv2.tps_thermal_enabled,
+                pv2.fts_corridor_enabled,
+                abs(pv2.launch_azimuth_deg - 90.0) > 1e-6,
+            )
         )
         outcome_tier = (
             "NOMINAL_PASS" if passed else ("DESTROYED" if catastrophic else "SURVIVED_OUT_OF_SPEC")
@@ -2321,12 +2647,31 @@ class MuJoCoPlant3D:
                     "final_apogee_km": self.upper_orbit_result.final_apogee_km,
                     "mean_radius_altitude_km": self.upper_orbit_result.mean_radius_altitude_km,
                     "mean_eccentricity": self.upper_orbit_result.mean_eccentricity,
+                    "inclination_deg": self.upper_orbit_result.inclination_deg,
                     "upper_propellant_remaining_kg": (
                         self.upper_orbit_result.upper_propellant_remaining_kg
                     ),
                     "replay_samples_count": len(self.upper_orbit_result.replay_samples),
                 }
                 if self.upper_orbit_result is not None
+                else None
+            ),
+            "v32_realism_metrics": (
+                {
+                    "hold_down_enabled": pv2.hold_down_enabled,
+                    "pad_abort_triggered": self.pad_abort_triggered,
+                    "min_tower_clearance_m": (
+                        self.min_tower_clearance_m if self.min_tower_clearance_m < 9e5 else None
+                    ),
+                    "ullage_burns_completed": self.ullage_burns_completed,
+                    "ullage_vapor_ingestion_events": self.ullage_vapor_ingestion_events,
+                    "peak_pogo_g": self.peak_pogo_g,
+                    "peak_tps_temp_k": self.peak_tps_temp_k,
+                    "total_heat_load_mj_m2": self.total_heat_load_mj_m2,
+                    "max_fts_corridor_err_m": self.max_fts_corridor_err_m,
+                    "launch_azimuth_deg": pv2.launch_azimuth_deg,
+                }
+                if has_v32_phys
                 else None
             ),
             "physics_v2_metrics": (
@@ -2452,4 +2797,35 @@ def run_flight_3d(
             }
         if scfg.gnc_v2.rl_mode != "none" or scfg.gnc_v2.cbf_enabled:
             summary["v3_ai_gnc_metrics"] = dict(ctrl._v3_ai_metrics)
+        if scfg.gnc_v2.use_sensor_fdir or plant._any_v32_sensor_channels():
+            pv2 = scfg.physics_v2
+            rad_inj = (pv2.sensor_fault_radar_stuck_time_s is not None) or (
+                pv2.sensor_fault_radar_bias_time_s is not None
+                and abs(pv2.sensor_fault_radar_bias_m) > 1e-9
+            )
+            gyro_inj = (
+                pv2.sensor_fault_gyro_ramp_time_s is not None
+                and abs(pv2.sensor_fault_gyro_ramp_deg_s2) > 1e-9
+            )
+            rf = bool(ctrl.estimator.sensor_fdir_radar_fault)
+            gf = bool(ctrl.estimator.sensor_fdir_gyro_fault)
+            pi_iso = bool(ctrl.estimator.sensor_fdir_pyro_isolated)
+            pm = bool(ctrl.estimator.sensor_fdir_plume_mitigated)
+            fp = (rf and (not rad_inj)) or (gf and (not gyro_inj))
+            summary["sensor_fdir_metrics"] = {
+                "radar_fault_detected": rf,
+                "gyro_fault_detected": gf,
+                "pyro_shock_isolated": pi_iso,
+                "plume_multipath_mitigated": pm,
+                "radar_fault_injected": rad_inj,
+                "gyro_fault_injected": gyro_inj,
+                "false_positive": fp,
+            }
+            summary["criteria"]["sensor_fdir_no_fp"] = not fp
+            if fp:
+                if "sensor_fdir_no_fp" not in summary["failed_criteria"]:
+                    summary["failed_criteria"].append("sensor_fdir_no_fp")
+                summary["requirements_passed"] = False
+                if not summary["catastrophic_failure"]:
+                    summary["outcome_tier"] = "SURVIVED_OUT_OF_SPEC"
     return summary, plant.replay_frames

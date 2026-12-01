@@ -27,6 +27,7 @@
 #include "dm100/plant/plant_physics_v2.hpp"
 #include "dm100/slosh_3d.hpp"
 #include "dm100/srp_ge_feed.hpp"
+#include "dm100/v32_realism.hpp"
 
 namespace nb = nanobind;
 using namespace dm100;
@@ -261,6 +262,11 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.rl_residual_xy_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_xy_max_m_s2"));
     g.rl_residual_z_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_z_max_m_s2"));
     g.use_block2_margin_hardening = nb::cast<bool>(gv2_obj.attr("use_block2_margin_hardening"));
+    g.use_hold_down_sequencer = nb::cast<bool>(gv2_obj.attr("use_hold_down_sequencer"));
+    g.hold_down_duration_s = nb::cast<double>(gv2_obj.attr("hold_down_duration_s"));
+    g.use_ullage_sequencer = nb::cast<bool>(gv2_obj.attr("use_ullage_sequencer"));
+    g.use_sensor_fdir = nb::cast<bool>(gv2_obj.attr("use_sensor_fdir"));
+    g.launch_azimuth_deg = nb::cast<double>(gv2_obj.attr("launch_azimuth_deg"));
     return g;
 }
 
@@ -729,6 +735,54 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.asds_deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));
     runner.flags.gnc_v2_any = nb::cast<bool>(gv2_obj.attr("any_enabled")());
     runner.flags.strict_fsw_isolation = strict_fsw_isolation;
+    runner.flags.hold_down_enabled = nb::cast<bool>(pv2.attr("hold_down_enabled"));
+    runner.flags.hold_down_duration_s = nb::cast<double>(pv2.attr("hold_down_duration_s"));
+    runner.flags.tower_clearance_enabled = nb::cast<bool>(pv2.attr("tower_clearance_enabled"));
+    runner.flags.tower_pos_xy_m = read_vec_v22<2>(pv2.attr("tower_pos_xy_m"));
+    runner.flags.tower_height_m = nb::cast<double>(pv2.attr("tower_height_m"));
+    runner.flags.tower_radius_m = nb::cast<double>(pv2.attr("tower_radius_m"));
+    runner.flags.ullage_enabled = nb::cast<bool>(pv2.attr("ullage_enabled"));
+    runner.flags.ullage_min_dv_m_s = nb::cast<double>(pv2.attr("ullage_min_dv_m_s"));
+    runner.flags.pogo_enabled = nb::cast<bool>(pv2.attr("pogo_enabled"));
+    runner.flags.pogo_freq_hz = nb::cast<double>(pv2.attr("pogo_freq_hz"));
+    runner.flags.pogo_damping_zeta = nb::cast<double>(pv2.attr("pogo_damping_zeta"));
+    runner.flags.pogo_coupling_gain = nb::cast<double>(pv2.attr("pogo_coupling_gain"));
+    runner.flags.transonic_cp_jump_enabled = nb::cast<bool>(pv2.attr("transonic_cp_jump_enabled"));
+    runner.flags.transonic_cp_shift_m = nb::cast<double>(pv2.attr("transonic_cp_shift_m"));
+    runner.flags.tps_thermal_enabled = nb::cast<bool>(pv2.attr("tps_thermal_enabled"));
+    runner.flags.tps_max_temp_k = nb::cast<double>(pv2.attr("tps_max_temp_k"));
+    runner.flags.use_v32_sensor_channels = gnc_v2.use_sensor_fdir;
+    runner.flags.sensor_seed =
+        static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed")));
+    if (!pv2.attr("sensor_fault_radar_stuck_time_s").is_none()) {
+        runner.flags.has_sensor_fault_radar_stuck = true;
+        runner.flags.sensor_fault_radar_stuck_time_s =
+            nb::cast<double>(pv2.attr("sensor_fault_radar_stuck_time_s"));
+    }
+    if (!pv2.attr("sensor_fault_radar_bias_time_s").is_none()) {
+        runner.flags.has_sensor_fault_radar_bias = true;
+        runner.flags.sensor_fault_radar_bias_time_s =
+            nb::cast<double>(pv2.attr("sensor_fault_radar_bias_time_s"));
+        runner.flags.sensor_fault_radar_bias_m =
+            nb::cast<double>(pv2.attr("sensor_fault_radar_bias_m"));
+    }
+    runner.flags.sensor_fault_plume_multipath_enabled =
+        nb::cast<bool>(pv2.attr("sensor_fault_plume_multipath_enabled"));
+    runner.flags.sensor_fault_pyro_imu_sat_enabled =
+        nb::cast<bool>(pv2.attr("sensor_fault_pyro_imu_sat_enabled"));
+    if (!pv2.attr("sensor_fault_gyro_ramp_time_s").is_none()) {
+        runner.flags.has_sensor_fault_gyro_ramp = true;
+        runner.flags.sensor_fault_gyro_ramp_time_s =
+            nb::cast<double>(pv2.attr("sensor_fault_gyro_ramp_time_s"));
+        runner.flags.sensor_fault_gyro_ramp_axis =
+            nb::cast<int>(pv2.attr("sensor_fault_gyro_ramp_axis"));
+        runner.flags.sensor_fault_gyro_ramp_deg_s2 =
+            nb::cast<double>(pv2.attr("sensor_fault_gyro_ramp_deg_s2"));
+    }
+    runner.flags.launch_azimuth_deg = nb::cast<double>(pv2.attr("launch_azimuth_deg"));
+    runner.flags.fts_corridor_enabled = nb::cast<bool>(pv2.attr("fts_corridor_enabled"));
+    runner.flags.fts_corridor_half_width_m =
+        nb::cast<double>(pv2.attr("fts_corridor_half_width_m"));
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1176,6 +1230,15 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("asds_touchdown_heave_m") = r.asds_touchdown_heave_m;
     plant_obj.attr("asds_touchdown_heave_vel_m_s") = r.asds_touchdown_heave_vel_m_s;
     plant_obj.attr("asds_ocean_contact") = r.asds_ocean_contact;
+    plant_obj.attr("hold_down_clamped") = r.hold_down_clamped;
+    plant_obj.attr("pad_abort_triggered") = r.pad_abort_triggered;
+    plant_obj.attr("min_tower_clearance_m") = r.min_tower_clearance_m;
+    plant_obj.attr("ullage_burns_completed") = r.ullage_burns_completed;
+    plant_obj.attr("ullage_vapor_ingestion_events") = r.ullage_vapor_ingestion_events;
+    plant_obj.attr("peak_pogo_g") = r.peak_pogo_g;
+    plant_obj.attr("peak_tps_temp_k") = r.peak_tps_temp_k;
+    plant_obj.attr("total_heat_load_mj_m2") = r.total_heat_load_mj_m2;
+    plant_obj.attr("max_fts_corridor_err_m") = r.max_fts_corridor_err_m;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;
@@ -1421,6 +1484,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         );
         fdir_obj.attr("mission_mode") = mission_mode_to_str(r.mission_mode);
     }
+    nb::object est_obj = ctrl_obj.attr("estimator");
+    est_obj.attr("sensor_fdir_radar_fault") = r.sensor_fdir_radar_fault;
+    est_obj.attr("sensor_fdir_gyro_fault") = r.sensor_fdir_gyro_fault;
+    est_obj.attr("sensor_fdir_pyro_isolated") = r.sensor_fdir_pyro_isolated;
+    est_obj.attr("sensor_fdir_plume_mitigated") = r.sensor_fdir_plume_mitigated;
 }
 
 }  // namespace
@@ -1747,4 +1815,73 @@ void register_v22_bindings(nb::module_& m) {
             );
         }
     );
+
+    // v3.2.0 Pure C++20 Real-World Launch, Propulsion, Aero-Thermal & FTS Kernels
+    m.def(
+        "compute_transonic_cp_shift_m_cpp",
+        &v32::compute_transonic_cp_shift_m,
+        nb::arg("mach"),
+        nb::arg("shift_amplitude_m"),
+        nb::arg("upper_attached")
+    );
+    m.def(
+        "compute_transonic_buffet_torque_nm_cpp",
+        &v32::compute_transonic_buffet_torque_nm,
+        nb::arg("mach"),
+        nb::arg("q_pa"),
+        nb::arg("body_radius_m"),
+        nb::arg("body_length_m"),
+        nb::arg("time_s"),
+        nb::arg("shift_amplitude_m")
+    );
+    m.def(
+        "compute_tower_clearance_m_cpp",
+        [](nb::handle pos_base,
+           nb::handle rot_wb_flat,
+           double body_radius_m,
+           double body_length_m,
+           nb::handle tower_xy,
+           double tower_height_m,
+           double tower_radius_m) {
+            return v32::compute_tower_clearance_m(
+                read_vec_v22<3>(pos_base),
+                read_vec_v22<9>(rot_wb_flat),
+                body_radius_m,
+                body_length_m,
+                read_vec_v22<2>(tower_xy),
+                tower_height_m,
+                tower_radius_m
+            );
+        }
+    );
+    m.def(
+        "compute_ascent_iip_cross_track_m_cpp",
+        [](nb::handle pos_enu, nb::handle vel_enu, double launch_azimuth_deg) {
+            return v32::compute_ascent_iip_cross_track_m(
+                read_vec_v22<3>(pos_enu), read_vec_v22<3>(vel_enu), launch_azimuth_deg
+            );
+        }
+    );
+    nb::class_<v32::PogoOscillatorCpp>(m, "PogoOscillatorCpp")
+        .def(nb::init<>())
+        .def("reset", &v32::PogoOscillatorCpp::reset,
+             nb::arg("freq_hz") = 17.5, nb::arg("damping_zeta") = 0.065, nb::arg("coupling_gain") = 0.025)
+        .def("step_tuple", [](v32::PogoOscillatorCpp& self, double dt_s, double thrust_n, double mass_kg, double throttle, double time_s) {
+            const auto o = self.step(dt_s, thrust_n, mass_kg, throttle, time_s);
+            return std::make_tuple(o.delta_thrust_n, o.accel_axial_m_s2, o.pogo_g, self.peak_pogo_g);
+        });
+    nb::class_<v32::TpsThermalModelCpp>(m, "TpsThermalModelCpp")
+        .def(nb::init<>())
+        .def("reset", &v32::TpsThermalModelCpp::reset, nb::arg("t_init_k") = 288.15)
+        .def("step_tuple", [](v32::TpsThermalModelCpp& self, double dt_s, double heat_flux_w_m2, double t_amb_k, double q_pa) {
+            const auto o = self.step(dt_s, heat_flux_w_m2, t_amb_k, q_pa);
+            return std::make_tuple(o.temp_k, o.total_heat_load_mj_m2, o.fin_thermal_scale, self.peak_temp_k);
+        });
+    nb::class_<v32::UllageSettlingCpp>(m, "UllageSettlingCpp")
+        .def(nb::init<>())
+        .def("reset", &v32::UllageSettlingCpp::reset, nb::arg("min_dv_m_s") = 0.12)
+        .def("step_tuple", [](v32::UllageSettlingCpp& self, double dt_s, double a_ax, double thr_cmd, double q_pa, bool on_pad, double ullage_thr_n) {
+            const auto o = self.step(dt_s, a_ax, thr_cmd, q_pa, on_pad, ullage_thr_n);
+            return std::make_tuple(o.settled_fraction, o.thrust_mult, o.vapor_ingestion_events, self.ullage_burns_completed);
+        });
 }

@@ -297,6 +297,14 @@ public:
     Vec3 cbf_prev_u_enu_{0.0, 0.0, 9.81};
     Vec2 cbf_prev_theta_dot_{0.0, 0.0};
 
+    // v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
+    bool pad_abort_latched_{false};
+    int hold_down_anom_count_{0};
+    bool has_liftoff_time_{false};
+    double liftoff_time_s_{0.0};
+    double fsw_zero_g_coast_s_{0.0};
+    double ullage_remaining_s_{0.0};
+
     void load_rl_policy(MlpPolicyWeightsCpp weights) noexcept {
         rl_policy_.load(std::move(weights));
     }
@@ -614,9 +622,55 @@ public:
             return finish(cmd);
         }
 
-        // Phase 1: Ascent
+        // Phase 1: Hold-Down Health Check / Pad Abort & Powered Ascent
         if (est.upper_attached) {
             phase = abi::PhaseId::Ascent;
+            if (gnc_v2.use_hold_down_sequencer) {
+                if (pad_abort_latched_ || pkt.hold_down_clamped) {
+                    if ((!pad_abort_latched_) && pkt.has_chamber_p_7 &&
+                        est.time_s >= 0.65 && est.time_s < gnc_v2.hold_down_duration_s - 0.02) {
+                        bool any_low_pc = false;
+                        for (int i = 0; i < 7; ++i) {
+                            if (pkt.engine_chamber_pressure_ratio_7[i] < 0.72) {
+                                any_low_pc = true;
+                            }
+                        }
+                        if (any_low_pc) {
+                            ++hold_down_anom_count_;
+                            if (hold_down_anom_count_ >= 3) {
+                                pad_abort_latched_ = true;
+                            }
+                        } else {
+                            hold_down_anom_count_ = 0;
+                        }
+                    }
+                    abi::ActuatorCommand3DCpp hd_cmd{};
+                    hd_cmd.phase = abi::PhaseId::Ascent;
+                    hd_cmd.mission_mode = m_mode;
+                    hd_cmd.fdir_state = f_state;
+                    if (pad_abort_latched_) {
+                        hd_cmd.throttle_cmd = 0.0;
+                        hd_cmd.active_engines = 0;
+                        hd_cmd.release_hold_down = false;
+                        hd_cmd.pad_abort_commanded = true;
+                    } else {
+                        hd_cmd.throttle_cmd = 1.0;
+                        hd_cmd.active_engines = 7;
+                        hd_cmd.has_engine_mask_7 = true;
+                        hd_cmd.engine_mask_7 = {true, true, true, true, true, true, true};
+                        hd_cmd.release_hold_down =
+                            (est.time_s >= gnc_v2.hold_down_duration_s - 0.01);
+                        hd_cmd.pad_abort_commanded = false;
+                    }
+                    last_diag.phase = abi::PhaseId::Ascent;
+                    last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+                    return finish(hd_cmd);
+                }
+                if (!has_liftoff_time_) {
+                    has_liftoff_time_ = true;
+                    liftoff_time_s_ = est.time_s;
+                }
+            }
             return finish(ascent_guidance(est));
         }
 
@@ -645,6 +699,13 @@ public:
             {0.0, 0.0, 0.0}
         );
         const double q_pa = ba_now.q_pa;
+        if (gnc_v2.use_ullage_sequencer) {
+            if (est.engine_throttle < 0.02 && q_pa < 250.0 && (!est.on_pad)) {
+                fsw_zero_g_coast_s_ += s.control_dt_s;
+            } else if (est.engine_throttle >= 0.05 || q_pa >= 350.0) {
+                fsw_zero_g_coast_s_ = 0.0;
+            }
+        }
 
         if (phase == abi::PhaseId::Ascent) {
             phase = abi::PhaseId::Flip;
@@ -680,9 +741,11 @@ public:
                 }
 
                 if (phase == abi::PhaseId::Flip) {
+                    const bool use_mer_flip =
+                        asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
                     const double b_xy_sq =
                         boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
-                    const double b_z = (asds_mode_active_ && b_xy_sq < 0.999999)
+                    const double b_z = (use_mer_flip && b_xy_sq < 0.999999)
                                            ? std::sqrt(std::max(0.0, 1.0 - b_xy_sq))
                                            : 0.0;
                     const Vec3 flip_dir{boost_dir_xy[0], boost_dir_xy[1], b_z};
@@ -698,7 +761,7 @@ public:
                     const double om_mag_deg = rad2deg(norm3(est.omega_body_rad_s));
                     const double flip_el = est.time_s - flip_started_s;
                     if ((err_ang_deg < 2.0 && om_mag_deg < 1.0) ||
-                        (asds_mode_active_ && flip_el > 28.0 && err_ang_deg < 6.0 && om_mag_deg < 2.0)) {
+                        (use_mer_flip && flip_el > 28.0 && err_ang_deg < 6.0 && om_mag_deg < 2.0)) {
                         if (asds_mode_active_) {
                             plan_boostback_3d(est);
                             if (boost_end_s <= est.time_s + 0.15) {
@@ -727,6 +790,10 @@ public:
                                     phase = abi::PhaseId::Boostback;
                                     has_boost_started = true;
                                     boost_started_s = est.time_s;
+                                    if (gnc_v2.use_ullage_sequencer && fsw_zero_g_coast_s_ > 1.5) {
+                                        ullage_remaining_s_ = 0.85;
+                                        fsw_zero_g_coast_s_ = 0.0;
+                                    }
                                 }
                             }
                         } else {
@@ -734,16 +801,20 @@ public:
                             has_boost_started = true;
                             boost_started_s = est.time_s;
                             plan_boostback_3d(est);
+                            if (gnc_v2.use_ullage_sequencer && fsw_zero_g_coast_s_ > 1.5) {
+                                ullage_remaining_s_ = 0.85;
+                                fsw_zero_g_coast_s_ = 0.0;
+                            }
                         }
                     }
                     if (phase == abi::PhaseId::Flip) {
                         const double b_sq3 = boost_dir_xy[0] * boost_dir_xy[0] +
                                              boost_dir_xy[1] * boost_dir_xy[1];
-                        const double b_z3 = (asds_mode_active_ && b_sq3 < 0.999999)
+                        const double b_z3 = (use_mer_flip && b_sq3 < 0.999999)
                                                 ? std::sqrt(std::max(0.0, 1.0 - b_sq3))
                                                 : 0.0;
                         const Vec3 cmd_dir =
-                            asds_mode_active_
+                            use_mer_flip
                                 ? zero_roll_carrot_dir(
                                       est.quat_wxyz,
                                       {boost_dir_xy[0], boost_dir_xy[1], b_z3},
@@ -757,7 +828,7 @@ public:
                         opts.has_accel_limit = true;
                         opts.accel_limit_deg_s2 = s.flip_accel_limit_deg_s2;
                         opts.high_q_guard = false;
-                        if (asds_mode_active_) {
+                        if (use_mer_flip) {
                             const double mer_gain = meridian_roll_gain(est.quat_wxyz);
                             opts.rate_limit_deg_s =
                                 std::min(s.flip_rate_limit_deg_s, 3.4 / std::max(0.35, mer_gain));
@@ -794,9 +865,11 @@ public:
                 if (est.time_s >= boost_end_s - 1e-8) {
                     phase = abi::PhaseId::Coast;
                 } else {
+                    const bool use_mer_bb =
+                        asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
                     const double b_sq_bb =
                         boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
-                    const double b_z_bb = (asds_mode_active_ && b_sq_bb < 0.999999)
+                    const double b_z_bb = (use_mer_bb && b_sq_bb < 0.999999)
                                               ? std::sqrt(std::max(0.0, 1.0 - b_sq_bb))
                                               : 0.0;
                     const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(
@@ -818,15 +891,32 @@ public:
                         bb_eng = c_bb;
                         has_bb_mask = true;
                     }
-                    const double lo3 = vehicle.throttle_bounds(bb_eng).first;
-                    const double bb_el =
-                        est.time_s - (has_boost_started ? boost_started_s : est.time_s);
-                    const double bb_ramp_dur =
-                        (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) ? 3.0 : 2.0;
-                    const double ramp = smoothstep((bb_el - 0.15) / bb_ramp_dur);
-                    const double bb_req = lo3 + ramp * std::max(0.0, s.boostback_throttle_total - lo3);
-                    const double throttle =
-                        vehicle.quantize_throttle(std::min(bb_req, max_bb_t / std::max(full_t, 1.0)), bb_eng);
+                    const bool bb_ullage =
+                        gnc_v2.use_ullage_sequencer && ullage_remaining_s_ > 1e-6;
+                    double throttle = 0.0;
+                    double ullage_n = 0.0;
+                    if (bb_ullage) {
+                        throttle = 0.0;
+                        bb_eng = 0;
+                        has_bb_mask = false;
+                        ullage_n = 3'600.0;
+                        boost_end_s += s.control_dt_s;
+                        boost_started_s += s.control_dt_s;
+                        ullage_remaining_s_ = std::max(0.0, ullage_remaining_s_ - s.control_dt_s);
+                    } else {
+                        const double lo3 = vehicle.throttle_bounds(bb_eng).first;
+                        const double bb_el =
+                            est.time_s - (has_boost_started ? boost_started_s : est.time_s);
+                        const double bb_ramp_dur =
+                            (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) ? 3.0
+                                                                                         : 2.0;
+                        const double ramp = smoothstep((bb_el - 0.15) / bb_ramp_dur);
+                        const double bb_req =
+                            lo3 + ramp * std::max(0.0, s.boostback_throttle_total - lo3);
+                        throttle = vehicle.quantize_throttle(
+                            std::min(bb_req, max_bb_t / std::max(full_t, 1.0)), bb_eng
+                        );
+                    }
 
                     AttAllocOpts opts{};
                     opts.has_rate_limit = true;
@@ -835,10 +925,12 @@ public:
                     opts.accel_limit_deg_s2 =
                         (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) ? 0.70 : 1.0;
                     opts.high_q_guard = false;
+                    const double bb_el_opt =
+                        est.time_s - (has_boost_started ? boost_started_s : est.time_s);
                     opts.use_xy_torque_bias =
                         gnc_v2.use_structural_filter &&
                         (!gnc_v2.use_block2_margin_hardening) &&
-                        ((!asds_mode_active_) || bb_el > 0.60);
+                        ((!asds_mode_active_) || bb_el_opt > 0.60);
                     opts.has_engine_mask_7 = has_bb_mask;
                     opts.engine_mask_7 = bb_mask_7;
                     if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) {
@@ -846,6 +938,8 @@ public:
                     }
                     if (asds_mode_active_) {
                         opts.accel_guard_deg_s2 = 1.6;
+                    }
+                    if (use_mer_bb) {
                         opts.has_roll_rate_limit = true;
                         opts.roll_rate_limit_deg_s = 4.0;
                         opts.target_omega_body_rad_s = {
@@ -865,6 +959,7 @@ public:
                     cmd.engine_mask_7 = bb_mask_7;
                     cmd.mission_mode = m_mode;
                     cmd.fdir_state = f_state;
+                    cmd.ullage_thrust_n = ullage_n;
                     last_diag.phase = abi::PhaseId::Boostback;
                     last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
                     return finish(cmd);
@@ -906,6 +1001,11 @@ public:
                         phase = abi::PhaseId::EntryBurn;
                         has_entry_burn_started = true;
                         entry_burn_started_s = est.time_s;
+                        if (gnc_v2.use_ullage_sequencer && fsw_zero_g_coast_s_ > 1.5 &&
+                            q_pa < 350.0) {
+                            ullage_remaining_s_ = 0.85;
+                            fsw_zero_g_coast_s_ = 0.0;
+                        }
                     }
                 } else if (est.pos_enu_m[2] < 22'000.0) {
                     entry_burn_done = true;
@@ -916,16 +1016,18 @@ public:
             }
 
             if (phase == abi::PhaseId::Coast) {
+                const bool use_mer_coast =
+                    asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
                 const Vec3 coast_target = retro_dir(air_vel(est), 260.0);
                 const Vec3 coast_dir =
-                    asds_mode_active_
+                    use_mer_coast
                         ? zero_roll_carrot_dir(est.quat_wxyz, coast_target, deg2rad(16.0))
                         : coast_target;
                 const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(coast_dir);
                 AttAllocOpts opts{};
                 opts.allow_fin = deploy_fins;
                 opts.rcs_deadband_nm = (q_pa < 100.0) ? 150.0 : 0.0;
-                if (asds_mode_active_) {
+                if (use_mer_coast) {
                     const double mer_gain = meridian_roll_gain(est.quat_wxyz);
                     opts.has_rate_limit = true;
                     opts.rate_limit_deg_s =
@@ -1090,10 +1192,23 @@ public:
                     eb_eng = c_eb;
                     has_eb_mask = true;
                 }
-                const double lo_eb = vehicle.throttle_bounds(eb_eng).first;
-                const double throttle = vehicle.quantize_throttle(
-                    lo_eb + eb_ramp * std::max(0.0, raw_thr - lo_eb), eb_eng
-                );
+                const bool eb_ullage =
+                    gnc_v2.use_ullage_sequencer && ullage_remaining_s_ > 1e-6;
+                double throttle = 0.0;
+                double eb_ullage_n = 0.0;
+                if (eb_ullage) {
+                    throttle = 0.0;
+                    eb_eng = 0;
+                    has_eb_mask = false;
+                    eb_ullage_n = 3'600.0;
+                    entry_burn_started_s += s.control_dt_s;
+                    ullage_remaining_s_ = std::max(0.0, ullage_remaining_s_ - s.control_dt_s);
+                } else {
+                    const double lo_eb = vehicle.throttle_bounds(eb_eng).first;
+                    throttle = vehicle.quantize_throttle(
+                        lo_eb + eb_ramp * std::max(0.0, raw_thr - lo_eb), eb_eng
+                    );
+                }
 
                 AttAllocOpts opts{};
                 opts.has_rate_limit = true;
@@ -1122,6 +1237,7 @@ public:
                 cmd.engine_mask_7 = eb_mask_7;
                 cmd.mission_mode = m_mode;
                 cmd.fdir_state = f_state;
+                cmd.ullage_thrust_n = eb_ullage_n;
                 last_diag.phase = abi::PhaseId::EntryBurn;
                 last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
                 return finish(cmd);
@@ -1618,7 +1734,13 @@ private:
     }
 
     void plan_boostback_3d(const abi::EstimatedState3DCpp& est) noexcept {
-        const Vec2 target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{-150.0, 0.0};
+        const bool non_east_az = (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
+        const double az_bb = deg2rad(gnc_v2.launch_azimuth_deg);
+        const Vec2 target_xy =
+            asds_mode_active_
+                ? asds_target_xy_
+                : (non_east_az ? Vec2{-150.0 * std::sin(az_bb), -150.0 * std::cos(az_bb)}
+                               : Vec2{-150.0, 0.0});
         const double miss_tol = asds_mode_active_ ? 1'200.0 : settings.boostback_miss_tolerance_m;
         const Vec3 iip0 = predict_rtls_iip_3d(
             est, 0.0, boost_dir_xy, true, settings.glide_handoff_altitude_m, 0.40, false
@@ -1632,10 +1754,10 @@ private:
         }
 
         auto clamp_asds_bdir = [&](Vec2& bd) noexcept {
-            if (!asds_mode_active_) return;
-            constexpr double kMaxBy = 0.82;
-            if (std::abs(bd[1]) > kMaxBy) {
-                const double sc = kMaxBy / std::abs(bd[1]);
+            if (!asds_mode_active_ && !non_east_az) return;
+            const double max_by = asds_mode_active_ ? 0.82 : 0.90;
+            if (std::abs(bd[1]) > max_by) {
+                const double sc = max_by / std::abs(bd[1]);
                 bd[0] *= sc;
                 bd[1] *= sc;
             }
@@ -2263,36 +2385,71 @@ private:
             }
         }
 
+        const bool has_custom_az = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1e-6;
+        const double az_rad = deg2rad(gnc_v2.launch_azimuth_deg);
+        const double u_dr_x = has_custom_az ? std::sin(az_rad) : 1.0;
+        const double u_dr_y = has_custom_az ? std::cos(az_rad) : 0.0;
+        const double u_cr_x = has_custom_az ? std::cos(az_rad) : 0.0;
+        const double u_cr_y = has_custom_az ? -std::sin(az_rad) : 1.0;
+
+        const double v_air_dr =
+            has_custom_az ? (v_air[0] * u_dr_x + v_air[1] * u_dr_y) : v_air[0];
+        const double v_air_cr =
+            has_custom_az ? (v_air[0] * u_cr_x + v_air[1] * u_cr_y) : v_air[1];
+        const double v_in_dr =
+            has_custom_az ? (est.vel_enu_m_s[0] * u_dr_x + est.vel_enu_m_s[1] * u_dr_y)
+                          : est.vel_enu_m_s[0];
+        const double v_in_cr =
+            has_custom_az ? (est.vel_enu_m_s[0] * u_cr_x + est.vel_enu_m_s[1] * u_cr_y)
+                          : est.vel_enu_m_s[1];
+
         const double flow_x =
-            (speed > 20.0) ? std::atan2(v_air[0], std::max(v_air[2], 1.0)) : 0.0;
+            (speed > 20.0) ? std::atan2(v_air_dr, std::max(v_air[2], 1.0)) : 0.0;
         const double flow_y =
-            (speed > 20.0) ? std::atan2(v_air[1], std::max(v_air[2], 1.0)) : 0.0;
+            (speed > 20.0) ? std::atan2(v_air_cr, std::max(v_air[2], 1.0)) : 0.0;
         const double flow_inert_x =
             (est.vel_enu_m_s[2] > 20.0)
-                ? std::atan2(est.vel_enu_m_s[0], std::max(est.vel_enu_m_s[2], 1.0))
+                ? std::atan2(v_in_dr, std::max(est.vel_enu_m_s[2], 1.0))
                 : 0.0;
         const double flow_inert_y =
             (est.vel_enu_m_s[2] > 20.0)
-                ? std::atan2(est.vel_enu_m_s[1], std::max(est.vel_enu_m_s[2], 1.0))
+                ? std::atan2(v_in_cr, std::max(est.vel_enu_m_s[2], 1.0))
                 : 0.0;
 
         const Vec3 w1k = forecast_wind->at(1'000.0, 0.0);
         const Vec3 w4k = forecast_wind->at(4'000.0, 0.0);
+        const double w1_dr = has_custom_az ? (w1k[0] * u_dr_x + w1k[1] * u_dr_y) : w1k[0];
+        const double w4_dr = has_custom_az ? (w4k[0] * u_dr_x + w4k[1] * u_dr_y) : w4k[0];
+        const double w1_cr = has_custom_az ? (w1k[0] * u_cr_x + w1k[1] * u_cr_y) : w1k[1];
+        const double w4_cr = has_custom_az ? (w4k[0] * u_cr_x + w4k[1] * u_cr_y) : w4k[1];
         const double kick_deg =
-            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1k[0] + 0.35 * w4k[0]), 3.5, 9.5);
-        const double kick_y_deg = clamp_val(0.16 * (0.65 * w1k[1] + 0.35 * w4k[1]), -3.0, 3.0);
+            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr), 3.5, 9.5);
+        const double kick_y_deg = clamp_val(0.16 * (0.65 * w1_cr + 0.35 * w4_cr), -3.0, 3.0);
+        const double t_asc =
+            (gnc_v2.use_hold_down_sequencer && has_liftoff_time_)
+                ? std::max(0.0, est.time_s - liftoff_time_s_)
+                : est.time_s;
         const double t_kick_end = s.pitch_start_s + s.pitch_duration_s;
 
         double pitch_x = 0.0, pitch_y = 0.0;
-        if (est.time_s < s.pitch_start_s) {
+        if (t_asc < s.pitch_start_s) {
             pitch_x = 0.0;
             pitch_y = 0.0;
-        } else if (est.time_s < t_kick_end) {
-            const double u_k = smoothstep((est.time_s - s.pitch_start_s) / s.pitch_duration_s);
+            if (gnc_v2.use_hold_down_sequencer && est.pos_enu_m[2] > 16.0 &&
+                est.pos_enu_m[2] < 58.0) {
+                const double tw_in = smoothstep((est.pos_enu_m[2] - 16.0) / 6.0);
+                const double tw_out = 1.0 - smoothstep((est.pos_enu_m[2] - 34.0) / 22.0);
+                const double tw_pitch = deg2rad(1.2) * tw_in * tw_out;
+                // Pitch gently away from the -X West launch tower
+                pitch_x = has_custom_az ? (tw_pitch * u_dr_x) : tw_pitch;
+                pitch_y = has_custom_az ? (tw_pitch * u_cr_x) : 0.0;
+            }
+        } else if (t_asc < t_kick_end) {
+            const double u_k = smoothstep((t_asc - s.pitch_start_s) / s.pitch_duration_s);
             pitch_x = deg2rad(kick_deg) * u_k;
             pitch_y = deg2rad(kick_y_deg) * u_k;
         } else {
-            const double gt_blend = smoothstep((est.time_s - t_kick_end) / 4.0);
+            const double gt_blend = smoothstep((t_asc - t_kick_end) / 4.0);
             pitch_x = (1.0 - gt_blend) * deg2rad(kick_deg) + gt_blend * flow_inert_x;
             pitch_y = (1.0 - gt_blend) * deg2rad(kick_y_deg) + gt_blend * flow_inert_y;
             if (est.pos_enu_m[2] > 10'000.0) {
@@ -2345,13 +2502,20 @@ private:
             pitch_y += blend * (flow_y - pitch_y);
         }
 
+        if (has_custom_az) {
+            const double px_enu = pitch_x * u_dr_x + pitch_y * u_cr_x;
+            const double py_enu = pitch_x * u_dr_y + pitch_y * u_cr_y;
+            pitch_x = px_enu;
+            pitch_y = py_enu;
+        }
+
         bool has_ascent_mask = false;
         std::array<bool, 7> ascent_mask_7{};
         double throttle = 0.0;
         int active_engines = 0;
         if (cutoff_pending) {
-            pitch_x = flow_x;
-            pitch_y = flow_y;
+            pitch_x = has_custom_az ? (flow_x * u_dr_x + flow_y * u_cr_x) : flow_x;
+            pitch_y = has_custom_az ? (flow_x * u_dr_y + flow_y * u_cr_y) : flow_y;
             throttle = 0.0;
             active_engines = 0;
             if (fdir_enabled) {

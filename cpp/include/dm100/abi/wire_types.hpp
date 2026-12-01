@@ -133,6 +133,14 @@ struct TelemetryPacket3DCpp {
     Vec3 deck_vel_enu_m_s{0.0, 0.0, 0.0};
     Vec4 deck_quat_wxyz{1.0, 0.0, 0.0, 0.0};
     Vec3 deck_omega_world_rad_s{0.0, 0.0, 0.0};
+
+    // DM100 3D v3.2 causal hold-down discrete, TMR IMU strings & barometric altimeter
+    bool hold_down_clamped{false};
+    bool has_tmr_imu{false};
+    Vec3 gyro_ch2_body_rad_s{0.0, 0.0, 0.0};
+    Vec3 gyro_ch3_body_rad_s{0.0, 0.0, 0.0};
+    bool baro_alt_valid{false};
+    double baro_alt_m{0.0};
 };
 
 /// 6DOF actuator commands issued by FSW to the Plant.
@@ -151,6 +159,10 @@ struct ActuatorCommand3DCpp {
     std::array<double, 7> engine_throttles_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     MissionModeId mission_mode{MissionModeId::Rtls};
     FdirStateId fdir_state{FdirStateId::Nominal};
+    // DM100 3D v3.2 hold-down release, pad abort & axial RCS ullage settling
+    bool release_hold_down{true};
+    bool pad_abort_commanded{false};
+    double ullage_thrust_n{0.0};
 };
 
 /// Estimated 6DOF state produced by CausalEstimator3DCpp for FSW consumption.
@@ -501,6 +513,12 @@ struct GncV2ConfigCpp {
     double rl_residual_z_max_m_s2{1.2};
     // v3.1.0 Block 2 high-margin GNC hardening (opt-in; default false == bit-exact v3.0.0)
     bool use_block2_margin_hardening{false};
+    // v3.2.0 Hold-Down/Ullage sequencers, Integrated Sensor FDIR & Multi-Azimuth (opt-in)
+    bool use_hold_down_sequencer{false};
+    double hold_down_duration_s{1.6};
+    bool use_ullage_sequencer{false};
+    bool use_sensor_fdir{false};
+    double launch_azimuth_deg{90.0};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

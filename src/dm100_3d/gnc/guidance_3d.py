@@ -258,6 +258,12 @@ class RtlsController3D:
         self.socp_plan_start_s: float = 0.0
         self.last_diag = GuidanceDiagnostics3D()
         self._was_upper_attached: bool = True
+        # v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
+        self._pad_abort_latched: bool = False
+        self._hold_down_anom_count: int = 0
+        self._liftoff_time_s: float | None = None
+        self._fsw_zero_g_coast_s: float = 0.0
+        self._ullage_remaining_s: float = 0.0
         # M3 online 2 Hz log-mass GFOLD MPC & causal FDIR state (None when flags disabled)
         self.fdir: CausalFdir3D | None = (
             CausalFdir3D(
@@ -873,13 +879,18 @@ class RtlsController3D:
 
     def _plan_boostback_3d(self, est: EstimatedState3D) -> None:
         """Solve 3D horizontal boostback direction and burn duration targeting pad or ASDS."""
+        non_east_az = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
         if self._asds_mode_active:
             target_xy = np.array(
                 [self._asds_target_xy[0], self._asds_target_xy[1]], dtype=np.float64
             )
             miss_tol = 1_200.0
         else:
-            target_xy = np.array([-150.0, 0.0], dtype=np.float64)
+            if non_east_az:
+                az_bb = radians(self.gnc_v2.launch_azimuth_deg)
+                target_xy = np.array([-150.0 * sin(az_bb), -150.0 * cos(az_bb)], dtype=np.float64)
+            else:
+                target_xy = np.array([-150.0, 0.0], dtype=np.float64)
             miss_tol = self.settings.boostback_miss_tolerance_m
         x0, y0, _ = self._predict_rtls_iip_3d(
             est,
@@ -896,9 +907,9 @@ class RtlsController3D:
             return
 
         def _clamp_asds_bdir(bd: NDArray[np.float64]) -> NDArray[np.float64]:
-            if not self._asds_mode_active:
+            if (not self._asds_mode_active) and (not non_east_az):
                 return bd
-            max_by = 0.82
+            max_by = 0.82 if self._asds_mode_active else 0.90
             if abs(float(bd[1])) > max_by:
                 sc = max_by / abs(float(bd[1]))
                 return np.array([float(bd[0]) * sc, float(bd[1]) * sc], dtype=np.float64)
@@ -1567,34 +1578,73 @@ class RtlsController3D:
             ):
                 self.cutoff_pending = True
 
-        # 3D Gravity Turn: pitch in XZ corridor + inertial zero-crossrange centering along Y
-        flow_x = atan2(float(v_air[0]), max(float(v_air[2]), 1.0)) if speed > 20.0 else 0.0
-        flow_y = atan2(float(v_air[1]), max(float(v_air[2]), 1.0)) if speed > 20.0 else 0.0
+        # 3D Gravity Turn (optional arbitrary launch_azimuth_deg; 90 deg = exact East legacy)
+        has_custom_az = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1e-6
+        az_rad = radians(self.gnc_v2.launch_azimuth_deg)
+        u_dr_x = sin(az_rad) if has_custom_az else 1.0
+        u_dr_y = cos(az_rad) if has_custom_az else 0.0
+        u_cr_x = cos(az_rad) if has_custom_az else 0.0
+        u_cr_y = -sin(az_rad) if has_custom_az else 1.0
+
+        v_air_dr = (
+            float(v_air[0]) * u_dr_x + float(v_air[1]) * u_dr_y
+            if has_custom_az
+            else float(v_air[0])
+        )
+        v_air_cr = (
+            float(v_air[0]) * u_cr_x + float(v_air[1]) * u_cr_y
+            if has_custom_az
+            else float(v_air[1])
+        )
+        v_in_dr = (
+            est.vel_enu_m_s[0] * u_dr_x + est.vel_enu_m_s[1] * u_dr_y
+            if has_custom_az
+            else est.vel_enu_m_s[0]
+        )
+        v_in_cr = (
+            est.vel_enu_m_s[0] * u_cr_x + est.vel_enu_m_s[1] * u_cr_y
+            if has_custom_az
+            else est.vel_enu_m_s[1]
+        )
+
+        flow_x = atan2(v_air_dr, max(float(v_air[2]), 1.0)) if speed > 20.0 else 0.0
+        flow_y = atan2(v_air_cr, max(float(v_air[2]), 1.0)) if speed > 20.0 else 0.0
         flow_inert_x = (
-            atan2(est.vel_enu_m_s[0], max(est.vel_enu_m_s[2], 1.0))
-            if est.vel_enu_m_s[2] > 20.0
-            else 0.0
+            atan2(v_in_dr, max(est.vel_enu_m_s[2], 1.0)) if est.vel_enu_m_s[2] > 20.0 else 0.0
         )
         flow_inert_y = (
-            atan2(est.vel_enu_m_s[1], max(est.vel_enu_m_s[2], 1.0))
-            if est.vel_enu_m_s[2] > 20.0
-            else 0.0
+            atan2(v_in_cr, max(est.vel_enu_m_s[2], 1.0)) if est.vel_enu_m_s[2] > 20.0 else 0.0
         )
 
         wx_1k, wy_1k, _ = self.forecast_wind.at(1_000.0, 0.0)
         wx_4k, wy_4k, _ = self.forecast_wind.at(4_000.0, 0.0)
-        kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * wx_1k + 0.35 * wx_4k)))
-        kick_y_deg = max(-3.0, min(3.0, 0.16 * (0.65 * wy_1k + 0.35 * wy_4k)))
+        w1_dr = wx_1k * u_dr_x + wy_1k * u_dr_y if has_custom_az else wx_1k
+        w4_dr = wx_4k * u_dr_x + wy_4k * u_dr_y if has_custom_az else wx_4k
+        w1_cr = wx_1k * u_cr_x + wy_1k * u_cr_y if has_custom_az else wy_1k
+        w4_cr = wx_4k * u_cr_x + wy_4k * u_cr_y if has_custom_az else wy_4k
+        kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr)))
+        kick_y_deg = max(-3.0, min(3.0, 0.16 * (0.65 * w1_cr + 0.35 * w4_cr)))
+        t_asc = (
+            max(0.0, est.time_s - self._liftoff_time_s)
+            if (self.gnc_v2.use_hold_down_sequencer and self._liftoff_time_s is not None)
+            else est.time_s
+        )
         t_kick_end = s.pitch_start_s + s.pitch_duration_s
-        if est.time_s < s.pitch_start_s:
+        if t_asc < s.pitch_start_s:
             pitch_x = 0.0
             pitch_y = 0.0
-        elif est.time_s < t_kick_end:
-            u_k = _smoothstep((est.time_s - s.pitch_start_s) / s.pitch_duration_s)
+            if self.gnc_v2.use_hold_down_sequencer and 16.0 < est.pos_enu_m[2] < 58.0:
+                tw_in = _smoothstep((est.pos_enu_m[2] - 16.0) / 6.0)
+                tw_out = 1.0 - _smoothstep((est.pos_enu_m[2] - 34.0) / 22.0)
+                tw_pitch = radians(1.2) * tw_in * tw_out
+                pitch_x = tw_pitch * u_dr_x if has_custom_az else tw_pitch
+                pitch_y = tw_pitch * u_cr_x if has_custom_az else 0.0
+        elif t_asc < t_kick_end:
+            u_k = _smoothstep((t_asc - s.pitch_start_s) / s.pitch_duration_s)
             pitch_x = radians(kick_deg) * u_k
             pitch_y = radians(kick_y_deg) * u_k
         else:
-            gt_blend = _smoothstep((est.time_s - t_kick_end) / 4.0)
+            gt_blend = _smoothstep((t_asc - t_kick_end) / 4.0)
             pitch_x = (1.0 - gt_blend) * radians(kick_deg) + gt_blend * flow_inert_x
             pitch_y = (1.0 - gt_blend) * radians(kick_y_deg) + gt_blend * flow_inert_y
             if est.pos_enu_m[2] > 10_000.0:
@@ -1647,9 +1697,15 @@ class RtlsController3D:
             pitch_x += blend * (flow_x - pitch_x)
             pitch_y += blend * (flow_y - pitch_y)
 
+        if has_custom_az:
+            px_enu = pitch_x * u_dr_x + pitch_y * u_cr_x
+            py_enu = pitch_x * u_dr_y + pitch_y * u_cr_y
+            pitch_x, pitch_y = px_enu, py_enu
+
         ascent_mask_7: tuple[bool, bool, bool, bool, bool, bool, bool] | None = None
         if self.cutoff_pending:
-            pitch_x, pitch_y = flow_x, flow_y
+            pitch_x = flow_x * u_dr_x + flow_y * u_cr_x if has_custom_az else flow_x
+            pitch_y = flow_x * u_dr_y + flow_y * u_cr_y if has_custom_az else flow_y
             throttle = 0.0
             active_engines = 0
             if self.fdir is not None:
@@ -3057,9 +3113,55 @@ class RtlsController3D:
             )
             return _finish(cmd)
 
-        # Phase 1: Ascent
+        # Phase 1: Hold-Down Health Check / Pad Abort & Powered Ascent
         if est.upper_attached:
             self.phase = "ascent"
+            if self.gnc_v2.use_hold_down_sequencer:
+                if self._pad_abort_latched or telemetry.hold_down_clamped:
+                    if (
+                        (not self._pad_abort_latched)
+                        and telemetry.engine_chamber_pressure_ratio_7 is not None
+                        and 0.65 <= est.time_s < self.gnc_v2.hold_down_duration_s - 0.02
+                    ):
+                        any_low_pc = any(
+                            p_c < 0.72 for p_c in telemetry.engine_chamber_pressure_ratio_7
+                        )
+                        if any_low_pc:
+                            self._hold_down_anom_count += 1
+                            if self._hold_down_anom_count >= 3:
+                                self._pad_abort_latched = True
+                        else:
+                            self._hold_down_anom_count = 0
+                    if self._pad_abort_latched:
+                        hd_cmd = ActuatorCommand3D(
+                            throttle_cmd=0.0,
+                            active_engines=0,
+                            phase="ascent",
+                            mission_mode=m_mode,
+                            fdir_state=f_state,
+                            release_hold_down=False,
+                            pad_abort_commanded=True,
+                        )
+                    else:
+                        hd_cmd = ActuatorCommand3D(
+                            throttle_cmd=1.0,
+                            active_engines=7,
+                            phase="ascent",
+                            engine_mask_7=(True, True, True, True, True, True, True),
+                            mission_mode=m_mode,
+                            fdir_state=f_state,
+                            release_hold_down=(
+                                est.time_s >= self.gnc_v2.hold_down_duration_s - 0.01
+                            ),
+                            pad_abort_commanded=False,
+                        )
+                    self.last_diag = GuidanceDiagnostics3D(
+                        phase="ascent",
+                        roll_deg=degrees(roll_angle_rad(est.quat_wxyz)),
+                    )
+                    return _finish(hd_cmd)
+                if self._liftoff_time_s is None:
+                    self._liftoff_time_s = est.time_s
             cmd = self._ascent_guidance(est)
             return _finish(cmd)
 
@@ -3081,6 +3183,11 @@ class RtlsController3D:
             time_s=est.time_s,
             vehicle=self.vehicle,
         )
+        if self.gnc_v2.use_ullage_sequencer:
+            if est.engine_throttle < 0.02 and q_pa < 250.0 and (not est.on_pad):
+                self._fsw_zero_g_coast_s += s.control_dt_s
+            elif est.engine_throttle >= 0.05 or q_pa >= 350.0:
+                self._fsw_zero_g_coast_s = 0.0
 
         if self.phase == "ascent":
             self.phase = "flip"
@@ -3115,10 +3222,13 @@ class RtlsController3D:
                         self.phase = "coast"
 
                 if self.phase == "flip":
+                    use_mer_flip = (
+                        self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
+                    )
                     b_xy_sq = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
                     b_z = (
                         sqrt(max(0.0, 1.0 - b_xy_sq))
-                        if (self._asds_mode_active and b_xy_sq < 0.999999)
+                        if (use_mer_flip and b_xy_sq < 0.999999)
                         else 0.0
                     )
                     flip_dir = np.array(
@@ -3133,10 +3243,7 @@ class RtlsController3D:
                     om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
                     flip_el = est.time_s - (self.flip_started_s or est.time_s)
                     if (err_ang_deg < 2.0 and om_mag_deg < 1.0) or (
-                        self._asds_mode_active
-                        and flip_el > 28.0
-                        and err_ang_deg < 6.0
-                        and om_mag_deg < 2.0
+                        use_mer_flip and flip_el > 28.0 and err_ang_deg < 6.0 and om_mag_deg < 2.0
                     ):
                         if self._asds_mode_active:
                             self._plan_boostback_3d(est)
@@ -3170,15 +3277,24 @@ class RtlsController3D:
                                 if chk_deg < 2.5 or flip_el > 22.0:
                                     self.phase = "boostback"
                                     self.boost_started_s = est.time_s
+                                    if (
+                                        self.gnc_v2.use_ullage_sequencer
+                                        and self._fsw_zero_g_coast_s > 1.5
+                                    ):
+                                        self._ullage_remaining_s = 0.85
+                                        self._fsw_zero_g_coast_s = 0.0
                         else:
                             self.phase = "boostback"
                             self.boost_started_s = est.time_s
                             self._plan_boostback_3d(est)
+                            if self.gnc_v2.use_ullage_sequencer and self._fsw_zero_g_coast_s > 1.5:
+                                self._ullage_remaining_s = 0.85
+                                self._fsw_zero_g_coast_s = 0.0
                     if self.phase == "flip":
                         b_sq3 = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
                         b_z3 = (
                             sqrt(max(0.0, 1.0 - b_sq3))
-                            if (self._asds_mode_active and b_sq3 < 0.999999)
+                            if (use_mer_flip and b_sq3 < 0.999999)
                             else 0.0
                         )
                         cmd_dir = (
@@ -3194,14 +3310,14 @@ class RtlsController3D:
                                 ),
                                 radians(16.0),
                             )
-                            if self._asds_mode_active
+                            if use_mer_flip
                             else flip_dir
                         )
                         q_des = pointing_dir_to_quat_wxyz(cmd_dir)
                         flip_rlim = s.flip_rate_limit_deg_s
                         flip_roll_rlim: float | None = None
                         flip_om_ff = (0.0, 0.0, 0.0)
-                        if self._asds_mode_active:
+                        if use_mer_flip:
                             mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                             flip_rlim = min(s.flip_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
                             flip_roll_rlim = 6.5
@@ -3245,10 +3361,13 @@ class RtlsController3D:
                 if est.time_s >= self.boost_end_s - 1e-8:
                     self.phase = "coast"
                 else:
+                    use_mer_bb = (
+                        self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
+                    )
                     b_sq_bb = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
                     b_z_bb = (
                         sqrt(max(0.0, 1.0 - b_sq_bb))
-                        if (self._asds_mode_active and b_sq_bb < 0.999999)
+                        if (use_mer_bb and b_sq_bb < 0.999999)
                         else 0.0
                     )
                     q_des = pointing_dir_to_quat_wxyz(
@@ -3268,20 +3387,36 @@ class RtlsController3D:
                         bb_mask_7, bb_eng = self.fdir.select_3eng_mask()
                     else:
                         bb_mask_7, bb_eng = None, 3
-                    lo3, _ = self.vehicle.propulsion.throttle_bounds(bb_eng)
-                    bb_el = est.time_s - (self.boost_started_s or est.time_s)
-                    bb_ramp_dur = (
-                        3.0
-                        if (
-                            self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active)
+                    bb_ullage = self.gnc_v2.use_ullage_sequencer and self._ullage_remaining_s > 1e-6
+                    ullage_n = 0.0
+                    if bb_ullage:
+                        throttle = 0.0
+                        bb_eng = 0
+                        bb_mask_7 = None
+                        ullage_n = 3_600.0
+                        self.boost_end_s += s.control_dt_s
+                        if self.boost_started_s is not None:
+                            self.boost_started_s += s.control_dt_s
+                        self._ullage_remaining_s = max(
+                            0.0, self._ullage_remaining_s - s.control_dt_s
                         )
-                        else 2.0
-                    )
-                    ramp = _smoothstep((bb_el - 0.15) / bb_ramp_dur)
-                    bb_req = lo3 + ramp * max(0.0, s.boostback_throttle_total - lo3)
-                    throttle = self.vehicle.propulsion.quantize_throttle(
-                        min(bb_req, max_bb_t / max(full_t, 1.0)), bb_eng
-                    )
+                        bb_el = est.time_s - (self.boost_started_s or est.time_s)
+                    else:
+                        lo3, _ = self.vehicle.propulsion.throttle_bounds(bb_eng)
+                        bb_el = est.time_s - (self.boost_started_s or est.time_s)
+                        bb_ramp_dur = (
+                            3.0
+                            if (
+                                self.gnc_v2.use_block2_margin_hardening
+                                and (not self._asds_mode_active)
+                            )
+                            else 2.0
+                        )
+                        ramp = _smoothstep((bb_el - 0.15) / bb_ramp_dur)
+                        bb_req = lo3 + ramp * max(0.0, s.boostback_throttle_total - lo3)
+                        throttle = self.vehicle.propulsion.quantize_throttle(
+                            min(bb_req, max_bb_t / max(full_t, 1.0)), bb_eng
+                        )
                     gim, rcs, fins = self._attitude_allocate_3d(
                         est,
                         q_des,
@@ -3295,7 +3430,7 @@ class RtlsController3D:
                             )
                             else 1.0
                         ),
-                        roll_rate_limit_deg_s=4.0 if self._asds_mode_active else None,
+                        roll_rate_limit_deg_s=4.0 if use_mer_bb else None,
                         high_q_guard=False,
                         accel_guard_deg_s2=(
                             1.6
@@ -3314,7 +3449,7 @@ class RtlsController3D:
                                 0.0,
                                 self._meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s),
                             )
-                            if self._asds_mode_active
+                            if use_mer_bb
                             else (0.0, 0.0, 0.0)
                         ),
                     )
@@ -3328,6 +3463,7 @@ class RtlsController3D:
                         engine_mask_7=bb_mask_7,
                         mission_mode=m_mode,
                         fdir_state=f_state,
+                        ullage_thrust_n=ullage_n,
                     )
                     self.last_diag = GuidanceDiagnostics3D(
                         phase="boostback",
@@ -3366,16 +3502,26 @@ class RtlsController3D:
                     ):
                         self.phase = "entry_burn"
                         self.entry_burn_started_s = est.time_s
+                        if (
+                            self.gnc_v2.use_ullage_sequencer
+                            and self._fsw_zero_g_coast_s > 1.5
+                            and q_pa < 350.0
+                        ):
+                            self._ullage_remaining_s = 0.85
+                            self._fsw_zero_g_coast_s = 0.0
                 elif est.pos_enu_m[2] < 22_000.0:
                     self.entry_burn_done = True
                     self.phase = "aero_glide"
                     self.glide_started_s = est.time_s
 
             if self.phase == "coast":
+                use_mer_coast = (
+                    self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
+                )
                 coast_target = self._retro_dir(self._air_vel(est), 260.0)
                 coast_dir = (
                     self._zero_roll_carrot_dir(est.quat_wxyz, coast_target, radians(16.0))
-                    if self._asds_mode_active
+                    if use_mer_coast
                     else coast_target
                 )
                 q_des = pointing_dir_to_quat_wxyz(coast_dir)
@@ -3384,7 +3530,7 @@ class RtlsController3D:
                 coast_aguard = 3.5
                 coast_roll_rlim: float | None = None
                 coast_om_ff = (0.0, 0.0, 0.0)
-                if self._asds_mode_active:
+                if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
                     coast_alim = 1.8
@@ -3570,10 +3716,21 @@ class RtlsController3D:
                         eb_mask_7, eb_eng = self.fdir.select_3eng_mask()
                 else:
                     eb_eng = 1 if self.entry_single_engine else 3
-                lo_eb = self.vehicle.propulsion.throttle_bounds(eb_eng)[0]
-                throttle = self.vehicle.propulsion.quantize_throttle(
-                    lo_eb + eb_ramp * max(0.0, raw_thr - lo_eb), eb_eng
-                )
+                eb_ullage = self.gnc_v2.use_ullage_sequencer and self._ullage_remaining_s > 1e-6
+                eb_ullage_n = 0.0
+                if eb_ullage:
+                    throttle = 0.0
+                    eb_eng = 0
+                    eb_mask_7 = None
+                    eb_ullage_n = 3_600.0
+                    if self.entry_burn_started_s is not None:
+                        self.entry_burn_started_s += s.control_dt_s
+                    self._ullage_remaining_s = max(0.0, self._ullage_remaining_s - s.control_dt_s)
+                else:
+                    lo_eb = self.vehicle.propulsion.throttle_bounds(eb_eng)[0]
+                    throttle = self.vehicle.propulsion.quantize_throttle(
+                        lo_eb + eb_ramp * max(0.0, raw_thr - lo_eb), eb_eng
+                    )
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
@@ -3600,6 +3757,7 @@ class RtlsController3D:
                     engine_mask_7=eb_mask_7,
                     mission_mode=m_mode,
                     fdir_state=f_state,
+                    ullage_thrust_n=eb_ullage_n,
                 )
                 self.last_diag = GuidanceDiagnostics3D(
                     phase="entry_burn",

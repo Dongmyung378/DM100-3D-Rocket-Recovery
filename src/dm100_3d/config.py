@@ -429,6 +429,37 @@ class PhysicsV2Config:
     asds_dp_drift_period_s: float = 65.0
     asds_deck_friction_mu: float = 0.75
 
+    # v3.2.0 Full Real-World Launch, Propulsion, Aero-Thermal, Sensor Faults & FTS (opt-in)
+    hold_down_enabled: bool = False
+    hold_down_duration_s: float = 1.6
+    tower_clearance_enabled: bool = False
+    tower_pos_xy_m: tuple[float, float] = (-17.5, 0.0)
+    tower_height_m: float = 36.0
+    tower_radius_m: float = 3.0
+    ullage_enabled: bool = False
+    ullage_min_dv_m_s: float = 0.12
+    pogo_enabled: bool = False
+    pogo_freq_hz: float = 17.5
+    pogo_damping_zeta: float = 0.065
+    pogo_coupling_gain: float = 0.025
+    transonic_cp_jump_enabled: bool = False
+    transonic_cp_shift_m: float = 1.35
+    tps_thermal_enabled: bool = False
+    tps_max_temp_k: float = 1_550.0
+    # v3.2.0 Sensor Fault Injection (causal plant-only; default disabled)
+    sensor_fault_radar_stuck_time_s: float | None = None
+    sensor_fault_radar_bias_m: float = 0.0
+    sensor_fault_radar_bias_time_s: float | None = None
+    sensor_fault_plume_multipath_enabled: bool = False
+    sensor_fault_pyro_imu_sat_enabled: bool = False
+    sensor_fault_gyro_ramp_time_s: float | None = None
+    sensor_fault_gyro_ramp_axis: int = 0
+    sensor_fault_gyro_ramp_deg_s2: float = 0.0
+    # v3.2.0 Multi-Azimuth Launch (90.0 = East legacy; 190.0 = Polar SSO) & IIP FTS Corridor
+    launch_azimuth_deg: float = 90.0
+    fts_corridor_enabled: bool = False
+    fts_corridor_half_width_m: float = 25_000.0
+
     def any_enabled(self) -> bool:
         return any(
             (
@@ -444,6 +475,13 @@ class PhysicsV2Config:
                 self.asds_enabled,
                 self.use_crush_core_gear,
                 self.use_hydraulic_lockout,
+                self.hold_down_enabled,
+                self.tower_clearance_enabled,
+                self.ullage_enabled,
+                self.pogo_enabled,
+                self.transonic_cp_jump_enabled,
+                self.tps_thermal_enabled,
+                self.fts_corridor_enabled,
             )
         )
 
@@ -582,6 +620,33 @@ class PhysicsV2Config:
         )
         return base
 
+    @classmethod
+    def full_v32(cls, **overrides: object) -> PhysicsV2Config:
+        """v3.2.0 Full Real-World Launch, Propulsion, Aero-Thermal & Sensor-FDIR stack."""
+        return cls(
+            earth_wgs84_j2=True,
+            dual_tank_slosh=True,
+            srp_interference=True,
+            ground_effect=True,
+            flex_body=True,
+            dryden_turbulence=True,
+            sloped_pad=True,
+            sensors_v2=True,
+            faults_v2=True,
+            use_crush_core_gear=True,
+            use_hydraulic_lockout=True,
+            hold_down_enabled=True,
+            tower_clearance_enabled=True,
+            ullage_enabled=True,
+            pogo_enabled=True,
+            transonic_cp_jump_enabled=True,
+            tps_thermal_enabled=True,
+            sensor_fault_plume_multipath_enabled=True,
+            sensor_fault_pyro_imu_sat_enabled=True,
+            fts_corridor_enabled=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -620,6 +685,12 @@ class GncV2Config:
     rl_residual_z_max_m_s2: float = 1.2
     # v3.1.0 Block 2 high-margin GNC hardening (opt-in; default preserves v3.0.0 exactness)
     use_block2_margin_hardening: bool = False
+    # v3.2.0 Hold-Down Sequencer, Ullage Settling, Integrated Sensor FDIR & Multi-Azimuth (opt-in)
+    use_hold_down_sequencer: bool = False
+    hold_down_duration_s: float = 1.6
+    use_ullage_sequencer: bool = False
+    use_sensor_fdir: bool = False
+    launch_azimuth_deg: float = 90.0
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -637,6 +708,9 @@ class GncV2Config:
                 self.rl_mode != "none",
                 self.cbf_enabled,
                 self.use_block2_margin_hardening,
+                self.use_hold_down_sequencer,
+                self.use_ullage_sequencer,
+                self.use_sensor_fdir,
             )
         )
 
@@ -742,6 +816,25 @@ class GncV2Config:
             asds_deck_mean_z_m=float(deck_mean_z_m),
             asds_wave_sync_weight=float(wave_sync_weight),
             use_block2_margin_hardening=True,
+        )
+
+    @classmethod
+    def full_v32(cls, **overrides: object) -> GncV2Config:
+        """v3.2.0 Block 2 GNC + Hold-Down/Ullage Sequencers + Integrated Causal Sensor FDIR."""
+        return cls(
+            use_wgs84_gravity=True,
+            use_dual_tank_mass_props=True,
+            use_srp_iip_feedforward=True,
+            use_ground_effect_feedforward=True,
+            use_structural_filter=True,
+            use_strapdown_mekf=True,
+            use_online_mpc=True,
+            use_fdir_v2=True,
+            use_block2_margin_hardening=True,
+            use_hold_down_sequencer=True,
+            use_ullage_sequencer=True,
+            use_sensor_fdir=True,
+            **overrides,  # type: ignore[arg-type]
         )
 
 

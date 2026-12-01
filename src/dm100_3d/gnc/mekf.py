@@ -179,6 +179,23 @@ class CausalEstimator3D:
         self._last_deck_v: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
         self._last_deck_q: NDArray[np.float64] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self._last_deck_om: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
+        # v3.2.0 Integrated Causal Sensor FDIR state (strictly gated on gnc_v2.use_sensor_fdir)
+        self.sensor_fdir_radar_fault: bool = False
+        self._radar_stuck_count: int = 0
+        self._radar_raim_count: int = 0
+        self._has_prev_radar_range: bool = False
+        self._prev_radar_range_m: float = 0.0
+        self.sensor_fdir_gyro_fault: bool = False
+        self._gyro_fault_channel: int = -1
+        self._gyro_disagree_count: list[int] = [0, 0, 0]
+        self.sensor_fdir_pyro_isolated: bool = False
+        self._pyro_isolated_ticks: int = 0
+        self._prev_upper_attached: bool = True
+        self._sep_detect_time_s: float = -1e9
+        self._last_clean_accel_b: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
+        self._last_clean_omega_b: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
+        self.sensor_fdir_plume_mitigated: bool = False
+        self._plume_mitigated_ticks: int = 0
         self._H_gps = np.zeros((6, 15), dtype=np.float64)
         self._H_gps[0:3, 0:3] = np.eye(3)
         self._H_gps[3:6, 3:6] = np.eye(3)
@@ -433,8 +450,62 @@ class CausalEstimator3D:
 
     def _observe_strapdown_v2(self, pkt: TelemetryPacket3D) -> EstimatedState3D:
         """15-State Strapdown INS MEKF v2 + Innovation 3-Fix GPS + Ray-Gated Slant Radar."""
-        om_meas = np.asarray(pkt.omega_body_rad_s, dtype=np.float64)
-        a_meas = np.asarray(pkt.accel_body_m_s2, dtype=np.float64)
+        om_meas = np.asarray(pkt.omega_body_rad_s, dtype=np.float64).copy()
+        a_meas = np.asarray(pkt.accel_body_m_s2, dtype=np.float64).copy()
+        if self.gnc_v2.use_sensor_fdir:
+            if pkt.has_tmr_imu:
+                g0 = np.asarray(pkt.omega_body_rad_s, dtype=np.float64)
+                g1 = np.asarray(pkt.gyro_ch2_body_rad_s, dtype=np.float64)
+                g2 = np.asarray(pkt.gyro_ch3_body_rad_s, dtype=np.float64)
+                if self._gyro_fault_channel == 0:
+                    om_meas = 0.5 * (g1 + g2)
+                elif self._gyro_fault_channel == 1:
+                    om_meas = 0.5 * (g0 + g2)
+                elif self._gyro_fault_channel == 2:
+                    om_meas = 0.5 * (g0 + g1)
+                else:
+                    d01 = float(np.linalg.norm(g0 - g1))
+                    d12 = float(np.linalg.norm(g1 - g2))
+                    d02 = float(np.linalg.norm(g0 - g2))
+                    k_thresh = 0.007853981633974483  # 0.45 deg/s
+                    if d01 > k_thresh and d02 > k_thresh and d12 <= k_thresh:
+                        self._gyro_disagree_count[0] += 1
+                        self._gyro_disagree_count[1] = 0
+                        self._gyro_disagree_count[2] = 0
+                    elif d01 > k_thresh and d12 > k_thresh and d02 <= k_thresh:
+                        self._gyro_disagree_count[1] += 1
+                        self._gyro_disagree_count[0] = 0
+                        self._gyro_disagree_count[2] = 0
+                    elif d02 > k_thresh and d12 > k_thresh and d01 <= k_thresh:
+                        self._gyro_disagree_count[2] += 1
+                        self._gyro_disagree_count[0] = 0
+                        self._gyro_disagree_count[1] = 0
+                    else:
+                        self._gyro_disagree_count = [0, 0, 0]
+                    for ch in range(3):
+                        if self._gyro_disagree_count[ch] >= 4:
+                            self._gyro_fault_channel = ch
+                            self.sensor_fdir_gyro_fault = True
+                    om_meas = np.array(
+                        [max(min(g0[i], g1[i]), min(max(g0[i], g1[i]), g2[i])) for i in range(3)],
+                        dtype=np.float64,
+                    )
+            if self._prev_upper_attached and (not pkt.upper_attached):
+                self._sep_detect_time_s = pkt.measurement_time_s
+            self._prev_upper_attached = pkt.upper_attached
+            dt_sep = pkt.measurement_time_s - self._sep_detect_time_s
+            if (
+                self.initialized
+                and 0.0 <= dt_sep <= 0.16
+                and (float(np.linalg.norm(a_meas)) > 85.0 or float(np.linalg.norm(om_meas)) > 4.0)
+            ):
+                a_meas = self._last_clean_accel_b.copy()
+                om_meas = self._last_clean_omega_b.copy()
+                self.sensor_fdir_pyro_isolated = True
+                self._pyro_isolated_ticks += 1
+            else:
+                self._last_clean_accel_b = a_meas.copy()
+                self._last_clean_omega_b = om_meas.copy()
         gps_pos = pkt.gps_pos_enu_m if pkt.gps_pos_enu_m is not None else pkt.pos_enu_m
         gps_vel = pkt.gps_vel_enu_m_s if pkt.gps_vel_enu_m_s is not None else pkt.vel_enu_m_s
         p_meas = np.asarray(gps_pos, dtype=np.float64)
@@ -598,117 +669,183 @@ class CausalEstimator3D:
                 # 3. Base-mounted slant radar altimeter with ray-intersection gating (CDR C5/H2)
                 self._radar_foot_height_m = None
                 if pkt.radar_alt_valid and (not pkt.upper_attached) and (not pkt.on_pad):
-                    mass_r = self._nominal_mass(pkt)
-                    mp_r = self._mass_props(
-                        mass_r, pkt.gear_extension, False, pkt.rcs_propellant_kg
-                    )
-                    r_wb_r = quat_to_rotmat(self.q)
-                    cos_th = max(-1.0, min(1.0, float(r_wb_r[2, 2])))
-                    tilt_rad = acos(cos_th)
-                    p_base_est = self.p - r_wb_r @ np.array([0.0, 0.0, mp_r.cg_station_m])
-                    d_ray = -r_wb_r[:, 2]
-
-                    if self.gnc_v2.use_asds_landing:
-                        # ASDS moving-deck slant radar plane fusion (strictly causal datalink)
-                        if self._has_deck_state:
-                            dt_d = max(0.0, min(0.5, pkt.measurement_time_s - self._last_deck_t))
-                            p_d_est = self._last_deck_p + self._last_deck_v * dt_d
-                            om_d_norm = float(np.linalg.norm(self._last_deck_om))
-                            if om_d_norm > 1e-12 and dt_d > 0.0:
-                                dq_d = axis_angle_to_quat_wxyz(self._last_deck_om, om_d_norm * dt_d)
-                                q_d_est = normalize_quat_wxyz(
-                                    quat_multiply_wxyz(dq_d, self._last_deck_q), canonical=True
-                                )
-                            else:
-                                q_d_est = self._last_deck_q
-                            r_d_est = quat_to_rotmat(q_d_est)
-                            n_deck = r_d_est[:, 2]
-                            denom = float(n_deck @ d_ray)
-                            if denom < -0.5:
-                                neg_denom = -denom
-                                self._radar_foot_height_m = pkt.radar_range_m * max(
-                                    neg_denom, 0.5
-                                ) - (0.0 - self.vehicle.landing_gear.foot_station_m)
-                                t_deck = float(n_deck @ (p_base_est - p_d_est)) / neg_denom
-                                if t_deck >= 0.0:
-                                    p_hit = p_base_est + t_deck * d_ray
-                                    p_loc = r_d_est.T @ (p_hit - p_d_est)
-                                    # 2 m interior guard inside 45 m x 26 m half-deck
-                                    if (
-                                        abs(float(p_loc[0])) <= 43.0
-                                        and abs(float(p_loc[1])) <= 24.0
-                                        and (float(p_base_est[2]) - float(p_d_est[2])) < 300.0
-                                        and degrees(tilt_rad) < 15.0
-                                    ):
-                                        y_rad = float(pkt.radar_range_m) - t_deck
-                                        sig_th = max(
-                                            radians(0.15),
-                                            sqrt(max(float(self.P[6, 6] + self.P[7, 7]), 1e-8)),
-                                        )
-                                        r_rad = (
-                                            0.10**2
-                                            + (max(t_deck, 0.0) * tan(tilt_rad) * sig_th) ** 2
-                                            + 0.05**2
-                                            + (0.25 * dt_d) ** 2
-                                        )
-                                        h_rad = np.zeros((1, 15), dtype=np.float64)
-                                        h_rad[0, 0:3] = n_deck / neg_denom
-                                        s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
-                                        if abs(y_rad) <= 5.0 * sqrt(max(s_rad, 1e-9)):
-                                            self._joseph_update(
-                                                h_rad,
-                                                np.array([[r_rad]], dtype=np.float64),
-                                                np.array([y_rad], dtype=np.float64),
-                                                ba_clip=0.45,
-                                            )
+                    radar_allowed = True
+                    if self.gnc_v2.use_sensor_fdir:
+                        if self.sensor_fdir_radar_fault:
+                            radar_allowed = False
                         else:
+                            if (
+                                self._has_prev_radar_range
+                                and abs(float(self.v[2])) > 2.0
+                                and abs(float(pkt.radar_range_m) - self._prev_radar_range_m) < 1e-4
+                            ):
+                                self._radar_stuck_count += 1
+                            else:
+                                self._radar_stuck_count = 0
+                            self._prev_radar_range_m = float(pkt.radar_range_m)
+                            self._has_prev_radar_range = True
+                            if self._radar_stuck_count >= 4:
+                                self.sensor_fdir_radar_fault = True
+                                radar_allowed = False
+                    if (
+                        (not radar_allowed)
+                        and self.gnc_v2.use_sensor_fdir
+                        and pkt.baro_alt_valid
+                        and float(self.p[2]) < 500.0
+                    ):
+                        y_baro = float(pkt.baro_alt_m) - float(self.p[2])
+                        r_baro = 4.0
+                        h_baro = np.zeros((1, 15), dtype=np.float64)
+                        h_baro[0, 2] = 1.0
+                        s_baro = float(self.P[2, 2]) + r_baro
+                        if abs(y_baro) <= 4.0 * sqrt(max(s_baro, 1e-9)):
+                            self._joseph_update(
+                                h_baro,
+                                np.array([[r_baro]], dtype=np.float64),
+                                np.array([y_baro], dtype=np.float64),
+                                ba_clip=0.45,
+                            )
+                    if radar_allowed:
+                        mass_r = self._nominal_mass(pkt)
+                        mp_r = self._mass_props(
+                            mass_r, pkt.gear_extension, False, pkt.rcs_propellant_kg
+                        )
+                        r_wb_r = quat_to_rotmat(self.q)
+                        cos_th = max(-1.0, min(1.0, float(r_wb_r[2, 2])))
+                        tilt_rad = acos(cos_th)
+                        p_base_est = self.p - r_wb_r @ np.array([0.0, 0.0, mp_r.cg_station_m])
+                        d_ray = -r_wb_r[:, 2]
+
+                        if self.gnc_v2.use_asds_landing:
+                            # ASDS moving-deck slant radar plane fusion (strictly causal datalink)
+                            if self._has_deck_state:
+                                dt_d = max(
+                                    0.0, min(0.5, pkt.measurement_time_s - self._last_deck_t)
+                                )
+                                p_d_est = self._last_deck_p + self._last_deck_v * dt_d
+                                om_d_norm = float(np.linalg.norm(self._last_deck_om))
+                                if om_d_norm > 1e-12 and dt_d > 0.0:
+                                    dq_d = axis_angle_to_quat_wxyz(
+                                        self._last_deck_om, om_d_norm * dt_d
+                                    )
+                                    q_d_est = normalize_quat_wxyz(
+                                        quat_multiply_wxyz(dq_d, self._last_deck_q), canonical=True
+                                    )
+                                else:
+                                    q_d_est = self._last_deck_q
+                                r_d_est = quat_to_rotmat(q_d_est)
+                                n_deck = r_d_est[:, 2]
+                                denom = float(n_deck @ d_ray)
+                                if denom < -0.5:
+                                    neg_denom = -denom
+                                    self._radar_foot_height_m = pkt.radar_range_m * max(
+                                        neg_denom, 0.5
+                                    ) - (0.0 - self.vehicle.landing_gear.foot_station_m)
+                                    t_deck = float(n_deck @ (p_base_est - p_d_est)) / neg_denom
+                                    if t_deck >= 0.0:
+                                        p_hit = p_base_est + t_deck * d_ray
+                                        p_loc = r_d_est.T @ (p_hit - p_d_est)
+                                        # 2 m interior guard inside 45 m x 26 m half-deck
+                                        if (
+                                            abs(float(p_loc[0])) <= 43.0
+                                            and abs(float(p_loc[1])) <= 24.0
+                                            and (float(p_base_est[2]) - float(p_d_est[2])) < 300.0
+                                            and degrees(tilt_rad) < 15.0
+                                        ):
+                                            y_rad = float(pkt.radar_range_m) - t_deck
+                                            sig_th = max(
+                                                radians(0.15),
+                                                sqrt(max(float(self.P[6, 6] + self.P[7, 7]), 1e-8)),
+                                            )
+                                            r_rad = (
+                                                0.10**2
+                                                + (max(t_deck, 0.0) * tan(tilt_rad) * sig_th) ** 2
+                                                + 0.05**2
+                                                + (0.25 * dt_d) ** 2
+                                            )
+                                            h_rad = np.zeros((1, 15), dtype=np.float64)
+                                            h_rad[0, 0:3] = n_deck / neg_denom
+                                            s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
+                                            if abs(y_rad) <= 5.0 * sqrt(max(s_rad, 1e-9)):
+                                                self._joseph_update(
+                                                    h_rad,
+                                                    np.array([[r_rad]], dtype=np.float64),
+                                                    np.array([y_rad], dtype=np.float64),
+                                                    ba_clip=0.45,
+                                                )
+                            else:
+                                self._radar_foot_height_m = pkt.radar_range_m * max(cos_th, 0.5) - (
+                                    0.0 - self.vehicle.landing_gear.foot_station_m
+                                )
+                        else:
+                            # Convert hull-base radar slant range (z_radar_b=0) to foot height
                             self._radar_foot_height_m = pkt.radar_range_m * max(cos_th, 0.5) - (
                                 0.0 - self.vehicle.landing_gear.foot_station_m
                             )
-                    else:
-                        # Convert hull-base radar slant range (z_radar_b=0) to foot height
-                        self._radar_foot_height_m = pkt.radar_range_m * max(cos_th, 0.5) - (
-                            0.0 - self.vehicle.landing_gear.foot_station_m
-                        )
-                        # Ray-ground intersection radius estimate (z = 0 nominal plane)
-                        if float(d_ray[2]) < -0.5:
-                            t_hit = max(0.0, -float(p_base_est[2]) / float(d_ray[2]))
-                            r_hit_est = hypot(
-                                float(p_base_est[0] + t_hit * d_ray[0]),
-                                float(p_base_est[1] + t_hit * d_ray[1]),
-                            )
-                            if (
-                                (r_hit_est <= 12.0 or r_hit_est >= 25.0)
-                                and float(self.p[2]) < 300.0
-                                and degrees(tilt_rad) < 15.0
-                            ):
-                                inv_c = 1.0 / max(cos_th, 0.5)
-                                h_pred = (float(self.p[2]) - mp_r.cg_station_m * cos_th) * inv_c
-                                y_rad = float(pkt.radar_range_m) - h_pred
-                                sig_th = max(
-                                    radians(0.15),
-                                    sqrt(max(float(self.P[6, 6] + self.P[7, 7]), 1e-8)),
+                            # Ray-ground intersection radius estimate (z = 0 nominal plane)
+                            if float(d_ray[2]) < -0.5:
+                                t_hit = max(0.0, -float(p_base_est[2]) / float(d_ray[2]))
+                                r_hit_est = hypot(
+                                    float(p_base_est[0] + t_hit * d_ray[0]),
+                                    float(p_base_est[1] + t_hit * d_ray[1]),
                                 )
-                                slope_var = (
-                                    (r_hit_est * tan(radians(2.5))) ** 2
-                                    if r_hit_est <= 15.0
-                                    else 0.0
-                                )
-                                r_rad = (
-                                    0.10**2
-                                    + (max(h_pred, 0.0) * tan(tilt_rad) * sig_th) ** 2
-                                    + slope_var
-                                )
-                                h_rad = np.zeros((1, 15), dtype=np.float64)
-                                h_rad[0, 2] = inv_c
-                                s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
-                                if abs(y_rad) <= 5.0 * sqrt(max(s_rad, 1e-9)):
-                                    self._joseph_update(
-                                        h_rad,
-                                        np.array([[r_rad]], dtype=np.float64),
-                                        np.array([y_rad], dtype=np.float64),
-                                        ba_clip=0.45,
+                                if (
+                                    (r_hit_est <= 12.0 or r_hit_est >= 25.0)
+                                    and float(self.p[2]) < 300.0
+                                    and degrees(tilt_rad) < 15.0
+                                ):
+                                    inv_c = 1.0 / max(cos_th, 0.5)
+                                    h_pred = (float(self.p[2]) - mp_r.cg_station_m * cos_th) * inv_c
+                                    y_rad = float(pkt.radar_range_m) - h_pred
+                                    sig_th = max(
+                                        radians(0.15),
+                                        sqrt(max(float(self.P[6, 6] + self.P[7, 7]), 1e-8)),
                                     )
+                                    slope_var = (
+                                        (r_hit_est * tan(radians(2.5))) ** 2
+                                        if r_hit_est <= 15.0
+                                        else 0.0
+                                    )
+                                    r_rad = (
+                                        0.10**2
+                                        + (max(h_pred, 0.0) * tan(tilt_rad) * sig_th) ** 2
+                                        + slope_var
+                                    )
+                                    y_rad_eff = y_rad
+                                    allow_upd = True
+                                    if self.gnc_v2.use_sensor_fdir:
+                                        h_est_base = float(self.p[2]) - mp_r.cg_station_m * cos_th
+                                        if h_est_base < 12.0 and pkt.engine_throttle > 0.05:
+                                            u_pw = max(0.0, min(1.0, (12.0 - h_est_base) / 8.0))
+                                            pw = u_pw * u_pw * (3.0 - 2.0 * u_pw)
+                                            r_rad += (0.55 * pw) ** 2
+                                            if abs(y_rad_eff) > 0.35:
+                                                y_rad_eff = max(-0.35, min(0.35, y_rad_eff))
+                                                self.sensor_fdir_plume_mitigated = True
+                                                self._plume_mitigated_ticks += 1
+                                                self._radar_foot_height_m = None
+                                            self._radar_raim_count = 0
+                                        else:
+                                            s_chk = inv_c * inv_c * float(self.P[2, 2]) + r_rad
+                                            chi2 = (y_rad * y_rad) / max(s_chk, 1e-9)
+                                            if chi2 > 16.0:
+                                                self._radar_raim_count += 1
+                                                allow_upd = False
+                                                self._radar_foot_height_m = None
+                                                if self._radar_raim_count >= 3:
+                                                    self.sensor_fdir_radar_fault = True
+                                            else:
+                                                self._radar_raim_count = 0
+                                    h_rad = np.zeros((1, 15), dtype=np.float64)
+                                    h_rad[0, 2] = inv_c
+                                    s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
+                                    if allow_upd and abs(y_rad_eff) <= 5.0 * sqrt(max(s_rad, 1e-9)):
+                                        self._joseph_update(
+                                            h_rad,
+                                            np.array([[r_rad]], dtype=np.float64),
+                                            np.array([y_rad_eff], dtype=np.float64),
+                                            ba_clip=0.45,
+                                        )
 
             # 4. Separate causal world aerodynamic/thrust disturbance observer for GNC guidance
             if pkt.on_pad or pkt.touchdown_detected:

@@ -69,6 +69,8 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.block2_v31()
     if preset == "asds_wet":
         return PhysicsV2Config.asds_wet_v31()
+    if preset == "full_v32":
+        return PhysicsV2Config.full_v32()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -87,6 +89,8 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.block2_v31()
     if preset == "asds_wet":
         return GncV2Config.asds_wet_v31()
+    if preset == "full_v32":
+        return GncV2Config.full_v32()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -125,12 +129,33 @@ def _run_one(
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
                 )
+            elif phys_preset == "full_v32":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    hold_down_enabled=True,
+                    tower_clearance_enabled=True,
+                    ullage_enabled=True,
+                    pogo_enabled=True,
+                    transonic_cp_jump_enabled=True,
+                    tps_thermal_enabled=True,
+                    fts_corridor_enabled=True,
+                )
         else:
             phys_v2 = _resolve_physics_v2(phys_preset)
         if scen.gnc_v2 is not None and gnc_preset != "legacy":
             gnc_v2 = scen.gnc_v2
             if gnc_preset in ("block2", "asds_wet"):
                 gnc_v2 = replace(gnc_v2, use_block2_margin_hardening=True)
+            elif gnc_preset == "full_v32":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_hold_down_sequencer=True,
+                    use_ullage_sequencer=True,
+                    use_sensor_fdir=True,
+                )
         else:
             gnc_v2 = _resolve_gnc_v2(gnc_preset)
         if rl_mode != "none" or cbf_enabled:
@@ -295,14 +320,14 @@ def main() -> None:
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
-        help="PhysicsV2Config preset ('legacy', 'm1', 'm2', 'full', 'asds', 'block2', 'asds_wet')",
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
+        help="PhysicsV2Config preset (legacy/m1/m2/full/asds/block2/asds_wet/full_v32)",
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
-        help="GncV2Config preset ('legacy', 'm1', 'm2', 'full', 'asds', 'block2', 'asds_wet')",
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
+        help="GncV2Config preset (legacy/m1/m2/full/asds/block2/asds_wet/full_v32)",
     )
     parser.add_argument(
         "--strict-fsw-isolation",

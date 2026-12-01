@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import cos, pi, radians, sin
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -2575,6 +2576,281 @@ def build_gnc_bench_ood_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_fault_sensor_120_suite() -> list[Scenario3D]:
+    """120-case DM100 3D v3.2.0 Integrated Sensor FDIR & Full Real-World Launch Suite.
+
+    4 balanced 30-case strata:
+      - S1 (30): Stuck radar altimeter (baro + GPS fallback, pyro shock & plume guard active)
+      - S2 (30): Radar step bias (+/-4.5..10.0 m) + terminal plume/dust multipath (chi^2 RAIM)
+      - S3 (30): Runaway gyro ch0 bias ramp (+/-0.4..1.2 deg/s^2) + pyro sep IMU saturation (TMR)
+      - S4 (30): 10 Pad Abort (engine anomaly during hold-down) + 10 Polar SSO (~98 deg incl)
+                 + 10 Full-Realism POGO/Transonic/TPS/Plume/Pyro Zero-FP Audit
+    """
+    rng = np.random.default_rng(np.random.SeedSequence([320_120, 202612]))
+    base_phys = PhysicsV2Config.full_v32()
+    base_gnc = GncV2Config.full_v32()
+    cases: list[Scenario3D] = []
+
+    def _draw_env(
+        az_deg: float = 90.0,
+    ) -> tuple[Atmosphere3DSettings, Wind3DConfig, Disturbances3D, SensorConfig3D, dict[str, Any]]:
+        wg = float(rng.uniform(1.0, 6.5))
+        wa = float(rng.uniform(3.0, 16.0))
+        we = float(rng.uniform(-1.5, 1.5))
+        waz = float(rng.uniform(0.0, 2.0 * pi))
+        wx_a, wx_f = _prof_unclipped(wg * cos(waz), wa * cos(waz), we * cos(waz))
+        wy_a, wy_f = _prof_unclipped(wg * sin(waz), wa * sin(waz), we * sin(waz))
+        atmo = Atmosphere3DSettings(
+            sea_level_temperature_k=288.15 + float(rng.uniform(-8.0, 8.0)),
+            sea_level_pressure_pa=101_325.0 + float(rng.uniform(-1_500.0, 1_500.0)),
+            latitude_deg=37.0,
+            coriolis_enabled=True,
+        )
+        wind = Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, float(rng.uniform(-0.8, 0.8))), (100_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+            gust_amplitude_m_s=float(rng.uniform(0.5, 2.5)),
+            gust_azimuth_rad=float(rng.uniform(0.0, 2.0 * pi)),
+            gust_start_s=float(rng.uniform(40.0, 420.0)),
+            gust_duration_s=80.0,
+            gust_altitude_center_m=float(rng.uniform(3_000.0, 16_000.0)),
+        )
+        dist = Disturbances3D(
+            thrust_scale=float(rng.uniform(0.985, 1.015)),
+            drag_scale=float(rng.uniform(0.94, 1.06)),
+            inertia_scale=float(rng.uniform(0.98, 1.02)),
+            engine_lag_s=float(rng.uniform(0.0, 0.025)),
+        )
+        sens = SensorConfig3D(
+            position_noise_m=0.5,
+            velocity_noise_m_s=0.15,
+            attitude_noise_deg=0.05,
+            gyro_noise_deg_s=0.05,
+            accel_noise_m_s2=0.05,
+            gyro_bias_deg_s=(
+                float(rng.uniform(-0.015, 0.015)),
+                float(rng.uniform(-0.015, 0.015)),
+                float(rng.uniform(-0.015, 0.015)),
+            ),
+            accel_bias_m_s2=(
+                float(rng.uniform(-0.04, 0.04)),
+                float(rng.uniform(-0.04, 0.04)),
+                float(rng.uniform(-0.04, 0.04)),
+            ),
+            dropout_rate=float(rng.uniform(0.0, 0.04)),
+            observation_delay_steps=1,
+            action_delay_steps=int(rng.integers(0, 2)),
+        )
+        phys_kw: dict[str, Any] = {
+            "dryden_sigma_m_s": float(rng.uniform(1.0, 2.1)),
+            "pad_slope_deg": float(rng.uniform(0.0, 2.2)),
+            "pad_slope_azimuth_deg": float(rng.uniform(0.0, 360.0)),
+            "gps_blackout_duration_s": float(rng.uniform(0.0, 18.0)),
+            "pogo_freq_hz": float(rng.uniform(14.0, 22.0)),
+            "pogo_damping_zeta": float(rng.uniform(0.048, 0.082)),
+            "pogo_coupling_gain": float(rng.uniform(0.018, 0.032)),
+            "transonic_cp_shift_m": float(rng.uniform(1.10, 1.55)),
+            "launch_azimuth_deg": az_deg,
+        }
+        return atmo, wind, dist, sens, phys_kw
+
+    # S1: 30 Stuck Radar Altimeter cases
+    for i in range(30):
+        atmo, wind, dist, sens, pkw = _draw_env(90.0)
+        t_stuck = float(rng.uniform(350.0, 495.0))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            sensor_fault_radar_stuck_time_s=t_stuck,
+            sensor_fault_plume_multipath_enabled=True,
+            sensor_fault_pyro_imu_sat_enabled=True,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s1-radstuck-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=321_000 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S1-RadarStuck",
+                    "fault_time_s": t_stuck,
+                },
+            )
+        )
+
+    # S2: 30 Radar Step Bias + Terminal Plume/Dust Multipath cases
+    for i in range(30):
+        atmo, wind, dist, sens, pkw = _draw_env(90.0)
+        t_bias = float(rng.uniform(320.0, 495.0))
+        sign = 1.0 if (i % 2 == 0) else -1.0
+        bias_m = sign * float(rng.uniform(4.5, 10.0))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            sensor_fault_radar_bias_time_s=t_bias,
+            sensor_fault_radar_bias_m=bias_m,
+            sensor_fault_plume_multipath_enabled=True,
+            sensor_fault_pyro_imu_sat_enabled=(i % 3 == 0),
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s2-radbias-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=322_000 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S2-RadarBiasRAIM",
+                    "fault_time_s": t_bias,
+                    "bias_m": bias_m,
+                },
+            )
+        )
+
+    # S3: 30 Runaway Gyro Channel-0 Bias Ramp + Pyro Separation IMU Saturation cases
+    for i in range(30):
+        atmo, wind, dist, sens, pkw = _draw_env(90.0)
+        t_ramp = float(rng.uniform(30.0, 430.0))
+        axis = i % 3
+        sign = 1.0 if (i % 2 == 0) else -1.0
+        ramp_rate = sign * float(rng.uniform(0.4, 1.2))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            sensor_fault_gyro_ramp_time_s=t_ramp,
+            sensor_fault_gyro_ramp_axis=axis,
+            sensor_fault_gyro_ramp_deg_s2=ramp_rate,
+            sensor_fault_pyro_imu_sat_enabled=True,
+            sensor_fault_plume_multipath_enabled=True,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s3-gyroramp-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=323_000 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S3-GyroRampTMR",
+                    "fault_time_s": t_ramp,
+                    "axis": axis,
+                    "ramp_deg_s2": ramp_rate,
+                },
+            )
+        )
+
+    # S4a: 10 Hold-Down Pad Abort cases (engine anomaly during T=0..1.2 s)
+    for i in range(10):
+        atmo, wind, dist, sens, pkw = _draw_env(90.0)
+        eng_idx = i % 7
+        t_eo = float(rng.uniform(0.15, 0.85))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            engine_out_index=eng_idx,
+            engine_out_time_s=t_eo,
+            engine_out_spindown_tau_s=0.12,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s4-padabort-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=324_000 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="PAD_ABORT",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S4a-PadAbort",
+                    "engine_out_index": eng_idx,
+                    "engine_out_time_s": t_eo,
+                },
+            )
+        )
+
+    # S4b: 10 Polar SSO Multi-Azimuth (~213 deg from 37N => ~97.8 deg SSO) + Zero-FP Audit
+    for i in range(10):
+        az_sso = float(rng.uniform(212.0, 214.0))
+        atmo, wind, dist, sens, pkw = _draw_env(az_sso)
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            sensor_fault_plume_multipath_enabled=True,
+            sensor_fault_pyro_imu_sat_enabled=True,
+        )
+        gv2 = replace(base_gnc, launch_azimuth_deg=az_sso)
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s4-polarsso-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=324_100 + i,
+                physics_v2=pv2,
+                gnc_v2=gv2,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S4b-PolarSSO",
+                    "launch_azimuth_deg": az_sso,
+                },
+            )
+        )
+
+    # S4c: 10 Full-Realism Heavy-Wind + Plume/Pyro Zero-FP Audit cases
+    for i in range(10):
+        atmo, wind, dist, sens, pkw = _draw_env(90.0)
+        pkw["dryden_sigma_m_s"] = float(rng.uniform(1.8, 2.4))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            sensor_fault_plume_multipath_enabled=True,
+            sensor_fault_pyro_imu_sat_enabled=True,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fs120-s4-nomfp-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=324_200 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-sensor-120",
+                    "stratum": "S4c-NominalZeroFP",
+                },
+            )
+        )
+
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -2583,6 +2859,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "mc-1000",
     "mc-10000",
     "fault-mc-160",
+    "fault-sensor-120",
     "envelope-boundary",
     "edge-asds",
     "mc-asds",
@@ -2595,7 +2872,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, v2.3 ASDS, and v3.0 10k MC / AI-GNC suites."""
+    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, and v3.2 sensor FDIR suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -2610,6 +2887,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_mc_10000_suite()
     if name == "fault-mc-160":
         return build_fault_mc_160_suite()
+    if name == "fault-sensor-120":
+        return build_fault_sensor_120_suite()
     if name == "envelope-boundary":
         return build_envelope_boundary_suite()
     if name == "edge-asds":
