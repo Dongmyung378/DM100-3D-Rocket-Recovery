@@ -22,12 +22,12 @@ import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from dm100_3d.gnc.mpc_gfold_3d import MpcGfold3DConfig, OnlineGfoldMpc3D  # noqa: E402
 
 from dm100_3d._backend import get_cpp_backend  # noqa: E402
 from dm100_3d.config import DM100VehicleConfig, GncV2Config  # noqa: E402
 from dm100_3d.gnc.guidance_3d import Guidance3DSettings, RtlsController3D  # noqa: E402
 from dm100_3d.gnc.mekf import SensorConfig3D  # noqa: E402
+from dm100_3d.gnc.mpc_gfold_3d import MpcGfold3DConfig, OnlineGfoldMpc3D  # noqa: E402
 from dm100_3d.interfaces import TelemetryPacket3D  # noqa: E402
 from dm100_3d.physics import Atmosphere3DSettings, Wind3DConfig  # noqa: E402
 from dm100_3d.sil_bridge import UdpSilControllerClient  # noqa: E402

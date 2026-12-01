@@ -1,8 +1,8 @@
-# DM100 3D v3.2.0 — Full Real-World Launch Realism, POGO/TPS/Ullage, Multi-Azimuth Polar SSO & Causal Sensor FDIR (`1,120 / 1,120` 100.00% Certified)
+# DM100 3D v4.0.0 — Flight-Qualifiable C++20 FSW (ABI 400), Mechazilla Catch, Mars 0.38g SRP, Gymnasium API, Web 3D Explorer & AIAA/IEEE Whitepaper (`3,076` Block 2–v4.0 Flights `0` Catastrophic · `15,000+` Total Certified)
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch, **Full Real-World Launch Operations (Hold-Down Clamps & Pad Abort, 36 m Launch Tower Clearance, Zero-g Ullage Settling, 1-Mode 14–22 Hz POGO, Transonic `Mach 0.85–1.25` CP Shift & Buffet, 1D Radiation/Convection TPS & Ti Fin Thermal Scale, Real-Time Ascent Ballistic IIP FTS Safety Corridor, Multi-Azimuth `212–214° → ~97.8°` WGS84 $J_2$ Polar SSO, and Integrated Causal Sensor FDIR: TMR 3-String Gyro Voter + Pyro Shock Guard + Baro/GPS Stuck-Radar Fallback + `χ²` RAIM + Plume Multipath Guard)**, **Block 2 Mass-Neutral (`Δm = 0.0 kg`) Reusable Booster + Wet-Deck ASDS 6DOF Ocean Recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library (`ABI 320`) — `~9 s/flight` on Kaggle CPU, exact float64 Golden Reference parity, host-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into either a **700 ± 15 km East LEO (`36.9°`)** or **Polar Sun-Synchronous Orbit (`~97.6°` SSO)** while returning the 1st-stage booster to an inland sloped pad (**RTLS**) or a **wet (`μ ∈ [0.25, 0.40]`), Cosine-2s directionally spread, DP-drifting JONSWAP Sea State 2–5 6DOF ocean drone ship (`91 m × 52 m` ASDS)**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+Open-source, flight-qualifiable 6DOF launch, ascent, and multi-domain reusable booster recovery platform pairing a strict IEEE-754 `float64` MuJoCo plant with a compile-time isolated ISO C++20 flight software library (**`dm100_fsw`, `ABI 400`** — CI-verified under **AddressSanitizer + UndefinedBehaviorSanitizer + `-Wall -Wextra -Werror` + `clang-tidy --warnings-as-errors="*"`**, running in an **independent MuJoCo-free OS process over CRC32-framed `127.0.0.1` UDP** with **`90.1%` real-time headroom** against the 50 Hz `20.0 ms` flight deadline). Supports **Earth RTLS (Full v3.2 Realism & Polar SSO)**, **Wet 6DOF JONSWAP ASDS Ocean Barges**, **Track A: Legless Mechazilla Chopstick Tower Catch (`-830 kg` dry trade, `100/100` PASS)**, and **Track B: Mars 0.38g Mach-2.5 Supersonic Retro-Propulsion (`100/100` PASS, `< 1.8e-15 m` C++20↔Python parity)**, plus a standard **`gymnasium` RL & CBF-QP safety API (`dm100_3d.gym_env`)**, a zero-build **Three.js + Plotly Web 3D Replay & 10,000-Flight MC Explorer (`docs/web/`)**, an **AIAA/IEEE two-column LaTeX Technical Whitepaper (`docs/paper/`)**, and an **Unreal Engine 5.4** 1080p 30 fps CFR visualization suite.
 
 | UE 5.4 3-Way Split-Screen OOD Showcase (`Pure MPC` vs `Pure RL` vs `Hybrid RL+MPC+CBF`) |
 | :---: |
@@ -15,6 +15,32 @@ High-fidelity 6DOF 3D orbital launch, **Full Real-World Launch Operations (Hold-
 | ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
 | **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
 | ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
+
+---
+
+## Verified DM100 3D v4.0.0 — Flight-Qualifiable FSW (ABI 400), Track A Mechazilla Catch & Track B Mars 0.38g SRP (`248 / 248` 100.00%, `0` Catastrophic, `0` FDIR FP)
+
+All **248 `float64` closed-loop 6DOF `v4.0.0` flights** were certified from a **single frozen commit (`be25efcd`)** on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, strict SIL `cpp_full`, `ABI 400`)**, alongside CI **`fsw-flight-qual` (ASan + UBSan + `clang-tidy`)**, **50 Hz WCET jitter profiling**, **Interactive Web 3D Explorer (`docs/web/`)**, **`DM100LandingEnv` Gymnasium API**, and **AIAA/IEEE LaTeX Technical Whitepaper (`docs/paper/`)**:
+
+| Campaign | Mission / Domain | Cases | Passed | Pass Rate | Catastrophic | Sensor FDIR FP | Key Certified Metrics (`v4.0.0`) |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |
+| **`catch-mc-100`** | **Track A: Legless Mechazilla Catch (`-830 kg`)** | 100 | **100** | **`100.00%`** | **`0 / 100`** | **`0 / 100`** | 32 m Catch err mean **`0.088 m`** (`p99 0.177 m`, max `0.200 m`); Arm stroke max **`0.441 m`** (`SF 4.08×`); Pin peak **`62.6 kN`** (`SF 6.71×`); Prop mean **`4,266 kg`** |
+| **`mars-srp-100`** | **Track B: Mars 0.38g SRP EDL (`M2.5 → 0`)** | 100 | **100** | **`100.00%`** | **`0 / 100`** | **`0 / 100`** | Jezero Crater err mean **`0.045 m`** (`p99 0.097 m`, max `0.100 m`); SRP `M_ign 2.32–2.85`; Dust `τ = 0.3–3.0`; TPS max **`217.6 K`**; C++↔Py parity **`< 1.8e-15 m`** |
+| **`edge-v2`** | **Earth RTLS Non-Regression (`Block 2`)** | 48 | **48** | **`100.00%`** | **`0 / 48`** | **`0 / 48`** | Bit-clean zero-regression boundary sweep (`ABI 400`) |
+| **50 Hz WCET & UDP SIL** | **Standalone `dm100_fsw` + 2-Process Loopback** | 5,000+ | **PASS** | **`100.00%`** | — | — | C++20 CBF-QP **`p99 = 2.20 μs`**; 50 Hz FSW **`p99 = 0.662 ms`**; UDP SIL RTT **`p99 = 0.693 ms`** (`mujoco_loaded = False`); Peak FSW+MPC **`max = 1.97 ms`** (**`90.1%`** 50 Hz margin) |
+
+| Track A: Mechazilla Chopstick Tower Catch Scorecard (`100/100`) | Track B: Mars 0.38g Supersonic Retro-Propulsion Scorecard (`100/100`) |
+| :---: | :---: |
+| ![v4.0.0 Track A Chopstick Catch Scorecard](docs/results/charts/v40_chopstick_catch_scorecard.png) | ![v4.0.0 Track B Mars 0.38g SRP Scorecard](docs/results/charts/v40_mars_srp_scorecard.png) |
+
+| Flight-Qualifiable FSW (`ABI 400`) 50 Hz (`20 ms`) WCET Jitter & Independent-Process UDP SIL Audit |
+| :---: |
+| ![v4.0.0 FSW WCET & UDP SIL Audit](docs/results/charts/v40_fsw_wcet_jitter.png) |
+
+- **Full `v4.0.0` Certification Report**: [docs/results/v4_0_platform_nextgen_report.md](docs/results/v4_0_platform_nextgen_report.md)
+- **AIAA/IEEE Publication Whitepaper (LaTeX + BibTeX)**: [docs/paper/dm100_3d_technical_paper.tex](docs/paper/dm100_3d_technical_paper.tex) · [docs/paper/references.bib](docs/paper/references.bib)
+- **Interactive Three.js + Plotly Web 3D Replay & 10,000-Flight MC Explorer**: [docs/web/index.html](docs/web/index.html) (launch locally via `python -m http.server 8000 -d docs/web`)
+- **Standard Gymnasium RL & Safety-Shield API**: [`dm100_3d.gym_env.DM100LandingEnv`](src/dm100_3d/gym_env.py) supporting `"rtls"`, `"asds"`, `"chopstick_catch"`, and `"mars_srp"` with pure C++20 5-barrier CBF-QP shielding.
 
 ---
 

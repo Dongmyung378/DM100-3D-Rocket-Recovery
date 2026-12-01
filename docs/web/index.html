@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DM100 3D v4.0.0 — 6DOF Flight Replay &amp; 10,000-Flight MC Explorer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">DM100 3D · v4.0.0</div>
+      <div>
+        <h1>Flight-Qualifiable 6DOF Reusable Rocket Recovery Explorer</h1>
+        <p>ABI 400 Standalone C++20 FSW · RTLS · Wet ASDS · Mechazilla Catch · Mars 0.38g SRP</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="active" data-tab="replay">3D Mission Replay</button>
+      <button data-tab="mc">10k Monte Carlo Explorer</button>
+      <button data-tab="fsw">FSW WCET &amp; Certification</button>
+    </nav>
+  </header>
+
+  <main>
+    <div id="loadError"></div>
+
+    <!-- TAB 1: 3D REPLAY -->
+    <section id="tab-replay" class="tab-panel active">
+      <div class="mission-bar">
+        <div class="pill-group" id="missionPills"></div>
+        <div style="font-size:0.78rem; color:var(--muted);">
+          Drag to orbit · Scroll to zoom · Switch camera presets top-right
+        </div>
+      </div>
+
+      <div class="replay-grid">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 id="missionTitle">Loading mission...</h2>
+              <div class="sub" id="missionSubtitle"></div>
+            </div>
+            <span class="badge-pass" id="missionOutcome">CERTIFIED</span>
+          </div>
+          <div id="viewport3d">
+            <div class="hud-overlay">
+              <div class="hud-chip"><span>Mission Time</span><strong id="hudTime">T+0.0 s</strong></div>
+              <div class="hud-chip"><span>Altitude</span><strong id="hudAlt">0 m</strong></div>
+              <div class="hud-chip"><span>Speed</span><strong id="hudSpd">0 m/s</strong></div>
+              <div class="hud-chip"><span>Throttle</span><strong id="hudThr">0%</strong></div>
+              <div class="hud-chip"><span>Propellant</span><strong id="hudProp">0 kg</strong></div>
+              <div class="hud-chip"><span>Phase</span><strong id="hudPhase">Pad</strong></div>
+            </div>
+            <div class="cam-bar">
+              <button class="cam-btn active" data-cam="follow">Follow Booster</button>
+              <button class="cam-btn" data-cam="pad">Pad / Tower</button>
+              <button class="cam-btn" data-cam="overview">Full Arc</button>
+            </div>
+          </div>
+          <div class="controls-bar">
+            <button id="btnPlay" class="btn primary">Pause</button>
+            <button id="btnReset" class="btn">Restart</button>
+            <button id="btnTerminal" class="btn">Jump to Terminal</button>
+            <input id="timeSlider" type="range" min="0" max="100" value="0" />
+            <select id="speedSelect" class="btn">
+              <option value="1">1x</option>
+              <option value="4" selected>4x</option>
+              <option value="12">12x</option>
+              <option value="25">25x</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex; flex-direction:column;">
+          <div class="card-head">
+            <h2>Live Flight Telemetry &amp; Certified Summary</h2>
+            <span class="sub">Float64 C++20 / MuJoCo</span>
+          </div>
+          <div class="kpi-strip" id="missionKpis"></div>
+          <div id="plotAlt" class="plot-box"></div>
+          <div id="plotVelThr" class="plot-box"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MONTE CARLO EXPLORER -->
+    <section id="tab-mc" class="tab-panel">
+      <div class="mission-bar">
+        <div class="pill-group" id="mcPills"></div>
+        <div style="font-size:0.78rem; color:var(--muted);">
+          Real Single-SHA Kaggle CPU Monte Carlo archives (hover any dot for flight telemetry)
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-strip" id="mcKpis"></div>
+      </div>
+
+      <div class="mc-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>Touchdown / Catch Dispersion Bullseye (ENU XY)</h2>
+            <span class="sub">1 m / 2 m / 5 m / 15 m reference rings</span>
+          </div>
+          <div id="plotMcBullseye" class="plot-tall"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Touchdown Vertical Speed vs. Radial Error</h2>
+            <span class="sub">Soft landing / catch envelope</span>
+          </div>
+          <div id="plotMcVzPos" class="plot-tall"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="card-head">
+          <h2>Remaining Main Propellant Margin Distribution</h2>
+          <span class="sub">All flights in selected suite</span>
+        </div>
+        <div id="plotMcProp" style="width:100%; height:260px;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: FSW WCET & CERTIFICATION -->
+    <section id="tab-fsw" class="tab-panel">
+      <div class="mc-grid" style="margin-top:0;">
+        <div class="card">
+          <div class="card-head">
+            <h2>50 Hz (20.0 ms) Real-Time WCET &amp; UDP SIL Profile</h2>
+            <span class="sub">ABI 400 · Zero MuJoCo in FSW Process</span>
+          </div>
+          <div id="plotWcet" class="plot-tall"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Standard Gymnasium RL / Safety-Shield Quickstart</h2>
+            <span class="sub">dm100_3d.gym_env · All 4 Mission Modes</span>
+          </div>
+          <pre class="code-block"><code>from dm100_3d.gym_env import DM100LandingEnv
+
+# Supported modes: "rtls", "asds", "chopstick_catch", "mars_srp"
+env = DM100LandingEnv(
+    mode="chopstick_catch",
+    cbf_shield=True,      # Pure C++20 5-barrier Dykstra CBF-QP (~2.2 us)
+    max_steps=400,
+)
+obs, info = env.reset(seed=4001)
+for _ in range(400):
+    action = env.action_space.sample() * 0.0  # residual delta-accel [m/s^2]
+    obs, reward, terminated, truncated, info = env.step(action)
+    if terminated or truncated:
+        break
+print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
+          <div class="kpi-strip" id="wcetKpis"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="card-head">
+          <h2>End-to-End Certification Ledger (v2.2.0 → v4.0.0)</h2>
+          <span class="sub">100% Single-SHA Kaggle CPU &amp; GitHub Actions ASan/UBSan/clang-tidy</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="cert-table">
+            <thead>
+              <tr>
+                <th>Release</th>
+                <th>Milestone</th>
+                <th>Certified V&amp;V Suites</th>
+                <th>Pass Rate</th>
+                <th>Catastrophic</th>
+                <th>Key Engineering Proof</th>
+              </tr>
+            </thead>
+            <tbody id="certBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

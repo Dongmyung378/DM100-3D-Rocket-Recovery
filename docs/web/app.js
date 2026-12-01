@@ -1,0 +1,690 @@
+/* DM100 3D v4.0.0 Interactive Three.js 3D Mission Replay & 10k MC Explorer */
+(function () {
+  "use strict";
+
+  let bundle = null;
+  let activeMissionKey = "chopstick_catch";
+  let activeMcKey = "mc_10000";
+  let camMode = "follow";
+  let playing = true;
+  let speedMult = 4.0;
+  let simTime = 0.0;
+  let lastWallMs = performance.now();
+
+  // Three.js scene objects
+  let renderer, scene, camera;
+  let rocketGroup, plumeMesh, finGroup, legGroup, pinRingMesh, upperMesh;
+  let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh;
+  let orbitTheta = 0.72, orbitPhi = 1.08, orbitRadius = 85.0;
+  let dragging = false, lastX = 0, lastY = 0;
+
+  const PLOT_LAYOUT_BASE = {
+    paper_bgcolor: "rgba(0,0,0,0)",
+    plot_bgcolor: "rgba(9,14,26,0.75)",
+    font: { family: "Space Grotesk, sans-serif", color: "#cfe0ff", size: 11 },
+    margin: { l: 48, r: 16, t: 18, b: 34 },
+    xaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66" },
+    yaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66" },
+  };
+
+  function showError(msg) {
+    const el = document.getElementById("loadError");
+    el.style.display = "block";
+    el.innerHTML = msg;
+  }
+
+  function setupTabs() {
+    document.querySelectorAll("nav.tabs button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        const tab = btn.dataset.tab;
+        document.getElementById("tab-" + tab).classList.add("active");
+        if (tab === "mc") renderMcSuite(activeMcKey);
+        if (tab === "fsw") renderWcetAndCert();
+        if (tab === "replay") handleResize();
+      });
+    });
+  }
+
+  function initThree() {
+    const container = document.getElementById("viewport3d");
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x060b16);
+
+    camera = new THREE.PerspectiveCamera(48, container.clientWidth / container.clientHeight, 0.2, 500000);
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    container.appendChild(renderer.domElement);
+
+    const amb = new THREE.AmbientLight(0x9fb8e8, 0.65);
+    scene.add(amb);
+    const sun = new THREE.DirectionalLight(0xfff6e5, 1.35);
+    sun.position.set(160, 240, 140);
+    scene.add(sun);
+    const rim = new THREE.DirectionalLight(0x38bdf8, 0.5);
+    rim.position.set(-140, 80, -120);
+    scene.add(rim);
+
+    envGroup = new THREE.Group();
+    scene.add(envGroup);
+
+    buildRocketMesh();
+
+    // Pointer orbit controls
+    const dom = renderer.domElement;
+    dom.addEventListener("pointerdown", (e) => {
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      orbitTheta -= dx * 0.007;
+      orbitPhi = Math.max(0.14, Math.min(1.50, orbitPhi - dy * 0.007));
+    });
+    dom.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      orbitRadius = Math.max(18, Math.min(45000, orbitRadius * (1 + e.deltaY * 0.0012)));
+    }, { passive: false });
+
+    window.addEventListener("resize", handleResize);
+  }
+
+  function handleResize() {
+    if (!renderer) return;
+    const c = document.getElementById("viewport3d");
+    if (!c || c.clientWidth === 0) return;
+    camera.aspect = c.clientWidth / c.clientHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(c.clientWidth, c.clientHeight);
+  }
+
+  function buildRocketMesh() {
+    // Rocket local frame in Three.js: +Y is rocket nose (+Z ENU!), X=East, Z=-North
+    rocketGroup = new THREE.Group();
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0xeaf1fb, metalness: 0.35, roughness: 0.32 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b2538, metalness: 0.65, roughness: 0.42 });
+    const titanMat = new THREE.MeshStandardMaterial({ color: 0x9aa8bd, metalness: 0.8, roughness: 0.25 });
+
+    // Booster body (24 m height, radius 1.55 m, centered near CoM offset)
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 24.0, 24), hullMat);
+    body.position.y = 1.6;
+    rocketGroup.add(body);
+
+    // Interstage band
+    const interstage = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.58, 2.4, 24), darkMat);
+    interstage.position.y = 12.6;
+    rocketGroup.add(interstage);
+
+    // Upper stage + fairing (hidden after stage separation)
+    upperMesh = new THREE.Group();
+    const upBody = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 6.2, 24), hullMat);
+    upBody.position.y = 16.9;
+    const fairing = new THREE.Mesh(new THREE.ConeGeometry(1.52, 3.6, 24), hullMat);
+    fairing.position.y = 21.8;
+    upperMesh.add(upBody, fairing);
+    rocketGroup.add(upperMesh);
+
+    // Engine skirt + nozzle ring
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.35, 1.5, 24), darkMat);
+    skirt.position.y = -10.8;
+    rocketGroup.add(skirt);
+
+    // 4 Titanium Grid Fins
+    finGroup = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.25, 1.55), titanMat);
+      fin.position.set(Math.cos(a) * 2.15, 10.6, Math.sin(a) * 2.15);
+      fin.rotation.y = -a;
+      finGroup.add(fin);
+    }
+    rocketGroup.add(finGroup);
+
+    // 4 Landing Legs
+    legGroup = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.35, 5.2, 0.35), darkMat);
+      leg.position.set(Math.cos(a) * 2.6, -9.8, Math.sin(a) * 2.6);
+      leg.rotation.y = -a;
+      leg.rotation.z = -0.58;
+      legGroup.add(leg);
+    }
+    rocketGroup.add(legGroup);
+
+    // Legless Mechazilla twin titanium catch-pin load ring (Track A)
+    pinRingMesh = new THREE.Group();
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.66, 0.16, 12, 28), titanMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 12.8;
+    const pinL = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.85, 12), titanMat);
+    pinL.rotation.z = Math.PI / 2;
+    pinL.position.set(-1.95, 12.8, 0);
+    const pinR = pinL.clone();
+    pinR.position.set(1.95, 12.8, 0);
+    pinRingMesh.add(ring, pinL, pinR);
+    rocketGroup.add(pinRingMesh);
+
+    // Dynamic glowing methalox exhaust plume
+    const plumeGeo = new THREE.ConeGeometry(1.5, 16.0, 20, 1, true);
+    plumeGeo.translate(0, -8.0, 0);
+    plumeGeo.rotateX(Math.PI);
+    const plumeMat = new THREE.MeshBasicMaterial({
+      color: 0xff9b3d,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    });
+    plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
+    plumeMesh.position.y = -11.4;
+    rocketGroup.add(plumeMesh);
+
+    scene.add(rocketGroup);
+  }
+
+  function enuToThree(p, originXY) {
+    // Map ENU (x=East, y=North, z=Up) -> Three.js (X=East, Y=Up, Z=-North)
+    return new THREE.Vector3(p[0] - originXY[0], p[2], -(p[1] - originXY[1]));
+  }
+
+  function buildEnvironment(mission) {
+    while (envGroup.children.length > 0) envGroup.remove(envGroup.children[0]);
+    bargeMesh = null;
+    leftArmMesh = null;
+    rightArmMesh = null;
+
+    const env = mission.environment;
+    if (env === "mars_crater") {
+      scene.background = new THREE.Color(0x25130c);
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(80000, 80000),
+        new THREE.MeshStandardMaterial({ color: 0x7a3a22, roughness: 0.96 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      envGroup.add(ground);
+      const pad = new THREE.Mesh(
+        new THREE.RingGeometry(1.5, 12, 36),
+        new THREE.MeshBasicMaterial({ color: 0xfdba74, side: THREE.DoubleSide })
+      );
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.y = 0.15;
+      envGroup.add(pad);
+    } else if (env === "asds_ocean") {
+      scene.background = new THREE.Color(0x051225);
+      const ocean = new THREE.Mesh(
+        new THREE.PlaneGeometry(120000, 120000),
+        new THREE.MeshStandardMaterial({ color: 0x0a2e52, metalness: 0.45, roughness: 0.35 })
+      );
+      ocean.rotation.x = -Math.PI / 2;
+      envGroup.add(ocean);
+
+      // 90m x 52m ASDS autonomous spaceport drone ship
+      bargeMesh = new THREE.Group();
+      const deck = new THREE.Mesh(
+        new THREE.BoxGeometry(90, 4.0, 52),
+        new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.7 })
+      );
+      deck.position.y = -2.0;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(14, 15.6, 40),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.08;
+      bargeMesh.add(deck, ring);
+      bargeMesh.position.set(0, 4.0, 0);
+      envGroup.add(bargeMesh);
+    } else {
+      scene.background = new THREE.Color(0x071020);
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(120000, 120000),
+        new THREE.MeshStandardMaterial({ color: 0x101c2d, roughness: 0.92 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      envGroup.add(ground);
+
+      const grid = new THREE.GridHelper(400, 40, 0x25406b, 0x162540);
+      grid.position.y = 0.05;
+      envGroup.add(grid);
+
+      const pad = new THREE.Mesh(
+        new THREE.CylinderGeometry(18, 19, 0.3, 40),
+        new THREE.MeshStandardMaterial({ color: 0x2d3a4f, roughness: 0.85 })
+      );
+      pad.position.y = 0.15;
+      envGroup.add(pad);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(6.0, 7.0, 36),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.34;
+      envGroup.add(ring);
+
+      if (env === "chopstick_tower") {
+        // 48 m Mechazilla Integration & Catch Tower + Twin Compliant Damper Arms at z = 32 m
+        const towerMat = new THREE.MeshStandardMaterial({ color: 0x4b5c78, metalness: 0.72, roughness: 0.38 });
+        const armMat = new THREE.MeshStandardMaterial({ color: 0xef4444, metalness: 0.55, roughness: 0.35 });
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(6.5, 48.0, 6.5), towerMat);
+        tower.position.set(0, 24.0, -14.5);
+        envGroup.add(tower);
+
+        const carriage = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.2, 7.4), armMat);
+        carriage.position.set(0, 32.0, -11.5);
+        envGroup.add(carriage);
+
+        leftArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 17.5), armMat);
+        leftArmMesh.position.set(-2.35, 32.0, -2.5);
+        rightArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 17.5), armMat);
+        rightArmMesh.position.set(2.35, 32.0, -2.5);
+        envGroup.add(leftArmMesh, rightArmMesh);
+      }
+    }
+
+    // Full 3D trajectory ribbon
+    const originXY = mission.target_xy || [0, 0];
+    const pts = mission.frames.map((f) => enuToThree(f.p, originXY));
+    const trajGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const trajColor = env === "mars_crater" ? 0xf97316 : (env === "chopstick_tower" ? 0xf43f5e : 0x38bdf8);
+    trajLine = new THREE.Line(trajGeo, new THREE.LineBasicMaterial({ color: trajColor, linewidth: 2 }));
+    envGroup.add(trajLine);
+  }
+
+  function interpFrame(frames, t) {
+    if (!frames.length) return null;
+    if (t <= frames[0].t) return frames[0];
+    if (t >= frames[frames.length - 1].t) return frames[frames.length - 1];
+    let lo = 0, hi = frames.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid].t <= t) lo = mid; else hi = mid;
+    }
+    const a = frames[lo], b = frames[hi];
+    const u = Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-6, b.t - a.t)));
+    const lerp = (x, y) => x + (y - x) * u;
+    return {
+      t,
+      p: [lerp(a.p[0], b.p[0]), lerp(a.p[1], b.p[1]), lerp(a.p[2], b.p[2])],
+      v: [lerp(a.v[0], b.v[0]), lerp(a.v[1], b.v[1]), lerp(a.v[2], b.v[2])],
+      q: [lerp(a.q[0], b.q[0]), lerp(a.q[1], b.q[1]), lerp(a.q[2], b.q[2]), lerp(a.q[3], b.q[3])],
+      spd: lerp(a.spd, b.spd),
+      thr: lerp(a.thr, b.thr),
+      prop: lerp(a.prop, b.prop),
+      gear: lerp(a.gear || 0, b.gear || 0),
+      fin: lerp(a.fin || 0, b.fin || 0),
+      up: a.up,
+      ph: a.ph,
+      mach: a.mach !== undefined ? lerp(a.mach, b.mach) : undefined,
+      dp: a.dp && b.dp ? [lerp(a.dp[0], b.dp[0]), lerp(a.dp[1], b.dp[1]), lerp(a.dp[2], b.dp[2])] : a.dp,
+    };
+  }
+
+  function setBoosterQuaternion(qEnu) {
+    // Convert ENU quaternion (w,x,y,z) where body +Z is nose to Three.js where body +Y is nose
+    const [w, x, y, z] = qEnu;
+    const n = Math.hypot(w, x, y, z) || 1;
+    const qw = w / n, qx = x / n, qy = y / n, qz = z / n;
+    // Compute ENU body +Z axis and +X axis in ENU, then map to Three.js (X=E, Y=U, Z=-N)
+    const r00 = 1 - 2 * (qy * qy + qz * qz);
+    const r10 = 2 * (qx * qy + qw * qz);
+    const r20 = 2 * (qx * qz - qw * qy);
+    const r02 = 2 * (qx * qz + qw * qy);
+    const r12 = 2 * (qy * qz - qw * qx);
+    const r22 = 1 - 2 * (qx * qx + qy * qy);
+
+    const yAxis = new THREE.Vector3(r02, r22, -r12).normalize();
+    const xAxis = new THREE.Vector3(r00, r20, -r10).normalize();
+    const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+    xAxis.crossVectors(yAxis, zAxis).normalize();
+    const m = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+    rocketGroup.quaternion.setFromRotationMatrix(m);
+  }
+
+  function selectMission(key) {
+    activeMissionKey = key;
+    const m = bundle.replays[key];
+    document.querySelectorAll("#missionPills .pill").forEach((el) => {
+      el.classList.toggle("active", el.dataset.key === key);
+    });
+    document.getElementById("missionTitle").textContent = m.title;
+    document.getElementById("missionSubtitle").textContent = m.subtitle;
+    document.getElementById("missionOutcome").textContent =
+      (m.summary.passed ? "PASS · " : "FAIL · ") + String(m.summary.outcome).toUpperCase();
+
+    const s = m.summary;
+    const kpis = [
+      { l: "Pos Error", v: s.pos_err_m.toFixed(3) + " m", cls: "ok" },
+      { l: "Touchdown Vz", v: s.vz_m_s.toFixed(2) + " m/s", cls: "accent" },
+      { l: "Tilt", v: s.tilt_deg.toFixed(2) + " deg", cls: "ok" },
+      { l: "Prop Remain", v: s.prop_rem_kg.toFixed(0) + " kg", cls: "" },
+    ];
+    if (s.arm_stroke_m !== undefined) {
+      kpis.push({ l: "Arm Stroke", v: s.arm_stroke_m.toFixed(3) + " m", cls: "accent" });
+      kpis.push({ l: "Pin Load", v: s.pin_load_kn.toFixed(1) + " kN", cls: "ok" });
+    } else if (s.srp_ignition_mach !== undefined) {
+      kpis.push({ l: "SRP Ignition", v: "Mach " + s.srp_ignition_mach.toFixed(2), cls: "mars" });
+      kpis.push({ l: "Peak TPS", v: s.peak_tps_temp_k.toFixed(0) + " K", cls: "mars" });
+    } else {
+      kpis.push({ l: "Flight Time", v: s.flight_time_s.toFixed(1) + " s", cls: "" });
+    }
+    document.getElementById("missionKpis").innerHTML = kpis
+      .map((k) => `<div class="kpi"><label>${k.l}</label><div class="val ${k.cls}">${k.v}</div></div>`)
+      .join("");
+
+    buildEnvironment(m);
+    const tMax = m.frames[m.frames.length - 1].t;
+    simTime = Math.max(0, tMax - 24.0); // Start right at dramatic terminal burn/catch!
+    document.getElementById("timeSlider").max = tMax;
+    document.getElementById("timeSlider").value = simTime;
+    orbitRadius = m.environment === "chopstick_tower" ? 68 : 88;
+    renderTelemetryPlots(m);
+  }
+
+  function renderTelemetryPlots(m) {
+    const ts = m.frames.map((f) => f.t);
+    const alts = m.frames.map((f) => f.p[2] / 1000.0);
+    const spds = m.frames.map((f) => f.spd);
+    const thrs = m.frames.map((f) => f.thr * 100.0);
+
+    Plotly.newPlot(
+      "plotAlt",
+      [{ x: ts, y: alts, type: "scatter", mode: "lines", line: { color: "#38bdf8", width: 2 }, name: "Altitude [km]" }],
+      { ...PLOT_LAYOUT_BASE, yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Alt [km]" }, xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Time [s]" } },
+      { displayModeBar: false, responsive: true }
+    );
+    Plotly.newPlot(
+      "plotVelThr",
+      [
+        { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#a78bfa", width: 2 }, name: "Speed [m/s]" },
+        { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#f97316", width: 1.6 }, name: "Throttle [%]" },
+      ],
+      {
+        ...PLOT_LAYOUT_BASE,
+        margin: { l: 48, r: 44, t: 18, b: 34 },
+        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Speed [m/s]" },
+        yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#f97316" },
+        legend: { orientation: "h", y: 1.15, x: 0 },
+      },
+      { displayModeBar: false, responsive: true }
+    );
+  }
+
+  function animate(nowMs) {
+    requestAnimationFrame(animate);
+    if (!bundle || !renderer) return;
+    const dt = Math.min(0.05, (nowMs - lastWallMs) / 1000.0);
+    lastWallMs = nowMs;
+
+    const m = bundle.replays[activeMissionKey];
+    const tMax = m.frames[m.frames.length - 1].t;
+    if (playing) {
+      simTime += dt * speedMult;
+      if (simTime > tMax) simTime = Math.max(0, tMax - 24.0);
+      document.getElementById("timeSlider").value = simTime;
+    }
+
+    const fr = interpFrame(m.frames, simTime);
+    if (!fr) return;
+
+    const originXY = m.target_xy || [0, 0];
+    const pos3 = enuToThree(fr.p, originXY);
+    rocketGroup.position.copy(pos3);
+    setBoosterQuaternion(fr.q);
+
+    upperMesh.visible = fr.up === 1;
+    finGroup.visible = (fr.fin || 0) > 0.05;
+    legGroup.visible = m.environment !== "chopstick_tower" && (fr.gear || 0) > 0.05;
+    pinRingMesh.visible = m.environment === "chopstick_tower";
+
+    const thr = fr.thr || 0;
+    plumeMesh.visible = thr > 0.02;
+    if (plumeMesh.visible) {
+      const flicker = 0.92 + 0.16 * Math.sin(nowMs * 0.04);
+      plumeMesh.scale.set(0.75 + 0.45 * thr, (0.4 + 1.1 * thr) * flicker, 0.75 + 0.45 * thr);
+    }
+
+    if (bargeMesh && fr.dp) {
+      const bp = enuToThree(fr.dp, originXY);
+      bargeMesh.position.copy(bp);
+    }
+    if (leftArmMesh && rightArmMesh) {
+      // Smoothly close chopsticks from 2.6 m -> 1.95 m as booster descends below 65 m
+      const closeFrac = Math.max(0, Math.min(1, (65.0 - fr.p[2]) / 35.0));
+      const halfX = 2.75 - 0.80 * closeFrac;
+      leftArmMesh.position.x = -halfX;
+      rightArmMesh.position.x = halfX;
+    }
+
+    // Update HUD
+    document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
+    document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
+    document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s (M${fr.mach.toFixed(2)})` : `${fr.spd.toFixed(1)} m/s`;
+    document.getElementById("hudThr").textContent = `${(thr * 100).toFixed(0)}%`;
+    document.getElementById("hudProp").textContent = `${fr.prop.toFixed(0)} kg`;
+    document.getElementById("hudPhase").textContent = fr.ph;
+
+    // Camera target
+    const target = new THREE.Vector3();
+    let rad = orbitRadius;
+    if (camMode === "follow") {
+      target.copy(pos3);
+    } else if (camMode === "pad") {
+      target.set(0, m.environment === "chopstick_tower" ? 26 : 12, 0);
+      rad = Math.min(rad, 110);
+    } else {
+      target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
+      rad = Math.max(rad, 1400);
+    }
+    camera.position.set(
+      target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
+      Math.max(2.0, target.y + rad * Math.cos(orbitPhi)),
+      target.z + rad * Math.sin(orbitPhi) * Math.sin(orbitTheta)
+    );
+    camera.lookAt(target);
+    renderer.render(scene, camera);
+  }
+
+  function renderMcSuite(key) {
+    if (!bundle || !bundle.mc_clouds[key]) return;
+    activeMcKey = key;
+    const mc = bundle.mc_clouds[key];
+    document.querySelectorAll("#mcPills .pill").forEach((el) => {
+      el.classList.toggle("active", el.dataset.key === key);
+    });
+
+    const p99Pos = percentile(mc.pos_err_m, 99);
+    const p99Vz = percentile(mc.vz_m_s, 99);
+    const meanProp = mc.prop_rem_kg.reduce((a, b) => a + b, 0) / Math.max(1, mc.prop_rem_kg.length);
+
+    document.getElementById("mcKpis").innerHTML = [
+      { l: "Suite", v: mc.suite, cls: "accent" },
+      { l: "Pass Rate", v: `${mc.passed.toLocaleString()} / ${mc.total.toLocaleString()} (${mc.pass_rate_pct.toFixed(2)}%)`, cls: "ok" },
+      { l: "Catastrophic", v: String(mc.catastrophic), cls: mc.catastrophic === 0 ? "ok" : "" },
+      { l: "Pos Error p99", v: `${p99Pos.toFixed(3)} m`, cls: "accent" },
+      { l: "Touchdown Vz p99", v: `${p99Vz.toFixed(3)} m/s`, cls: "" },
+      { l: "Mean Prop Remain", v: `${meanProp.toFixed(0)} kg`, cls: "" },
+    ].map((k) => `<div class="kpi"><label>${k.l}</label><div class="val ${k.cls}">${k.v}</div></div>`).join("");
+
+    const passX = [], passY = [], failX = [], failY = [];
+    for (let i = 0; i < mc.x_m.length; i++) {
+      if (mc.ok[i]) { passX.push(mc.x_m[i]); passY.push(mc.y_m[i]); }
+      else { failX.push(mc.x_m[i]); failY.push(mc.y_m[i]); }
+    }
+    const maxR = Math.max(2.5, Math.min(25, percentile(mc.pos_err_m, 99.8) * 1.35));
+    const ringRadii = maxR <= 4 ? [0.5, 1.0, 2.0] : [2.0, 5.0, 15.0];
+    const shapes = ringRadii.map((r) => ({
+      type: "circle", x0: -r, y0: -r, x1: r, y1: r,
+      line: { color: "rgba(148,163,184,0.45)", width: 1, dash: "dot" },
+    }));
+
+    Plotly.newPlot("plotMcBullseye", [
+      { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#38bdf8", opacity: 0.65 } },
+      { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#ef4444", symbol: "x" } },
+    ], {
+      ...PLOT_LAYOUT_BASE,
+      shapes,
+      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "East Error [m]", range: [-maxR, maxR] },
+      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "North Error [m]", range: [-maxR, maxR], scaleanchor: "x" },
+      legend: { orientation: "h", y: 1.08, x: 0 },
+    }, { responsive: true });
+
+    Plotly.newPlot("plotMcVzPos", [
+      {
+        x: mc.pos_err_m,
+        y: mc.vz_m_s,
+        mode: "markers",
+        type: "scattergl",
+        marker: {
+          size: mc.total > 2000 ? 3.5 : 6,
+          color: mc.ok.map((o) => (o ? "#22c55e" : "#ef4444")),
+          opacity: 0.65,
+        },
+      },
+    ], {
+      ...PLOT_LAYOUT_BASE,
+      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Radial Position Error [m]" },
+      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Touchdown Vertical Speed [m/s]" },
+    }, { responsive: true });
+
+    Plotly.newPlot("plotMcProp", [
+      { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "#818cf8", line: { color: "#1e1b4b", width: 1 } } },
+    ], {
+      ...PLOT_LAYOUT_BASE,
+      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Remaining Main Propellant [kg]" },
+      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Flight Count" },
+    }, { responsive: true });
+  }
+
+  function renderWcetAndCert() {
+    const w = bundle.wcet || {};
+    if (w.cbf_qp_cpp) {
+      const labels = ["C++20 CBF-QP", "50 Hz FSW Tick", "UDP SIL RTT", "Peak FSW+MPC"];
+      const p50 = [w.cbf_qp_cpp.p50_ms, w.fsw_50hz_tick.p50_ms, w.udp_sil_loopback.p50_ms, w.combined_peak_tick.p50_ms];
+      const p99 = [w.cbf_qp_cpp.p99_ms, w.fsw_50hz_tick.p99_ms, w.udp_sil_loopback.p99_ms, w.combined_peak_tick.p99_ms];
+      const mx = [w.cbf_qp_cpp.max_ms, w.fsw_50hz_tick.max_ms, w.udp_sil_loopback.max_ms, w.combined_peak_tick.max_ms];
+      Plotly.newPlot("plotWcet", [
+        { x: labels, y: p50, name: "p50 [ms]", type: "bar", marker: { color: "#38bdf8" } },
+        { x: labels, y: p99, name: "p99 [ms]", type: "bar", marker: { color: "#818cf8" } },
+        { x: labels, y: mx, name: "Max [ms]", type: "bar", marker: { color: "#f97316" } },
+      ], {
+        ...PLOT_LAYOUT_BASE,
+        barmode: "group",
+        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Execution Time [ms] (50 Hz Limit = 20 ms)" },
+        legend: { orientation: "h", y: 1.12, x: 0 },
+      }, { responsive: true });
+
+      document.getElementById("wcetKpis").innerHTML = [
+        { l: "FSW ABI", v: `v${w.fsw_abi_version || 400}`, cls: "accent" },
+        { l: "CBF-QP p99", v: `${(w.cbf_qp_cpp.p99_ms * 1000).toFixed(2)} us`, cls: "ok" },
+        { l: "Peak Tick Max", v: `${w.combined_peak_tick.max_ms.toFixed(2)} ms`, cls: "ok" },
+        { l: "50 Hz Margin", v: `${w.combined_peak_tick.deadline_margin_pct.toFixed(1)}%`, cls: "ok" },
+        { l: "FSW MuJoCo", v: String(w.udp_sil_loopback.fsw_mujoco_loaded), cls: "ok" },
+      ].map((k) => `<div class="kpi"><label>${k.l}</label><div class="val ${k.cls}">${k.v}</div></div>`).join("");
+    }
+
+    const catchMc = bundle.mc_clouds.catch_mc100;
+    const marsMc = bundle.mc_clouds.mars_srp100;
+    const rows = [
+      ["v2.2.0", "C++20 Full Engine + SIL ABI", "mc-1000 + fault-160 + edge-v2", "99.7% / 99.4%", "0", "48-52x speedup vs Py, 0-diff SIL parity"],
+      ["v2.3.0", "6DOF JONSWAP ASDS Ocean Barge", "mc-asds (500) + edge-asds (32)", "98.4% / 87.5%", "0", "Moving deck wave-sync MPC + datalink"],
+      ["v3.0.0", "10k MC + AI-Hybrid CBF-QP", "mc-10000 (10k) + mc-asds-2000", "99.20% / 94.50%", "3 / 6", "99.93% hull survival, C++20 CBF-QP (-67% OOD cat)"],
+      ["v3.1.0", "Block 2 Mass-Neutral + Wet ASDS", "mc-1000 + fault-160 + wet-500", "100% / 100% / 98%", "0", "Crush-core + hydraulic lockout, UE 5.4"],
+      ["v3.2.0", "Full Real-World Launch & Sensor FDIR", "mc-1000 + fault-sensor-120", "100.00% / 100.00%", "0", "POGO, TPS, Ullage, Polar SSO, 0 FDIR FP"],
+      [
+        "v4.0.0",
+        "Flight FSW + Chopstick Catch + Mars SRP",
+        "catch-mc-100 + mars-srp-100 + edge-v2",
+        `${catchMc ? catchMc.pass_rate_pct.toFixed(1) + "%" : "100%"} / ${marsMc ? marsMc.pass_rate_pct.toFixed(1) + "%" : "100%"}`,
+        `${(catchMc ? catchMc.catastrophic : 0) + (marsMc ? marsMc.catastrophic : 0)}`,
+        "ASan/UBSan/clang-tidy, UDP SIL, Gym, Web 3D, Paper",
+      ],
+    ];
+    document.getElementById("certBody").innerHTML = rows
+      .map((r) => `<tr><td class="mono"><strong>${r[0]}</strong></td><td>${r[1]}</td><td class="mono">${r[2]}</td><td><span class="badge-pass">${r[3]}</span></td><td class="mono">${r[4]}</td><td>${r[5]}</td></tr>`)
+      .join("");
+  }
+
+  function percentile(arr, p) {
+    if (!arr || !arr.length) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    const idx = Math.min(s.length - 1, Math.max(0, Math.floor((p / 100) * (s.length - 1))));
+    return s[idx];
+  }
+
+  async function boot() {
+    setupTabs();
+    initThree();
+    try {
+      const resp = await fetch("data/showcase_bundle.json");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      bundle = await resp.json();
+    } catch (err) {
+      showError(
+        `Could not load <code>data/showcase_bundle.json</code> (${err.message}). ` +
+        `If opening locally via <code>file://</code>, serve the folder with: ` +
+        `<code>python -m http.server 8000 -d docs/web</code> and open <code>http://localhost:8000</code>.`
+      );
+      return;
+    }
+
+    // Build mission switcher pills
+    const mPills = document.getElementById("missionPills");
+    Object.entries(bundle.replays).forEach(([k, v]) => {
+      const b = document.createElement("button");
+      b.className = "pill";
+      b.dataset.key = k;
+      b.textContent = v.title.split("—")[0].replace("Track A: ", "").replace("Track B: ", "").trim();
+      b.addEventListener("click", () => selectMission(k));
+      mPills.appendChild(b);
+    });
+
+    // Build MC switcher pills
+    const mcPills = document.getElementById("mcPills");
+    const mcKeys = Object.keys(bundle.mc_clouds);
+    if (mcKeys.length) activeMcKey = mcKeys[0];
+    mcKeys.forEach((k) => {
+      const b = document.createElement("button");
+      b.className = "pill";
+      b.dataset.key = k;
+      b.textContent = bundle.mc_clouds[k].label;
+      b.addEventListener("click", () => renderMcSuite(k));
+      mcPills.appendChild(b);
+    });
+
+    // Playback & camera controls
+    document.getElementById("btnPlay").addEventListener("click", (e) => {
+      playing = !playing;
+      e.target.textContent = playing ? "Pause" : "Play";
+    });
+    document.getElementById("btnReset").addEventListener("click", () => { simTime = 0; });
+    document.getElementById("btnTerminal").addEventListener("click", () => {
+      const m = bundle.replays[activeMissionKey];
+      simTime = Math.max(0, m.frames[m.frames.length - 1].t - 24.0);
+    });
+    document.getElementById("timeSlider").addEventListener("input", (e) => {
+      simTime = parseFloat(e.target.value);
+    });
+    document.getElementById("speedSelect").addEventListener("change", (e) => {
+      speedMult = parseFloat(e.target.value);
+    });
+    document.querySelectorAll(".cam-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll(".cam-btn").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        camMode = b.dataset.cam;
+      });
+    });
+
+    selectMission("chopstick_catch");
+    requestAnimationFrame(animate);
+  }
+
+  boot();
+})();

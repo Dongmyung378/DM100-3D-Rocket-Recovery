@@ -4,8 +4,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "dm100-3d"
-version = "3.2.0"
-description = "DM100 3D: 6DOF MuJoCo orbital launch, reusable RTLS/ASDS GNC, C++20 CBF-QP AI-Hybrid control, and Unreal Engine 5.4 cinematic pipeline"
+version = "4.0.0"
+description = "DM100 3D: Flight-qualifiable C++20 6DOF reusable launch vehicle recovery (RTLS, Wet ASDS, Mechazilla Catch, Mars 0.38g SRP), Gymnasium API, Three.js Web Explorer & UE 5.4 pipeline"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 keywords = ["rocket", "mujoco", "6dof", "rtls", "gfold", "socp", "mekf", "unreal-engine"]
