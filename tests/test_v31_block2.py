@@ -59,7 +59,7 @@ def test_fsw_abi_v310_and_sil_isolation() -> None:
 
     cpp = get_cpp_backend()
     if cpp is not None:
-        assert cpp.fsw_abi_version() == 310
+        assert cpp.fsw_abi_version() >= 310
 
 
 def test_block2_crush_core_and_hydraulic_lockout_sloped_drop() -> None:

@@ -58,6 +58,7 @@ class UpperStageOrbitResult:
     replay_samples: tuple[UpperStageTrajectorySample, ...]
     mean_radius_altitude_km: float | None = None
     mean_eccentricity: float | None = None
+    inclination_deg: float | None = None
 
 
 def _heading_pitch_to_quat_wxyz(
@@ -225,6 +226,10 @@ def _evaluate_upper_stage_wgs84_j2(
         and (audit.mean_eccentricity < 0.005)
     )
 
+    from math import acos, degrees
+
+    incl_deg = degrees(acos(max(-1.0, min(1.0, float(u_n_ap[2])))))
+
     return UpperStageOrbitResult(
         orbit_inserted=bool(ok),
         target_altitude_km=target_km,
@@ -240,6 +245,7 @@ def _evaluate_upper_stage_wgs84_j2(
         replay_samples=samples,
         mean_radius_altitude_km=audit.mean_altitude_km,
         mean_eccentricity=audit.mean_eccentricity,
+        inclination_deg=incl_deg,
     )
 
 

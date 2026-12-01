@@ -195,12 +195,12 @@ def main() -> None:
     parser.add_argument(
         "--physics-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
     )
     parser.add_argument(
         "--gnc-v2-preset",
         default="legacy",
-        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet"],
+        choices=["legacy", "m1", "m2", "full", "asds", "block2", "asds_wet", "full_v32"],
     )
     parser.add_argument(
         "--replay-cases",

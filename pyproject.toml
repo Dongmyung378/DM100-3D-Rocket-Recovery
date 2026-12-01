@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "dm100-3d"
-version = "3.1.0"
+version = "3.2.0"
 description = "DM100 3D: 6DOF MuJoCo orbital launch, reusable RTLS/ASDS GNC, C++20 CBF-QP AI-Hybrid control, and Unreal Engine 5.4 cinematic pipeline"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"

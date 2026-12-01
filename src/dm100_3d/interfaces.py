@@ -59,6 +59,13 @@ class TelemetryPacket3D:
     deck_vel_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
     deck_quat_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     deck_omega_world_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # Optional DM100 3D v3.2 causal hold-down switch, TMR IMU strings & baro altimeter
+    hold_down_clamped: bool = False
+    has_tmr_imu: bool = False
+    gyro_ch2_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    gyro_ch3_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    baro_alt_valid: bool = False
+    baro_alt_m: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +84,10 @@ class ActuatorCommand3D:
     engine_throttles_7: tuple[float, float, float, float, float, float, float] | None = None
     mission_mode: str = "RTLS"
     fdir_state: str = "NOMINAL"
+    # Optional DM100 3D v3.2 hold-down release, pad abort & axial RCS ullage settling
+    release_hold_down: bool = True
+    pad_abort_commanded: bool = False
+    ullage_thrust_n: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

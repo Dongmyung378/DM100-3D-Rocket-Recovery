@@ -150,6 +150,28 @@ public:
     Vec4 last_deck_q_{1.0, 0.0, 0.0, 0.0};
     Vec3 last_deck_om_{0.0, 0.0, 0.0};
 
+    // v3.2.0 Integrated Causal Sensor FDIR state (strictly gated on gnc_v2.use_sensor_fdir)
+    bool sensor_fdir_radar_fault{false};
+    int radar_stuck_count_{0};
+    int radar_raim_count_{0};
+    bool has_prev_radar_range_{false};
+    double prev_radar_range_m_{0.0};
+    bool sensor_fdir_gyro_fault{false};
+    int gyro_fault_channel_{-1};
+    std::array<int, 3> gyro_disagree_count_{0, 0, 0};
+    bool sensor_fdir_pyro_isolated{false};
+    int pyro_isolated_ticks_{0};
+    bool prev_upper_attached_{true};
+    double sep_detect_time_s_{-1e9};
+    Vec3 last_clean_accel_b_{0.0, 0.0, 0.0};
+    Vec3 last_clean_omega_b_{0.0, 0.0, 0.0};
+    bool sensor_fdir_plume_mitigated{false};
+    int plume_mitigated_ticks_{0};
+
+    [[nodiscard]] static double med3(double a, double b, double c) noexcept {
+        return std::max(std::min(a, b), std::min(std::max(a, b), c));
+    }
+
     void init(
         const abi::VehicleConfigCpp& veh,
         const atmo::AtmosphereLUTCORE* atmo_ptr,
@@ -736,8 +758,68 @@ private:
     [[nodiscard]] abi::EstimatedState3DCpp observe_strapdown_v2(
         const abi::TelemetryPacket3DCpp& pkt
     ) noexcept {
-        const Vec3 om_meas = pkt.omega_body_rad_s;
-        const Vec3 a_meas = pkt.accel_body_m_s2;
+        Vec3 om_meas = pkt.omega_body_rad_s;
+        Vec3 a_meas = pkt.accel_body_m_s2;
+        if (gnc_v2.use_sensor_fdir) {
+            if (pkt.has_tmr_imu) {
+                const Vec3 g0 = pkt.omega_body_rad_s;
+                const Vec3 g1 = pkt.gyro_ch2_body_rad_s;
+                const Vec3 g2 = pkt.gyro_ch3_body_rad_s;
+                if (gyro_fault_channel_ == 0) {
+                    om_meas = {0.5 * (g1[0] + g2[0]), 0.5 * (g1[1] + g2[1]), 0.5 * (g1[2] + g2[2])};
+                } else if (gyro_fault_channel_ == 1) {
+                    om_meas = {0.5 * (g0[0] + g2[0]), 0.5 * (g0[1] + g2[1]), 0.5 * (g0[2] + g2[2])};
+                } else if (gyro_fault_channel_ == 2) {
+                    om_meas = {0.5 * (g0[0] + g1[0]), 0.5 * (g0[1] + g1[1]), 0.5 * (g0[2] + g1[2])};
+                } else {
+                    const double d01 = norm3(v3_sub(g0, g1));
+                    const double d12 = norm3(v3_sub(g1, g2));
+                    const double d02 = norm3(v3_sub(g0, g2));
+                    constexpr double kThresh = 0.007853981633974483;  // 0.45 deg/s
+                    if (d01 > kThresh && d02 > kThresh && d12 <= kThresh) {
+                        ++gyro_disagree_count_[0];
+                        gyro_disagree_count_[1] = 0;
+                        gyro_disagree_count_[2] = 0;
+                    } else if (d01 > kThresh && d12 > kThresh && d02 <= kThresh) {
+                        ++gyro_disagree_count_[1];
+                        gyro_disagree_count_[0] = 0;
+                        gyro_disagree_count_[2] = 0;
+                    } else if (d02 > kThresh && d12 > kThresh && d01 <= kThresh) {
+                        ++gyro_disagree_count_[2];
+                        gyro_disagree_count_[0] = 0;
+                        gyro_disagree_count_[1] = 0;
+                    } else {
+                        gyro_disagree_count_ = {0, 0, 0};
+                    }
+                    for (int ch = 0; ch < 3; ++ch) {
+                        if (gyro_disagree_count_[ch] >= 4) {
+                            gyro_fault_channel_ = ch;
+                            sensor_fdir_gyro_fault = true;
+                        }
+                    }
+                    om_meas = {
+                        med3(g0[0], g1[0], g2[0]),
+                        med3(g0[1], g1[1], g2[1]),
+                        med3(g0[2], g1[2], g2[2]),
+                    };
+                }
+            }
+            if (prev_upper_attached_ && (!pkt.upper_attached)) {
+                sep_detect_time_s_ = pkt.measurement_time_s;
+            }
+            prev_upper_attached_ = pkt.upper_attached;
+            const double dt_sep = pkt.measurement_time_s - sep_detect_time_s_;
+            if (initialized && dt_sep >= 0.0 && dt_sep <= 0.16 &&
+                (norm3(a_meas) > 85.0 || norm3(om_meas) > 4.0)) {
+                a_meas = last_clean_accel_b_;
+                om_meas = last_clean_omega_b_;
+                sensor_fdir_pyro_isolated = true;
+                ++pyro_isolated_ticks_;
+            } else {
+                last_clean_accel_b_ = a_meas;
+                last_clean_omega_b_ = om_meas;
+            }
+        }
         const Vec3 p_meas = pkt.has_gps_pos ? pkt.gps_pos_enu_m : pkt.pos_enu_m;
         const Vec3 v_meas = pkt.has_gps_vel ? pkt.gps_vel_enu_m_s : pkt.vel_enu_m_s;
 
@@ -881,6 +963,37 @@ private:
                 // 3. Base-mounted slant radar altimeter with ray-intersection gating
                 has_radar_foot_height_ = false;
                 if (pkt.radar_alt_valid && (!pkt.upper_attached) && (!pkt.on_pad)) {
+                    bool radar_allowed = true;
+                    if (gnc_v2.use_sensor_fdir) {
+                        if (sensor_fdir_radar_fault) {
+                            radar_allowed = false;
+                        } else {
+                            if (has_prev_radar_range_ && std::abs(v[2]) > 2.0 &&
+                                std::abs(pkt.radar_range_m - prev_radar_range_m_) < 1e-4) {
+                                ++radar_stuck_count_;
+                            } else {
+                                radar_stuck_count_ = 0;
+                            }
+                            prev_radar_range_m_ = pkt.radar_range_m;
+                            has_prev_radar_range_ = true;
+                            if (radar_stuck_count_ >= 4) {
+                                sensor_fdir_radar_fault = true;
+                                radar_allowed = false;
+                            }
+                        }
+                    }
+                    if (!radar_allowed && gnc_v2.use_sensor_fdir && pkt.baro_alt_valid &&
+                        p[2] < 500.0) {
+                        const double y_baro = pkt.baro_alt_m - p[2];
+                        const double r_baro = 4.0;
+                        double h_baro[15]{};
+                        h_baro[2] = 1.0;
+                        const double s_baro = P(2, 2) + r_baro;
+                        if (std::abs(y_baro) <= 4.0 * std::sqrt(std::max(s_baro, 1e-9))) {
+                            joseph_update(h_baro, &r_baro, &y_baro, 1, 1.0, 0.45);
+                        }
+                    }
+                    if (radar_allowed) {
                     const double mass_r = nominal_mass(pkt);
                     const auto mp_r = mass_props(mass_r, pkt.gear_extension, false, pkt.rcs_propellant_kg);
                     const Mat3 r_wb_r = coords::quat_to_rotmat(q);
@@ -991,16 +1104,48 @@ private:
                                         : 0.0;
                                 const double term_t =
                                     std::max(h_pred, 0.0) * std::tan(tilt_rad) * sig_th;
-                                const double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
+                                double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
+                                double y_rad_eff = y_rad;
+                                bool allow_upd = true;
+                                if (gnc_v2.use_sensor_fdir) {
+                                    const double h_est_base = p[2] - mp_r.cg_station_m * cos_th;
+                                    if (h_est_base < 12.0 && pkt.engine_throttle > 0.05) {
+                                        const double pw = smoothstep((12.0 - h_est_base) / 8.0);
+                                        r_rad += (0.55 * pw) * (0.55 * pw);
+                                        if (std::abs(y_rad_eff) > 0.35) {
+                                            y_rad_eff = clamp_val(y_rad_eff, -0.35, 0.35);
+                                            sensor_fdir_plume_mitigated = true;
+                                            ++plume_mitigated_ticks_;
+                                            has_radar_foot_height_ = false;
+                                        }
+                                        radar_raim_count_ = 0;
+                                    } else {
+                                        const double s_chk = inv_c * inv_c * P(2, 2) + r_rad;
+                                        const double chi2 =
+                                            (y_rad * y_rad) / std::max(s_chk, 1e-9);
+                                        if (chi2 > 16.0) {
+                                            ++radar_raim_count_;
+                                            allow_upd = false;
+                                            has_radar_foot_height_ = false;
+                                            if (radar_raim_count_ >= 3) {
+                                                sensor_fdir_radar_fault = true;
+                                            }
+                                        } else {
+                                            radar_raim_count_ = 0;
+                                        }
+                                    }
+                                }
                                 double h_rad[15]{};
                                 h_rad[2] = inv_c;
                                 const double s_rad = inv_c * inv_c * P(2, 2) + r_rad;
-                                if (std::abs(y_rad) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
-                                    joseph_update(h_rad, &r_rad, &y_rad, 1, 1.0, 0.45);
+                                if (allow_upd &&
+                                    std::abs(y_rad_eff) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
+                                    joseph_update(h_rad, &r_rad, &y_rad_eff, 1, 1.0, 0.45);
                                 }
                             }
                         }
                     }
+                    }  // if (radar_allowed)
                 }
             }
 

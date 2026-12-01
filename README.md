@@ -1,8 +1,8 @@
-# DM100 3D v3.1.0 — Block 2 Mass-Neutral (`Δm = 0 kg`) 100% Certification, Wet ASDS, Pure C++20 CBF-QP AI-Hybrid GNC & UE 5.4 3-Way OOD Split-Screen
+# DM100 3D v3.2.0 — Full Real-World Launch Realism, POGO/TPS/Ullage, Multi-Azimuth Polar SSO & Causal Sensor FDIR (`1,120 / 1,120` 100.00% Certified)
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch, **Block 2 Mass-Neutral (`Δm = 0.0 kg`) Reusable Booster + Wet-Deck ASDS 6DOF Ocean Recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library (`ABI 310`) — `~9 s/flight` on Kaggle CPU, `31 pm–1.39 nm` Golden Reference parity, host-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **wet (`μ ∈ [0.25, 0.40]`), Cosine-2s directionally spread, DP-drifting JONSWAP Sea State 2–5 6DOF ocean drone ship (`91 m × 52 m` ASDS)** via **8-dim DP-aware causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **aluminum honeycomb crush-core + hydraulic collet lockout landing gear**, **forged titanium lattice grid fins (`0.95 m²/fin`, `τ = 45 ms`, CSI `PM ≥ 42.6°`)**, **Octagrabber deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch, **Full Real-World Launch Operations (Hold-Down Clamps & Pad Abort, 36 m Launch Tower Clearance, Zero-g Ullage Settling, 1-Mode 14–22 Hz POGO, Transonic `Mach 0.85–1.25` CP Shift & Buffet, 1D Radiation/Convection TPS & Ti Fin Thermal Scale, Real-Time Ascent Ballistic IIP FTS Safety Corridor, Multi-Azimuth `212–214° → ~97.8°` WGS84 $J_2$ Polar SSO, and Integrated Causal Sensor FDIR: TMR 3-String Gyro Voter + Pyro Shock Guard + Baro/GPS Stuck-Radar Fallback + `χ²` RAIM + Plume Multipath Guard)**, **Block 2 Mass-Neutral (`Δm = 0.0 kg`) Reusable Booster + Wet-Deck ASDS 6DOF Ocean Recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library (`ABI 320`) — `~9 s/flight` on Kaggle CPU, exact float64 Golden Reference parity, host-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into either a **700 ± 15 km East LEO (`36.9°`)** or **Polar Sun-Synchronous Orbit (`~97.6°` SSO)** while returning the 1st-stage booster to an inland sloped pad (**RTLS**) or a **wet (`μ ∈ [0.25, 0.40]`), Cosine-2s directionally spread, DP-drifting JONSWAP Sea State 2–5 6DOF ocean drone ship (`91 m × 52 m` ASDS)**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
 | UE 5.4 3-Way Split-Screen OOD Showcase (`Pure MPC` vs `Pure RL` vs `Hybrid RL+MPC+CBF`) |
 | :---: |
@@ -15,6 +15,27 @@ High-fidelity 6DOF 3D orbital launch, **Block 2 Mass-Neutral (`Δm = 0.0 kg`) Re
 | ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
 | **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
 | ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
+
+---
+
+## Verified DM100 3D v3.2.0 — Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Certification (`1,120 / 1,120` 100.00%, `0` Catastrophic, `0` FP)
+
+All **1,120 `float64` RK4 closed-loop 6DOF Block 2 `full_v32` flights** were certified from a **single frozen commit (`680d80e0`)** on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, strict SIL `cpp_full`, `ABI 320`, `0` MuJoCo/Plant headers in `dm100_fsw`, `0` GCC `-Wall -Wextra` warnings)** with **100% opt-in non-regression** preserving bit-exact `v1–v3.1` baselines:
+
+| Campaign | Preset | Cases | Passed | Pass Rate | 95% Wilson CI | Catastrophic | Sensor FDIR FP | Key Certified Metrics (`v3.2.0 full_v32`) |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
+| **`mc-1000` (Full v3.2.0 Realism)** | `block2` + `full_v32` | 1,000 | **1,000** | **`100.00%`** | `[99.62%, 100.00%]` | **`0 / 1,000`** | **`0 / 1,000`** | **0/1,000 ullage cavitation**; Tower Min **`12.72 m`** (`≥ 0.5 m`); POGO Max **`0.0252 g`** (`≤ 0.50 g`); TPS Max **`346.2 K`** (`≤ 1,550 K`); FTS Max **`8.72 km`** (`≤ 25 km`); Max Pos Err **`0.388 m`** |
+| **`fault-sensor-120` (6-Stratum FDIR + SSO)** | `block2` + `full_v32` | 120 | **120** | **`100.00%`** | `[96.90%, 100.00%]` | **`0 / 120`** | **`0 / 120`** | S1 Stuck Radar (`30/30`), S2 `χ²` RAIM Bias (`30/30`), S3 Gyro Ramp TMR+Pyro (`30/30`), S4a Pad Abort (`10/10`), S4b Polar `212–214° → 97.56°` SSO (`10/10`), S4c Zero-FP Heavy Wind (`10/10`); Max Pos Err **`0.657 m`** |
+
+| Integrated Causal Sensor FDIR Scorecard (`120/120`, `FP = 0`) | Hold-Down Pad Abort, 36 m Tower Clearance, Ullage & Polar SSO |
+| :---: | :---: |
+| ![v3.2.0 Sensor FDIR Scorecard](docs/results/charts/v32_sensor_fdir_scorecard.png) | ![v3.2.0 Tower, Ullage & Polar SSO](docs/results/charts/v32_holddown_ullage_sso.png) |
+
+| `mc-1000` Full Realism Aero-Thermal, 14–22 Hz POGO & Ascent FTS Corridor Audit (`1,000/1,000`) |
+| :---: |
+| ![v3.2.0 POGO, TPS & FTS Audit](docs/results/charts/v32_tps_pogo_transonic_audit.png) |
+
+Full `v3.2.0` real-world launch, aero-thermal, Polar SSO & causal sensor FDIR certification report: [docs/results/v3_2_full_realism_report.md](docs/results/v3_2_full_realism_report.md)
 
 ---
 
