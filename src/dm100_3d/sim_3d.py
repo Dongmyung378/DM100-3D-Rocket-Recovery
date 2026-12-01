@@ -882,11 +882,7 @@ class MuJoCoPlant3D:
             sep_min_prop = 9_500.0
             sep_alt_tol = 20_000.0
         else:
-            sep_min_prop = (
-                min(ag.separation_min_main_propellant_kg, 12_300.0)
-                if self.physics_v2.asds_enabled
-                else ag.separation_min_main_propellant_kg
-            )
+            sep_min_prop = ag.separation_min_main_propellant_kg
             sep_alt_tol = ag.separation_tolerance_m
         checks = {
             "altitude": abs(float(p_com[2]) - ag.separation_altitude_m) <= sep_alt_tol,

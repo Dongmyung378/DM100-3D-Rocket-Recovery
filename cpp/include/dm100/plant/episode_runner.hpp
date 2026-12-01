@@ -918,8 +918,6 @@ private:
         } else if (eo_active) {
             sep_min_prop = 9'500.0;
             sep_alt_tol = 20'000.0;
-        } else if (flags.asds_enabled && sep_min_prop > 12'300.0) {
-            sep_min_prop = 12'300.0;
         }
 
         const std::array<bool, 8> checks = {

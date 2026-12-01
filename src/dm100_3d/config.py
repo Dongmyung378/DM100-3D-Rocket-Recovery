@@ -270,7 +270,10 @@ class DM100VehicleConfig:
                 payload_mass_kg=1_800.0,
                 vacuum_isp_s=395.0,
             ),
-            ascent_gate=AscentGateConfig(separation_min_main_propellant_kg=15_000.0),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=15_000.0,
+                separation_min_speed_m_s=1_450.0,
+            ),
         )
 
 

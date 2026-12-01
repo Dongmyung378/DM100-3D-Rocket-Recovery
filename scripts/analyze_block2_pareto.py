@@ -393,7 +393,7 @@ def plot_mass_payload_pareto(
         "-",
         color="#0284C7",
         linewidth=2.5,
-        label="v3.1.0 Block 2 (Isp=393s, Dry=1,120kg)",
+        label="v3.1.0 Block 2 (Isp=395s, Dry=1,070kg)",
     )
     ax1.axhline(
         5.0,
@@ -665,7 +665,7 @@ def main() -> None:
             ),
             (
                 "- **High-Pc Methalox & Composite Stage 2**: `S1 Isp = 344 s`,"
-                " `S2 Vac Isp = 393 s`, `S2 Dry = 1,120 kg` (`5.05%` SMF) + `21,080 kg` vac prop."
+                " `S2 Vac Isp = 395 s`, `S2 Dry = 1,070 kg` (`4.82%` SMF) + `21,130 kg` vac prop."
             ),
             "",
             "## 4. Visual Artifacts",

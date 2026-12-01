@@ -987,6 +987,15 @@ class RtlsController3D:
                 cache.clear()
                 dur = solve_dur()
 
+        if self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening:
+            if est.main_propellant_kg < 10_500.0:
+                dur = 0.0
+            elif self.boost_started_s is not None:
+                bb_used = max(0.0, est.time_s - self.boost_started_s)
+                dur = min(dur, max(0.0, 22.0 - bb_used))
+            else:
+                dur = min(dur, 22.0)
+
         self.boost_end_s = est.time_s + dur
         self.next_replan_s = est.time_s + self.settings.boostback_replan_period_s
 
@@ -1525,11 +1534,7 @@ class RtlsController3D:
         is_abort_ascent = (
             self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         )
-        base_sep_min_prop = (
-            min(ag.separation_min_main_propellant_kg, 12_300.0)
-            if (self.gnc_v2.use_asds_landing and self.gnc_v2.use_block2_margin_hardening)
-            else ag.separation_min_main_propellant_kg
-        )
+        base_sep_min_prop = ag.separation_min_main_propellant_kg
         if is_abort_ascent:
             sep_min_prop_target = 3_500.0
             v_inert_now = float(np.linalg.norm(est.vel_enu_m_s))
@@ -1609,7 +1614,7 @@ class RtlsController3D:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
             ang_budget = (
                 16.0 - 14.3 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
-                if self.gnc_v2.use_block2_margin_hardening
+                if (self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active))
                 else 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             )
             allow = radians(
@@ -3653,6 +3658,17 @@ class RtlsController3D:
                         q_cap -= 1.0 * _smoothstep((q_pa - 13_500.0) / 5_000.0)
                         if h < 5_500.0 and q_pa < 9_500.0:
                             q_cap = max(q_cap, min(hi_z_cap, 4.6))
+                    elif self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active:
+                        iip_err_gl = hypot(
+                            self.cached_iip_xy_m[0] - self._asds_target_xy[0],
+                            self.cached_iip_xy_m[1] - self._asds_target_xy[1],
+                        )
+                        divert_boost = (
+                            2.6
+                            * _smoothstep((iip_err_gl - 350.0) / 550.0)
+                            * (1.0 - _smoothstep((q_pa - 16_000.0) / 5_000.0))
+                        )
+                        q_cap = min(hi_z_cap, q_cap + divert_boost)
                 else:
                     q_cap = min(
                         hi_z_cap,

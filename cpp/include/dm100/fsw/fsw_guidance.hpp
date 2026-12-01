@@ -1171,6 +1171,15 @@ public:
                         if (h < 5'500.0 && q_pa < 9'500.0) {
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 4.6));
                         }
+                    } else if (gnc_v2.use_block2_margin_hardening && asds_mode_active_) {
+                        const double iip_err_gl = std::hypot(
+                            cached_iip_xy_m[0] - asds_target_xy_[0],
+                            cached_iip_xy_m[1] - asds_target_xy_[1]
+                        );
+                        const double divert_boost =
+                            2.6 * smoothstep((iip_err_gl - 350.0) / 550.0) *
+                            (1.0 - smoothstep((q_pa - 16'000.0) / 5'000.0));
+                        q_cap = std::min(hi_z_cap, q_cap + divert_boost);
                     }
                 } else {
                     q_cap = std::min(
@@ -1716,6 +1725,16 @@ private:
                 dur = solve_dur();
             }
         }
+        if (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) {
+            if (est.main_propellant_kg < 10'500.0) {
+                dur = 0.0;
+            } else if (has_boost_started) {
+                const double bb_used = std::max(0.0, est.time_s - boost_started_s);
+                dur = std::min(dur, std::max(0.0, 22.0 - bb_used));
+            } else {
+                dur = std::min(dur, 22.0);
+            }
+        }
         boost_end_s = est.time_s + dur;
         next_replan_s = est.time_s + settings.boostback_replan_period_s;
     }
@@ -2216,10 +2235,7 @@ private:
         }
         const bool is_abort_ascent =
             fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
-        const double base_sep_min_prop =
-            (gnc_v2.use_asds_landing && gnc_v2.use_block2_margin_hardening)
-                ? std::min(vehicle.ascent_separation_min_main_propellant_kg, 12'300.0)
-                : vehicle.ascent_separation_min_main_propellant_kg;
+        const double base_sep_min_prop = vehicle.ascent_separation_min_main_propellant_kg;
         double sep_min_prop_target = base_sep_min_prop;
         if (is_abort_ascent) {
             sep_min_prop_target = 3'500.0;
@@ -2299,7 +2315,7 @@ private:
         if (q_pa > 100.0) {
             const double dep = smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0);
             const double ang_budget =
-                gnc_v2.use_block2_margin_hardening
+                (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
                     ? (16.0 - 14.3 * smoothstep((q_pa - 2'500.0) / 5'500.0))
                     : (16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0));
             const double allow = deg2rad(
