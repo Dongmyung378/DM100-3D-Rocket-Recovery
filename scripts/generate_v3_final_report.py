@@ -153,6 +153,20 @@ def _summarize_suite(data: dict[str, Any]) -> dict[str, Any]:
         if r.get("v3_ai_gnc_metrics") is not None
         and int((r.get("v3_ai_gnc_metrics") or {}).get("cbf_active_steps", 0)) > 0
     ]
+    rl_mean_ms = [
+        float((r.get("v3_ai_gnc_metrics") or {}).get("rl_total_inference_ms", 0.0))
+        / max(int((r.get("v3_ai_gnc_metrics") or {}).get("rl_inference_calls", 1)), 1)
+        for r in rows
+        if r.get("v3_ai_gnc_metrics") is not None
+        and int((r.get("v3_ai_gnc_metrics") or {}).get("rl_inference_calls", 0)) > 0
+    ]
+    cbf_mean_ms = [
+        float((r.get("v3_ai_gnc_metrics") or {}).get("cbf_total_solve_ms", 0.0))
+        / max(int((r.get("v3_ai_gnc_metrics") or {}).get("cbf_active_steps", 1)), 1)
+        for r in rows
+        if r.get("v3_ai_gnc_metrics") is not None
+        and int((r.get("v3_ai_gnc_metrics") or {}).get("cbf_active_steps", 0)) > 0
+    ]
     cbf_steps = sum(
         int((r.get("v3_ai_gnc_metrics") or {}).get("cbf_active_steps", 0)) for r in rows
     )
@@ -180,15 +194,23 @@ def _summarize_suite(data: dict[str, Any]) -> dict[str, Any]:
         "cep50_m": _pct(errs_pass, 50.0),
         "cep95_m": _pct(errs_pass, 95.0),
         "cep99_m": _pct(errs_pass, 99.0),
+        "all_err_med_m": _pct(errs_all, 50.0),
+        "all_err_p95_m": _pct(errs_all, 95.0),
         "max_pass_err_m": max(errs_pass) if errs_pass else float("nan"),
         "vz_med_m_s": _pct(vz_pass, 50.0),
         "tilt_med_deg": _pct(tilt_pass, 50.0),
         "prop_med_kg": _pct(prop_pass, 50.0),
+        "prop_all_med_kg": _pct(
+            [float(r["main_remaining_kg"]) for r in rows if r.get("main_remaining_kg") is not None],
+            50.0,
+        ),
         "wall_mean_s": float(np.mean(wall)) if wall else 0.0,
         "wall_total_h": float(np.sum(wall)) / 3600.0,
         "mpc_wcet_ms": max(mpc_ms) if mpc_ms else 0.0,
         "rl_wcet_ms": max(rl_ms) if rl_ms else 0.0,
         "cbf_wcet_ms": max(cbf_ms) if cbf_ms else 0.0,
+        "rl_mean_ms": float(np.mean(rl_mean_ms)) if rl_mean_ms else 0.0,
+        "cbf_mean_ms": float(np.mean(cbf_mean_ms)) if cbf_mean_ms else 0.0,
         "cbf_steps": cbf_steps,
         "cbf_interventions": cbf_interventions,
         "cbf_intervention_pct": 100.0 * cbf_interventions / max(cbf_steps, 1),
@@ -248,7 +270,7 @@ def make_charts(
     ax2.axhline(98.0, color="#d62728", linestyle=":", linewidth=1.1, label="ASDS Gate (98.0%)")
     ax2.set_xlabel("Independent LHS Replicate ID (0..19)")
     ax2.set_ylabel("Replicate Pass Rate [%]")
-    ax2.set_ylim(92.0, 100.6)
+    ax2.set_ylim(84.0, 101.2)
     ax2.set_title("20-Replicate LHS Consistency Across Independent Seeds")
     ax2.grid(alpha=0.3)
     ax2.legend(fontsize=8.0, loc="lower left")
@@ -320,11 +342,11 @@ def make_charts(
     ax1.set_xticklabels(
         ["In-Distribution\n(40 RTLS+ASDS)", "Out-of-Distribution\n(40 SS5/Dryden/Faults)"]
     )
-    ax1.set_ylim(0.0, 112.0)
+    ax1.set_ylim(0.0, 114.0)
     ax1.set_ylabel("Full-Flight 6DOF Pass Rate [%]")
     ax1.set_title("3-Way Fair GNC Benchmark: Pass Rate")
     ax1.grid(axis="y", alpha=0.3)
-    ax1.legend(fontsize=8.0, loc="lower left")
+    ax1.legend(fontsize=8.0, loc="upper right")
 
     for idx, (ck, cl, col) in enumerate(zip(controllers, labels, colors, strict=True)):
         cats = [
@@ -341,8 +363,14 @@ def make_charts(
                 fontsize=8,
                 fontweight="bold",
             )
+    max_cat_pct = max(
+        100.0 * d[ck]["catastrophic"] / max(d[ck]["n"], 1)
+        for d in (bench_id, bench_ood)
+        for ck in controllers
+    )
     ax2.set_xticks(x)
     ax2.set_xticklabels(["In-Distribution\n(40 Cases)", "Out-of-Distribution\n(40 Cases)"])
+    ax2.set_ylim(0.0, max(10.0, max_cat_pct * 1.25 + 4.0))
     ax2.set_ylabel("Catastrophic Failure Rate [%] (Lower = Safer)")
     ax2.set_title("3-Way Fair GNC Benchmark: Catastrophic Rate")
     ax2.grid(axis="y", alpha=0.3)
@@ -444,10 +472,11 @@ def main() -> None:
         )
 
     bench_hdr = (
-        "| Controller | Passed | Pass Rate | Catastrophic | CEP50 [m] | CEP95 [m] | "
-        "Med Fuel Rem [kg] | Policy/CBF WCET [ms] | CBF Interventions | CBF Fallbacks |"
+        "| Controller | Passed | Pass Rate | Catastrophic | All-Case Med Err [m] | "
+        "All-Case P95 [m] | Med Fuel Rem [kg] | Mean / Max Latency [ms] | "
+        "CBF Interventions | CBF Fallbacks |"
     )
-    bench_sep = "| :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :---: | :---: |"
+    bench_sep = "| :--- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | :---: | :---: |"
 
     lines: list[str] = [
         "# DM100 3D v3.0.0 — 12,000-Flight Ultra-High-Reliability MC Certification "
@@ -488,7 +517,12 @@ def main() -> None:
     ]
 
     def _row(name: str, st: dict[str, Any], is_mpc_only: bool = False) -> str:
-        wcet = st["mpc_wcet_ms"] if is_mpc_only else (st["rl_wcet_ms"] + st["cbf_wcet_ms"])
+        if is_mpc_only:
+            lat_str = f"MPC max `{st['mpc_wcet_ms']:.2f}`"
+        else:
+            mean_ms = st["rl_mean_ms"] + st["cbf_mean_ms"]
+            max_ms = st["rl_wcet_ms"] + st["cbf_wcet_ms"]
+            lat_str = f"`{mean_ms:.4f}` / `{max_ms:.3f}`"
         cbf_str = (
             "—"
             if st["cbf_steps"] == 0
@@ -497,8 +531,8 @@ def main() -> None:
         fb_str = "—" if st["cbf_steps"] == 0 else str(st["cbf_fallbacks"])
         return (
             f"| {name} | {st['passed']}/{st['n']} | **{st['pass_rate_pct']:.1f}%** | "
-            f"**{st['catastrophic']}** | {st['cep50_m']:.4f} | {st['cep95_m']:.4f} | "
-            f"{st['prop_med_kg']:.1f} | {wcet:.4f} | {cbf_str} | {fb_str} |"
+            f"**{st['catastrophic']}** | {st['all_err_med_m']:.4f} | {st['all_err_p95_m']:.4f} | "
+            f"{st['prop_all_med_kg']:.1f} | {lat_str} | {cbf_str} | {fb_str} |"
         )
 
     lines.append(_row("**(A) Pure GFOLD MPC**", bench_id["pure_mpc"], True))
