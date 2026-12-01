@@ -6,16 +6,18 @@
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
+#include "dm100/fsw/cbf_safety_filter.hpp"
 #include "dm100/fsw/fsw_allocator.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
 
 namespace dm100::fsw {
 
 int fsw_abi_version() noexcept {
-    return 230;
+    return 300;
 }
 
 std::size_t fsw_controller_sizeof() noexcept {

@@ -81,10 +81,14 @@ def build_shard_script(
     legacy_shard_seed: bool = False,
     backend: str = "auto",
     strict_fsw_isolation: bool = True,
+    rl_mode: str = "none",
+    rl_weights: str = "",
+    cbf_enabled: bool = False,
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     strict_flag = "1" if strict_fsw_isolation else "0"
     legacy_flag = "1" if legacy_shard_seed else "0"
+    cbf_flag = "1" if cbf_enabled else "0"
     env_block = (
         "\nimport os as _dm100_os\n"
         f"_dm100_os.environ['DM100_SUITE'] = {suite!r}\n"
@@ -98,6 +102,9 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_LEGACY_SHARD_SEED'] = {legacy_flag!r}\n"
         f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
         f"_dm100_os.environ['DM100_STRICT_FSW_ISOLATION'] = {strict_flag!r}\n"
+        f"_dm100_os.environ['DM100_RL_MODE'] = {rl_mode!r}\n"
+        f"_dm100_os.environ['DM100_RL_WEIGHTS'] = {rl_weights!r}\n"
+        f"_dm100_os.environ['DM100_CBF_ENABLED'] = {cbf_flag!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
     future_line = "from __future__ import annotations\n"
@@ -232,6 +239,18 @@ def main() -> None:
         default=None,
         help="Optional worker slot offset (0..worker_pool-1) for parallel multi-suite waves",
     )
+    parser.add_argument(
+        "--rl-mode",
+        default="none",
+        choices=["none", "pure_rl", "hybrid_cbf"],
+        help="v3.0.0 AI-Hybrid GNC mode",
+    )
+    parser.add_argument(
+        "--rl-weights",
+        default="",
+        help="Repo-relative path to float64 MLP policy JSON/NPZ (e.g. models/v3_rl_pure_mlp.json)",
+    )
+    parser.add_argument("--cbf", action="store_true", help="Enable pure C++20 CBF-QP safety filter")
     parser.add_argument("--dataset-source", default=None, help="Optional private dataset slug")
     parser.add_argument("--stage-dir", type=Path, default=Path("artifacts/kaggle_stage"))
     parser.add_argument("--dry-run", action="store_true")
@@ -286,6 +305,9 @@ def main() -> None:
                 legacy_shard_seed=args.legacy_shard_seed,
                 backend=args.backend,
                 strict_fsw_isolation=args.strict_fsw_isolation,
+                rl_mode=args.rl_mode,
+                rl_weights=args.rl_weights,
+                cbf_enabled=args.cbf,
             ),
             encoding="utf-8",
         )

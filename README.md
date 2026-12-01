@@ -1,8 +1,8 @@
-# DM100 3D v2.3.0 — ASDS 6DOF Ocean Drone-Ship Landing, Full C++20 Engine, Online GFOLD MPC & UE 5.4 Cinematics
+# DM100 3D v3.0.0 — 12,000-Flight Certification, Pure C++20 CBF-QP AI-Hybrid GNC, ASDS 6DOF Ocean Landing & UE 5.4 Cinematics
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 
-High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean recovery** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `8.71 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **JONSWAP Sea State 2–5 6DOF heaving/rolling/pitching ocean drone ship (`91 m × 52 m` ASDS)** via **causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **Octagrabber post-touchdown deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
+High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean recovery**, and **Pure C++20 AI-Hybrid GNC (Float64 MLP Residual + 5-Barrier Dykstra CBF-QP Safety Filter, `17–18 μs` mean runtime, zero PyTorch at runtime)** simulation (**Full ISO C++20 50 Hz engine + direct MuJoCo C-API bridge + compile-time isolated `dm100_fsw` static library — `~9 s/flight` on Kaggle CPU, `31 pm–0.86 nm` Golden Reference parity, 100% shard-invariant determinism**) and Unreal Engine 5.4 offline visualization suite. A 100 t Methalox two-stage launch vehicle injects a 1,800 kg payload into a **700 ± 15 km WGS84 $J_2$ circular orbit** while returning the 1st-stage booster to either an inland sloped pad (**RTLS**) or a **JONSWAP Sea State 2–5 6DOF heaving/rolling/pitching ocean drone ship (`91 m × 52 m` ASDS)** via **causal harmonic wave-phase prediction**, **Moving-Deck 2 Hz Clarabel 3D GFOLD MPC**, **Octagrabber post-touchdown deck stabilization**, **flexible-body CSI bending**, **coupled dual-tank LOX/CH₄ slosh**, **SRP interference**, **30–45 s plasma GPS blackout**, and **Engine-Out / Grid-Fin Jam causal FDIR**, rendered in **Unreal Engine 5.4 1080p 30 fps CFR** with a **SpaceX-style live telemetry HUD**.
 
 | ASDS Sea State 3 Nominal Drone-Ship Landing (`0.018 m`) | ASDS Sea State 4 Rough Sea + 45 s GPS Blackout (`0.061 m`) |
 | :---: | :---: |
@@ -11,6 +11,36 @@ High-fidelity 6DOF 3D orbital launch, **RTLS & Autonomous Spaceport Drone Ship (
 | ![Stage 2 Separation & Flip](docs/media/v2_01_sep_stage2.jpg) | ![2.5 deg Sloped Pad Landing](docs/media/v2_02_nightmare_slope_pad.jpg) |
 | **Ascent Engine-Out (`7→6`) Causal FDIR (66.4 km)** | **Grid-Fin Jam (`-8°`) + 2 Hz Online GFOLD MPC** |
 | ![Engine-Out 7 to 6 FDIR](docs/media/v2_03_engine_out_6eng.jpg) | ![Fin Jam + GFOLD MPC](docs/media/v2_04_fin_jam_mpc_land.jpg) |
+
+---
+
+## Verified DM100 3D v3.0.0 — 12,000-Flight Statistical Certification & 3-Way AI-Hybrid GNC Benchmark
+
+All **12,240 `float64` RK4 closed-loop 6DOF flights** (**10,000-case `20×500` Replicated LHS RTLS `mc-10000`**, **2,000-case `20×100` Replicated LHS ASDS `mc-asds-2000`**, and **240-case 3-Way Fair GNC Benchmark**) were executed on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, strict SIL `cpp_full`)** with zero PyTorch runtime dependencies, paired with 1 reusable Kaggle GPU worker (`dm100-3d-gpu-rl-worker-0`) for PPO/DAgger policy training (`< 0.4 GPU-h` total).
+
+### 1. 12,000-Flight Tail-Risk & EVT (GPD) Certification (`d516015`)
+
+| Suite | Design | Cases | Passed | Pass Rate | 1-Sided 95% CP LCB | Hull Survival | FDIR FP | CEP50 / CEP99 | GPD `10⁻⁴` Return | Wall Time |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| **`mc-10000` (RTLS)** | `20×500` 54-scalar LHS | 10,000 | **9,920** | **`99.200%`** | **`99.037%`** | **`99.97%`** (`3 cat`) | **`0 / 10,000`** | **`0.0646` / `0.2176 m`** | **`0.837 m`** (`< 2.0 m`) | `9.42 s` (`26.2 CPU-h`) |
+| **`mc-asds-2000` (ASDS)** | `20×100` 22-scalar LHS | 2,000 | **1,890** | **`94.50%`** | **`93.59%`** | **`99.70%`** (`6 cat`) | **`0 / 2,000`** | **`0.0799` / `0.3062 m`** | **`1.882 m`** (`< 2.0 m`) | `9.19 s` (`5.1 CPU-h`) |
+
+### 2. 3-Way Fair GNC Comparative Benchmark (Identical 6DOF Physics, Seeds & 24-Dim Causal Observations, `24107e0`)
+
+| Benchmark (`N = 40` each) | Controller | Passed | Catastrophic | All-Case Med Err [m] | All-Case P95 Err [m] | Mean Policy+CBF Latency | CBF Interventions / Fallbacks |
+| :--- | :--- | :---: | :---: | ---: | ---: | :---: | :---: |
+| **In-Distribution** (`20 RTLS + 20 ASDS`) | **(A) Pure GFOLD MPC** | **39 / 40 (`97.5%`)** | **`0`** (`0.0%`) | `0.0541 m` | `0.1264 m` | MPC max `13.50 ms` | — |
+| **In-Distribution** (`20 RTLS + 20 ASDS`) | **(B) Pure RL (PPO)** | `1 / 40 (2.5%)` | `15` (`37.5%`) | `1.9307 m` | `5.3986 m` | `0.0163 ms` (`16 μs`) | — |
+| **In-Distribution** (`20 RTLS + 20 ASDS`) | **(C) Hybrid RL + MPC + CBF-QP** | **39 / 40 (`97.5%`)** | **`0`** (`0.0%`) | `0.0567 m` | `0.1667 m` | **`0.0173 ms` (`17 μs`)** | `32,044 (63.98%)` / `5` |
+| **Out-of-Distribution** (`SS5/Dryden/Fault/Disp`) | **(A) Pure GFOLD MPC** | `16 / 40 (40.0%)` | `3` (`7.5%`) | `0.1628 m` | `11.3667 m` | MPC max `11.77 ms` | — |
+| **Out-of-Distribution** (`SS5/Dryden/Fault/Disp`) | **(B) Pure RL (PPO)** | `0 / 40 (0.0%)` | `13` (`32.5%`) | `5.6068 m` | `42.1265 m` | `0.0163 ms` (`16 μs`) | — |
+| **Out-of-Distribution** (`SS5/Dryden/Fault/Disp`) | **(C) Hybrid RL + MPC + CBF-QP** | **16 / 40 (`40.0%`)** | **`1` (`2.5%`, `-67%` vs MPC, `-92%` vs RL!)** | **`0.1443 m` (`-11.4%`)** | **`2.2520 m` (`-80.2%` vs MPC!)** | **`0.0180 ms` (`18 μs`)** | `40,383 (70.53%)` / `190` |
+
+| 3-Way GNC Benchmark (In-Dist & OOD) | OOD Touchdown Safety Envelope (`Pos` vs `Vz`) |
+| :---: | :---: |
+| ![3-Way GNC Comparison](docs/results/charts/v30_3way_gnc_comparison.png) | ![OOD CBF Safety Envelope](docs/results/charts/v30_cbf_safety_envelope.png) |
+
+Full `v3.0.0` 12,000-flight certification, EVT tail-risk & 3-way AI-Hybrid GNC report: [docs/results/v3_final_benchmark_report.md](docs/results/v3_final_benchmark_report.md)
 
 ---
 
@@ -116,6 +146,7 @@ python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-di
 
 ## Documentation & Benchmarks
 
+- [v3.0.0 12,000-Flight MC Certification & 3-Way AI-Hybrid GNC Report (docs/results/v3_final_benchmark_report.md)](docs/results/v3_final_benchmark_report.md)
 - [v2.3.0 ASDS 6DOF Ocean Landing V&V Report & Charts (docs/results/v2_3_asds_landing_report.md)](docs/results/v2_3_asds_landing_report.md)
 - [v2.2.0 Full C++20 50 Hz Engine & FSW/Plant SIL Report (docs/results/v2_2_cpp20_full_engine_report.md)](docs/results/v2_2_cpp20_full_engine_report.md)
 - [v2.1.1 Baseline Hardening, Shard-Invariant Determinism & Margin Audit Report (docs/results/v2_1_1_hardening_report.md)](docs/results/v2_1_1_hardening_report.md)

@@ -249,7 +249,41 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.asds_anchor_xy_m = read_vec_v22<2>(gv2_obj.attr("asds_anchor_xy_m"));
     g.asds_deck_mean_z_m = nb::cast<double>(gv2_obj.attr("asds_deck_mean_z_m"));
     g.strict_fsw_isolation = strict_isolation;
+    const std::string rl_m = nb::cast<std::string>(gv2_obj.attr("rl_mode"));
+    if (rl_m == "pure_rl") {
+        g.rl_mode = abi::RlModeId::PureRl;
+    } else if (rl_m == "hybrid_cbf") {
+        g.rl_mode = abi::RlModeId::HybridCbf;
+    } else {
+        g.rl_mode = abi::RlModeId::None;
+    }
+    g.cbf_enabled = nb::cast<bool>(gv2_obj.attr("cbf_enabled"));
+    g.rl_residual_xy_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_xy_max_m_s2"));
+    g.rl_residual_z_max_m_s2 = nb::cast<double>(gv2_obj.attr("rl_residual_z_max_m_s2"));
     return g;
+}
+
+fsw::MlpPolicyWeightsCpp extract_mlp_weights(nb::handle w_obj) {
+    fsw::MlpPolicyWeightsCpp w{};
+    auto read_flat = [](nb::handle arr_h) {
+        auto arr = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
+            nb::module_::import_("numpy").attr("ascontiguousarray")(arr_h, nb::arg("dtype") = "float64")
+        );
+        return std::vector<double>(arr.data(), arr.data() + arr.size());
+    };
+    w.obs_dim = nb::cast<std::size_t>(w_obj.attr("obs_dim"));
+    w.hidden1 = nb::cast<std::size_t>(w_obj.attr("hidden1"));
+    w.hidden2 = nb::cast<std::size_t>(w_obj.attr("hidden2"));
+    w.act_dim = nb::cast<std::size_t>(w_obj.attr("act_dim"));
+    w.obs_mean = read_flat(w_obj.attr("obs_mean"));
+    w.obs_std = read_flat(w_obj.attr("obs_std"));
+    w.w1 = read_flat(w_obj.attr("w1"));
+    w.b1 = read_flat(w_obj.attr("b1"));
+    w.w2 = read_flat(w_obj.attr("w2"));
+    w.b2 = read_flat(w_obj.attr("b2"));
+    w.w3 = read_flat(w_obj.attr("w3"));
+    w.b3 = read_flat(w_obj.attr("b3"));
+    return w;
 }
 
 abi::Guidance3DSettingsCpp extract_guidance_settings(nb::handle gs_obj) {
@@ -653,6 +687,10 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         zi_bst,
         &mpc_adapter
     );
+    nb::object rl_w_obj = ctrl_obj.attr("_rl_weights");
+    if (!rl_w_obj.is_none()) {
+        cpp_ctrl.load_rl_policy(extract_mlp_weights(rl_w_obj));
+    }
 
     // 2. Setup C++20 Plant episode runner (dm100_plant)
     plant::EpisodeRunnerCpp runner{};
@@ -1326,6 +1364,25 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::arg("socp_solver_status") = socp_st_str,
         nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
     );
+    if (gnc_v2.rl_mode != abi::RlModeId::None || gnc_v2.cbf_enabled) {
+        nb::dict ai_m;
+        ai_m["rl_mode"] =
+            gnc_v2.rl_mode == abi::RlModeId::PureRl
+                ? "pure_rl"
+                : (gnc_v2.rl_mode == abi::RlModeId::HybridCbf ? "hybrid_cbf" : "none");
+        ai_m["cbf_enabled"] =
+            bool(gnc_v2.cbf_enabled || gnc_v2.rl_mode == abi::RlModeId::HybridCbf);
+        ai_m["rl_inference_calls"] = r.fsw_diag.rl_inference_calls;
+        ai_m["rl_total_inference_ms"] = r.fsw_diag.rl_total_inference_ms;
+        ai_m["rl_max_inference_ms"] = r.fsw_diag.rl_max_inference_ms;
+        ai_m["cbf_active_steps"] = r.fsw_diag.cbf_active_steps;
+        ai_m["cbf_interventions"] = r.fsw_diag.cbf_interventions;
+        ai_m["cbf_fallbacks"] = r.fsw_diag.cbf_fallbacks;
+        ai_m["cbf_total_solve_ms"] = r.fsw_diag.cbf_total_solve_ms;
+        ai_m["cbf_max_solve_ms"] = r.fsw_diag.cbf_max_solve_ms;
+        ai_m["cbf_max_correction_m_s2"] = r.fsw_diag.cbf_max_correction_m_s2;
+        ctrl_obj.attr("_v3_ai_metrics") = ai_m;
+    }
     nb::object fdir_obj = ctrl_obj.attr("fdir");
     if (!fdir_obj.is_none()) {
         fdir_obj.attr("engine_out_detected_time_s") =
@@ -1553,4 +1610,81 @@ void register_v22_bindings(nb::module_& m) {
                 p.deck_tilt_deg
             );
         });
+
+    // v3.0.0 Pure C++20 MLP Policy & CBF-QP Safety Filter bindings (zero PyTorch/MuJoCo)
+    nb::class_<fsw::MlpPolicyCpp>(m, "MlpPolicyCpp")
+        .def(nb::init<>())
+        .def("load_from_weights", [](fsw::MlpPolicyCpp& self, nb::handle w_obj) {
+            self.load(extract_mlp_weights(w_obj));
+        })
+        .def("loaded", &fsw::MlpPolicyCpp::loaded)
+        .def("forward_tuple", [](const fsw::MlpPolicyCpp& self, nb::handle obs_h) {
+            std::array<double, fsw::kRlObsDim> obs{};
+            nb::sequence seq = nb::cast<nb::sequence>(obs_h);
+            const std::size_t n = std::min<std::size_t>(nb::len(seq), fsw::kRlObsDim);
+            for (std::size_t i = 0; i < n; ++i) {
+                obs[i] = nb::cast<double>(seq[i]);
+            }
+            const auto r = self.forward(obs);
+            return std::make_tuple(r.action, r.valid);
+        });
+
+    m.def(
+        "cbf_filter_3d_cpp",
+        [](nb::handle u_des,
+           nb::handle u_nom,
+           nb::handle p_rel_xy,
+           double h_rel_m,
+           nb::handle v_rel_xy,
+           double vz_rel_m_s,
+           nb::handle a_aero_enu,
+           nb::handle deck_normal_enu,
+           double gravity_m_s2,
+           double a_min_m_s2,
+           double a_max_m_s2,
+           double max_tilt_rad,
+           double v_td_target_m_s,
+           double pad_safe_radius_m,
+           double dt_s,
+           bool asds_mode,
+           bool has_prev_u,
+           nb::handle prev_u_enu,
+           nb::handle prev_theta_dot_rad_s) {
+            fsw::CbfFilterInputCpp in{};
+            in.u_des_enu = read_vec_v22<3>(u_des);
+            in.u_nominal_enu = read_vec_v22<3>(u_nom);
+            in.p_rel_xy = read_vec_v22<2>(p_rel_xy);
+            in.h_rel_m = h_rel_m;
+            in.v_rel_xy = read_vec_v22<2>(v_rel_xy);
+            in.vz_rel_m_s = vz_rel_m_s;
+            in.a_aero_enu = read_vec_v22<3>(a_aero_enu);
+            in.deck_normal_enu = read_vec_v22<3>(deck_normal_enu);
+            in.gravity_m_s2 = gravity_m_s2;
+            in.a_min_m_s2 = a_min_m_s2;
+            in.a_max_m_s2 = a_max_m_s2;
+            in.max_tilt_rad = max_tilt_rad;
+            in.v_td_target_m_s = v_td_target_m_s;
+            in.pad_safe_radius_m = pad_safe_radius_m;
+            in.dt_s = dt_s;
+            in.asds_mode = asds_mode;
+            in.has_prev_u = has_prev_u;
+            in.prev_u_enu = read_vec_v22<3>(prev_u_enu);
+            in.prev_theta_dot_rad_s = read_vec_v22<2>(prev_theta_dot_rad_s);
+            const auto out = fsw::CbfSafetyFilter3DCpp::filter(in);
+            return std::make_tuple(
+                out.u_safe_enu,
+                out.intervened,
+                out.fallback_used,
+                out.vert_barrier_active,
+                out.lat_barrier_active,
+                out.cone_barrier_active,
+                out.rot_barrier_active,
+                out.correction_norm_m_s2,
+                out.h_vert_m,
+                out.h_lat_m,
+                out.next_theta_dot_rad_s,
+                out.dykstra_iters
+            );
+        }
+    );
 }

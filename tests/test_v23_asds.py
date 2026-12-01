@@ -419,7 +419,7 @@ def test_asds_auto_selector_replay_schema_and_fsw_sil_audit() -> None:
     """Verify RTLS<->ASDS auto-selector, ReplayFrame3D backward compat, and dm100_fsw purity."""
     cpp = get_cpp_backend()
     if cpp is not None:
-        assert cpp.fsw_abi_version() == 230
+        assert cpp.fsw_abi_version() >= 230
 
     # Pure dm100_fsw SIL header audit: wave_predictor.hpp must never #include MuJoCo or Plant
     wp_hdr = (

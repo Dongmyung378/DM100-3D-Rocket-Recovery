@@ -300,7 +300,7 @@ def _infer_replicate_id(r: dict[str, Any], idx: int) -> int:
     name = str(r.get("scenario", ""))
     if "-r" in name:
         try:
-            return int(name.split("-r", 1)[1][:2])
+            return int(name.split("-r", 1)[1].split("-", 1)[0])
         except ValueError:
             pass
     return idx // 100

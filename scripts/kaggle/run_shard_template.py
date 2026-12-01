@@ -25,6 +25,9 @@ REPLAY_CASES = os.environ.get("DM100_REPLAY_CASES", "")
 CASES_FILTER = os.environ.get("DM100_CASES", "")
 LEGACY_SHARD_SEED = os.environ.get("DM100_LEGACY_SHARD_SEED", "0") == "1"
 STRICT_FSW_ISOLATION = os.environ.get("DM100_STRICT_FSW_ISOLATION", "1") == "1"
+RL_MODE = os.environ.get("DM100_RL_MODE", "none")
+RL_WEIGHTS = os.environ.get("DM100_RL_WEIGHTS", "")
+CBF_ENABLED = os.environ.get("DM100_CBF_ENABLED", "0") == "1"
 BACKEND = os.environ.get("DM100_BACKEND", "auto")
 os.environ["DM100_BACKEND"] = BACKEND
 
@@ -139,6 +142,15 @@ def main() -> None:
         eval_cmd.extend(["--cases", CASES_FILTER.strip()])
     if LEGACY_SHARD_SEED:
         eval_cmd.append("--legacy-shard-seed")
+    if RL_MODE != "none":
+        eval_cmd.extend(["--rl-mode", RL_MODE])
+    if RL_WEIGHTS.strip():
+        w_path = Path(RL_WEIGHTS.strip())
+        if not w_path.is_absolute():
+            w_path = src_root / w_path
+        eval_cmd.extend(["--rl-weights", str(w_path)])
+    if CBF_ENABLED:
+        eval_cmd.append("--cbf")
     eval_cmd.append(
         "--strict-fsw-isolation" if STRICT_FSW_ISOLATION else "--no-strict-fsw-isolation"
     )

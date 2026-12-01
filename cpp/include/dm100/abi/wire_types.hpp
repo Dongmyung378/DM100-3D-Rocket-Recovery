@@ -41,6 +41,13 @@ enum class FdirStateId : std::uint8_t {
     MultiFault = 4,
 };
 
+/// v3.0.0 AI-Hybrid GNC controller mode (default None = 100% bit-exact v2.3.0 GFOLD MPC).
+enum class RlModeId : std::uint8_t {
+    None = 0,
+    PureRl = 1,
+    HybridCbf = 2,
+};
+
 /// Exact body-frame (x_b, y_b) nozzle centers [m]: 0=center, 1..6=60 deg*(i-1) @ r=0.92 m.
 inline constexpr double kEngineRingRadiusM = 0.92;
 inline constexpr std::array<std::array<double, 2>, 7> kEngineNozzleXyM{{
@@ -274,6 +281,16 @@ struct FswDiagnosticsCpp {
     bool has_mpc_traj{false};
     int mpc_traj_len{0};
     std::array<Vec3, 16> mpc_traj_enu{};
+    // v3.0.0 AI-Hybrid GNC & CBF-QP safety filter diagnostics
+    int rl_inference_calls{0};
+    double rl_total_inference_ms{0.0};
+    double rl_max_inference_ms{0.0};
+    int cbf_active_steps{0};
+    int cbf_interventions{0};
+    int cbf_fallbacks{0};
+    double cbf_total_solve_ms{0.0};
+    double cbf_max_solve_ms{0.0};
+    double cbf_max_correction_m_s2{0.0};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.
@@ -477,6 +494,11 @@ struct GncV2ConfigCpp {
     double asds_deck_mean_z_m{4.0};
     double asds_rtls_min_prop_kg{11'800.0};
     double asds_wave_sync_weight{12.0};
+    // v3.0.0 AI-Hybrid GNC & C++20 CBF-QP safety filter (opt-in; default None/false)
+    RlModeId rl_mode{RlModeId::None};
+    bool cbf_enabled{false};
+    double rl_residual_xy_max_m_s2{1.8};
+    double rl_residual_z_max_m_s2{1.2};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

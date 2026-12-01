@@ -1,0 +1,520 @@
+{
+  "pure_rl": {
+    "mode": "pure_rl",
+    "weights_path": "/kaggle/working/dm100_3d_rl_outputs/v3_rl_pure_mlp.json",
+    "history": [
+      {
+        "update": 1.0,
+        "steps": 32768.0,
+        "pass_rate": 0.3492063492063492,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.59375,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.09251157939434052,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 3.740043584999995
+      },
+      {
+        "update": 5.0,
+        "steps": 163840.0,
+        "pass_rate": 0.3815789473684211,
+        "crash_rate": 0.006578947368421052,
+        "det_pass_rate": 0.5625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.1188405379652977,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 12.018988532999998
+      },
+      {
+        "update": 10.0,
+        "steps": 327680.0,
+        "pass_rate": 0.3576158940397351,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.5703125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11524350941181183,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 22.021842520000035
+      },
+      {
+        "update": 15.0,
+        "steps": 491520.0,
+        "pass_rate": 0.48520710059171596,
+        "crash_rate": 0.005917159763313609,
+        "det_pass_rate": 0.59375,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.16656428575515747,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 32.03880357900002
+      },
+      {
+        "update": 20.0,
+        "steps": 655360.0,
+        "pass_rate": 0.5032258064516129,
+        "crash_rate": 0.0064516129032258064,
+        "det_pass_rate": 0.5859375,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.16349180042743683,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 42.14203240600003
+      },
+      {
+        "update": 25.0,
+        "steps": 819200.0,
+        "pass_rate": 0.41509433962264153,
+        "crash_rate": 0.006289308176100629,
+        "det_pass_rate": 0.5703125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.14402711391448975,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 52.07881830900001
+      },
+      {
+        "update": 30.0,
+        "steps": 983040.0,
+        "pass_rate": 0.35802469135802467,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.546875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.1349690705537796,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 62.06853834300003
+      },
+      {
+        "update": 35.0,
+        "steps": 1146880.0,
+        "pass_rate": 0.41975308641975306,
+        "crash_rate": 0.030864197530864196,
+        "det_pass_rate": 0.5703125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.14446446299552917,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 72.14461621199999
+      },
+      {
+        "update": 40.0,
+        "steps": 1310720.0,
+        "pass_rate": 0.41025641025641024,
+        "crash_rate": 0.00641025641025641,
+        "det_pass_rate": 0.5703125,
+        "det_crash_rate": 0.0078125,
+        "mean_step_reward": 0.14341703057289124,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 82.03449943900003
+      },
+      {
+        "update": 45.0,
+        "steps": 1474560.0,
+        "pass_rate": 0.4966887417218543,
+        "crash_rate": 0.039735099337748346,
+        "det_pass_rate": 0.592,
+        "det_crash_rate": 0.008,
+        "mean_step_reward": 0.15068989992141724,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 91.81098623599999
+      },
+      {
+        "update": 50.0,
+        "steps": 1638400.0,
+        "pass_rate": 0.45454545454545453,
+        "crash_rate": 0.032467532467532464,
+        "det_pass_rate": 0.5887096774193549,
+        "det_crash_rate": 0.008064516129032258,
+        "mean_step_reward": 0.14017055928707123,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 101.60949310100003
+      },
+      {
+        "update": 55.0,
+        "steps": 1802240.0,
+        "pass_rate": 0.4258064516129032,
+        "crash_rate": 0.03225806451612903,
+        "det_pass_rate": 0.6229508196721312,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.13943083584308624,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 111.42922861299999
+      },
+      {
+        "update": 60.0,
+        "steps": 1966080.0,
+        "pass_rate": 0.4217687074829932,
+        "crash_rate": 0.07482993197278912,
+        "det_pass_rate": 0.55,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.12335238605737686,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 121.27131666
+      },
+      {
+        "update": 65.0,
+        "steps": 2129920.0,
+        "pass_rate": 0.4117647058823529,
+        "crash_rate": 0.022058823529411766,
+        "det_pass_rate": 0.5365853658536586,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11924683302640915,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 131.00566468000002
+      },
+      {
+        "update": 70.0,
+        "steps": 2293760.0,
+        "pass_rate": 0.4413793103448276,
+        "crash_rate": 0.041379310344827586,
+        "det_pass_rate": 0.5,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.13185371458530426,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 140.75121089
+      },
+      {
+        "update": 75.0,
+        "steps": 2457600.0,
+        "pass_rate": 0.32432432432432434,
+        "crash_rate": 0.0472972972972973,
+        "det_pass_rate": 0.49166666666666664,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11005181074142456,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 150.46704673500003
+      },
+      {
+        "update": 80.0,
+        "steps": 2621440.0,
+        "pass_rate": 0.30666666666666664,
+        "crash_rate": 0.02,
+        "det_pass_rate": 0.4793388429752066,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.10946224629878998,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 160.179109975
+      },
+      {
+        "update": 85.0,
+        "steps": 2785280.0,
+        "pass_rate": 0.3945578231292517,
+        "crash_rate": 0.006802721088435374,
+        "det_pass_rate": 0.4672131147540984,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.1291862279176712,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 169.96704334
+      },
+      {
+        "update": 90.0,
+        "steps": 2949120.0,
+        "pass_rate": 0.3767123287671233,
+        "crash_rate": 0.03424657534246575,
+        "det_pass_rate": 0.4957983193277311,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11951218545436859,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 179.79149027100001
+      },
+      {
+        "update": 95.0,
+        "steps": 3112960.0,
+        "pass_rate": 0.32867132867132864,
+        "crash_rate": 0.013986013986013986,
+        "det_pass_rate": 0.4957983193277311,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11342441290616989,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 189.55074195199998
+      },
+      {
+        "update": 100.0,
+        "steps": 3276800.0,
+        "pass_rate": 0.2986111111111111,
+        "crash_rate": 0.006944444444444444,
+        "det_pass_rate": 0.44166666666666665,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11076043546199799,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 199.28392107700003
+      },
+      {
+        "update": 105.0,
+        "steps": 3440640.0,
+        "pass_rate": 0.272108843537415,
+        "crash_rate": 0.02040816326530612,
+        "det_pass_rate": 0.4067796610169492,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.09774243831634521,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 209.059454214
+      },
+      {
+        "update": 110.0,
+        "steps": 3604480.0,
+        "pass_rate": 0.2857142857142857,
+        "crash_rate": 0.01948051948051948,
+        "det_pass_rate": 0.42857142857142855,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11454811692237854,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 218.85397973400003
+      },
+      {
+        "update": 115.0,
+        "steps": 3768320.0,
+        "pass_rate": 0.33098591549295775,
+        "crash_rate": 0.028169014084507043,
+        "det_pass_rate": 0.4406779661016949,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.11128562688827515,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 228.745161492
+      },
+      {
+        "update": 120.0,
+        "steps": 3932160.0,
+        "pass_rate": 0.39864864864864863,
+        "crash_rate": 0.02702702702702703,
+        "det_pass_rate": 0.40336134453781514,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.1335512399673462,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 238.635575208
+      },
+      {
+        "update": 122.0,
+        "steps": 3997696.0,
+        "pass_rate": 0.296551724137931,
+        "crash_rate": 0.027586206896551724,
+        "det_pass_rate": 0.35294117647058826,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.10763037949800491,
+        "mean_cbf_corr": 0.0,
+        "elapsed_s": 243.275289185
+      }
+    ]
+  },
+  "hybrid_cbf": {
+    "mode": "hybrid_cbf",
+    "weights_path": "/kaggle/working/dm100_3d_rl_outputs/v3_rl_residual_mlp.json",
+    "history": [
+      {
+        "update": 1.0,
+        "steps": 32768.0,
+        "pass_rate": 0.65625,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.6796875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.18569877743721008,
+        "mean_cbf_corr": 0.05959081557295721,
+        "elapsed_s": 5.783949793000033
+      },
+      {
+        "update": 5.0,
+        "steps": 163840.0,
+        "pass_rate": 0.612565445026178,
+        "crash_rate": 0.005235602094240838,
+        "det_pass_rate": 0.703125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.2595632076263428,
+        "mean_cbf_corr": 0.07439572679083137,
+        "elapsed_s": 20.420687145000045
+      },
+      {
+        "update": 10.0,
+        "steps": 327680.0,
+        "pass_rate": 0.6293706293706294,
+        "crash_rate": 0.006993006993006993,
+        "det_pass_rate": 0.6953125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.1972043663263321,
+        "mean_cbf_corr": 0.06276027184740957,
+        "elapsed_s": 37.88071319300002
+      },
+      {
+        "update": 15.0,
+        "steps": 491520.0,
+        "pass_rate": 0.631578947368421,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.65625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21436583995819092,
+        "mean_cbf_corr": 0.06685607075293226,
+        "elapsed_s": 55.46948323000004
+      },
+      {
+        "update": 20.0,
+        "steps": 655360.0,
+        "pass_rate": 0.6107784431137725,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.22745124995708466,
+        "mean_cbf_corr": 0.07434320507042577,
+        "elapsed_s": 72.87471986800006
+      },
+      {
+        "update": 25.0,
+        "steps": 819200.0,
+        "pass_rate": 0.6209150326797386,
+        "crash_rate": 0.006535947712418301,
+        "det_pass_rate": 0.640625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21056920289993286,
+        "mean_cbf_corr": 0.06716510445534263,
+        "elapsed_s": 90.28916307300005
+      },
+      {
+        "update": 30.0,
+        "steps": 983040.0,
+        "pass_rate": 0.577922077922078,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.65625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.20233261585235596,
+        "mean_cbf_corr": 0.0737424056881381,
+        "elapsed_s": 107.69746029999999
+      },
+      {
+        "update": 35.0,
+        "steps": 1146880.0,
+        "pass_rate": 0.5644171779141104,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.6796875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.20739324390888214,
+        "mean_cbf_corr": 0.07607305380601125,
+        "elapsed_s": 125.18982832100005
+      },
+      {
+        "update": 40.0,
+        "steps": 1310720.0,
+        "pass_rate": 0.6363636363636364,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.671875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21445432305335999,
+        "mean_cbf_corr": 0.0677722003043581,
+        "elapsed_s": 142.57717895100006
+      },
+      {
+        "update": 45.0,
+        "steps": 1474560.0,
+        "pass_rate": 0.6134969325153374,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.671875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.22067773342132568,
+        "mean_cbf_corr": 0.06782437991864022,
+        "elapsed_s": 160.10377724800003
+      },
+      {
+        "update": 50.0,
+        "steps": 1638400.0,
+        "pass_rate": 0.6583850931677019,
+        "crash_rate": 0.006211180124223602,
+        "det_pass_rate": 0.671875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.2276589274406433,
+        "mean_cbf_corr": 0.06868192352215728,
+        "elapsed_s": 177.73493653499997
+      },
+      {
+        "update": 55.0,
+        "steps": 1802240.0,
+        "pass_rate": 0.575,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.6953125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.20626527070999146,
+        "mean_cbf_corr": 0.07079146278142555,
+        "elapsed_s": 195.308419083
+      },
+      {
+        "update": 60.0,
+        "steps": 1966080.0,
+        "pass_rate": 0.6172839506172839,
+        "crash_rate": 0.006172839506172839,
+        "det_pass_rate": 0.6875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.22444619238376617,
+        "mean_cbf_corr": 0.0670041594204108,
+        "elapsed_s": 212.73306825600002
+      },
+      {
+        "update": 65.0,
+        "steps": 2129920.0,
+        "pass_rate": 0.6242424242424243,
+        "crash_rate": 0.006060606060606061,
+        "det_pass_rate": 0.6796875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21930521726608276,
+        "mean_cbf_corr": 0.06602235366348397,
+        "elapsed_s": 230.05894765799997
+      },
+      {
+        "update": 70.0,
+        "steps": 2293760.0,
+        "pass_rate": 0.5668789808917197,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.6484375,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.20394976437091827,
+        "mean_cbf_corr": 0.07220604997265678,
+        "elapsed_s": 247.66165169600004
+      },
+      {
+        "update": 75.0,
+        "steps": 2457600.0,
+        "pass_rate": 0.6496815286624203,
+        "crash_rate": 0.012738853503184714,
+        "det_pass_rate": 0.65625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21994709968566895,
+        "mean_cbf_corr": 0.06943782904862046,
+        "elapsed_s": 264.98657248100005
+      },
+      {
+        "update": 80.0,
+        "steps": 2621440.0,
+        "pass_rate": 0.71875,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.65625,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.24565386772155762,
+        "mean_cbf_corr": 0.06340041227554802,
+        "elapsed_s": 282.5620618290001
+      },
+      {
+        "update": 85.0,
+        "steps": 2785280.0,
+        "pass_rate": 0.6346153846153846,
+        "crash_rate": 0.00641025641025641,
+        "det_pass_rate": 0.6953125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.21858808398246765,
+        "mean_cbf_corr": 0.06876848589744937,
+        "elapsed_s": 300.069529345
+      },
+      {
+        "update": 90.0,
+        "steps": 2949120.0,
+        "pass_rate": 0.5088757396449705,
+        "crash_rate": 0.011834319526627219,
+        "det_pass_rate": 0.6953125,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.19558846950531006,
+        "mean_cbf_corr": 0.07600207433160013,
+        "elapsed_s": 317.40566769400004
+      },
+      {
+        "update": 91.0,
+        "steps": 2981888.0,
+        "pass_rate": 0.6855345911949685,
+        "crash_rate": 0.0,
+        "det_pass_rate": 0.6796875,
+        "det_crash_rate": 0.0,
+        "mean_step_reward": 0.23675118386745453,
+        "mean_cbf_corr": 0.06432271232983688,
+        "elapsed_s": 323.07027377300005
+      }
+    ]
+  }
+}
