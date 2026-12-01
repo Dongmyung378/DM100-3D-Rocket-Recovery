@@ -2484,7 +2484,9 @@ private:
             v_d = deck_now.vel_enu_m_s;
             n_d = deck_now.normal_enu;
             om_d_w = deck_lead_om.omega_world_rad_s;
-            const double w_dvel = smoothstep((35.0 - h_vref) / 20.0);
+            const double w_dvel = gnc_v2.use_block2_margin_hardening
+                                      ? smoothstep((45.0 - h_vref) / 22.0)
+                                      : smoothstep((35.0 - h_vref) / 20.0);
             p_rel_xy = {est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1]};
             v_rel_xy = {
                 est.vel_enu_m_s[0] - v_d[0] * w_dvel,
@@ -2522,7 +2524,7 @@ private:
         const double h_c = std::min(h_vref, h_shape);
         const double v_td =
             asds_mode_active_
-                ? 0.35
+                ? (gnc_v2.use_block2_margin_hardening ? 0.28 : 0.35)
                 : (gnc_v2.use_online_mpc
                        ? 0.38
                        : (gnc_v2.use_strapdown_mekf ? 0.50 : s.landing_touchdown_speed_m_s));

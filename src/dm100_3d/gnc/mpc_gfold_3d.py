@@ -53,6 +53,7 @@ class MpcGfold3DConfig:
     lat_control_weight: float = 0.15
     control_reg_weight: float = 1e-7
     moving_deck_enabled: bool = False
+    deterministic_asds_probes: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +107,7 @@ class OnlineGfoldMpc3D:
         self._settings.verbose = False
         self._settings.presolve_enable = False
         self._settings.max_iter = 35
-        self._settings.time_limit = 0.0080
+        self._settings.time_limit = 0.0250 if self.cfg.deterministic_asds_probes else 0.0080
         self._settings.tol_gap_abs = 1e-3
         self._settings.tol_gap_rel = 1e-3
         self._settings.tol_feas = 1e-3
@@ -822,11 +823,16 @@ class OnlineGfoldMpc3D:
 
             for idx_p, (_, wave_pen, tf_cl, p_p, v_p, n_p) in enumerate(scored_probes[:3]):
                 el_ms = (perf_counter() - t_all) * 1000.0
-                if idx_p > 0 and ((best is not None and el_ms > 5.0) or el_ms > 7.5):
+                if self.cfg.deterministic_asds_probes:
+                    if idx_p > 0 and el_ms > 45.0:
+                        break
+                elif idx_p > 0 and ((best is not None and el_ms > 5.0) or el_ms > 7.5):
                     break
                 _try_tf(tf_cl, p_p, v_p, n_p, wave_pen)
 
-            if best is None and (perf_counter() - t_all) * 1000.0 < 7.5:
+            if best is None and (
+                self.cfg.deterministic_asds_probes or (perf_counter() - t_all) * 1000.0 < 7.5
+            ):
                 _, wave_pen, _, p_p, v_p, n_p = scored_probes[0]
                 _try_tf(float(0.5 * (tf_lo + tf_hi)), p_p, v_p, n_p, wave_pen)
         elif self.last_valid_solution is not None:

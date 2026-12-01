@@ -271,7 +271,10 @@ class RtlsController3D:
         )
         self.online_mpc: OnlineGfoldMpc3D | None = (
             OnlineGfoldMpc3D(
-                MpcGfold3DConfig(moving_deck_enabled=bool(self.gnc_v2.use_asds_landing))
+                MpcGfold3DConfig(
+                    moving_deck_enabled=bool(self.gnc_v2.use_asds_landing),
+                    deterministic_asds_probes=bool(self.gnc_v2.use_block2_margin_hardening),
+                )
             )
             if self.gnc_v2.use_online_mpc
             else None
@@ -1731,7 +1734,11 @@ class RtlsController3D:
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
             om_d_w = deck_lead_om.omega_world_rad_s
-            w_dvel = _smoothstep((35.0 - h_vref) / 20.0)
+            w_dvel = (
+                _smoothstep((45.0 - h_vref) / 22.0)
+                if self.gnc_v2.use_block2_margin_hardening
+                else _smoothstep((35.0 - h_vref) / 20.0)
+            )
             p_rel_xy = (est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1])
             v_rel_xy = (
                 est.vel_enu_m_s[0] - v_d[0] * w_dvel,
@@ -1779,7 +1786,7 @@ class RtlsController3D:
         h_shape = 680.0
         h_c = min(h_vref, h_shape)
         if self._asds_mode_active:
-            v_td = 0.35
+            v_td = 0.28 if self.gnc_v2.use_block2_margin_hardening else 0.35
         else:
             v_td = (
                 0.38
