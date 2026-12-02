@@ -54,14 +54,11 @@ enum class UdpErrCode : std::uint32_t {
     return ~crc;
 }
 
-#if defined(_MSC_VER)
-#pragma pack(push, 1)
-#define DM100_PACKED_ATTR
-#else
-#define DM100_PACKED_ATTR __attribute__((packed))
-#endif
+// All DM42 wire structs are naturally 8/4/2-byte aligned with ZERO internal padding
+// (enforced by static_assert below), guaranteeing identical layout on x86_64 & ARM64
+// without unaligned packed-member UB under UBSan or GCC forwarding-reference errors.
 
-struct DM100_PACKED_ATTR UdpFrameHeaderV42 {
+struct UdpFrameHeaderV42 {
     char magic[4];
     std::uint16_t msg_type;
     std::uint16_t flags;
@@ -72,7 +69,7 @@ struct DM100_PACKED_ATTR UdpFrameHeaderV42 {
 
 /// Fixed-size binary INIT payload configuring `RtlsController3DCpp` in a standalone daemon.
 /// Python struct format: `<34d 48d 4i 4I` (exact 688 bytes).
-struct DM100_PACKED_ATTR UdpInitReqV42 {
+struct UdpInitReqV42 {
     // Vehicle & mission overrides (34 doubles)
     double latitude_deg;
     double control_dt_s;
@@ -131,7 +128,7 @@ struct DM100_PACKED_ATTR UdpInitReqV42 {
 };
 
 /// Fixed-size binary INIT ACK (`<I I I I` = 16 bytes).
-struct DM100_PACKED_ATTR UdpInitAckV42 {
+struct UdpInitAckV42 {
     std::uint32_t ok;
     std::uint32_t pid;
     std::uint32_t abi_version;
@@ -139,7 +136,7 @@ struct DM100_PACKED_ATTR UdpInitAckV42 {
 };
 
 /// Fixed-size binary STEP REQ carrying full `TelemetryPacket3DCpp` (`<69d 2i 2I` = 568 bytes).
-struct DM100_PACKED_ATTR UdpTelemetryV42 {
+struct UdpTelemetryV42 {
     double time_s;
     double measurement_time_s;
     double pos_enu_m[3];
@@ -175,7 +172,7 @@ struct DM100_PACKED_ATTR UdpTelemetryV42 {
 };
 
 /// Fixed-size binary STEP ACK carrying full `ActuatorCommand3DCpp` + diagnostics (`<25d 4i 4I` = 232 bytes).
-struct DM100_PACKED_ATTR UdpActuatorAckV42 {
+struct UdpActuatorAckV42 {
     double throttle_cmd;
     double gimbal_rad[2];
     double rcs_torque_nm[3];
@@ -201,17 +198,12 @@ struct DM100_PACKED_ATTR UdpActuatorAckV42 {
 };
 
 /// Fixed-size binary SHUTDOWN ACK / ERR ACK (`<4I` = 16 bytes).
-struct DM100_PACKED_ATTR UdpStatusAckV42 {
+struct UdpStatusAckV42 {
     std::uint32_t ok;
     std::uint32_t err_code;
     std::uint32_t flags;  // bit0=native_cpp, bit1=mujoco_loaded
     std::uint32_t reserved;
 };
-
-#if defined(_MSC_VER)
-#pragma pack(pop)
-#endif
-#undef DM100_PACKED_ATTR
 
 static_assert(sizeof(UdpFrameHeaderV42) == kUdpHeaderSize, "UdpFrameHeaderV42 must be 20 bytes");
 static_assert(sizeof(UdpInitReqV42) == 816, "UdpInitReqV42 must be 816 bytes");

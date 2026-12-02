@@ -216,7 +216,16 @@ public:
                 }
                 double med_active = 0.0;
                 if (n_act >= 3) {
-                    std::sort(active_p, active_p + n_act);
+                    // Insertion sort for tiny n_act <= 7 (faster than std::sort & zero GCC -O3 warning)
+                    for (int a = 1; a < n_act; ++a) {
+                        const double key = active_p[a];
+                        int b = a - 1;
+                        while (b >= 0 && active_p[b] > key) {
+                            active_p[b + 1] = active_p[b];
+                            --b;
+                        }
+                        active_p[b + 1] = key;
+                    }
                     if ((n_act & 1) == 1) {
                         med_active = active_p[n_act / 2];
                     } else {
