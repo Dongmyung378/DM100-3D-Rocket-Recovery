@@ -289,3 +289,38 @@ def test_mc_asds_wet_suite_and_presets() -> None:
     reports = verify_all_nine_regimes(vehicle=b2, regimes=tuple(b2_regimes))
     assert len(reports) == 9
     assert all(r.passed for r in reports), f"Bode CSI regression: {reports}"
+
+
+def test_block2_continuous_grid_fin_deployment_through_landing() -> None:
+    """v4.1.0: Block 2 grid fins stay 100% deployed through Entry, Glide, LandingBurn & Settle."""
+    from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
+
+    scen = Scenario3D(name="v41-gridfin-continuous-rtls", seed=4101)
+    cfg = SimConfig3D(
+        seed=4101,
+        sensor_seed=5101,
+        record_replay=True,
+        physics_v2=PhysicsV2Config.block2_v31(),
+        gnc_v2=GncV2Config.block2_v31(),
+    )
+    summary, frames = run_flight_3d(scen, vehicle=DM100VehicleConfig.block2(), sim_config=cfg)
+    assert summary["requirements_passed"] is True, f"Failed: {summary['failed_criteria']}"
+    assert summary["outcome"] == "landed"
+
+    phase_min_fin: dict[str, float] = {}
+    phase_max_fin: dict[str, float] = {}
+    for fr in frames:
+        ph = str(fr.phase)
+        if ph in {"entry_burn", "aero_glide", "landing_burn", "touchdown_settle"}:
+            fext = float(fr.fin_extension)
+            phase_min_fin[ph] = min(phase_min_fin.get(ph, 1.0), fext)
+            phase_max_fin[ph] = max(phase_max_fin.get(ph, 0.0), fext)
+
+    assert phase_max_fin.get("entry_burn", 0.0) >= 0.99, (
+        f"Grid fins did not finish deploying in entry_burn: max={phase_max_fin.get('entry_burn')}"
+    )
+    for ph in ("aero_glide", "landing_burn", "touchdown_settle"):
+        assert ph in phase_min_fin, f"Missing phase {ph} in replay"
+        assert phase_min_fin[ph] >= 0.99, (
+            f"Grid fins retracted during {ph}: min fin_extension={phase_min_fin[ph]:.3f}"
+        )

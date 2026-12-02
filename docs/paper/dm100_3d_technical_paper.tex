@@ -108,7 +108,7 @@ UDP SIL RTT (2-proc) & 0.317\,ms & 0.693\,ms & 0.748\,ms & Zero MuJoCo \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:vv} summarizes certified mission performance. On Track~A (\texttt{catch-mc-100}), the legless booster achieves 100/100 (100.00\%) captures with mean pin error 0.088~m (p99 0.177~m), maximum arm stroke 0.441~m (vs 1.80~m limit), peak pin load 62.6~kN (vs 420~kN limit), and 0 FDIR false positives. On Track~B (\texttt{mars-srp-100}), the Martian lander achieves 100/100 (100.00\%) pinpoint landings with mean radial error 0.045~m (p99 0.097~m), supersonic ignition across Mach~2.32--2.85, and peak CO$_2$ TPS temperature 217.6~K (below the 1,550~K limit).
+Table~\ref{tab:vv} summarizes certified mission performance. On Track~A (\texttt{catch-mc-100}), the legless booster achieves 100/100 (100.00\%) captures with mean pin error 0.072~m (p99 0.184~m), maximum arm stroke 0.444~m (vs 1.80~m limit), peak pin load 61.3~kN (vs 420~kN limit), and 0 FDIR false positives. On Track~B (\texttt{mars-srp-100}), the Martian lander achieves 100/100 (100.00\%) pinpoint landings with mean radial error 0.045~m (p99 0.097~m), supersonic ignition across Mach~2.32--2.85, and peak CO$_2$ TPS temperature 217.6~K (below the 1,550~K limit).
 
 Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} confirm hard real-time determinacy: the worst-case combined FSW + Clarabel MPC + CBF tick completes in 1.97~ms (90.1\% headroom below 20.0~ms), while independent-process UDP SIL round-trips run at 0.693~ms (p99) with verified \texttt{mujoco\_loaded = False}.
 

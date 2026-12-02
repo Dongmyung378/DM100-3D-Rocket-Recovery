@@ -720,9 +720,10 @@ private:
             const bool asds_glide_dob =
                 (gnc_v2.use_asds_landing || gnc_v2.use_block2_margin_hardening) &&
                 (!pkt.upper_attached) && (pkt.engine_throttle < 0.01) && (pkt.fin_extension > 0.5);
-            const bool asds_eb_idle_dob = gnc_v2.use_asds_landing && (!pkt.upper_attached) &&
-                                          (pkt.engine_throttle >= 0.01) &&
-                                          (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5);
+            const bool asds_eb_idle_dob =
+                gnc_v2.use_asds_landing && (!pkt.upper_attached) && (pkt.engine_throttle >= 0.01) &&
+                (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5) &&
+                ((!gnc_v2.use_block2_margin_hardening) || (p[2] > 5'000.0));
             const bool block2_ign_dob =
                 gnc_v2.use_block2_margin_hardening && (!pkt.upper_attached) &&
                 (pkt.engine_throttle >= 0.01) && (ft.dynamic_pressure_pa > 3'500.0);

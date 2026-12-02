@@ -38,8 +38,8 @@ def _load_json_any(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _downsample_replay_frames(frames: list[Any], *, max_points: int = 440) -> list[dict[str, Any]]:
-    """Adaptive downsampling with dense detail at liftoff, stage sep & terminal landing."""
+def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> list[dict[str, Any]]:
+    """Adaptive sampling covering full flight, stage sep, entry/fins & terminal landing."""
     n = len(frames)
     if n == 0:
         return []
@@ -50,24 +50,42 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 440) -> li
         if not bool(fr.upper_attached):
             sep_t = float(fr.time_s)
             break
+
+    # 1. Guaranteed uniform full-flight backbone (~160 points) + exact phase boundaries
+    bg_stride = max(1, n // 160)
+    for i in range(0, n, bg_stride):
+        keep_idx.add(i)
+    for i in range(1, n):
+        if str(frames[i].phase) != str(frames[i - 1].phase):
+            keep_idx.add(i - 1)
+            keep_idx.add(i)
+
+    # 2. Dense keyframes at liftoff, stage separation, fin deploy / entry / glide, and terminal
+    entry_indices: list[int] = []
     for i, fr in enumerate(frames):
         t = float(fr.time_s)
+        ph = str(fr.phase).lower()
+        fin_ext = float(fr.fin_extension)
         if (
-            (t <= 12.0 and (i % 8 == 0))
-            or (t >= t_end - 22.0 and (i % 4 == 0))
-            or sep_t is not None
-            and (sep_t - 2.0 <= t <= sep_t + 26.0)
-            and (i % 5 == 0)
+            (t <= 12.0 and (i % 12 == 0))
+            or (sep_t is not None and (sep_t - 2.0 <= t <= sep_t + 26.0) and (i % 8 == 0))
+            or (t >= t_end - 22.0 and (i % 6 == 0))
         ):
             keep_idx.add(i)
-    # Fill remaining evenly across full flight
-    stride = max(1, n // max(1, max_points - len(keep_idx)))
-    for i in range(0, n, stride):
-        keep_idx.add(i)
+        if ph in {"entry_burn", "aero_glide"} or (0.01 < fin_ext < 0.99):
+            entry_indices.append(i)
+
+    if entry_indices:
+        entry_stride = max(1, len(entry_indices) // 110)
+        for idx in entry_indices[::entry_stride]:
+            keep_idx.add(idx)
+        keep_idx.add(entry_indices[0])
+        keep_idx.add(entry_indices[-1])
+
     ordered = sorted(keep_idx)
-    if len(ordered) > max_points + 140:
-        step = len(ordered) / (max_points + 100)
-        ordered = sorted({ordered[int(k * step)] for k in range(max_points + 100)} | {0, n - 1})
+    if len(ordered) > max_points:
+        step = len(ordered) / max_points
+        ordered = sorted({ordered[int(k * step)] for k in range(max_points)} | {0, n - 1})
 
     out: list[dict[str, Any]] = []
     for i in ordered:
@@ -76,6 +94,7 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 440) -> li
         v = fr.vel_enu_m_s
         q = fr.quat_wxyz
         spd = hypot(hypot(float(v[0]), float(v[1])), float(v[2]))
+        fin_ext = round(float(fr.fin_extension), 2)
         item: dict[str, Any] = {
             "t": round(float(fr.time_s), 2),
             "p": [round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)],
@@ -90,10 +109,15 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 440) -> li
             "thr": round(float(fr.throttle), 3),
             "prop": round(float(fr.main_propellant_kg), 1),
             "gear": round(float(fr.gear_extension), 2),
-            "fin": round(float(fr.fin_extension), 2),
+            "fin": fin_ext,
             "up": int(bool(fr.upper_attached)),
             "ph": str(fr.phase),
         }
+        fin_def = getattr(fr, "fin_deflection_rad", None)
+        if fin_ext > 0.05 and fin_def is not None:
+            defs = [round(float(d), 3) for d in fin_def[:4]]
+            if any(abs(d) > 0.001 for d in defs):
+                item["fin_def"] = defs
         up_p = getattr(fr, "upper_pos_enu_m", None)
         up_q = getattr(fr, "upper_quat_wxyz", None)
         if (not bool(fr.upper_attached)) and up_p is not None and up_q is not None:
@@ -428,7 +452,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "4.0.0",
+        "version": "4.1.0",
         "fsw_abi_version": 400,
         "replays": replays,
         "mc_clouds": mc_clouds,

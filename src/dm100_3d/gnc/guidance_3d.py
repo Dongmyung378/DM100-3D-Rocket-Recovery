@@ -1107,6 +1107,27 @@ class RtlsController3D:
             axial_drag_multiplier=srp_drag_mult,
             cp_shift_m=srp_cp_shift,
         )
+        passive_low_q_fins = (
+            self.gnc_v2.use_block2_margin_hardening
+            and (not est.upper_attached)
+            and est.fin_extension >= 0.05
+            and q_pa < self.vehicle.fins.control_min_q_pa
+        )
+        if passive_low_q_fins:
+            _, fa_lo_tau, _ = compute_fins_aero_3d(
+                altitude_m=est.pos_enu_m[2],
+                vel_enu_m_s=est.vel_enu_m_s,
+                rot_wb=r_wb,
+                omega_body_rad_s=om_b,
+                cg_station_m=cg,
+                fin_deflection_rad=est.fin_deflection_rad,
+                fin_extension=est.fin_extension,
+                atmo_lut=self.forecast_atmo,
+                wind_lut=self.forecast_wind,
+                time_s=est.time_s,
+                vehicle=self.vehicle,
+            )
+            btau_b = btau_b + fa_lo_tau
 
         # Decoupled 2-axis pointing error (body X/Y) + direct geometric zero-roll error (body Z)
         # Prevents large 130 deg 3D flip geodesics from inducing parasitic geometric roll!
@@ -1368,10 +1389,12 @@ class RtlsController3D:
                 sizing_thrust_n=sizing_t,
                 fin_arm_z_m=fin_arm_z,
                 dynamic_pressure_pa=q_pa,
-                fin_extension=est.fin_extension,
+                fin_extension=(0.0 if passive_low_q_fins else est.fin_extension),
                 alpha_retro_xy_rad=(ax_ret, ay_ret),
                 rcs_available=est.rcs_propellant_kg > 0.0,
-                allow_fin_allocation=allow_fin and (est.fin_extension >= 0.05),
+                allow_fin_allocation=(
+                    allow_fin and (not passive_low_q_fins) and (est.fin_extension >= 0.05)
+                ),
                 thrust_tilt_cmd_body_xy=thrust_tilt_cmd_body_xy,
                 current_gimbal_rad=est.gimbal_rad,
                 current_thrust_n=cur_t,
@@ -2343,7 +2366,22 @@ class RtlsController3D:
                     time_s=est.time_s,
                     vehicle=self.vehicle,
                 )
-                a_wind_xy = bf0_w[0:2] / mass + self._land_bxy_smooth + a_cor[0:2]
+                fa0_f_w = np.zeros(3, dtype=np.float64)
+                if self.gnc_v2.use_block2_margin_hardening and est.fin_extension >= 0.05:
+                    fa0_f_w, _, _ = compute_fins_aero_3d(
+                        altitude_m=est.pos_enu_m[2],
+                        vel_enu_m_s=est.vel_enu_m_s,
+                        rot_wb=np.eye(3, dtype=np.float64),
+                        omega_body_rad_s=(0.0, 0.0, 0.0),
+                        cg_station_m=cg,
+                        fin_deflection_rad=(0.0, 0.0, 0.0, 0.0),
+                        fin_extension=est.fin_extension,
+                        atmo_lut=self.forecast_atmo,
+                        wind_lut=self.forecast_wind,
+                        time_s=est.time_s,
+                        vehicle=self.vehicle,
+                    )
+                a_wind_xy = (bf0_w[0:2] + fa0_f_w[0:2]) / mass + self._land_bxy_smooth + a_cor[0:2]
                 raw_wt = np.clip(-a_wind_xy / max(a_t_sm, 5.0), -radians(1.8), radians(1.8))
                 self._vb_wind_trim_xy += (1.0 - exp(-s.control_dt_s / 0.85)) * (
                     raw_wt - self._vb_wind_trim_xy
@@ -2423,7 +2461,8 @@ class RtlsController3D:
                     # Causal surface wind lateral force (forecast + damped MEKF wind offset so
                     # brief pre-touchdown Dryden lulls do not under-trim steady mean wind lean)
                     f_wind_xy = bf0_w[0:2] + 0.5 * mass * self._land_bxy_smooth
-                    th_eq_xy = (arm_cp / k_rot) * f_wind_xy
+                    arm_fin = self.vehicle.fins.station_m - gear.foot_station_m
+                    th_eq_xy = (arm_cp * f_wind_xy + arm_fin * fa0_f_w[0:2]) / k_rot
                     eq_nrm = float(np.linalg.norm(th_eq_xy))
                     eq_cap = radians(1.10)
                     if eq_nrm > eq_cap and eq_nrm > 1e-12:
@@ -2462,7 +2501,11 @@ class RtlsController3D:
                     0.90 * self.vehicle.propulsion.rcs_torque_limit_nm / max(lever * mass, 1.0)
                 )
                 if self.gnc_v2.use_structural_filter:
-                    v_ground_safe = 0.10 + 0.65 * ax_lim_rcs * max(t_rem - 0.35, 0.0)
+                    v_ground_safe = (
+                        0.06 + 0.42 * ax_lim_rcs * max(t_rem - 0.55, 0.0)
+                        if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
+                        else 0.10 + 0.65 * ax_lim_rcs * max(t_rem - 0.35, 0.0)
+                    )
                     v_deck_cap = 0.08 + 3.2 * _smoothstep((h_vref - 0.5) / 1.8)
                     closing = min(
                         0.65 * r_xy,
@@ -2959,7 +3002,11 @@ class RtlsController3D:
                 if self.gnc_v2.use_block2_margin_hardening
                 else 0.0,
             )
-        block2_fin_handoff = est.engine_throttle < 0.18
+        has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
+        block2_fin_handoff = (
+            (not self.landing_single_engine) and (el_lb < 1.8) and (est.engine_throttle < 0.18)
+        )
+        block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
@@ -2976,7 +3023,10 @@ class RtlsController3D:
             ),
             accel_limit_deg_s2=land_acc_lim,
             allow_fin=(
-                (block2_fin_handoff and est.fin_extension >= 0.05 and h > 300.0)
+                (
+                    (block2_fin_handoff or block2_1eng_fin_trim or has_fj_land)
+                    and est.fin_extension >= 0.05
+                )
                 if self.gnc_v2.use_block2_margin_hardening
                 else (est.fin_extension >= 0.05 and h > 300.0)
             ),
@@ -3035,7 +3085,7 @@ class RtlsController3D:
             gimbal_rad=gim,
             rcs_torque_nm=rcs,
             fin_deflection_rad=fins,
-            deploy_fins=False,
+            deploy_fins=self.gnc_v2.use_block2_margin_hardening,
             deploy_gear=(not self.gnc_v2.use_chopstick_catch) and (h <= s.gear_deploy_height_m),
             phase="landing_burn",
             engine_mask_7=(
@@ -4078,10 +4128,18 @@ class RtlsController3D:
                 d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
                 q_des = pointing_dir_to_quat_wxyz(d_des)
 
-                deploy_fins_gl = h > h_ignite + (
-                    100.0
-                    if (self._asds_mode_active or self.gnc_v2.use_structural_filter)
-                    else 240.0
+                deploy_fins_gl = (
+                    True
+                    if self.gnc_v2.use_block2_margin_hardening
+                    else (
+                        h
+                        > h_ignite
+                        + (
+                            100.0
+                            if (self._asds_mode_active or self.gnc_v2.use_structural_filter)
+                            else 240.0
+                        )
+                    )
                 )
                 hi_q_gl = (
                     _smoothstep((q_pa - 6_000.0) / 7_000.0)

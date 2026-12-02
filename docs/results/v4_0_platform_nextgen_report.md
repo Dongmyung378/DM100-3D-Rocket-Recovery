@@ -15,9 +15,9 @@
 
 | Suite | Mission / Domain | Passed | Pass Rate | Catastrophic | Key Metric |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **`catch-mc-100`** | Track A: Legless Mechazilla Catch (`-830 kg`) | **100 / 100** | **100.00%** | **0** | Catch err mean `0.088 m` (`p99 0.177 m`), Stroke max `0.441 m`, Pin `62.6 kN`, FDIR FP `0` |
+| **`catch-mc-100`** | Track A: Legless Mechazilla Catch (`-830 kg`) | **100 / 100** | **100.00%** | **0** | Catch err mean `0.072 m` (`p99 0.184 m`), Stroke max `0.444 m`, Pin `61.3 kN`, FDIR FP `0` |
 | **`mars-srp-100`** | Track B: Mars 0.38g SRP EDL (`M2.5 -> 0`) | **100 / 100** | **100.00%** | **0** | Touchdown mean `0.045 m` (`p99 0.097 m`), SRP `M_ign 2.32–2.85`, TPS max `217.6 K` |
-| **`edge-v2`** | Earth RTLS Non-Regression (`Block 2`) | **48 / 48** | **100.00%** | **0** | Bit-clean non-regression (`pos p99 189868.943 m`, `vz p99 0.912 m/s`) |
+| **`edge-v2`** | Earth RTLS Non-Regression (`Block 2`) | **48 / 48** | **100.00%** | **0** | Bit-clean non-regression (`pos p99 189868.936 m`, `vz p99 0.911 m/s`) |
 
 ---
 
@@ -37,7 +37,7 @@
 ## 3. Track A — Mechazilla Chopstick Tower Catch (`catch-mc-100`)
 
 - **Hardware Mass Trade**: Removing the 4-leg landing gear (`-950 kg`) and adding a reinforced titanium twin catch-pin load ring (`+120 kg`) yields **`-830.0 kg` Stage-1 dry mass savings** (`~+275 kg` LEO payload equivalent).
-- **Capture Accuracy & Damper Margin**: **`100 / 100 (100.00%)`** mid-air captures with **`0` catastrophic failures**, mean radial pin error **`0.088 m`**, peak arm stroke **`0.441 m`** (vs `1.80 m` limit, `4.08x` safety factor), peak pin load **`62.6 kN`** (vs `420 kN` limit), and **`0` Sensor FDIR false positives**.
+- **Capture Accuracy & Damper Margin**: **`100 / 100 (100.00%)`** mid-air captures with **`0` catastrophic failures**, mean radial pin error **`0.072 m`**, peak arm stroke **`0.444 m`** (vs `1.80 m` limit, `4.06x` safety factor), peak pin load **`61.3 kN`** (vs `420 kN` limit), and **`0` Sensor FDIR false positives**.
 
 ![DM100 3D v4.0.0 Track A Chopstick Catch Scorecard](charts/v40_chopstick_catch_scorecard.png)
 
