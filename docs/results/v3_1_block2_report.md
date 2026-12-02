@@ -5,12 +5,12 @@
 | Validation Suite | Vehicle / Config | Pass / N | Pass Rate | 95% Wilson CI | Catastrophic |
 |---|---|---:|---:|---|---:|
 | `mc-1000` (54-scalar LHS RTLS) | **Block 2 (`Δm = 0.0 kg`)** | **1000 / 1000** | **100.00%** | [99.62%, 100.00%] | 0 |
-| `mc-asds-wet` (`μ ∈ [0.25, 0.40]` + Spread + DP) | **Block 2 Wet ASDS** | **490 / 500** | **98.00%** | [96.36%, 98.91%] | 0 |
+| `mc-asds-wet` (`μ ∈ [0.25, 0.40]` + Spread + DP) | **Block 2 Wet ASDS** | **500 / 500** | **100.00%** | [99.24%, 100.00%] | 0 |
 | `fault-mc-160` (Engine-Out & Fin-Jam FDIR) | **Block 2** | **160 / 160** | **100.00%** | [97.66%, 100.00%] | 0 |
 | `edge-v2` (Deterministic Boundary Suite) | **Block 2** | **48 / 48** | **100.00%** | [92.59%, 100.00%] | 0 |
 
 - **3-Tier Margin Gate (`mc-1000`)**: Propellants `<= 95.0%` (**3/3**), Safety/Structural/Touchdown Limits `<= 90.0%` (**19/20**).
-- **Block 2 Wet ASDS Crush-Core Engagement**: median plastic crush = `5.7 cm`, max = `18.4 cm` (of `25.0 cm` honeycomb allowance).
+- **Block 2 Wet ASDS Crush-Core Engagement**: median plastic crush = `5.7 cm`, max = `12.6 cm` (of `25.0 cm` honeycomb allowance).
 
 ## 2. Full 23-Metric Resource & Safety Margin Audit (`mc-1000` Block 2 vs `mc-10000` v3.0 Legacy)
 

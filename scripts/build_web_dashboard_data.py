@@ -38,26 +38,36 @@ def _load_json_any(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _downsample_replay_frames(frames: list[Any], *, max_points: int = 420) -> list[dict[str, Any]]:
-    """Adaptive downsampling keeping dense 25-50 Hz detail near liftoff & terminal landing/catch."""
+def _downsample_replay_frames(frames: list[Any], *, max_points: int = 440) -> list[dict[str, Any]]:
+    """Adaptive downsampling with dense detail at liftoff, stage sep & terminal landing."""
     n = len(frames)
     if n == 0:
         return []
     keep_idx: set[int] = {0, n - 1}
-    # Keep every 3rd frame in last 18 seconds (terminal landing/catch precision!)
     t_end = float(frames[-1].time_s)
+    sep_t: float | None = None
+    for fr in frames:
+        if not bool(fr.upper_attached):
+            sep_t = float(fr.time_s)
+            break
     for i, fr in enumerate(frames):
         t = float(fr.time_s)
-        if t <= 12.0 and (i % 8 == 0) or t >= t_end - 22.0 and (i % 4 == 0):
+        if (
+            (t <= 12.0 and (i % 8 == 0))
+            or (t >= t_end - 22.0 and (i % 4 == 0))
+            or sep_t is not None
+            and (sep_t - 2.0 <= t <= sep_t + 26.0)
+            and (i % 5 == 0)
+        ):
             keep_idx.add(i)
     # Fill remaining evenly across full flight
     stride = max(1, n // max(1, max_points - len(keep_idx)))
     for i in range(0, n, stride):
         keep_idx.add(i)
     ordered = sorted(keep_idx)
-    if len(ordered) > max_points + 120:
-        step = len(ordered) / (max_points + 80)
-        ordered = sorted({ordered[int(k * step)] for k in range(max_points + 80)} | {0, n - 1})
+    if len(ordered) > max_points + 140:
+        step = len(ordered) / (max_points + 100)
+        ordered = sorted({ordered[int(k * step)] for k in range(max_points + 100)} | {0, n - 1})
 
     out: list[dict[str, Any]] = []
     for i in ordered:
@@ -84,6 +94,20 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 420) -> li
             "up": int(bool(fr.upper_attached)),
             "ph": str(fr.phase),
         }
+        up_p = getattr(fr, "upper_pos_enu_m", None)
+        up_q = getattr(fr, "upper_quat_wxyz", None)
+        if (not bool(fr.upper_attached)) and up_p is not None and up_q is not None:
+            item["up_p"] = [
+                round(float(up_p[0]), 2),
+                round(float(up_p[1]), 2),
+                round(float(up_p[2]), 2),
+            ]
+            item["up_q"] = [
+                round(float(up_q[0]), 4),
+                round(float(up_q[1]), 4),
+                round(float(up_q[2]), 4),
+                round(float(up_q[3]), 4),
+            ]
         if getattr(fr, "deck_pos_enu_m", None) is not None:
             dp = fr.deck_pos_enu_m
             dq = fr.deck_quat_wxyz

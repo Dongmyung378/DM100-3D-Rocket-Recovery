@@ -14,6 +14,7 @@
   // Three.js scene objects
   let renderer, scene, camera;
   let rocketGroup, plumeMesh, finGroup, legGroup, pinRingMesh, upperMesh;
+  let stage2Group, stage2PlumeMesh;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh;
   let orbitTheta = 0.72, orbitPhi = 1.08, orbitRadius = 85.0;
   let dragging = false, lastX = 0, lastY = 0;
@@ -186,6 +187,29 @@
     rocketGroup.add(plumeMesh);
 
     scene.add(rocketGroup);
+
+    // Independent free-flying Stage 2 + Vacuum Engine Plume (visible post-separation!)
+    stage2Group = new THREE.Group();
+    const s2Body = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 6.2, 24), hullMat);
+    s2Body.position.y = 0.0;
+    const s2Fairing = new THREE.Mesh(new THREE.ConeGeometry(1.52, 3.6, 24), hullMat);
+    s2Fairing.position.y = 4.9;
+    const s2Nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.8, 20, 1, true), darkMat);
+    s2Nozzle.position.y = -3.8;
+    const s2PlumeGeo = new THREE.ConeGeometry(2.8, 24.0, 20, 1, true);
+    s2PlumeGeo.translate(0, -12.0, 0);
+    s2PlumeGeo.rotateX(Math.PI);
+    const s2PlumeMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+    });
+    stage2PlumeMesh = new THREE.Mesh(s2PlumeGeo, s2PlumeMat);
+    stage2PlumeMesh.position.y = -4.6;
+    stage2Group.add(s2Body, s2Fairing, s2Nozzle, stage2PlumeMesh);
+    stage2Group.visible = false;
+    scene.add(stage2Group);
   }
 
   function enuToThree(p, originXY) {
@@ -295,6 +319,14 @@
     const trajColor = env === "mars_crater" ? 0xf97316 : (env === "chopstick_tower" ? 0xf43f5e : 0x38bdf8);
     trajLine = new THREE.Line(trajGeo, new THREE.LineBasicMaterial({ color: trajColor, linewidth: 2 }));
     envGroup.add(trajLine);
+
+    // Independent Stage 2 post-separation orbital insertion trajectory ribbon (amber/gold)
+    const s2Pts = mission.frames.filter((f) => f.up === 0 && f.up_p).map((f) => enuToThree(f.up_p, originXY));
+    if (s2Pts.length >= 2) {
+      const s2Geo = new THREE.BufferGeometry().setFromPoints(s2Pts);
+      const s2Line = new THREE.Line(s2Geo, new THREE.LineBasicMaterial({ color: 0xfbbf24, linewidth: 2 }));
+      envGroup.add(s2Line);
+    }
   }
 
   function interpFrame(frames, t) {
@@ -323,15 +355,16 @@
       ph: a.ph,
       mach: a.mach !== undefined ? lerp(a.mach, b.mach) : undefined,
       dp: a.dp && b.dp ? [lerp(a.dp[0], b.dp[0]), lerp(a.dp[1], b.dp[1]), lerp(a.dp[2], b.dp[2])] : a.dp,
+      up_p: a.up_p && b.up_p ? [lerp(a.up_p[0], b.up_p[0]), lerp(a.up_p[1], b.up_p[1]), lerp(a.up_p[2], b.up_p[2])] : a.up_p,
+      up_q: a.up_q && b.up_q ? [lerp(a.up_q[0], b.up_q[0]), lerp(a.up_q[1], b.up_q[1]), lerp(a.up_q[2], b.up_q[2]), lerp(a.up_q[3], b.up_q[3])] : a.up_q,
     };
   }
 
-  function setBoosterQuaternion(qEnu) {
+  function setMeshQuaternionEnu(mesh, qEnu) {
     // Convert ENU quaternion (w,x,y,z) where body +Z is nose to Three.js where body +Y is nose
     const [w, x, y, z] = qEnu;
     const n = Math.hypot(w, x, y, z) || 1;
     const qw = w / n, qx = x / n, qy = y / n, qz = z / n;
-    // Compute ENU body +Z axis and +X axis in ENU, then map to Three.js (X=E, Y=U, Z=-N)
     const r00 = 1 - 2 * (qy * qy + qz * qz);
     const r10 = 2 * (qx * qy + qw * qz);
     const r20 = 2 * (qx * qz - qw * qy);
@@ -344,7 +377,7 @@
     const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
     xAxis.crossVectors(yAxis, zAxis).normalize();
     const m = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
-    rocketGroup.quaternion.setFromRotationMatrix(m);
+    mesh.quaternion.setFromRotationMatrix(m);
   }
 
   function selectMission(key) {
@@ -436,9 +469,23 @@
     const originXY = m.target_xy || [0, 0];
     const pos3 = enuToThree(fr.p, originXY);
     rocketGroup.position.copy(pos3);
-    setBoosterQuaternion(fr.q);
+    setMeshQuaternionEnu(rocketGroup, fr.q);
 
     upperMesh.visible = fr.up === 1;
+    if (fr.up === 0 && fr.up_p && fr.up_q) {
+      stage2Group.visible = true;
+      stage2Group.position.copy(enuToThree(fr.up_p, originXY));
+      setMeshQuaternionEnu(stage2Group, fr.up_q);
+      const sepFrame = m.frames.find((x) => x.up === 0);
+      const dtSep = sepFrame ? (fr.t - sepFrame.t) : 5.0;
+      stage2PlumeMesh.visible = dtSep >= 3.5;
+      if (stage2PlumeMesh.visible) {
+        const fl2 = 0.92 + 0.14 * Math.sin(nowMs * 0.05);
+        stage2PlumeMesh.scale.set(1.0, fl2, 1.0);
+      }
+    } else {
+      stage2Group.visible = false;
+    }
     finGroup.visible = (fr.fin || 0) > 0.05;
     legGroup.visible = m.environment !== "chopstick_tower" && (fr.gear || 0) > 0.05;
     pinRingMesh.visible = m.environment === "chopstick_tower";
@@ -664,6 +711,15 @@
       e.target.textContent = playing ? "Pause" : "Play";
     });
     document.getElementById("btnReset").addEventListener("click", () => { simTime = 0; });
+    document.getElementById("btnStageSep").addEventListener("click", () => {
+      const m = bundle.replays[activeMissionKey];
+      const sepFr = m.frames.find((x) => x.up === 0);
+      if (sepFr) {
+        simTime = Math.max(0, sepFr.t - 1.5);
+        camMode = "follow";
+        orbitRadius = 95;
+      }
+    });
     document.getElementById("btnTerminal").addEventListener("click", () => {
       const m = bundle.replays[activeMissionKey];
       simTime = Math.max(0, m.frames[m.frames.length - 1].t - 24.0);
