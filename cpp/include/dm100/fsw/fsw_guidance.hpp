@@ -2590,8 +2590,9 @@ private:
                 ang_budget = std::max(
                     ang_budget, 16.0 - 12.2 * smoothstep((q_pa - 3'000.0) / 8'000.0)
                 );
-            } else if (gnc_v2.use_block2_margin_hardening && asds_mode_active_ &&
-                       est.pos_enu_m[2] > 14'000.0 && q_pa < 22'000.0) {
+            }
+            if (gnc_v2.use_block2_margin_hardening && asds_mode_active_ &&
+                est.pos_enu_m[2] > 14'000.0 && q_pa < 22'000.0) {
                 if (q_pa < 9'500.0) {
                     ang_budget = std::max(
                         ang_budget, 36.0 - 32.2 * smoothstep((q_pa - 1'500.0) / 8'000.0)

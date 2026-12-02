@@ -28,7 +28,7 @@ for _env_var in (
 
 import numpy as np  # noqa: E402
 
-from dm100_3d._backend import active_backend_name, use_cpp_full_engine  # noqa: E402
+from dm100_3d._backend import active_backend_name, get_cpp_backend, use_cpp_full_engine  # noqa: E402
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config  # noqa: E402
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
@@ -292,12 +292,14 @@ def summarize_results(
         ]
         return max(vals) if vals else None
 
+    cpp_mod = get_cpp_backend()
+    abi_ver = int(cpp_mod.fsw_abi_version()) if cpp_mod is not None else 420
     return {
         "schema": "dm100_3d_validation_v2"
         if (physics_v2_preset != "legacy" or gnc_v2_preset != "legacy")
         else "dm100_3d_validation_v1",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "fsw_abi_version": 400,
+        "fsw_abi_version": abi_ver,
         "suite": suite,
         "shard": shard,
         "physics_v2_preset": physics_v2_preset,

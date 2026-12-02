@@ -2247,6 +2247,7 @@ def build_mc_asds_wet_2000_suite() -> list[Scenario3D]:
             transonic_cp_shift_m=float(rng.uniform(1.0, 1.55)),
             tps_thermal_enabled=True,
             fts_corridor_enabled=True,
+            fts_corridor_half_width_m=65_000.0,
         )
         gv2 = replace(
             sc.gnc_v2 or GncV2Config.asds_v23(),

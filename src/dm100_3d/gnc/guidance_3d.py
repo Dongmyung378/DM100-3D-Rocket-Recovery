@@ -1778,7 +1778,7 @@ class RtlsController3D:
                 and q_pa < 18_000.0
             ):
                 ang_budget = max(ang_budget, 16.0 - 12.2 * _smoothstep((q_pa - 3_000.0) / 8_000.0))
-            elif (
+            if (
                 self.gnc_v2.use_block2_margin_hardening
                 and self._asds_mode_active
                 and est.pos_enu_m[2] > 14_000.0
