@@ -1,4 +1,4 @@
-# DM100 3D v3.1.0 — Block 2 Hardware Trade, Wet ASDS & 3-Way OOD Showcase Report
+# DM100 3D v4.1.1 — Block 2 Hardware Trade, 23-Metric Margin & Wet ASDS Report
 
 ## 1. Executive Summary (3-Tier Go/No-Go Scorecard)
 
@@ -9,12 +9,12 @@
 | `fault-mc-160` (Engine-Out & Fin-Jam FDIR) | **Block 2** | **160 / 160** | **100.00%** | [97.66%, 100.00%] | 0 |
 | `edge-v2` (Deterministic Boundary Suite) | **Block 2** | **48 / 48** | **100.00%** | [92.59%, 100.00%] | 0 |
 
-- **3-Tier Margin Gate (`mc-1000`)**: Propellants `<= 95.0%` (**3/3**), Safety/Structural/Touchdown Limits `<= 90.0%` (**19/20**).
-- **Block 2 Wet ASDS Crush-Core Engagement**: median plastic crush = `5.7 cm`, max = `18.1 cm` (of `25.0 cm` honeycomb allowance).
+- **3-Tier Margin Gate (`mc-1000`)**: Propellants `<= 95.0%` (**3/3**), Safety/Structural/Touchdown Limits `<= 90.0%` (**20/20**).
+- **Block 2 Wet ASDS Crush-Core Engagement**: median plastic crush = `5.7 cm`, max = `18.0 cm` (of `25.0 cm` honeycomb allowance).
 
 ## 2. Full 23-Metric Resource & Safety Margin Audit (`mc-1000` Block 2 vs `mc-10000` v3.0 Legacy)
 
-| Metric | Tier Cap | v3.0 Legacy Max | v3.1 Block 2 Median | v3.1 Block 2 P99 | v3.1 Block 2 Max | > Cap Count | Status |
+| Metric | Tier Cap | v3.0 Legacy Max | v4.1.1 Block 2 Median | v4.1.1 Block 2 P99 | v4.1.1 Block 2 Max | > Cap Count | Status |
 |---|---:|---:|---:|---:|---:|---:|---|
 | Stage 1 Main Prop Burned | <= 95% | 96.7% | 94.6% | 94.8% | **94.8%** | 0 | **PASS** |
 | Stage 1 RCS Cold-Gas Burned | <= 95% | 31.4% | 44.3% | 56.6% | **60.6%** | 0 | **PASS** |
@@ -24,21 +24,21 @@
 | Ascent Axial Load (g) | <= 90% | 77.5% | 75.1% | 76.6% | **77.4%** | 0 | **PASS** |
 | Recovery Flight Load (g) | <= 90% | 83.8% | 69.8% | 71.5% | **72.2%** | 0 | **PASS** |
 | Peak Angular Rate | <= 90% | 80.1% | 78.9% | 79.8% | **80.1%** | 0 | **PASS** |
-| Peak Angular Accel | <= 90% | 189.0% | 66.6% | 80.8% | **95.3%** | 1 | **WARN** |
-| Peak Roll Excursion | <= 90% | 66.5% | 22.4% | 47.9% | **66.0%** | 0 | **PASS** |
+| Peak Angular Accel | <= 90% | 189.0% | 66.5% | 77.9% | **86.3%** | 0 | **PASS** |
+| Peak Roll Excursion | <= 90% | 66.5% | 22.4% | 47.9% | **65.9%** | 0 | **PASS** |
 | Grid-Fin Hinge Moment | <= 90% | 13.2% | 2.7% | 3.5% | **3.8%** | 0 | **PASS** |
 | Touchdown Pos Error | <= 90% | 2664.1% | 3.3% | 10.4% | **41.3%** | 0 | **PASS** |
 | Touchdown Vert Speed | <= 90% | 82.5% | 54.4% | 66.6% | **68.8%** | 0 | **PASS** |
-| Touchdown Horiz Speed | <= 90% | 302.9% | 11.2% | 43.6% | **57.5%** | 0 | **PASS** |
-| Touchdown Contact Tilt | <= 90% | 76.7% | 5.4% | 25.4% | **39.8%** | 0 | **PASS** |
-| Touchdown Contact Rate | <= 90% | 105.5% | 22.3% | 64.6% | **75.2%** | 0 | **PASS** |
-| Landing Leg Stroke | <= 90% | 100.8% | 32.0% | 44.9% | **48.8%** | 0 | **PASS** |
+| Touchdown Horiz Speed | <= 90% | 302.9% | 11.2% | 44.1% | **57.4%** | 0 | **PASS** |
+| Touchdown Contact Tilt | <= 90% | 76.7% | 5.4% | 25.1% | **39.8%** | 0 | **PASS** |
+| Touchdown Contact Rate | <= 90% | 105.5% | 22.2% | 64.0% | **74.6%** | 0 | **PASS** |
+| Landing Leg Stroke | <= 90% | 100.8% | 32.0% | 44.9% | **48.6%** | 0 | **PASS** |
 | Landing Leg Force | <= 90% | 502.2% | 19.1% | 25.2% | **25.9%** | 0 | **PASS** |
 | Touchdown Load (g) | <= 90% | 379.9% | 41.4% | 46.3% | **47.6%** | 0 | **PASS** |
 | Final Standing Tilt | <= 90% | 135.8% | 18.7% | 34.5% | **53.8%** | 0 | **PASS** |
-| Final Standing Speed | <= 90% | 2147.6% | 5.7% | 22.9% | **35.5%** | 0 | **PASS** |
-| Final Standing Rate | <= 90% | 1969.3% | 6.1% | 22.3% | **30.6%** | 0 | **PASS** |
-| Flex Tip Deflection | <= 90% | 2.5% | 1.3% | 2.2% | **2.4%** | 0 | **PASS** |
+| Final Standing Speed | <= 90% | 2147.6% | 5.7% | 23.0% | **35.5%** | 0 | **PASS** |
+| Final Standing Rate | <= 90% | 1969.3% | 6.1% | 22.3% | **29.2%** | 0 | **PASS** |
+| Flex Tip Deflection | <= 90% | 7.8% | 4.0% | 6.7% | **7.3%** | 0 | **PASS** |
 
 ## 3. Mass-Neutral Block 2 Hardware Trade (`Δm = 0.0 kg`)
 

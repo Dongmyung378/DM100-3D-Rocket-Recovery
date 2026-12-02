@@ -286,7 +286,7 @@ def plot_margin_audit_chart(
         color=b2_colors,
         edgecolor="#0F172A",
         linewidth=0.5,
-        label="v3.1.0 Block 2 Max (mc-1000, Blue=Prop <=95%, Green=Safety <=90%)",
+        label="v4.1.1 Block 2 Max (mc-1000, Blue=Prop <=95%, Green=Safety <=90%)",
     )
     ax.scatter(
         v31_p99,
