@@ -288,6 +288,9 @@ public:
     CausalWavePredictor3DCpp wave_predictor_{};
     bool asds_mode_active_{false};
     bool asds_mode_selected_{false};
+    bool has_last_deck_om_{false};
+    double last_deck_om_t_s_{0.0};
+    Vec3 last_deck_om_w_{0.0, 0.0, 0.0};
     Vec2 asds_target_xy_{358'000.0, -5'600.0};
     double asds_deck_mean_z_m_{4.0};
 
@@ -374,6 +377,9 @@ public:
         asds_deck_mean_z_m_ = gv2.asds_deck_mean_z_m;
         asds_mode_active_ = gv2.use_asds_landing && (!gv2.asds_auto_select);
         asds_mode_selected_ = false;
+        has_last_deck_om_ = false;
+        last_deck_om_t_s_ = 0.0;
+        last_deck_om_w_ = {0.0, 0.0, 0.0};
         wave_predictor_.reset(
             asds_target_xy_, asds_deck_mean_z_m_, gnc_v2.use_block2_margin_hardening
         );
@@ -440,6 +446,9 @@ public:
                 pkt.deck_quat_wxyz,
                 pkt.deck_omega_world_rad_s
             );
+            has_last_deck_om_ = true;
+            last_deck_om_t_s_ = pkt.deck_datalink_time_s;
+            last_deck_om_w_ = pkt.deck_omega_world_rad_s;
         }
 
         if (fdir_enabled) {
@@ -2726,6 +2735,16 @@ private:
             v_d = deck_now.vel_enu_m_s;
             n_d = deck_now.normal_enu;
             om_d_w = deck_lead_om.omega_world_rad_s;
+            if (gnc_v2.use_block2_margin_hardening && has_last_deck_om_) {
+                const double dt_om_age = std::max(0.0, est.time_s - last_deck_om_t_s_);
+                if (dt_om_age < 2.0) {
+                    const DeckPredictionCpp deck_at_meas = current_deck_pred(last_deck_om_t_s_);
+                    const double w_anchor = std::exp(-dt_om_age / 1.0);
+                    om_d_w[0] += w_anchor * (last_deck_om_w_[0] - deck_at_meas.omega_world_rad_s[0]);
+                    om_d_w[1] += w_anchor * (last_deck_om_w_[1] - deck_at_meas.omega_world_rad_s[1]);
+                    om_d_w[2] += w_anchor * (last_deck_om_w_[2] - deck_at_meas.omega_world_rad_s[2]);
+                }
+            }
             const double w_dvel = gnc_v2.use_block2_margin_hardening
                                       ? smoothstep((45.0 - h_vref) / 22.0)
                                       : smoothstep((35.0 - h_vref) / 20.0);
@@ -3144,20 +3163,33 @@ private:
                 Vec2 p_stop_xy{};
                 double vb_mid_env = 0.0;
                 if (gnc_v2.use_structural_filter) {
-                    p_stop_xy = {p_xy[0] + 2.40 * v_xy[0], p_xy[1] + 2.40 * v_xy[1]};
+                    if (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) {
+                        const double p_cap_mid = 0.80 + 1.50 * smoothstep((h_vref - 6.0) / 10.0);
+                        const double p_sc =
+                            (r_xy > p_cap_mid && r_xy > 1e-6) ? (p_cap_mid / r_xy) : 1.0;
+                        p_stop_xy = {
+                            p_xy[0] * p_sc + 4.20 * v_xy[0], p_xy[1] * p_sc + 4.20 * v_xy[1]
+                        };
+                    } else {
+                        p_stop_xy = {p_xy[0] + 2.40 * v_xy[0], p_xy[1] + 2.40 * v_xy[1]};
+                    }
                     const double r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
                     const double v_xy_spd = std::hypot(v_xy[0], v_xy[1]);
                     const double r_vb_eff =
                         asds_mode_active_
                             ? (gnc_v2.use_block2_margin_hardening
-                                   ? std::max({r_xy, 1.05 * r_stop, 2.8 * v_xy_spd})
+                                   ? std::max({r_xy, 1.05 * r_stop, 3.2 * v_xy_spd})
                                    : std::max(r_xy, 0.75 * r_stop))
                             : r_xy;
                     const double r_stop_thr =
                         (asds_mode_active_ && gnc_v2.use_block2_margin_hardening)
-                            ? (1.50 - 0.85 * smoothstep((v_xy_spd - 0.30) / 0.30))
+                            ? (1.50 - 1.05 * smoothstep((v_xy_spd - 0.25) / 0.25))
                             : 1.50;
-                    vb_mid_env = smoothstep((h_vref - 3.2) / 5.5) *
+                    const double h_mid_env =
+                        (asds_mode_active_ && gnc_v2.use_block2_margin_hardening)
+                            ? smoothstep((h_vref - 2.6) / 4.2)
+                            : smoothstep((h_vref - 3.2) / 5.5);
+                    vb_mid_env = h_mid_env *
                                  smoothstep((r_vb_eff - (asds_mode_active_ ? 1.5 : 2.0)) / 2.0) *
                                  smoothstep((r_stop - r_stop_thr) / 2.0);
                 } else {
@@ -3167,9 +3199,11 @@ private:
                                  smoothstep((r_xy - 2.0) / 2.0) *
                                  smoothstep((r_stop - 1.2) / 1.8);
                 }
+                const double k_mid_deg =
+                    (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) ? 1.05 : 0.75;
                 Vec2 th_vb_mid{
-                    -deg2rad(0.75) * p_stop_xy[0] * vb_mid_env,
-                    -deg2rad(0.75) * p_stop_xy[1] * vb_mid_env,
+                    -deg2rad(k_mid_deg) * p_stop_xy[0] * vb_mid_env,
+                    -deg2rad(k_mid_deg) * p_stop_xy[1] * vb_mid_env,
                 };
                 const double mid_nrm = std::hypot(th_vb_mid[0], th_vb_mid[1]);
                 if (mid_nrm > deg2rad(2.40) && mid_nrm > 1e-12) {

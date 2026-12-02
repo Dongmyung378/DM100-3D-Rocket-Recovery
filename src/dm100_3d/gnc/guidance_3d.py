@@ -299,6 +299,9 @@ class RtlsController3D:
             self.gnc_v2.use_asds_landing and (not self.gnc_v2.asds_auto_select)
         )
         self._asds_mode_selected: bool = False
+        self._has_last_deck_om: bool = False
+        self._last_deck_om_t_s: float = 0.0
+        self._last_deck_om_w: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._asds_target_xy: tuple[float, float] = (
             float(self.gnc_v2.asds_anchor_xy_m[0]),
             float(self.gnc_v2.asds_anchor_xy_m[1]),
@@ -1876,6 +1879,19 @@ class RtlsController3D:
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
             om_d_w = deck_lead_om.omega_world_rad_s
+            if self.gnc_v2.use_block2_margin_hardening and self._has_last_deck_om:
+                dt_om_age = max(0.0, est.time_s - self._last_deck_om_t_s)
+                if dt_om_age < 2.0:
+                    deck_at_meas = self._current_deck_pred(self._last_deck_om_t_s)
+                    w_anchor = exp(-dt_om_age / 1.0)
+                    om_d_w = (
+                        om_d_w[0]
+                        + w_anchor * (self._last_deck_om_w[0] - deck_at_meas.omega_world_rad_s[0]),
+                        om_d_w[1]
+                        + w_anchor * (self._last_deck_om_w[1] - deck_at_meas.omega_world_rad_s[1]),
+                        om_d_w[2]
+                        + w_anchor * (self._last_deck_om_w[2] - deck_at_meas.omega_world_rad_s[2]),
+                    )
             w_dvel = (
                 _smoothstep((45.0 - h_vref) / 22.0)
                 if self.gnc_v2.use_block2_margin_hardening
@@ -2339,12 +2355,17 @@ class RtlsController3D:
                 # Gentle off-pad centering lean (<= 2.40 deg, smoothly zeroed before final braking;
                 # v2 CSI loop uses longer 2.4 s velocity lead & h > 5 m fade so body unwinds early)
                 if self.gnc_v2.use_structural_filter:
-                    p_stop_xy = p_xy + 2.40 * v_xy
+                    if self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening:
+                        p_cap_mid = 0.80 + 1.50 * _smoothstep((h_vref - 6.0) / 10.0)
+                        p_sc = (p_cap_mid / r_xy) if (r_xy > p_cap_mid and r_xy > 1e-6) else 1.0
+                        p_stop_xy = p_xy * p_sc + 4.20 * v_xy
+                    else:
+                        p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
                     v_xy_spd = float(np.linalg.norm(v_xy))
                     r_vb_eff = (
                         (
-                            max(r_xy, 1.05 * r_stop, 2.8 * v_xy_spd)
+                            max(r_xy, 1.05 * r_stop, 3.2 * v_xy_spd)
                             if self.gnc_v2.use_block2_margin_hardening
                             else max(r_xy, 0.75 * r_stop)
                         )
@@ -2352,12 +2373,17 @@ class RtlsController3D:
                         else r_xy
                     )
                     r_stop_thr = (
-                        1.50 - 0.85 * _smoothstep((v_xy_spd - 0.30) / 0.30)
+                        1.50 - 1.05 * _smoothstep((v_xy_spd - 0.25) / 0.25)
                         if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
                         else 1.50
                     )
+                    h_mid_env = (
+                        _smoothstep((h_vref - 2.6) / 4.2)
+                        if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
+                        else _smoothstep((h_vref - 3.2) / 5.5)
+                    )
                     vb_mid_env = (
-                        _smoothstep((h_vref - 3.2) / 5.5)
+                        h_mid_env
                         * _smoothstep((r_vb_eff - (1.5 if self._asds_mode_active else 2.0)) / 2.0)
                         * _smoothstep((r_stop - r_stop_thr) / 2.0)
                     )
@@ -2369,7 +2395,12 @@ class RtlsController3D:
                         * _smoothstep((r_xy - 2.0) / 2.0)
                         * _smoothstep((r_stop - 1.2) / 1.8)
                     )
-                th_vb_mid = -radians(0.75) * p_stop_xy * vb_mid_env
+                k_mid_deg = (
+                    1.05
+                    if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
+                    else 0.75
+                )
+                th_vb_mid = -radians(k_mid_deg) * p_stop_xy * vb_mid_env
                 mid_nrm = float(np.linalg.norm(th_vb_mid))
                 if mid_nrm > radians(2.40) and mid_nrm > 1e-12:
                     th_vb_mid *= radians(2.40) / mid_nrm
@@ -3052,6 +3083,13 @@ class RtlsController3D:
                 telemetry.deck_vel_enu_m_s,
                 telemetry.deck_quat_wxyz,
                 telemetry.deck_omega_world_rad_s,
+            )
+            self._has_last_deck_om = True
+            self._last_deck_om_t_s = float(telemetry.deck_datalink_time_s)
+            self._last_deck_om_w = (
+                float(telemetry.deck_omega_world_rad_s[0]),
+                float(telemetry.deck_omega_world_rad_s[1]),
+                float(telemetry.deck_omega_world_rad_s[2]),
             )
 
         # M3 Strictly Causal FDIR update (Engine-Out & Grid-Fin Jam)
