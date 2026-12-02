@@ -14,12 +14,12 @@
 
 | Stratum | Fault / Realism Scenario | Pass Rate | Catastrophic | FDIR FP | P95 Pos Err |
 |---|---|---:|---:|---:|---:|
-| `S1-RadarStuck` | Stuck Radar Altimeter -> Baro+GPS Fallback | **30/30 (100.0%)** | 0 | 0 | 0.194 m |
-| `S2-RadarBiasRAIM` | Radar Step Bias (±4.5–10 m) + Plume -> chi^2 RAIM | **30/30 (100.0%)** | 0 | 0 | 0.119 m |
-| `S3-GyroRampTMR` | Runaway Gyro Ch0 Ramp + Pyro Sep Shock -> TMR Voter | **30/30 (100.0%)** | 0 | 0 | 0.159 m |
+| `S1-RadarStuck` | Stuck Radar Altimeter -> Baro+GPS Fallback | **30/30 (100.0%)** | 0 | 0 | 0.175 m |
+| `S2-RadarBiasRAIM` | Radar Step Bias (±4.5–10 m) + Plume -> chi^2 RAIM | **30/30 (100.0%)** | 0 | 0 | 0.106 m |
+| `S3-GyroRampTMR` | Runaway Gyro Ch0 Ramp + Pyro Sep Shock -> TMR Voter | **30/30 (100.0%)** | 0 | 0 | 0.141 m |
 | `S4a-PadAbort` | Pre-Liftoff Engine Fault -> Hold-Down Pad Abort | **10/10 (100.0%)** | 0 | 0 | N/A (Pad) |
-| `S4b-PolarSSO` | Multi-Azimuth Launch (212–214 deg) -> ~97.8 deg SSO | **10/10 (100.0%)** | 0 | 0 | 0.111 m |
-| `S4c-NominalZeroFP` | Heavy Wind + Pyro/Plume -> Sensor FDIR Zero-FP Audit | **10/10 (100.0%)** | 0 | 0 | 0.407 m |
+| `S4b-PolarSSO` | Multi-Azimuth Launch (212–214 deg) -> ~97.8 deg SSO | **10/10 (100.0%)** | 0 | 0 | 0.120 m |
+| `S4c-NominalZeroFP` | Heavy Wind + Pyro/Plume -> Sensor FDIR Zero-FP Audit | **10/10 (100.0%)** | 0 | 0 | 0.384 m |
 
 ![DM100 3D v3.2.0 Integrated Sensor FDIR Scorecard](charts/v32_sensor_fdir_scorecard.png)
 

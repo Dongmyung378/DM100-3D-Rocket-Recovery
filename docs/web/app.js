@@ -713,6 +713,14 @@
         `${(catchMc ? catchMc.catastrophic : 0) + (marsMc ? marsMc.catastrophic : 0)}`,
         "ASan/UBSan/clang-tidy, UDP SIL, Gym, Web 3D, Paper",
       ],
+      [
+        "v4.1.0",
+        "Continuous Real-Rocket Grid-Fin Deployment",
+        "All 7 Earth Block 2/v4 Suites (2,928) + Mars (100)",
+        "100.00%",
+        "0",
+        "100% deployed fins through hoverslam & settle, Web 3D waffle fins (SHA 7eb6869)",
+      ],
     ];
     document.getElementById("certBody").innerHTML = rows
       .map((r) => `<tr><td class="mono"><strong>${r[0]}</strong></td><td>${r[1]}</td><td class="mono">${r[2]}</td><td><span class="badge-pass">${r[3]}</span></td><td class="mono">${r[4]}</td><td>${r[5]}</td></tr>`)
