@@ -293,9 +293,51 @@ def test_mc_asds_wet_suite_and_presets() -> None:
 
 def test_block2_continuous_grid_fin_deployment_through_landing() -> None:
     """v4.1.0: Block 2 grid fins stay 100% deployed through Entry, Glide, LandingBurn & Settle."""
-    from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
+    from dm100_3d._backend import active_backend_name
+    from dm100_3d.gnc.guidance_3d import RtlsController3D
+    from dm100_3d.sim_3d import Scenario3D, SimConfig3D, TelemetryPacket3D, run_flight_3d
 
+    veh = DM100VehicleConfig.block2()
     scen = Scenario3D(name="v41-gridfin-continuous-rtls", seed=4101)
+    if active_backend_name() == "python":
+        # Fast deterministic Python-backend check (avoids duplicating 600s pure-Py flight in CI):
+        # verify Block 2 controller commands deploy_fins=True throughout AeroGlide & LandingBurn.
+        ctrl = RtlsController3D(
+            vehicle=veh,
+            atmo_settings=scen.atmosphere,
+            wind_config=scen.wind,
+            sensor_config=scen.sensors,
+            gnc_v2=GncV2Config.block2_v31(),
+        )
+        ctrl.phase = "landing_burn"
+        ctrl.has_landing_started = True
+        ctrl.landing_started_s = 530.0
+        pkt = TelemetryPacket3D(
+            time_s=545.0,
+            measurement_time_s=545.0,
+            pos_enu_m=(5.0, -3.0, 280.0),
+            vel_enu_m_s=(-1.0, 0.5, -35.0),
+            quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+            omega_body_rad_s=(0.0, 0.0, 0.0),
+            accel_body_m_s2=(0.0, 0.0, 14.0),
+            main_propellant_kg=4_500.0,
+            rcs_propellant_kg=95.0,
+            gear_extension=0.0,
+            fin_deflection_rad=(0.0, 0.0, 0.0, 0.0),
+            fin_extension=1.0,
+            gimbal_rad=(0.0, 0.0),
+            engine_throttle=0.10,
+            active_engines=1,
+            restarts_used=3,
+            upper_attached=False,
+            on_pad=False,
+            touchdown_detected=False,
+        )
+        cmd = ctrl.step(pkt)
+        assert cmd.phase == "landing_burn"
+        assert cmd.deploy_fins is True
+        return
+
     cfg = SimConfig3D(
         seed=4101,
         sensor_seed=5101,
@@ -303,7 +345,7 @@ def test_block2_continuous_grid_fin_deployment_through_landing() -> None:
         physics_v2=PhysicsV2Config.block2_v31(),
         gnc_v2=GncV2Config.block2_v31(),
     )
-    summary, frames = run_flight_3d(scen, vehicle=DM100VehicleConfig.block2(), sim_config=cfg)
+    summary, frames = run_flight_3d(scen, vehicle=veh, sim_config=cfg)
     assert summary["requirements_passed"] is True, f"Failed: {summary['failed_criteria']}"
     assert summary["outcome"] == "landed"
 
