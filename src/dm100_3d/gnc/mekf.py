@@ -1190,6 +1190,7 @@ class CausalEstimator3D:
                 and (not pkt.upper_attached)
                 and (0.01 <= pkt.engine_throttle < 0.12)
                 and (pkt.fin_extension > 0.5)
+                and ((not self.gnc_v2.use_block2_margin_hardening) or (float(self.p[2]) > 5_000.0))
             )
             block2_ign_dob = (
                 self.gnc_v2.use_block2_margin_hardening

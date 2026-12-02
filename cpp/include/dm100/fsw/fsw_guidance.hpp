@@ -1405,7 +1405,9 @@ public:
                 const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
 
                 const bool deploy_fins_gl =
-                    h > h_ignite + ((asds_mode_active_ || gnc_v2.use_structural_filter) ? 100.0 : 240.0);
+                    gnc_v2.use_block2_margin_hardening
+                        ? true
+                        : (h > h_ignite + ((asds_mode_active_ || gnc_v2.use_structural_filter) ? 100.0 : 240.0));
                 const double hi_q_gl = (gnc_v2.use_structural_filter && !has_fj_gl)
                                            ? smoothstep((q_pa - 6'000.0) / 7'000.0)
                                            : 0.0;
@@ -1950,6 +1952,29 @@ private:
         );
         Vec3 btau_b = ba.tau_body_nm;
         const double q_pa = ba.q_pa;
+        const bool passive_low_q_fins = gnc_v2.use_block2_margin_hardening &&
+                                        (!est.upper_attached) && est.fin_extension >= 0.05 &&
+                                        (q_pa < vehicle.fin_control_min_q_pa);
+        if (passive_low_q_fins) {
+            const auto fa_lo = forces::compute_fins_aero_3d(
+                est.pos_enu_m[2],
+                est.vel_enu_m_s,
+                r_wb,
+                om_b,
+                cg,
+                est.fin_deflection_rad,
+                est.fin_extension,
+                *forecast_atmo,
+                *forecast_wind,
+                est.time_s,
+                force_params,
+                1.0,
+                false,
+                {0.0, 0.0, 0.0},
+                {0.0, 0.0, 0.0}
+            );
+            btau_b = v3_add(btau_b, fa_lo.tau_body_nm);
+        }
 
         const Vec4 q_des = coords::normalize_quat_wxyz(target_quat_wxyz, true);
         Vec4 q_err = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(q_est), q_des);
@@ -2092,10 +2117,11 @@ private:
         alloc_in.sizing_thrust_n = sizing_t;
         alloc_in.fin_arm_z_m = vehicle.fin_station_m - cg;
         alloc_in.dynamic_pressure_pa = q_pa;
-        alloc_in.fin_extension = est.fin_extension;
+        alloc_in.fin_extension = passive_low_q_fins ? 0.0 : est.fin_extension;
         alloc_in.alpha_retro_xy_rad = {ax_ret, ay_ret};
         alloc_in.rcs_available = (est.rcs_propellant_kg > 0.0);
-        alloc_in.allow_fin_allocation = opts.allow_fin && (est.fin_extension >= 0.05);
+        alloc_in.allow_fin_allocation =
+            opts.allow_fin && (!passive_low_q_fins) && (est.fin_extension >= 0.05);
         alloc_in.has_thrust_tilt_cmd = opts.has_thrust_tilt;
         alloc_in.thrust_tilt_cmd_body_xy = opts.thrust_tilt_cmd_body_xy;
         alloc_in.current_gimbal_rad = est.gimbal_rad;
@@ -3144,9 +3170,30 @@ private:
                     0.0,
                     {0.0, 0.0, 0.0}
                 );
+                Vec3 fa0_f_w{0.0, 0.0, 0.0};
+                if (gnc_v2.use_block2_margin_hardening && est.fin_extension >= 0.05) {
+                    const auto fa0 = forces::compute_fins_aero_3d(
+                        est.pos_enu_m[2],
+                        est.vel_enu_m_s,
+                        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                        {0.0, 0.0, 0.0},
+                        cg,
+                        {0.0, 0.0, 0.0, 0.0},
+                        est.fin_extension,
+                        *forecast_atmo,
+                        *forecast_wind,
+                        est.time_s,
+                        force_params,
+                        1.0,
+                        false,
+                        {0.0, 0.0, 0.0},
+                        {0.0, 0.0, 0.0}
+                    );
+                    fa0_f_w = fa0.f_world_n;
+                }
                 const Vec2 a_wind_xy{
-                    ba0.f_world_n[0] / mass + land_bxy_smooth_[0] + a_cor[0],
-                    ba0.f_world_n[1] / mass + land_bxy_smooth_[1] + a_cor[1],
+                    (ba0.f_world_n[0] + fa0_f_w[0]) / mass + land_bxy_smooth_[0] + a_cor[0],
+                    (ba0.f_world_n[1] + fa0_f_w[1]) / mass + land_bxy_smooth_[1] + a_cor[1],
                 };
                 const double wt_lim = deg2rad(1.8);
                 const Vec2 raw_wt{
@@ -3225,8 +3272,10 @@ private:
                         ba0.f_world_n[0] + 0.5 * mass * land_bxy_smooth_[0],
                         ba0.f_world_n[1] + 0.5 * mass * land_bxy_smooth_[1],
                     };
+                    const double arm_fin = vehicle.fin_station_m - vehicle.gear_foot_station_m;
                     Vec2 th_eq_xy{
-                        (arm_cp / k_rot) * f_wind_xy[0], (arm_cp / k_rot) * f_wind_xy[1]
+                        (arm_cp * f_wind_xy[0] + arm_fin * fa0_f_w[0]) / k_rot,
+                        (arm_cp * f_wind_xy[1] + arm_fin * fa0_f_w[1]) / k_rot,
                     };
                     const double eq_nrm = std::hypot(th_eq_xy[0], th_eq_xy[1]);
                     const double eq_cap = deg2rad(1.10);
@@ -3278,7 +3327,10 @@ private:
                     0.90 * vehicle.rcs_torque_limit_nm / std::max(lever * mass, 1.0);
                 double closing = 0.0;
                 if (gnc_v2.use_structural_filter) {
-                    const double v_ground_safe = 0.10 + 0.65 * ax_lim_rcs * std::max(t_rem - 0.35, 0.0);
+                    const double v_ground_safe =
+                        (asds_mode_active_ && gnc_v2.use_block2_margin_hardening)
+                            ? (0.06 + 0.42 * ax_lim_rcs * std::max(t_rem - 0.55, 0.0))
+                            : (0.10 + 0.65 * ax_lim_rcs * std::max(t_rem - 0.35, 0.0));
                     const double v_deck_cap = 0.08 + 3.2 * smoothstep((h_vref - 0.5) / 1.8);
                     closing = std::min({
                         0.65 * r_xy,
@@ -3754,9 +3806,15 @@ private:
         }
         opts.has_accel_limit = true;
         opts.accel_limit_deg_s2 = land_acc_lim;
-        const bool block2_fin_handoff = est.engine_throttle < 0.18;
+        const bool has_fj_land =
+            fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
+                             fdir.fin_jammed[2] || fdir.fin_jammed[3]);
+        const bool block2_fin_handoff =
+            (!landing_single_engine) && (el_lb < 1.8) && (est.engine_throttle < 0.18);
+        const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
-                             ? (block2_fin_handoff && est.fin_extension >= 0.05 && h > 300.0)
+                             ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
+                                est.fin_extension >= 0.05)
                              : (est.fin_extension >= 0.05 && h > 300.0);
         opts.has_thrust_tilt = has_thrust_tilt;
         opts.thrust_tilt_cmd_body_xy = thrust_tilt_body_xy;
@@ -3805,7 +3863,7 @@ private:
         cmd.gimbal_rad = att.gimbal_rad;
         cmd.rcs_torque_nm = att.rcs_torque_body_nm;
         cmd.fin_deflection_rad = att.fin_deflection_rad;
-        cmd.deploy_fins = false;
+        cmd.deploy_fins = gnc_v2.use_block2_margin_hardening;
         cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
         cmd.phase = abi::PhaseId::LandingBurn;
         cmd.has_engine_mask_7 = has_land_mask || meco3;

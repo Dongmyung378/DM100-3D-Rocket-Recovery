@@ -14,6 +14,7 @@
   // Three.js scene objects
   let renderer, scene, camera;
   let rocketGroup, plumeMesh, finGroup, legGroup, pinRingMesh, upperMesh;
+  let finFoldPivots = [], finDeflectPivots = [];
   let stage2Group, stage2PlumeMesh;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh;
   let orbitTheta = 0.72, orbitPhi = 1.08, orbitRadius = 85.0;
@@ -136,14 +137,59 @@
     skirt.position.y = -10.8;
     rocketGroup.add(skirt);
 
-    // 4 Titanium Grid Fins
+    // 4 Pivoted Titanium Waffle Grid Fins (smoothly unfold 0 -> 90 deg and actively deflect)
     finGroup = new THREE.Group();
+    finFoldPivots = [];
+    finDeflectPivots = [];
+    const finFrameMat = new THREE.MeshStandardMaterial({ color: 0xb8c7dc, metalness: 0.82, roughness: 0.24 });
+    const finGridMat = new THREE.MeshStandardMaterial({ color: 0x7a8ca6, metalness: 0.78, roughness: 0.30 });
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.25, 1.55), titanMat);
-      fin.position.set(Math.cos(a) * 2.15, 10.6, Math.sin(a) * 2.15);
-      fin.rotation.y = -a;
-      finGroup.add(fin);
+      const mount = new THREE.Group();
+      mount.position.set(Math.cos(a) * 1.58, 10.9, Math.sin(a) * 1.58);
+      mount.rotation.y = -a;
+
+      // Hinge actuator collar on interstage
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.20, 0.42, 12), darkMat);
+      collar.rotation.z = Math.PI / 2;
+      collar.position.set(0.08, 0, 0);
+      mount.add(collar);
+
+      // Fold pivot: -90 deg = folded flush down along hull, 0 deg = deployed horizontally outward
+      const foldPivot = new THREE.Group();
+      foldPivot.rotation.z = -Math.PI / 2;
+      mount.add(foldPivot);
+      finFoldPivots.push(foldPivot);
+
+      // Aerodynamic deflection pivot: rotates around radial span axis (+X)
+      const deflectPivot = new THREE.Group();
+      foldPivot.add(deflectPivot);
+      finDeflectPivots.push(deflectPivot);
+
+      // Titanium waffle grid-fin frame (span 1.75 m along +X, chord 1.32 m along Z, depth 0.24 m along Y)
+      const span = 1.75, chord = 1.32, depth = 0.24, bar = 0.085;
+      const xOff = 0.22;
+      const sideL = new THREE.Mesh(new THREE.BoxGeometry(span, depth, bar), finFrameMat);
+      sideL.position.set(xOff + span * 0.5, 0, -chord * 0.5);
+      const sideR = new THREE.Mesh(new THREE.BoxGeometry(span, depth, bar), finFrameMat);
+      sideR.position.set(xOff + span * 0.5, 0, chord * 0.5);
+      const tipBar = new THREE.Mesh(new THREE.BoxGeometry(bar, depth, chord + bar), finFrameMat);
+      tipBar.position.set(xOff + span, 0, 0);
+      const rootBar = new THREE.Mesh(new THREE.BoxGeometry(bar, depth, chord + bar), finFrameMat);
+      rootBar.position.set(xOff, 0, 0);
+      deflectPivot.add(sideL, sideR, tipBar, rootBar);
+
+      // Interior waffle grid lattice (3 spanwise x 3 chordwise ribs)
+      for (let k = 1; k <= 3; k++) {
+        const ribC = new THREE.Mesh(new THREE.BoxGeometry(0.055, depth * 0.88, chord), finGridMat);
+        ribC.position.set(xOff + (span * k) / 4, 0, 0);
+        deflectPivot.add(ribC);
+        const ribS = new THREE.Mesh(new THREE.BoxGeometry(span, depth * 0.88, 0.055), finGridMat);
+        ribS.position.set(xOff + span * 0.5, 0, -chord * 0.5 + (chord * k) / 4);
+        deflectPivot.add(ribS);
+      }
+
+      finGroup.add(mount);
     }
     rocketGroup.add(finGroup);
 
@@ -351,6 +397,9 @@
       prop: lerp(a.prop, b.prop),
       gear: lerp(a.gear || 0, b.gear || 0),
       fin: lerp(a.fin || 0, b.fin || 0),
+      fin_def: (a.fin_def || b.fin_def)
+        ? [0, 1, 2, 3].map((k) => lerp((a.fin_def && a.fin_def[k]) || 0, (b.fin_def && b.fin_def[k]) || 0))
+        : [0, 0, 0, 0],
       up: a.up,
       ph: a.ph,
       mach: a.mach !== undefined ? lerp(a.mach, b.mach) : undefined,
@@ -486,7 +535,17 @@
     } else {
       stage2Group.visible = false;
     }
-    finGroup.visible = (fr.fin || 0) > 0.05;
+    const isMars = m.environment === "mars_crater";
+    const finExt = isMars ? 0.0 : Math.max(0.0, Math.min(1.0, fr.fin || 0));
+    const finDefs = fr.fin_def || [0, 0, 0, 0];
+    finGroup.visible = !isMars;
+    if (!isMars) {
+      const foldAngle = -(1.0 - finExt) * (Math.PI / 2);
+      for (let i = 0; i < 4; i++) {
+        if (finFoldPivots[i]) finFoldPivots[i].rotation.z = foldAngle;
+        if (finDeflectPivots[i]) finDeflectPivots[i].rotation.x = finDefs[i] || 0;
+      }
+    }
     legGroup.visible = m.environment !== "chopstick_tower" && (fr.gear || 0) > 0.05;
     pinRingMesh.visible = m.environment === "chopstick_tower";
 
@@ -515,6 +574,8 @@
     document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s (M${fr.mach.toFixed(2)})` : `${fr.spd.toFixed(1)} m/s`;
     document.getElementById("hudThr").textContent = `${(thr * 100).toFixed(0)}%`;
     document.getElementById("hudProp").textContent = `${fr.prop.toFixed(0)} kg`;
+    const hudFinsEl = document.getElementById("hudFins");
+    if (hudFinsEl) hudFinsEl.textContent = isMars ? "N/A" : `${(finExt * 100).toFixed(0)}%`;
     document.getElementById("hudPhase").textContent = fr.ph;
 
     // Camera target
@@ -720,6 +781,18 @@
         orbitRadius = 95;
       }
     });
+    const btnEntryFins = document.getElementById("btnEntryFins");
+    if (btnEntryFins) {
+      btnEntryFins.addEventListener("click", () => {
+        const m = bundle.replays[activeMissionKey];
+        const finFr = m.frames.find((x) => (x.fin || 0) > 0.02 || String(x.ph).toLowerCase() === "entry_burn");
+        if (finFr) {
+          simTime = Math.max(0, finFr.t - 1.5);
+          camMode = "follow";
+          orbitRadius = 52;
+        }
+      });
+    }
     document.getElementById("btnTerminal").addEventListener("click", () => {
       const m = bundle.replays[activeMissionKey];
       simTime = Math.max(0, m.frames[m.frames.length - 1].t - 24.0);
