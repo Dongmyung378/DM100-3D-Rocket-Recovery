@@ -46,7 +46,7 @@ def test_v40_fsw_abi_400_and_sil_isolation() -> None:
 
     cpp = get_cpp_backend()
     if cpp is not None:
-        assert cpp.fsw_abi_version() == 400
+        assert cpp.fsw_abi_version() >= 420
 
 
 def test_v40_chopstick_arms_cpp_python_parity() -> None:

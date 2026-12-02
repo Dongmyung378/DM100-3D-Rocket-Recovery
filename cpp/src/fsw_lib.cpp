@@ -13,12 +13,11 @@
 #include "dm100/fsw/fsw_guidance.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
-#include "dm100/v40_nextgen.hpp"
 
 namespace dm100::fsw {
 
 int fsw_abi_version() noexcept {
-    return 400;
+    return 420;
 }
 
 std::size_t fsw_controller_sizeof() noexcept {

@@ -271,6 +271,7 @@ class RtlsController3D:
                 control_dt_s=self.settings.control_dt_s,
                 observation_delay_steps=self.sensor_config.observation_delay_steps,
                 action_delay_steps=self.sensor_config.action_delay_steps,
+                allow_powered_fin_jam_fdir=self.gnc_v2.use_block2_margin_hardening,
             )
             if self.gnc_v2.use_fdir_v2
             else None

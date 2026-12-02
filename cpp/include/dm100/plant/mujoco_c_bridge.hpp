@@ -222,13 +222,14 @@ public:
     bool upper_attached{true};
     bool struts_active{false};
     abi::MassProperties3DCpp current_mp{};
+    const MuJoCoApi* api_{nullptr};
 
     void bind(
         std::uintptr_t model_addr,
         std::uintptr_t data_addr,
         std::uintptr_t const_data_addr
     ) {
-        (void)MuJoCoApi::instance();  // Force symbol load + version check
+        api_ = &MuJoCoApi::instance();  // Force symbol load + version check once outside noexcept
         m = reinterpret_cast<mjModel*>(model_addr);
         d = reinterpret_cast<mjData*>(data_addr);
         const_d = reinterpret_cast<mjData*>(const_data_addr);
@@ -481,7 +482,7 @@ public:
             m->geom_rgba[4 * upper_vis_gid + 3] = is_upper_attached ? 0.85f : 0.0f;
         }
 
-        MuJoCoApi::instance().mj_setConst(m, const_d);
+        api_->mj_setConst(m, const_d);
         current_mp = mp;
         return mp;
     }
@@ -522,7 +523,7 @@ public:
             d->qpos[leg_qpos_adrs[i]] = 0.0;
             d->qvel[leg_dof_adrs[i]] = 0.0;
         }
-        MuJoCoApi::instance().mj_forward(m, d);
+        api_->mj_forward(m, d);
     }
 
     [[nodiscard]] ContactSampleCpp sample_contact() const noexcept {
@@ -536,7 +537,7 @@ public:
             return out;
         }
 
-        const auto& api = MuJoCoApi::instance();
+        const auto& api = *api_;
         Vec3 p_com{}, v_com{}, om_b{};
         Vec4 q{};
         get_com_state(p_com, v_com, q, om_b);
@@ -685,7 +686,7 @@ public:
             axfrc[5] = tau_w_barge[2];
         }
 
-        MuJoCoApi::instance().mj_step(m, d);
+        api_->mj_step(m, d);
         lock_stowed_legs();
     }
 

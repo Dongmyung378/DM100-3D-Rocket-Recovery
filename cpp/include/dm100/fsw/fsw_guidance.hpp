@@ -371,7 +371,14 @@ public:
         fdir_enabled = gv2.use_fdir_v2;
         if (fdir_enabled) {
             fdir.reset(
-                veh, gs.control_dt_s, sc.observation_delay_steps, sc.action_delay_steps
+                veh,
+                gs.control_dt_s,
+                sc.observation_delay_steps,
+                sc.action_delay_steps,
+                0.20,
+                0.030,
+                9000.0,
+                gv2.use_block2_margin_hardening
             );
         }
         asds_target_xy_ = gv2.asds_anchor_xy_m;
@@ -2732,11 +2739,12 @@ private:
         const double dt = sol.dt_s;
         const int k = std::min(n - 1, std::max(0, static_cast<int>(t_q / std::max(dt, 1e-6))));
         const double tau = clamp_val((t_q - static_cast<double>(k) * dt) / std::max(dt, 1e-6), 0.0, 1.0);
-        const Vec3& p0 = sol.pos_enu_m[static_cast<std::size_t>(k)];
-        const Vec3& p1 = sol.pos_enu_m[static_cast<std::size_t>(k + 1)];
-        const Vec3& v0 = sol.vel_enu_m_s[static_cast<std::size_t>(k)];
-        const Vec3& v1 = sol.vel_enu_m_s[static_cast<std::size_t>(k + 1)];
-        const Vec3& a_ref = sol.accel_enu_m_s2[static_cast<std::size_t>(k)];
+        const auto k_idx = static_cast<std::size_t>(k);
+        const Vec3& p0 = sol.pos_enu_m[k_idx];
+        const Vec3& p1 = sol.pos_enu_m[k_idx + 1];
+        const Vec3& v0 = sol.vel_enu_m_s[k_idx];
+        const Vec3& v1 = sol.vel_enu_m_s[k_idx + 1];
+        const Vec3& a_ref = sol.accel_enu_m_s2[k_idx];
         return {
             true,
             {p0[0] + tau * (p1[0] - p0[0]), p0[1] + tau * (p1[1] - p0[1]), p0[2] + tau * (p1[2] - p0[2])},
@@ -2960,7 +2968,7 @@ private:
         double az_net = 0.0;
         double a_t_sm = 0.0;
         Vec2 a_xy_cmd{0.0, 0.0};
-        double max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
+        double max_tilt = 0.0;
 
         if (!landing_single_engine) {
             const double v_sw = std::min(s.landing_v_switch_m_s, v_stage_b_cap);

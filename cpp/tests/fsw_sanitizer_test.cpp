@@ -1,24 +1,26 @@
-/// DM100 3D v4.0.0 Flight-Qualifiable FSW Standalone Sanitizer & SIL Verification Driver.
+/// DM100 3D v4.2.0 Flight-Qualifiable FSW Standalone Sanitizer & SIL Verification Driver.
 ///
 /// Built in CI with:
 ///   - AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`)
 ///   - Strict warnings-as-errors (`-Wall -Wextra -Werror`)
-///   - `clang-tidy` static analysis
+///   - `clang-tidy` static analysis across ALL `cpp/include/dm100/*` headers
 /// Links ONLY against `dm100_fsw` (ZERO MuJoCo, ZERO Python, ZERO Plant headers).
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
+#include "dm100/atmosphere_wind.hpp"
 #include "dm100/fsw/cbf_safety_filter.hpp"
+#include "dm100/fsw/fsw_allocator.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
-#include "dm100/v40_nextgen.hpp"
 
 namespace dm100::fsw {
 int fsw_abi_version() noexcept;
@@ -34,99 +36,348 @@ void check(bool cond, const char* msg) {
     }
 }
 
+void check_cmd_finite(const dm100::abi::ActuatorCommand3DCpp& cmd, const char* stage) {
+    check(std::isfinite(cmd.throttle_cmd), stage);
+    check(cmd.throttle_cmd >= 0.0 && cmd.throttle_cmd <= 1.0 + 1e-9, stage);
+    check(std::isfinite(cmd.gimbal_rad[0]) && std::isfinite(cmd.gimbal_rad[1]), stage);
+    for (int i = 0; i < 3; ++i) {
+        check(std::isfinite(cmd.rcs_torque_nm[i]), stage);
+    }
+    for (int i = 0; i < 4; ++i) {
+        check(std::isfinite(cmd.fin_deflection_rad[i]), stage);
+    }
+    check(std::isfinite(cmd.ullage_thrust_n), stage);
+}
+
+dm100::fsw::MlpPolicyWeightsCpp make_test_mlp_weights() {
+    dm100::fsw::MlpPolicyWeightsCpp w{};
+    w.obs_dim = dm100::fsw::kRlObsDim;
+    w.hidden1 = 32;
+    w.hidden2 = 32;
+    w.act_dim = dm100::fsw::kRlActDim;
+    w.obs_mean.assign(w.obs_dim, 0.0);
+    w.obs_std.assign(w.obs_dim, 1.0);
+    w.w1.assign(w.hidden1 * w.obs_dim, 0.01);
+    w.b1.assign(w.hidden1, 0.0);
+    w.w2.assign(w.hidden2 * w.hidden1, -0.005);
+    w.b2.assign(w.hidden2, 0.0);
+    w.w3.assign(w.act_dim * w.hidden2, 0.02);
+    w.b3.assign(w.act_dim, 0.0);
+    return w;
+}
+
 }  // namespace
 
 int main() {
     try {
-    using namespace dm100;
+        using namespace dm100;
 
-    // 1. ABI 400 & compile-time SIL sanity
-    check(fsw::fsw_abi_version() == 400, "fsw_abi_version() must be 400");
-    check(fsw::fsw_controller_sizeof() > 0, "fsw_controller_sizeof() > 0");
+        // 1. ABI 420 & pure FSW compile-time SIL sanity
+        check(fsw::fsw_abi_version() >= 420, "fsw_abi_version() must be >= 420");
+        check(fsw::fsw_controller_sizeof() > 0, "fsw_controller_sizeof() > 0");
 
-    // 2. Exercise 5-barrier Dykstra CBF-QP across 1,000 terminal states
-    for (int i = 0; i < 1000; ++i) {
-        fsw::CbfFilterInputCpp in{};
-        in.p_rel_xy = {0.8 - 0.001 * i, -0.4 + 0.0005 * i};
-        in.h_rel_m = 18.0 - 0.015 * i;
-        in.v_rel_xy = {-0.6, 0.3};
-        in.vz_rel_m_s = -4.5 + 0.003 * i;
-        in.u_des_enu = {0.2, -0.1, 12.5};
-        in.u_nominal_enu = {0.0, 0.0, 12.0};
-        in.gravity_m_s2 = kG0;
-        in.a_min_m_s2 = 8.0;
-        in.a_max_m_s2 = 28.0;
-        in.max_tilt_rad = 0.25;
-        in.v_td_target_m_s = 0.65;
-        in.pad_safe_radius_m = 6.0;
-        in.dt_s = 0.02;
-        const auto out = fsw::CbfSafetyFilter3DCpp::filter(in);
-        check(std::isfinite(out.u_safe_enu[0]), "CBF u_safe_x finite");
-        check(std::isfinite(out.u_safe_enu[1]), "CBF u_safe_y finite");
-        check(std::isfinite(out.u_safe_enu[2]), "CBF u_safe_z finite");
-    }
+        // 2. Exercise 5-barrier Dykstra CBF-QP across 1,000 terminal states
+        for (int i = 0; i < 1000; ++i) {
+            fsw::CbfFilterInputCpp in{};
+            in.p_rel_xy = {0.8 - 0.001 * i, -0.4 + 0.0005 * i};
+            in.h_rel_m = 18.0 - 0.015 * i;
+            in.v_rel_xy = {-0.6, 0.3};
+            in.vz_rel_m_s = -4.5 + 0.003 * i;
+            in.u_des_enu = {0.2, -0.1, 12.5};
+            in.u_nominal_enu = {0.0, 0.0, 12.0};
+            in.gravity_m_s2 = kG0;
+            in.a_min_m_s2 = 8.0;
+            in.a_max_m_s2 = 28.0;
+            in.max_tilt_rad = 0.25;
+            in.v_td_target_m_s = 0.65;
+            in.pad_safe_radius_m = 6.0;
+            in.dt_s = 0.02;
+            const auto out = fsw::CbfSafetyFilter3DCpp::filter(in);
+            check(std::isfinite(out.u_safe_enu[0]), "CBF u_safe_x finite");
+            check(std::isfinite(out.u_safe_enu[1]), "CBF u_safe_y finite");
+            check(std::isfinite(out.u_safe_enu[2]), "CBF u_safe_z finite");
+        }
 
-    // 3. Exercise 8-dim DP-aware ASDS wave predictor across 200 ticks
-    fsw::CausalWavePredictor3DCpp wp{};
-    wp.anchor_xy_m = {358'000.0, -5'600.0};
-    wp.deck_mean_z_m = 4.0;
-    wp.enable_dp_drift_basis = true;
-    for (int i = 0; i < 200; ++i) {
-        const double t = i * 0.02;
-        const Vec3 p{358'000.0 + 0.8 * std::sin(0.1 * t), -5'600.0, 4.0 + 0.7 * std::sin(0.72 * t)};
-        const Vec3 v{0.08 * std::cos(0.1 * t), 0.0, 0.7 * 0.72 * std::cos(0.72 * t)};
-        wp.observe(t, p, v, {1.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0});
-    }
-    const auto pred = wp.predict(5.5);
-    check(pred.valid && std::isfinite(pred.pos_enu_m[2]), "Wave predictor valid & finite");
+        // 3. Exercise 8-dim DP-aware ASDS wave predictor across 200 ticks
+        fsw::CausalWavePredictor3DCpp wp{};
+        wp.anchor_xy_m = {358'000.0, -5'600.0};
+        wp.deck_mean_z_m = 4.0;
+        wp.enable_dp_drift_basis = true;
+        for (int i = 0; i < 200; ++i) {
+            const double t = i * 0.02;
+            const Vec3 p{
+                358'000.0 + 0.8 * std::sin(0.1 * t),
+                -5'600.0 + 0.3 * std::cos(0.08 * t),
+                4.0 + 0.7 * std::sin(0.72 * t),
+            };
+            const Vec3 v{
+                0.08 * std::cos(0.1 * t),
+                -0.024 * std::sin(0.08 * t),
+                0.7 * 0.72 * std::cos(0.72 * t),
+            };
+            wp.observe(t, p, v, {1.0, 0.0, 0.0, 0.0}, {0.01, -0.01, 0.0});
+        }
+        const auto pred = wp.predict(5.5);
+        check(pred.valid && std::isfinite(pred.pos_enu_m[2]), "Wave predictor valid & finite");
 
-    // 4. Exercise Track A Mechazilla Chopstick Catch compliant twin-pin damper arms
-    v40::ChopstickCatchArmsCpp arms{};
-    v40::ChopstickCatchConfigCpp cc{};
-    cc.enabled = true;
-    arms.reset(cc);
-    Vec3 p_com{0.12, -0.08, 19.6};
-    Vec3 v_com{0.05, -0.04, -0.65};
-    Vec3 om_b{0.002, -0.001, 0.0};
-    const Mat3 r_id{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
-    const double mass = 10'200.0;
-    const double cg = 10.4;
-    for (int k = 0; k < 2500; ++k) {
-        const double dt = 0.002;
-        const auto out = arms.step(dt, k * dt, p_com, v_com, r_id, om_b, cg, mass, true);
-        const double thr = arms.engine_cutoff_latched ? 0.0 : (mass * kG0 * 0.92);
-        const Vec3 acc{
-            out.force_world_n[0] / mass,
-            out.force_world_n[1] / mass,
-            (out.force_world_n[2] + thr) / mass - kG0,
+        // 4. Exercise PriorityControlAllocator3DCpp (nominal 3x9 + Fin-Jam constrained 3x4 QP)
+        abi::VehicleConfigCpp veh{};
+        fsw::PriorityControlAllocator3DCpp alloc{};
+        alloc.init(veh);
+        {
+            fsw::Allocation3DInputCpp inp{};
+            inp.requested_torque_body_nm = {28'000.0, -19'000.0, 4'500.0};
+            inp.background_torque_body_nm = {-3'500.0, 2'100.0, -400.0};
+            inp.inertia_diag_kg_m2 = {4.2e5, 4.2e5, 1.8e4};
+            inp.lever_arm_m = 10.5;
+            inp.sizing_thrust_n =
+                3.0 * (veh.sea_level_thrust_n / static_cast<double>(veh.total_engines));
+            inp.fin_arm_z_m = 13.5;
+            inp.dynamic_pressure_pa = 18'000.0;
+            inp.fin_extension = 1.0;
+            inp.rcs_available = true;
+            inp.allow_fin_allocation = true;
+            inp.current_thrust_n = inp.sizing_thrust_n;
+            const auto nom = alloc.allocate(inp);
+            check(std::isfinite(nom.gimbal_rad[0]) && std::isfinite(nom.fin_deflection_rad[0]),
+                  "Allocator nominal finite");
+
+            inp.has_fin_jammed_mask = true;
+            inp.fin_jammed_mask = {true, false, false, false};
+            inp.fin_jammed_angles_rad = {deg2rad(11.0), 0.0, 0.0, 0.0};
+            inp.has_current_fin_deflection = true;
+            inp.current_fin_deflection_rad = {deg2rad(11.0), 0.0, 0.0, 0.0};
+            inp.has_fin_jam_elapsed = true;
+            inp.fin_jam_elapsed_s = 0.6;
+            const auto fj = alloc.allocate(inp);
+            check(std::isfinite(fj.fin_deflection_rad[1]) && std::isfinite(fj.allocated_torque_body_nm[2]),
+                  "Allocator fin-jam QP finite");
+        }
+
+        // 5. Exercise MlpPolicyCpp (build_terminal_rl_obs + forward)
+        fsw::MlpPolicyCpp mlp{};
+        mlp.load(make_test_mlp_weights());
+        check(mlp.loaded(), "MLP policy weights must load");
+        const auto rl_obs = fsw::build_terminal_rl_obs(
+            {3.5, -2.1},
+            180.0,
+            {-1.8, 0.9},
+            -28.0,
+            0.04,
+            -0.03,
+            {0.02, -0.01, 0.005},
+            1'400.0,
+            1.6,
+            {0.2, -0.1, 0.05},
+            {0.01, -0.02, 0.9997},
+            -0.35,
+            {0.01, 0.01, 0.0},
+            true,
+            true,
+            false,
+            false
+        );
+        const auto rl_act = mlp.forward(rl_obs);
+        check(
+            rl_act.valid && std::isfinite(rl_act.action[0]) && std::isfinite(rl_act.action[1]) &&
+                std::isfinite(rl_act.action[2]),
+            "MLP forward output finite"
+        );
+
+        // 6. Exercise CausalFdir3DCpp (Engine-Out & unpowered Fin-Jam + IMM)
+        fsw::CausalFdir3DCpp fdir{};
+        fdir.reset(veh, 0.02, 0, 0);
+        for (int k = 0; k < 25; ++k) {
+            const double t = 40.0 + k * 0.02;
+            abi::ActuatorCommand3DCpp c{};
+            c.throttle_cmd = 1.0;
+            c.active_engines = 7;
+            c.has_engine_mask_7 = true;
+            c.engine_mask_7 = {true, true, true, true, true, true, true};
+            fdir.record_command(c);
+
+            abi::TelemetryPacket3DCpp pkt{};
+            pkt.time_s = t;
+            pkt.measurement_time_s = t;
+            pkt.engine_throttle = 1.0;
+            pkt.active_engines = 7;
+            pkt.main_propellant_kg = 42'000.0;
+            pkt.has_chamber_p_7 = true;
+            // Engine #2 fails cleanly -> drops to 0 chamber pressure
+            pkt.engine_chamber_pressure_ratio_7 = {1.0, 1.0, 0.02, 1.0, 1.0, 1.0, 1.0};
+            const auto st = fdir.update(pkt, 12'000.0, {120.0, 0.0, 380.0}, {1'200.0, 0.0, 14'000.0},
+                                        {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 52'000.0);
+            if (k == 24) {
+                check(st.engine_failed_7[2], "CausalFdir3DCpp must detect engine #2 failure");
+                check(!st.engine_failed_7[0], "CausalFdir3DCpp must not false-trip healthy engine #0");
+            }
+        }
+        // Unpowered aero-glide fin jam check
+        fdir.reset(veh, 0.02, 0, 0);
+        for (int k = 0; k < 40; ++k) {
+            const double t = 280.0 + k * 0.02;
+            abi::ActuatorCommand3DCpp c{};
+            c.throttle_cmd = 0.0;
+            c.active_engines = 0;
+            c.deploy_fins = true;
+            c.fin_deflection_rad = {deg2rad(12.0), deg2rad(-4.0), deg2rad(3.0), deg2rad(-3.0)};
+            fdir.record_command(c);
+
+            abi::TelemetryPacket3DCpp pkt{};
+            pkt.time_s = t;
+            pkt.measurement_time_s = t;
+            pkt.upper_attached = false;
+            pkt.on_pad = false;
+            pkt.engine_throttle = 0.0;
+            pkt.active_engines = 0;
+            pkt.fin_extension = 1.0;
+            // Fin 0 jammed at -9 deg while commanded to +12 deg
+            pkt.fin_deflection_rad = {deg2rad(-9.0), deg2rad(-4.0), deg2rad(3.0), deg2rad(-3.0)};
+            pkt.main_propellant_kg = 5'500.0;
+            const auto st = fdir.update(pkt, 9'500.0, {-20.0, 5.0, -180.0}, {400.0, -40.0, 6'500.0},
+                                        {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 15'500.0);
+            if (k == 39) {
+                check(st.fin_jammed_4[0], "CausalFdir3DCpp must detect unpowered fin #0 jam");
+                check(!st.fin_jammed_4[1], "CausalFdir3DCpp must not false-trip healthy fin #1");
+            }
+        }
+        // Powered landing-burn fin jam check (v4.2 Block 2)
+        fdir.reset(veh, 0.02, 0, 0, 0.20, 0.030, 9000.0, true);
+        for (int k = 0; k < 25; ++k) {
+            const double t = 360.0 + k * 0.02;
+            abi::ActuatorCommand3DCpp c{};
+            c.throttle_cmd = 0.72;
+            c.active_engines = 3;
+            c.deploy_fins = true;
+            c.fin_deflection_rad = {deg2rad(6.0), deg2rad(-2.0), deg2rad(2.0), deg2rad(-2.0)};
+            fdir.record_command(c);
+
+            abi::TelemetryPacket3DCpp pkt{};
+            pkt.time_s = t;
+            pkt.measurement_time_s = t;
+            pkt.upper_attached = false;
+            pkt.on_pad = false;
+            pkt.engine_throttle = 0.72;
+            pkt.active_engines = 3;
+            pkt.fin_extension = 1.0;
+            // Fin 2 jammed at -10 deg during powered landing burn while commanded to +2 deg
+            pkt.fin_deflection_rad = {deg2rad(6.0), deg2rad(-2.0), deg2rad(-10.0), deg2rad(-2.0)};
+            pkt.main_propellant_kg = 3'100.0;
+            // Inject synthetic 3-engine ignition roll transient to ensure zero FP on healthy fins
+            pkt.omega_body_rad_s = {0.0, 0.0, (k % 2 == 0) ? 0.05 : -0.05};
+            const auto st = fdir.update(pkt, 4'500.0, {-8.0, 2.0, -90.0}, {40.0, -10.0, 950.0},
+                                        {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 13'100.0);
+            if (k == 24) {
+                check(st.fin_jammed_4[2], "CausalFdir3DCpp must detect powered landing-burn fin #2 jam");
+                check(!st.fin_jammed_4[0] && !st.fin_jammed_4[1] && !st.fin_jammed_4[3],
+                      "Powered fin-jam FDIR must have 0 FP on healthy fins during roll transient");
+            }
+        }
+
+        // 7. Exercise full RtlsController3DCpp + CausalEstimator3DCpp across all 8 phases
+        atmo::AtmosphereLUTCORE atmo_lut{};
+        atmo::Wind3DLUTCORE wind_lut(
+            {0.0, 20'000.0}, {0.0, 0.0},
+            {0.0, 20'000.0}, {0.0, 0.0},
+            {0.0, 20'000.0}, {0.0, 0.0},
+            true, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 1.0
+        );
+        abi::SensorConfig3DCpp sc{};
+        abi::Guidance3DSettingsCpp gs{};
+        abi::GncV2ConfigCpp gv2{};
+        gv2.use_block2_margin_hardening = true;
+        gv2.use_fdir_v2 = true;
+        gv2.use_asds_landing = false;
+        gv2.rl_mode = abi::RlModeId::HybridCbf;
+
+        fsw::RtlsController3DCpp ctrl{};
+        ctrl.init(
+            veh, &atmo_lut, &wind_lut, 37.0, true, false,
+            sc, gs, gv2, {}, {}, {}, {}, nullptr
+        );
+        ctrl.load_rl_policy(make_test_mlp_weights());
+
+        struct PhaseProbe {
+            const char* label;
+            double t0;
+            int ticks;
+            Vec3 pos;
+            Vec3 vel;
+            Vec4 quat;
+            double prop;
+            bool upper;
+            bool on_pad;
+            bool td;
+            double fin_ext;
+            double gear_ext;
+            int engines;
+            double thr;
+            bool gps_ok;
+            bool drop_mid;
         };
-        v_com = v3_add(v_com, v3_scale(acc, dt));
-        p_com = v3_add(p_com, v3_scale(v_com, dt));
-        om_b = v3_add(om_b, v3_scale(out.torque_body_nm, dt / 400'000.0));
-    }
-    check(arms.engine_cutoff_latched, "Chopstick arms latched MECO cutoff");
-    check(arms.caught_stable, "Chopstick arms achieved stable mid-air capture");
-    check(arms.max_arm_stroke_m <= cc.max_arm_stroke_m, "Chopstick arm stroke within limit");
-    check(arms.max_pin_load_n <= cc.max_pin_load_n, "Chopstick pin load within limit");
 
-    // 5. Exercise Track B Mars 0.38g Supersonic Retro-Propulsion full 6DOF flight
-    v40::MarsSrpScenarioCpp msc{};
-    const auto mres = v40::run_mars_srp_episode_cpp(msc, nullptr);
-    check(mres.passed && !mres.catastrophic, "Mars 0.38g SRP nominal flight must PASS");
-    check(mres.srp_ignition_mach >= 1.5, "Mars SRP ignition must be supersonic (>= Mach 1.5)");
-    check(mres.touchdown_pos_err_m <= 2.0, "Mars SRP pinpoint touchdown error <= 2.0 m");
+        const PhaseProbe probes[] = {
+            {"Ascent",          0.0,   15, {0.0, 0.0, 12.0},        {0.0, 0.0, 5.0},       {1.0, 0.0, 0.0, 0.0},   70'000.0, true,  false, false, 0.0, 0.0, 7, 1.0,  true,  false},
+            {"Flip",            92.0,  15, {18'000.0, 200.0, 46'000.0}, {620.0, 5.0, 740.0}, {0.88, 0.0, 0.47, 0.0}, 16'000.0, false, false, false, 0.0, 0.0, 0, 0.0,  true,  false},
+            {"Boostback",       108.0, 15, {24'000.0, 250.0, 56'000.0}, {420.0, 2.0, 560.0}, {0.42, 0.0, -0.907, 0.0}, 14'500.0, false, false, false, 0.0, 0.0, 3, 0.70, true,  true},
+            {"Coast",           165.0, 15, {18'000.0, 150.0, 68'000.0}, {-220.0, -2.0, -80.0}, {0.98, 0.0, -0.19, 0.0}, 8'000.0, false, false, false, 0.0, 0.0, 0, 0.0,  false, false},
+            {"EntryBurn",       255.0, 15, {6'500.0, 80.0, 34'000.0},  {-150.0, -2.0, -680.0}, {0.99, 0.0, -0.12, 0.0}, 7'400.0, false, false, false, 0.0, 0.0, 3, 0.75, false, false},
+            {"AeroGlide",       315.0, 15, {1'200.0, -40.0, 9'500.0},  {-45.0, 3.0, -230.0}, {0.995, 0.01, -0.09, 0.0}, 4'800.0, false, false, false, 1.0, 0.0, 0, 0.0,  true,  true},
+            {"LandingBurn",     355.0, 20, {18.0, -6.0, 620.0},        {-4.0, 1.5, -75.0},   {0.999, 0.02, -0.02, 0.0}, 3'100.0, false, false, false, 1.0, 0.5, 3, 0.65, true,  false},
+            {"TouchdownSettle", 385.0, 10, {0.1, -0.1, 10.5},          {0.0, 0.0, -0.1},     {1.0, 0.0, 0.0, 0.0},   1'400.0, false, false, true,  1.0, 1.0, 0, 0.0,  true,  false},
+        };
 
-    std::printf(
-        "[FSW SANITIZER PASS] ABI=%d | Catch stroke=%.3fm pin=%.1fkN | "
-        "Mars SRP M_ign=%.2f pos=%.3fm vz=%.2fm/s\n",
-        fsw::fsw_abi_version(),
-        arms.max_arm_stroke_m,
-        arms.max_pin_load_n / 1000.0,
-        mres.srp_ignition_mach,
-        mres.touchdown_pos_err_m,
-        mres.touchdown_vz_m_s
-    );
-    return 0;
+        int total_ctrl_ticks = 0;
+        for (const auto& pr : probes) {
+            for (int k = 0; k < pr.ticks; ++k) {
+                const double t = pr.t0 + k * 0.02;
+                abi::TelemetryPacket3DCpp pkt{};
+                pkt.time_s = t;
+                pkt.measurement_time_s = t;
+                pkt.pos_enu_m = pr.pos;
+                pkt.vel_enu_m_s = pr.vel;
+                pkt.quat_wxyz = pr.quat;
+                pkt.omega_body_rad_s = {0.01, -0.01, 0.005};
+                pkt.accel_body_m_s2 = {0.0, 0.0, pr.thr > 0.0 ? 22.0 : 0.5};
+                pkt.main_propellant_kg = pr.prop;
+                pkt.rcs_propellant_kg = 120.0;
+                pkt.upper_attached = pr.upper;
+                pkt.on_pad = pr.on_pad;
+                pkt.touchdown_detected = pr.td;
+                pkt.fin_extension = pr.fin_ext;
+                pkt.gear_extension = pr.gear_ext;
+                pkt.active_engines = pr.engines;
+                pkt.engine_throttle = pr.thr;
+                pkt.gps_valid = pr.gps_ok;
+                pkt.has_gps_pos = pr.gps_ok;
+                pkt.gps_pos_enu_m = pr.pos;
+                pkt.has_gps_vel = pr.gps_ok;
+                pkt.gps_vel_enu_m_s = pr.vel;
+                pkt.attitude_valid = true;
+                pkt.radar_alt_valid = (pr.pos[2] < 2'000.0);
+                pkt.radar_range_m = std::max(0.1, pr.pos[2] - 10.4);
+                pkt.radar_range_rate_m_s = pr.vel[2];
+                pkt.baro_alt_valid = (pr.pos[2] < 25'000.0);
+                pkt.baro_alt_m = pr.pos[2];
+                pkt.packet_dropped = (pr.drop_mid && k == 5);
+                pkt.has_tmr_imu = true;
+                pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
+                pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
+
+                const auto cmd = ctrl.step(pkt);
+                check_cmd_finite(cmd, pr.label);
+                ++total_ctrl_ticks;
+            }
+        }
+
+        std::printf(
+            "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | CBF=1000 | Wave=200 | "
+            "Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=%d ticks\n",
+            fsw::fsw_abi_version(),
+            fsw::fsw_controller_sizeof(),
+            total_ctrl_ticks
+        );
+        return 0;
     } catch (...) {
         std::fprintf(stderr, "[FSW SANITIZER FAIL] uncaught exception\n");
         return 1;

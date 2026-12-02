@@ -66,6 +66,7 @@ class CausalFdir3D:
         restart_ignition_delay_s: float = 0.20,
         chamber_p_tau_s: float = 0.030,
         rtls_min_prop_reserve_kg: float = 9_000.0,
+        allow_powered_fin_jam_fdir: bool = False,
     ) -> None:
         self.vehicle = vehicle
         self.dt_s = float(control_dt_s)
@@ -73,6 +74,7 @@ class CausalFdir3D:
         self.restart_ign_delay_s = float(restart_ignition_delay_s)
         self.chamber_p_tau_s = float(chamber_p_tau_s)
         self.rtls_min_prop_reserve_kg = float(rtls_min_prop_reserve_kg)
+        self.allow_powered_fin_jam_fdir = bool(allow_powered_fin_jam_fdir)
 
         # Delayed command FIFO so expected engine/fin models align with measurement_time_s
         self._cmd_fifo: deque[ActuatorCommand3D] = deque(maxlen=max(8, self.total_delay_steps + 4))
@@ -471,14 +473,17 @@ class CausalFdir3D:
             roll_kick_deg_s2 = abs(om_z_acc_deg_s2)
             self._prev_omega_z = om_z_now
 
-            # Monitor strictly during unpowered aero-glide (q >= 400 Pa, throttle < 0.02, fins out)
-            # so entry-burn SRP buffet or high-altitude coast NEVER false-triggers Fin-Jam!
-            if (
+            # Unpowered aero-glide always monitors fin jams; v4.2+ Block 2
+            # (`allow_powered_fin_jam_fdir`) also monitors powered descent (entry/landing burn
+            # with deployed fins) using strictly resolver-tracking corroboration (0-FP!).
+            is_powered = pkt.engine_throttle >= 0.02
+            fin_monitor_active = (
                 (not pkt.upper_attached)
                 and pkt.fin_extension >= 0.90
                 and q_pa >= 400.0
-                and pkt.engine_throttle < 0.02
-            ):
+                and ((not is_powered) or self.allow_powered_fin_jam_fdir)
+            )
+            if fin_monitor_active:
                 max_lead = f_rate * dt
                 already_jammed = any(self.fin_jammed)
                 for j in range(4):
@@ -517,29 +522,41 @@ class CausalFdir3D:
                     # Raise thresholds 1.6x while compensating an already-jammed fin so rapid
                     # 60 deg/s healthy-fin counter-slew NEVER false-isolates a second healthy fin!
                     mult_j = 1.6 if already_jammed else 1.0
-                    thresh = mult_j * max(radians(1.5), 1.5 * slew_step_j)
-                    thresh_fast_2 = mult_j * max(radians(0.36), 1.35 * slew_step_j)
-                    thresh_fast_1 = mult_j * max(radians(0.62), 1.45 * slew_step_j)
-                    if (
-                        err_min > thresh_fast_2
-                        and roll_kick_deg_s2 > 3.5
-                        and (self._fin_fast_count[j] == 0 or (err_signed_j * prev_err_j) > 0.0)
-                    ):
-                        self._fin_fast_count[j] += 1
-                    else:
+                    if is_powered:
+                        mult_p = 1.25 * mult_j
+                        thresh = mult_p * max(radians(1.5), 1.5 * slew_step_j)
                         self._fin_fast_count[j] = 0
-                    if (slew_step_j < radians(0.35)) and (err_min > mult_j * radians(1.10)):
-                        self._fin_steady_count[j] += 1
+                        if (slew_step_j < radians(0.35)) and (err_min > mult_p * radians(1.25)):
+                            self._fin_steady_count[j] += 1
+                        else:
+                            self._fin_steady_count[j] = 0
+                        fast_corrob = self._fin_steady_count[j] >= 3
+                        err_req = 4
                     else:
-                        self._fin_steady_count[j] = 0
-                    fast_corrob = (
-                        (err_min > thresh_fast_1 and roll_kick_deg_s2 > 5.0)
-                        or self._fin_fast_count[j] >= 2
-                        or self._fin_steady_count[j] >= 2
-                    )
+                        thresh = mult_j * max(radians(1.5), 1.5 * slew_step_j)
+                        thresh_fast_2 = mult_j * max(radians(0.36), 1.35 * slew_step_j)
+                        thresh_fast_1 = mult_j * max(radians(0.62), 1.45 * slew_step_j)
+                        if (
+                            err_min > thresh_fast_2
+                            and roll_kick_deg_s2 > 3.5
+                            and (self._fin_fast_count[j] == 0 or (err_signed_j * prev_err_j) > 0.0)
+                        ):
+                            self._fin_fast_count[j] += 1
+                        else:
+                            self._fin_fast_count[j] = 0
+                        if (slew_step_j < radians(0.35)) and (err_min > mult_j * radians(1.10)):
+                            self._fin_steady_count[j] += 1
+                        else:
+                            self._fin_steady_count[j] = 0
+                        fast_corrob = (
+                            (err_min > thresh_fast_1 and roll_kick_deg_s2 > 5.0)
+                            or self._fin_fast_count[j] >= 2
+                            or self._fin_steady_count[j] >= 2
+                        )
+                        err_req = 3
                     if err_min > thresh or fast_corrob:
                         self._fin_err_count[j] += 1
-                        if self._fin_err_count[j] >= 3 or fast_corrob:
+                        if self._fin_err_count[j] >= err_req or fast_corrob:
                             self.fin_jammed[j] = True
                             self._fin_jam_pos_rad[j] = meas_j
                             self._fin_jam_lead_scale[j] = 1.0
