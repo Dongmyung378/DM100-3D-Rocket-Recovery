@@ -1,13 +1,13 @@
-# DM100 3D `v3.2.0` — Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Report
+# DM100 3D `v4.1.1` — Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Report
 
-> **FSW ABI**: `320` (`dm100_fsw` SIL: `0` MuJoCo/Plant headers, `0` GCC warnings)
+> **FSW ABI**: `400` (`dm100_fsw` SIL: `0` MuJoCo/Plant headers, `0` GCC warnings)
 > **Total Certified Kaggle CPU Flights**: **1,120 flights** (`Catastrophic = 0`, `Sensor FDIR FP = 0`)
 
 ## 1. Executive Certification Summary
 
 | Campaign | Preset | Pass Rate | 95% Wilson CI | Catastrophic | FDIR FP | Archive |
 |---|---|---:|---:|---:|---:|---|
-| **`mc-1000` (Full v3.2.0 Realism)** | `block2` + `full_v32` | **1000/1000 (100.00%)** | `[99.62%, 100.00%]` | **0** | **0** | `validation_3d_v32_mc1000.json.gz` |
+| **`mc-1000` (Full Realism)** | `block2` + `full_v32` | **1000/1000 (100.00%)** | `[99.62%, 100.00%]` | **0** | **0** | `validation_3d_v32_mc1000.json.gz` |
 | **`fault-sensor-120` (Sensor FDIR + SSO)** | `block2` + `full_v32` | **120/120 (100.00%)** | `[96.90%, 100.00%]` | **0** | **0** | `validation_3d_v32_fault_sensor_120.json` |
 
 ## 2. Integrated Causal Sensor FDIR Scorecard (`fault-sensor-120`)
@@ -16,14 +16,14 @@
 |---|---|---:|---:|---:|---:|
 | `S1-RadarStuck` | Stuck Radar Altimeter -> Baro+GPS Fallback | **30/30 (100.0%)** | 0 | 0 | 0.175 m |
 | `S2-RadarBiasRAIM` | Radar Step Bias (±4.5–10 m) + Plume -> chi^2 RAIM | **30/30 (100.0%)** | 0 | 0 | 0.106 m |
-| `S3-GyroRampTMR` | Runaway Gyro Ch0 Ramp + Pyro Sep Shock -> TMR Voter | **30/30 (100.0%)** | 0 | 0 | 0.141 m |
+| `S3-GyroRampTMR` | Runaway Gyro Ch0 Ramp + Pyro Sep Shock -> TMR Voter | **30/30 (100.0%)** | 0 | 0 | 0.145 m |
 | `S4a-PadAbort` | Pre-Liftoff Engine Fault -> Hold-Down Pad Abort | **10/10 (100.0%)** | 0 | 0 | N/A (Pad) |
-| `S4b-PolarSSO` | Multi-Azimuth Launch (212–214 deg) -> ~97.8 deg SSO | **10/10 (100.0%)** | 0 | 0 | 0.120 m |
+| `S4b-PolarSSO` | Multi-Azimuth Launch (212–214 deg) -> ~97.8 deg SSO | **10/10 (100.0%)** | 0 | 0 | 0.121 m |
 | `S4c-NominalZeroFP` | Heavy Wind + Pyro/Plume -> Sensor FDIR Zero-FP Audit | **10/10 (100.0%)** | 0 | 0 | 0.384 m |
 
-![DM100 3D v3.2.0 Integrated Sensor FDIR Scorecard](charts/v32_sensor_fdir_scorecard.png)
+![DM100 3D v4.1.1 Integrated Sensor FDIR Scorecard](charts/v32_sensor_fdir_scorecard.png)
 
-## 3. Full Real-World Launch, Aero-Thermal & FTS Audit (`mc-1000`, `n = 1000`)
+## 3. Full Real-World Launch, Aero-Thermal & FTS Audit (`mc-1000`, `n = 1000`; Pad Abort & SSO from `fault-sensor-120`)
 
 | Subsystem | Physical Model | Spec Limit | Certified Result |
 |---|---|---:|---:|

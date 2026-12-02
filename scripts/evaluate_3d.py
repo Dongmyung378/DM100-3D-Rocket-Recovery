@@ -283,8 +283,13 @@ def summarize_results(
         if not r.get("requirements_passed")
     ]
 
-    def _max_field(key: str) -> float | None:
-        vals = [float(r[key]) for r in results if r.get(key) is not None]
+    def _max_field(key: str, *, exclude_aborts: bool = False) -> float | None:
+        vals = [
+            float(r[key])
+            for r in results
+            if r.get(key) is not None
+            and (not exclude_aborts or str(r.get("outcome", "")) != "splashdown_abort")
+        ]
         return max(vals) if vals else None
 
     return {
@@ -292,6 +297,7 @@ def summarize_results(
         if (physics_v2_preset != "legacy" or gnc_v2_preset != "legacy")
         else "dm100_3d_validation_v1",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "fsw_abi_version": 400,
         "suite": suite,
         "shard": shard,
         "physics_v2_preset": physics_v2_preset,
@@ -300,7 +306,7 @@ def summarize_results(
         "passed_cases": passed,
         "pass_rate": (passed / total) if total > 0 else 0.0,
         "failed_cases": failed_cases,
-        "max_position_error_m": _max_field("position_error_m"),
+        "max_position_error_m": _max_field("position_error_m", exclude_aborts=True),
         "max_vertical_foot_speed_m_s": _max_field("vertical_foot_speed_m_s"),
         "max_horizontal_foot_speed_m_s": _max_field("horizontal_foot_speed_m_s"),
         "max_tilt_deg": _max_field("tilt_deg"),
@@ -528,6 +534,24 @@ def main() -> None:
         gnc_v2_preset=args.gnc_v2_preset,
     )
     report["wall_time_total_s"] = perf_counter() - t0
+    report["vehicle_preset"] = args.vehicle_preset
+    repo_ref_env = os.environ.get("DM100_REPO_REF", "").strip()
+    if repo_ref_env:
+        report["repo_ref"] = repo_ref_env
+    else:
+        try:
+            import subprocess
+
+            sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path(__file__).resolve().parents[1],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if sha:
+                report["repo_ref"] = sha
+        except Exception:
+            pass
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(

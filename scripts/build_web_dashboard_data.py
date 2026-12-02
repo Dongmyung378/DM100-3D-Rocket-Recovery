@@ -1,13 +1,13 @@
-"""Build compact certified JSON bundle for the DM100 3D v4.0.0 Web 3D Replay & MC Explorer.
+"""Build compact certified JSON bundle for the DM100 3D v4.1.1 Web 3D Replay & MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
   1. Live certified 6DOF runs of all 4 mission architectures:
-       - Earth RTLS (Full v3.2.0 Realism)
+       - Earth RTLS (Full Realism Block 2 v4.1.1)
        - Wet ASDS Ocean Barge (Sea State 3 moving deck)
        - Track A: Mechazilla Chopstick Tower Catch (legless -830 kg)
        - Track B: Mars 0.38g Supersonic Retro-Propulsion (Mach 2.5 -> 0)
-  2. Archived Kaggle CPU Monte Carlo datasets (`v3.0 mc-10000`, `v3.2 mc-1000`,
-     `v3.1 mc-asds-wet`, `v4.0 catch-mc-100`, `v4.0 mars-srp-100`).
+  2. Archived Kaggle CPU Monte Carlo datasets (`v3.0 mc-10000`, `v4.1.1 full_v32 mc-1000`,
+     `v4.1.1 mc-asds-wet`, `v4.1.1 catch-mc-100`, `v4.0 mars-srp-100`).
   3. Real measured 50 Hz FSW WCET profile (`docs/results/v40_fsw_wcet_profile.json`).
 """
 
@@ -90,7 +90,9 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
     out: list[dict[str, Any]] = []
     for i in ordered:
         fr = frames[i]
-        p = fr.pos_enu_m
+        # Export geometric hull base (station 0.0 m) so liftoff, touchdown, barge contact,
+        # catch-pin height (23.2 m), and Stage 2 separation (24.0 m) never drift with CoM.
+        p = fr.base_pos_enu_m if getattr(fr, "base_pos_enu_m", None) is not None else fr.pos_enu_m
         v = fr.vel_enu_m_s
         q = fr.quat_wxyz
         spd = hypot(hypot(float(v[0]), float(v[1])), float(v[2]))
@@ -148,12 +150,35 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
 
 
 def _downsample_mars_trace(
-    trace: list[list[float]], *, max_points: int = 380
+    trace: list[list[float]],
+    *,
+    init_prop_kg: float = 14_500.0,
+    final_prop_kg: float | None = None,
+    max_points: int = 380,
 ) -> list[dict[str, Any]]:
     n = len(trace)
     if n == 0:
         return []
     phase_names = {0: "SupersonicEntry", 1: "SRP3Engine", 2: "SubsonicTerminal"}
+
+    # Reconstruct propellant time series from trace normalized throttle [row[11]]
+    # (3 x 220 kN Mars cluster, Isp = 352 s, calibrated to certified final_prop_kg)
+    full_max_thrust_n = 3.0 * 220_000.0
+    mdot_full = full_max_thrust_n / (352.0 * 9.80665)
+    raw_burn: list[float] = [0.0]
+    for i in range(1, n):
+        dt_s = max(0.0, float(trace[i][0]) - float(trace[i - 1][0]))
+        thr_mid = 0.5 * (
+            max(0.0, min(1.0, float(trace[i - 1][11]))) + max(0.0, min(1.0, float(trace[i][11])))
+        )
+        raw_burn.append(raw_burn[-1] + mdot_full * thr_mid * dt_s)
+    total_raw_burn = raw_burn[-1]
+    if final_prop_kg is not None and total_raw_burn > 1e-6:
+        burn_scale = max(0.0, init_prop_kg - final_prop_kg) / total_raw_burn
+    else:
+        burn_scale = 1.0
+    prop_series = [max(0.0, init_prop_kg - b * burn_scale) for b in raw_burn]
+
     t_end = float(trace[-1][0])
     keep: set[int] = {0, n - 1}
     for i, row in enumerate(trace):
@@ -163,28 +188,42 @@ def _downsample_mars_trace(
     for i in range(0, n, stride):
         keep.add(i)
     out: list[dict[str, Any]] = []
+    # Mars RK4 uses foot_offset_m = 9.5 m from CoM to landing feet; 3D mesh feet sit at y = -1.0 m
+    # relative to hull base (station 0.0 m), so shift along body -Z by 8.5 m.
+    com_to_base_m = 8.5
     for i in sorted(keep):
         row = trace[i]
-        # [t, x, y, z, vx, vy, vz, qw, qx, qy, qz, thrust_n, prop_kg, mach, phase_id]
+        # Actual 15-col schema from v40_nextgen:
+        # [t, x, y, z, vx, vy, vz, qw, qx, qy, qz, norm_throttle, mach, tps_temp_k, phase_id]
         t_s = float(row[0])
         px, py, pz = float(row[1]), float(row[2]), float(row[3])
         vx, vy, vz = float(row[4]), float(row[5]), float(row[6])
         qw, qx, qy, qz = float(row[7]), float(row[8]), float(row[9]), float(row[10])
-        thr_n = float(row[11])
-        prop_kg = float(row[12])
-        mach = float(row[13])
-        ph_id = int(round(float(row[-1])))
+        # Body +Z axis in ENU from unit quaternion (qw, qx, qy, qz)
+        r02 = 2.0 * (qx * qz + qw * qy)
+        r12 = 2.0 * (qy * qz - qw * qx)
+        r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
+        bx = px - com_to_base_m * r02
+        by = py - com_to_base_m * r12
+        bz = max(0.0, pz - com_to_base_m * r22)
+        thr_norm = max(0.0, min(1.0, float(row[11])))
+        mach = max(0.0, float(row[12]))
+        tps_k = float(row[13])
+        ph_id = int(round(float(row[14])))
+        h_foot = max(0.0, pz - 9.5)
+        gear_ext = max(0.0, min(1.0, (160.0 - h_foot) / 40.0))
         out.append(
             {
                 "t": round(t_s, 2),
-                "p": [round(px, 2), round(py, 2), round(pz, 2)],
+                "p": [round(bx, 2), round(by, 2), round(bz, 2)],
                 "v": [round(vx, 2), round(vy, 2), round(vz, 2)],
                 "q": [round(qw, 4), round(qx, 4), round(qy, 4), round(qz, 4)],
                 "spd": round(hypot(hypot(vx, vy), vz), 1),
                 "mach": round(mach, 2),
-                "thr": round(min(1.0, thr_n / 660_000.0), 3),
-                "prop": round(prop_kg, 1),
-                "gear": 1.0 if pz < 120.0 else 0.0,
+                "tps": round(tps_k, 1),
+                "thr": round(thr_norm, 3),
+                "prop": round(prop_series[i], 1),
+                "gear": round(gear_ext, 2),
                 "fin": 0.0,
                 "up": 0,
                 "ph": phase_names.get(ph_id, "MarsEDL"),
@@ -411,7 +450,11 @@ def main() -> None:
                 "srp_ignition_mach": round(float(mars_sum["srp_ignition_mach"]), 2),
                 "peak_tps_temp_k": round(float(mars_sum["peak_tps_temp_k"]), 1),
             },
-            "frames": _downsample_mars_trace(mars_trace),
+            "frames": _downsample_mars_trace(
+                mars_trace,
+                init_prop_kg=float(mars_scen.init_propellant_kg),
+                final_prop_kg=float(mars_sum["main_remaining_kg"]),
+            ),
         },
     }
 
@@ -424,17 +467,17 @@ def main() -> None:
         ),
         (
             "v32_mc1000",
-            "v3.2 Full Realism 1,000 MC",
+            "v4.1.1 Full Realism 1,000 MC",
             RESULTS_DIR / "validation_3d_v32_mc1000.json.gz",
         ),
         (
             "asds_wet_500",
-            "v3.1 Wet ASDS 500 MC",
+            "v4.1.1 Wet ASDS 500 MC",
             RESULTS_DIR / "validation_3d_v31_mc_asds_wet.json.gz",
         ),
         (
             "catch_mc100",
-            "v4.0 Chopstick Catch 100 MC",
+            "v4.1.1 Chopstick Catch 100 MC",
             RESULTS_DIR / "validation_3d_v40_catch_mc100.json",
         ),
         (
@@ -452,7 +495,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "4.1.0",
+        "version": "4.1.1",
         "fsw_abi_version": 400,
         "replays": replays,
         "mc_clouds": mc_clouds,

@@ -1,4 +1,4 @@
-/* DM100 3D v4.0.0 Interactive Three.js 3D Mission Replay & 10k MC Explorer */
+/* DM100 3D v4.1.1 Interactive Three.js 3D Mission Replay & 10k MC Explorer */
 (function () {
   "use strict";
 
@@ -9,14 +9,15 @@
   let playing = true;
   let speedMult = 4.0;
   let simTime = 0.0;
+  let activeSepTime = null;
   let lastWallMs = performance.now();
 
   // Three.js scene objects
   let renderer, scene, camera;
   let rocketGroup, plumeMesh, finGroup, legGroup, pinRingMesh, upperMesh;
-  let finFoldPivots = [], finDeflectPivots = [];
+  let finFoldPivots = [], finDeflectPivots = [], legPivots = [];
   let stage2Group, stage2PlumeMesh;
-  let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh;
+  let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
   let orbitTheta = 0.72, orbitPhi = 1.08, orbitRadius = 85.0;
   let dragging = false, lastX = 0, lastY = 0;
 
@@ -107,37 +108,38 @@
   }
 
   function buildRocketMesh() {
-    // Rocket local frame in Three.js: +Y is rocket nose (+Z ENU!), X=East, Z=-North
+    // Rocket local frame in Three.js: origin = geometric hull base (station 0.0 m),
+    // +Y is rocket nose (+Z ENU!), X=East, Z=-North.
     rocketGroup = new THREE.Group();
     const hullMat = new THREE.MeshStandardMaterial({ color: 0xeaf1fb, metalness: 0.35, roughness: 0.32 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b2538, metalness: 0.65, roughness: 0.42 });
     const titanMat = new THREE.MeshStandardMaterial({ color: 0x9aa8bd, metalness: 0.8, roughness: 0.25 });
 
-    // Booster body (24 m height, radius 1.55 m, centered near CoM offset)
+    // Booster body (24.0 m height: station 0.0 .. 24.0 m, radius 1.55 m)
     const body = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 24.0, 24), hullMat);
-    body.position.y = 1.6;
+    body.position.y = 12.0;
     rocketGroup.add(body);
 
-    // Interstage band
+    // Interstage band (station 21.6 .. 24.0 m)
     const interstage = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.58, 2.4, 24), darkMat);
-    interstage.position.y = 12.6;
+    interstage.position.y = 22.8;
     rocketGroup.add(interstage);
 
-    // Upper stage + fairing (hidden after stage separation)
+    // Upper stage + fairing (station 24.0 .. 33.0 m, hidden after stage separation)
     upperMesh = new THREE.Group();
-    const upBody = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 6.2, 24), hullMat);
-    upBody.position.y = 16.9;
+    const upBody = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 5.4, 24), hullMat);
+    upBody.position.y = 26.7;
     const fairing = new THREE.Mesh(new THREE.ConeGeometry(1.52, 3.6, 24), hullMat);
-    fairing.position.y = 21.8;
+    fairing.position.y = 31.2;
     upperMesh.add(upBody, fairing);
     rocketGroup.add(upperMesh);
 
-    // Engine skirt + nozzle ring
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.35, 1.5, 24), darkMat);
-    skirt.position.y = -10.8;
+    // Engine skirt + nozzle ring (bottom at station -0.2 m)
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.35, 1.2, 24), darkMat);
+    skirt.position.y = 0.4;
     rocketGroup.add(skirt);
 
-    // 4 Pivoted Titanium Waffle Grid Fins (smoothly unfold 0 -> 90 deg and actively deflect)
+    // 4 Pivoted Titanium Waffle Grid Fins at station 22.4 m (unfold 0 -> 90 deg + deflect)
     finGroup = new THREE.Group();
     finFoldPivots = [];
     finDeflectPivots = [];
@@ -146,7 +148,7 @@
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       const mount = new THREE.Group();
-      mount.position.set(Math.cos(a) * 1.58, 10.9, Math.sin(a) * 1.58);
+      mount.position.set(Math.cos(a) * 1.58, 22.4, Math.sin(a) * 1.58);
       mount.rotation.y = -a;
 
       // Hinge actuator collar on interstage
@@ -193,32 +195,42 @@
     }
     rocketGroup.add(finGroup);
 
-    // 4 Landing Legs
+    // 4 Hinged Landing Legs (anchor r=1.55 m, y=1.2 m -> deployed foot tip r=4.0 m, y=-1.0 m)
     legGroup = new THREE.Group();
+    legPivots = [];
+    const legLen = Math.hypot(2.45, 2.20); // 3.293 m
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.35, 5.2, 0.35), darkMat);
-      leg.position.set(Math.cos(a) * 2.6, -9.8, Math.sin(a) * 2.6);
-      leg.rotation.y = -a;
-      leg.rotation.z = -0.58;
-      legGroup.add(leg);
+      const mount = new THREE.Group();
+      mount.position.set(Math.cos(a) * 1.55, 1.2, Math.sin(a) * 1.55);
+      mount.rotation.y = -a;
+      const pivot = new THREE.Group();
+      pivot.rotation.z = Math.PI; // stowed flush upward along booster hull
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.32, legLen, 0.34), darkMat);
+      strut.position.y = -legLen * 0.5;
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 0.16, 12), titanMat);
+      foot.position.y = -legLen;
+      pivot.add(strut, foot);
+      mount.add(pivot);
+      legPivots.push(pivot);
+      legGroup.add(mount);
     }
     rocketGroup.add(legGroup);
 
-    // Legless Mechazilla twin titanium catch-pin load ring (Track A)
+    // Legless Mechazilla twin titanium catch-pin load ring at station 23.2 m (Track A)
     pinRingMesh = new THREE.Group();
     const ring = new THREE.Mesh(new THREE.TorusGeometry(1.66, 0.16, 12, 28), titanMat);
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = 12.8;
-    const pinL = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.85, 12), titanMat);
+    ring.position.y = 23.2;
+    const pinL = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.95, 12), titanMat);
     pinL.rotation.z = Math.PI / 2;
-    pinL.position.set(-1.95, 12.8, 0);
+    pinL.position.set(-1.95, 23.2, 0);
     const pinR = pinL.clone();
-    pinR.position.set(1.95, 12.8, 0);
+    pinR.position.set(1.95, 23.2, 0);
     pinRingMesh.add(ring, pinL, pinR);
     rocketGroup.add(pinRingMesh);
 
-    // Dynamic glowing methalox exhaust plume
+    // Dynamic glowing methalox exhaust plume (starts at nozzle exit y = -0.25 m)
     const plumeGeo = new THREE.ConeGeometry(1.5, 16.0, 20, 1, true);
     plumeGeo.translate(0, -8.0, 0);
     plumeGeo.rotateX(Math.PI);
@@ -229,19 +241,20 @@
       side: THREE.DoubleSide,
     });
     plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
-    plumeMesh.position.y = -11.4;
+    plumeMesh.position.y = -0.25;
     rocketGroup.add(plumeMesh);
 
     scene.add(rocketGroup);
 
-    // Independent free-flying Stage 2 + Vacuum Engine Plume (visible post-separation!)
+    // Independent free-flying Stage 2 + Vacuum Engine Plume (origin = Stage 2 CoM at station 28.0 m)
+    // Spans [-4.0, +5.0] m matching attached upperMesh [24.0, 33.0] m for zero separation jump!
     stage2Group = new THREE.Group();
-    const s2Body = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 6.2, 24), hullMat);
-    s2Body.position.y = 0.0;
+    const s2Body = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.55, 5.4, 24), hullMat);
+    s2Body.position.y = -1.3;
     const s2Fairing = new THREE.Mesh(new THREE.ConeGeometry(1.52, 3.6, 24), hullMat);
-    s2Fairing.position.y = 4.9;
-    const s2Nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.8, 20, 1, true), darkMat);
-    s2Nozzle.position.y = -3.8;
+    s2Fairing.position.y = 3.2;
+    const s2Nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.6, 20, 1, true), darkMat);
+    s2Nozzle.position.y = -4.6;
     const s2PlumeGeo = new THREE.ConeGeometry(2.8, 24.0, 20, 1, true);
     s2PlumeGeo.translate(0, -12.0, 0);
     s2PlumeGeo.rotateX(Math.PI);
@@ -252,7 +265,7 @@
       side: THREE.DoubleSide,
     });
     stage2PlumeMesh = new THREE.Mesh(s2PlumeGeo, s2PlumeMat);
-    stage2PlumeMesh.position.y = -4.6;
+    stage2PlumeMesh.position.y = -5.3;
     stage2Group.add(s2Body, s2Fairing, s2Nozzle, stage2PlumeMesh);
     stage2Group.visible = false;
     scene.add(stage2Group);
@@ -263,11 +276,26 @@
     return new THREE.Vector3(p[0] - originXY[0], p[2], -(p[1] - originXY[1]));
   }
 
+  function disposeObjectTree(obj) {
+    obj.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+        else child.material.dispose();
+      }
+    });
+  }
+
   function buildEnvironment(mission) {
-    while (envGroup.children.length > 0) envGroup.remove(envGroup.children[0]);
+    while (envGroup.children.length > 0) {
+      const ch = envGroup.children[0];
+      envGroup.remove(ch);
+      disposeObjectTree(ch);
+    }
     bargeMesh = null;
     leftArmMesh = null;
     rightArmMesh = null;
+    carriageMesh = null;
 
     const env = mission.environment;
     if (env === "mars_crater") {
@@ -346,14 +374,15 @@
         tower.position.set(0, 24.0, -14.5);
         envGroup.add(tower);
 
-        const carriage = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.2, 7.4), armMat);
-        carriage.position.set(0, 32.0, -11.5);
-        envGroup.add(carriage);
+        carriageMesh = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.2, 7.4), armMat);
+        carriageMesh.position.set(0, 32.0, -11.5);
+        envGroup.add(carriageMesh);
 
-        leftArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 17.5), armMat);
-        leftArmMesh.position.set(-2.35, 32.0, -2.5);
-        rightArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 17.5), armMat);
-        rightArmMesh.position.set(2.35, 32.0, -2.5);
+        // 0.90 m wide arms: open halfX=2.95 m, closed halfX=2.10 m (inner face 1.65 m > 1.55 m hull)
+        leftArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.90, 1.35, 17.5), armMat);
+        leftArmMesh.position.set(-2.95, 32.0, -2.5);
+        rightArmMesh = new THREE.Mesh(new THREE.BoxGeometry(0.90, 1.35, 17.5), armMat);
+        rightArmMesh.position.set(2.95, 32.0, -2.5);
         envGroup.add(leftArmMesh, rightArmMesh);
       }
     }
@@ -387,11 +416,22 @@
     const a = frames[lo], b = frames[hi];
     const u = Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-6, b.t - a.t)));
     const lerp = (x, y) => x + (y - x) * u;
+    const lerpQuat = (qa, qb) => {
+      if (!qa || !qb) return qa || qb;
+      const dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+      const s = dot < 0 ? -1 : 1;
+      const w = qa[0] + (s * qb[0] - qa[0]) * u;
+      const x = qa[1] + (s * qb[1] - qa[1]) * u;
+      const y = qa[2] + (s * qb[2] - qa[2]) * u;
+      const z = qa[3] + (s * qb[3] - qa[3]) * u;
+      const n = Math.hypot(w, x, y, z) || 1;
+      return [w / n, x / n, y / n, z / n];
+    };
     return {
       t,
       p: [lerp(a.p[0], b.p[0]), lerp(a.p[1], b.p[1]), lerp(a.p[2], b.p[2])],
       v: [lerp(a.v[0], b.v[0]), lerp(a.v[1], b.v[1]), lerp(a.v[2], b.v[2])],
-      q: [lerp(a.q[0], b.q[0]), lerp(a.q[1], b.q[1]), lerp(a.q[2], b.q[2]), lerp(a.q[3], b.q[3])],
+      q: lerpQuat(a.q, b.q),
       spd: lerp(a.spd, b.spd),
       thr: lerp(a.thr, b.thr),
       prop: lerp(a.prop, b.prop),
@@ -404,8 +444,9 @@
       ph: a.ph,
       mach: a.mach !== undefined ? lerp(a.mach, b.mach) : undefined,
       dp: a.dp && b.dp ? [lerp(a.dp[0], b.dp[0]), lerp(a.dp[1], b.dp[1]), lerp(a.dp[2], b.dp[2])] : a.dp,
+      dq: a.dq && b.dq ? lerpQuat(a.dq, b.dq) : a.dq,
       up_p: a.up_p && b.up_p ? [lerp(a.up_p[0], b.up_p[0]), lerp(a.up_p[1], b.up_p[1]), lerp(a.up_p[2], b.up_p[2])] : a.up_p,
-      up_q: a.up_q && b.up_q ? [lerp(a.up_q[0], b.up_q[0]), lerp(a.up_q[1], b.up_q[1]), lerp(a.up_q[2], b.up_q[2]), lerp(a.up_q[3], b.up_q[3])] : a.up_q,
+      up_q: a.up_q && b.up_q ? lerpQuat(a.up_q, b.up_q) : a.up_q,
     };
   }
 
@@ -461,6 +502,13 @@
       .join("");
 
     buildEnvironment(m);
+    const sepFr = m.frames.find((x) => x.up === 0);
+    activeSepTime = (m.environment !== "mars_crater" && sepFr) ? sepFr.t : null;
+    const isMars = m.environment === "mars_crater";
+    const btnSep = document.getElementById("btnStageSep");
+    const btnFins = document.getElementById("btnEntryFins");
+    if (btnSep) btnSep.disabled = isMars;
+    if (btnFins) btnFins.textContent = isMars ? "Jump to SRP Ignition" : "Jump to Entry / Fins";
     const tMax = m.frames[m.frames.length - 1].t;
     simTime = Math.max(0, tMax - 24.0); // Start right at dramatic terminal burn/catch!
     document.getElementById("timeSlider").max = tMax;
@@ -525,9 +573,8 @@
       stage2Group.visible = true;
       stage2Group.position.copy(enuToThree(fr.up_p, originXY));
       setMeshQuaternionEnu(stage2Group, fr.up_q);
-      const sepFrame = m.frames.find((x) => x.up === 0);
-      const dtSep = sepFrame ? (fr.t - sepFrame.t) : 5.0;
-      stage2PlumeMesh.visible = dtSep >= 3.5;
+      const dtSep = activeSepTime !== null ? (fr.t - activeSepTime) : 5.0;
+      stage2PlumeMesh.visible = dtSep >= 4.0;
       if (stage2PlumeMesh.visible) {
         const fl2 = 0.92 + 0.14 * Math.sin(nowMs * 0.05);
         stage2PlumeMesh.scale.set(1.0, fl2, 1.0);
@@ -546,7 +593,15 @@
         if (finDeflectPivots[i]) finDeflectPivots[i].rotation.x = finDefs[i] || 0;
       }
     }
-    legGroup.visible = m.environment !== "chopstick_tower" && (fr.gear || 0) > 0.05;
+    const gearExt = Math.max(0.0, Math.min(1.0, fr.gear || 0));
+    legGroup.visible = m.environment !== "chopstick_tower";
+    if (legGroup.visible) {
+      // Smoothly swing legs from stowed flush along hull (PI) to deployed outward (+0.839 rad)
+      const legAng = Math.PI * (1.0 - gearExt) + 0.839 * gearExt;
+      for (let i = 0; i < 4; i++) {
+        if (legPivots[i]) legPivots[i].rotation.z = legAng;
+      }
+    }
     pinRingMesh.visible = m.environment === "chopstick_tower";
 
     const thr = fr.thr || 0;
@@ -559,13 +614,20 @@
     if (bargeMesh && fr.dp) {
       const bp = enuToThree(fr.dp, originXY);
       bargeMesh.position.copy(bp);
+      if (fr.dq) setMeshQuaternionEnu(bargeMesh, fr.dq);
     }
     if (leftArmMesh && rightArmMesh) {
-      // Smoothly close chopsticks from 2.6 m -> 1.95 m as booster descends below 65 m
-      const closeFrac = Math.max(0, Math.min(1, (65.0 - fr.p[2]) / 35.0));
-      const halfX = 2.75 - 0.80 * closeFrac;
-      leftArmMesh.position.x = -halfX;
-      rightArmMesh.position.x = halfX;
+      // Only close arms during post-separation return/catch (never during ascent liftoff!).
+      // Inner arm face at closed halfX=2.10 m is 1.65 m (> 1.55 m hull radius, catches 1.95 m pins).
+      const phLow = String(fr.ph || "").toLowerCase();
+      const catchApproach = fr.up === 0 && (phLow === "landing_burn" || phLow === "touchdown_settle");
+      const pinZ = fr.p[2] + 23.2;
+      const closeFrac = catchApproach ? Math.max(0, Math.min(1, (65.0 - pinZ) / 33.0)) : 0.0;
+      const halfX = 2.95 - 0.85 * closeFrac;
+      const railY = catchApproach && pinZ < 32.0 ? Math.max(30.8, pinZ) : 32.0;
+      leftArmMesh.position.set(-halfX, railY, -2.5);
+      rightArmMesh.position.set(halfX, railY, -2.5);
+      if (carriageMesh) carriageMesh.position.y = railY;
     }
 
     // Update HUD
@@ -578,11 +640,11 @@
     if (hudFinsEl) hudFinsEl.textContent = isMars ? "N/A" : `${(finExt * 100).toFixed(0)}%`;
     document.getElementById("hudPhase").textContent = fr.ph;
 
-    // Camera target
+    // Camera target (look at booster midpoint +12 m above hull base)
     const target = new THREE.Vector3();
     let rad = orbitRadius;
     if (camMode === "follow") {
-      target.copy(pos3);
+      target.set(pos3.x, pos3.y + 12.0, pos3.z);
     } else if (camMode === "pad") {
       target.set(0, m.environment === "chopstick_tower" ? 26 : 12, 0);
       rad = Math.min(rad, 110);
@@ -719,7 +781,15 @@
         "All 7 Earth Block 2/v4 Suites (2,928) + Mars (100)",
         "100.00%",
         "0",
-        "100% deployed fins through hoverslam & settle, Web 3D waffle fins (SHA 7eb6869)",
+        "100% deployed fins through hoverslam & settle, Web 3D waffle fins",
+      ],
+      [
+        "v4.1.1",
+        "23/23 Margin Gate + Web 3D Alignment + Integrity",
+        "All 7 Earth Block 2/v4 Suites (2,928) + Mars (100)",
+        "100.00%",
+        "0",
+        "23/23 3-tier margin gate (<=95% prop, <=90% safety), base-aligned Web 3D + Pages",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -734,16 +804,26 @@
     return s[idx];
   }
 
+  function setCamMode(mode) {
+    camMode = mode;
+    document.querySelectorAll(".cam-btn").forEach((x) => {
+      x.classList.toggle("active", x.dataset.cam === mode);
+    });
+  }
+
   async function boot() {
     setupTabs();
-    initThree();
     try {
+      if (typeof THREE === "undefined" || typeof Plotly === "undefined") {
+        throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
+      }
+      initThree();
       const resp = await fetch("data/showcase_bundle.json");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
       showError(
-        `Could not load <code>data/showcase_bundle.json</code> (${err.message}). ` +
+        `Could not initialize Web 3D Explorer (${err.message}). ` +
         `If opening locally via <code>file://</code>, serve the folder with: ` +
         `<code>python -m http.server 8000 -d docs/web</code> and open <code>http://localhost:8000</code>.`
       );
@@ -782,10 +862,11 @@
     document.getElementById("btnReset").addEventListener("click", () => { simTime = 0; });
     document.getElementById("btnStageSep").addEventListener("click", () => {
       const m = bundle.replays[activeMissionKey];
+      if (m.environment === "mars_crater") return;
       const sepFr = m.frames.find((x) => x.up === 0);
       if (sepFr) {
         simTime = Math.max(0, sepFr.t - 1.5);
-        camMode = "follow";
+        setCamMode("follow");
         orbitRadius = 95;
       }
     });
@@ -793,10 +874,12 @@
     if (btnEntryFins) {
       btnEntryFins.addEventListener("click", () => {
         const m = bundle.replays[activeMissionKey];
-        const finFr = m.frames.find((x) => (x.fin || 0) > 0.02 || String(x.ph).toLowerCase() === "entry_burn");
-        if (finFr) {
-          simTime = Math.max(0, finFr.t - 1.5);
-          camMode = "follow";
+        const targetFr = m.environment === "mars_crater"
+          ? m.frames.find((x) => (x.thr || 0) > 0.05)
+          : m.frames.find((x) => (x.fin || 0) > 0.02 || String(x.ph).toLowerCase() === "entry_burn");
+        if (targetFr) {
+          simTime = Math.max(0, targetFr.t - 1.5);
+          setCamMode("follow");
           orbitRadius = 52;
         }
       });
@@ -813,9 +896,7 @@
     });
     document.querySelectorAll(".cam-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        document.querySelectorAll(".cam-btn").forEach((x) => x.classList.remove("active"));
-        b.classList.add("active");
-        camMode = b.dataset.cam;
+        setCamMode(b.dataset.cam);
       });
     });
 

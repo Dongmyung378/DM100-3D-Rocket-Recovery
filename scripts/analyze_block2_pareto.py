@@ -221,7 +221,7 @@ def compute_23_metric_audit(
         (
             "Flex Tip Deflection",
             "safety",
-            0.55,
+            0.18,
             90.0,
             [(r.get("physics_v2_metrics") or {}).get("max_flex_tip_deflection_m") for r in rows],
         ),
@@ -286,7 +286,7 @@ def plot_margin_audit_chart(
         color=b2_colors,
         edgecolor="#0F172A",
         linewidth=0.5,
-        label="v3.1.0 Block 2 Max (mc-1000, Blue=Prop <=95%, Green=Safety <=90%)",
+        label="v4.1.1 Block 2 Max (mc-1000, Blue=Prop <=95%, Green=Safety <=90%)",
     )
     ax.scatter(
         v31_p99,
@@ -294,7 +294,7 @@ def plot_margin_audit_chart(
         color="#0F172A",
         s=18,
         zorder=5,
-        label="v3.1.0 Block 2 P99",
+        label="v4.1.1 Block 2 P99",
     )
 
     ax.axvline(
@@ -328,7 +328,7 @@ def plot_margin_audit_chart(
         "Worst-Case Resource / Safety Limit Utilization (% of Spec Limit)", fontweight="bold"
     )
     ax.set_title(
-        "DM100 3D v3.1.0 Block 2 vs v3.0.0 Legacy — Full 23-Metric Margin Audit\n"
+        "DM100 3D v4.1.1 Block 2 vs v3.0.0 Legacy — Full 23-Metric Margin Audit\n"
         "(Mass-Neutral Delta-m = 0.0 kg | Target: 100% Pass, Prop <= 95%, Safety <= 90%)",
         fontsize=11.5,
         fontweight="bold",
@@ -546,9 +546,9 @@ def plot_wet_asds_comparison(
     )
     wet_cat = sum(1 for r in wet_rows if r.get("catastrophic_failure"))
     fig.suptitle(
-        "DM100 3D v3.1.0 Block 2 Wet ASDS vs v3.0 Dry ASDS\n"
+        "DM100 3D v4.1.1 Block 2 Wet ASDS vs v3.0 Dry ASDS\n"
         f"(v3.0 Dry: {dry_pass:.2f}%, {dry_cat} cat  |  "
-        f"v3.1 Wet low-mu + Spread + DP: {wet_pass:.2f}%, {wet_cat} cat)",
+        f"v4.1.1 Wet low-mu + Spread + DP: {wet_pass:.2f}%, {wet_cat} cat)",
         fontsize=10.6,
         fontweight="bold",
     )
@@ -603,7 +603,7 @@ def main() -> None:
         for r in rows_wet
     ]
     lines = [
-        "# DM100 3D v3.1.0 — Block 2 Hardware Trade, Wet ASDS & 3-Way OOD Showcase Report",
+        "# DM100 3D v4.1.1 — Block 2 Hardware Trade, 23-Metric Margin & Wet ASDS Report",
         "",
         "## 1. Executive Summary (3-Tier Go/No-Go Scorecard)",
         "",
@@ -649,8 +649,8 @@ def main() -> None:
         ),
         "",
         (
-            "| Metric | Tier Cap | v3.0 Legacy Max | v3.1 Block 2 Median"
-            " | v3.1 Block 2 P99 | v3.1 Block 2 Max | > Cap Count | Status |"
+            "| Metric | Tier Cap | v3.0 Legacy Max | v4.1.1 Block 2 Median"
+            " | v4.1.1 Block 2 P99 | v4.1.1 Block 2 Max | > Cap Count | Status |"
         ),
         "|---|---:|---:|---:|---:|---:|---:|---|",
     ]
