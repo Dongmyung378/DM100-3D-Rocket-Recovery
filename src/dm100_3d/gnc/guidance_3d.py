@@ -1156,7 +1156,16 @@ class RtlsController3D:
                     kp = 0.38 if self.gnc_v2.use_block2_margin_hardening else 0.40
                     kd = 1.15 if self.gnc_v2.use_block2_margin_hardening else 1.20
                 else:
-                    kp, kd = 0.55, 1.65
+                    kp = 0.55
+                    kd = (
+                        2.45
+                        if (
+                            self._asds_mode_active
+                            and self.gnc_v2.use_block2_margin_hardening
+                            and (fb_rate_limit_deg_s is not None)
+                        )
+                        else 1.65
+                    )
             else:
                 kp = 3.2 if ax == 2 else 1.8
                 kd = 5.5 if ax == 2 else 4.2
@@ -1652,7 +1661,12 @@ class RtlsController3D:
             gt_blend = _smoothstep((t_asc - t_kick_end) / 4.0)
             pitch_x = (1.0 - gt_blend) * radians(kick_deg) + gt_blend * flow_inert_x
             pitch_y = (1.0 - gt_blend) * radians(kick_y_deg) + gt_blend * flow_inert_y
-            if est.pos_enu_m[2] > 10_000.0:
+            gt_alt_start = (
+                3_200.0
+                if (self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active)
+                else 10_000.0
+            )
+            if est.pos_enu_m[2] > gt_alt_start:
                 rem = max(0.0, est.main_propellant_kg - ag.separation_min_main_propellant_kg)
                 tot_burn = max(
                     self.vehicle.propellant.main_propellant_kg
@@ -1661,11 +1675,18 @@ class RtlsController3D:
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
                 target_gt = radians(38.5) * frac
-                trim_lim = radians(2.3 + 14.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
-                pitch_x = flow_inert_x + max(
-                    -trim_lim, min(trim_lim, 1.60 * (target_gt - flow_inert_x))
+                asds_b2 = self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active
+                trim_lim = (
+                    radians(2.3 + 22.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                    if asds_b2
+                    else radians(2.3 + 14.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
                 )
-                if self.gnc_v2.use_hold_down_sequencer and q_pa < 18_000.0:
+                gt_gain = 2.60 if (asds_b2 and q_pa < 9_500.0) else 1.60
+                pitch_x = flow_inert_x + max(
+                    -trim_lim, min(trim_lim, gt_gain * (target_gt - flow_inert_x))
+                )
+                use_asds_fts = asds_b2 and est.pos_enu_m[2] > 10_000.0 and q_pa < 24_000.0
+                if (self.gnc_v2.use_hold_down_sequencer and q_pa < 18_000.0) or use_asds_fts:
                     p_cr = (
                         est.pos_enu_m[0] * u_cr_x + est.pos_enu_m[1] * u_cr_y
                         if has_custom_az
@@ -1675,10 +1696,21 @@ class RtlsController3D:
                     vz_f = est.vel_enu_m_s[2]
                     t_imp_f = (vz_f + sqrt(max(0.0, vz_f * vz_f + 2.0 * G0 * z_f))) / G0
                     iip_cr = p_cr + v_in_cr * t_imp_f
-                    fts_trim = max(radians(-12.0), min(radians(12.0), -radians(iip_cr / 1_800.0)))
-                    y_trim_lim = max(
-                        trim_lim,
-                        radians(3.2 + 13.8 * _smoothstep((16_000.0 - q_pa) / 10_000.0)),
+                    fts_lim_deg = 26.0 if use_asds_fts else 12.0
+                    fts_trim = max(
+                        radians(-fts_lim_deg),
+                        min(radians(fts_lim_deg), -radians(iip_cr / 1_800.0)),
+                    )
+                    y_trim_lim = (
+                        max(
+                            trim_lim,
+                            radians(3.2 + 34.8 * _smoothstep((16_000.0 - q_pa) / 10_000.0)),
+                        )
+                        if use_asds_fts
+                        else max(
+                            trim_lim,
+                            radians(3.2 + 13.8 * _smoothstep((16_000.0 - q_pa) / 10_000.0)),
+                        )
                     )
                     pitch_y = flow_inert_y + max(
                         -y_trim_lim, min(y_trim_lim, 2.80 * (0.0 - flow_inert_y) + fts_trim)
@@ -1692,7 +1724,7 @@ class RtlsController3D:
         if q_pa > 100.0:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
             w_lo_alt = (
-                1.0 - _smoothstep((est.pos_enu_m[2] - 2_600.0) / 800.0)
+                1.0 - _smoothstep((est.pos_enu_m[2] - 2_350.0) / 550.0)
                 if (self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active)
                 else 0.0
             )
@@ -1711,6 +1743,18 @@ class RtlsController3D:
                 and q_pa < 18_000.0
             ):
                 ang_budget = max(ang_budget, 16.0 - 12.2 * _smoothstep((q_pa - 3_000.0) / 8_000.0))
+            elif (
+                self.gnc_v2.use_block2_margin_hardening
+                and self._asds_mode_active
+                and est.pos_enu_m[2] > 14_000.0
+                and q_pa < 22_000.0
+            ):
+                if q_pa < 9_500.0:
+                    ang_budget = max(
+                        ang_budget, 36.0 - 32.2 * _smoothstep((q_pa - 1_500.0) / 8_000.0)
+                    )
+                else:
+                    ang_budget = max(ang_budget, 3.6)
             allow = radians(
                 min(ang_budget, 0.55 * self.vehicle.safety.max_q_alpha_kpa_deg * 1_000.0 / q_pa)
             )
@@ -1826,7 +1870,8 @@ class RtlsController3D:
         h_vref = max(0.0, h)
         if self._asds_mode_active:
             deck_now = self._current_deck_pred(est.time_s)
-            deck_lead_om = self._current_deck_pred(est.time_s + 0.58)
+            om_lead_s = 0.38 if self.gnc_v2.use_block2_margin_hardening else 0.58
+            deck_lead_om = self._current_deck_pred(est.time_s + om_lead_s)
             p_d = deck_now.pos_enu_m
             v_d = deck_now.vel_enu_m_s
             n_d = deck_now.normal_enu
@@ -2296,18 +2341,25 @@ class RtlsController3D:
                 if self.gnc_v2.use_structural_filter:
                     p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
+                    v_xy_spd = float(np.linalg.norm(v_xy))
                     r_vb_eff = (
-                        max(
-                            r_xy,
-                            (1.35 if self.gnc_v2.use_block2_margin_hardening else 0.75) * r_stop,
+                        (
+                            max(r_xy, 1.05 * r_stop, 2.8 * v_xy_spd)
+                            if self.gnc_v2.use_block2_margin_hardening
+                            else max(r_xy, 0.75 * r_stop)
                         )
                         if self._asds_mode_active
                         else r_xy
                     )
+                    r_stop_thr = (
+                        1.50 - 0.85 * _smoothstep((v_xy_spd - 0.30) / 0.30)
+                        if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
+                        else 1.50
+                    )
                     vb_mid_env = (
                         _smoothstep((h_vref - 3.2) / 5.5)
                         * _smoothstep((r_vb_eff - (1.5 if self._asds_mode_active else 2.0)) / 2.0)
-                        * _smoothstep((r_stop - 1.5) / 2.0)
+                        * _smoothstep((r_stop - r_stop_thr) / 2.0)
                     )
                 else:
                     p_stop_xy = p_xy + 0.95 * v_xy
@@ -2405,7 +2457,7 @@ class RtlsController3D:
                     # Keep gentle wind-trim in ocean abort so surface wind cannot push vh > 0.8 m/s
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper
                 k_vb = (
-                    (3.8 + 1.0 * _smoothstep((h_vref - 1.5) / 4.0))
+                    (3.7 + 0.9 * _smoothstep((h_vref - 1.5) / 4.0))
                     if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
                     else (3.2 + 0.8 * _smoothstep((h_vref - 1.5) / 4.0))
                 )
@@ -2719,7 +2771,15 @@ class RtlsController3D:
                 if self.gnc_v2.use_structural_filter
                 else 1.0
             )
-            lat_lim = 0.85 * vb_lat_scale * self.vehicle.propulsion.rcs_torque_limit_nm / lever
+            lat_frac = 0.85
+            if self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening:
+                om_err_deg = degrees(hypot(float(om_w[0] - om_d_w[0]), float(om_w[1] - om_d_w[1])))
+                lat_frac -= (
+                    0.50
+                    * (1.0 - _smoothstep((h_vref - 0.8) / 2.7))
+                    * _smoothstep((om_err_deg - 0.20) / 0.25)
+                )
+            lat_lim = lat_frac * vb_lat_scale * self.vehicle.propulsion.rcs_torque_limit_nm / lever
             f_center = fz_req * np.array([sin(tilt_x), sin(tilt_y)], dtype=np.float64)
             df = f_xy_req - f_center
             df_nrm = float(np.linalg.norm(df))
@@ -2820,7 +2880,7 @@ class RtlsController3D:
             if self._asds_mode_active:
                 if self.gnc_v2.use_block2_margin_hardening:
                     land_rate_lim = 2.8 + 3.2 * _smoothstep((h_vref - 2.00) / 4.50)
-                    land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.40) / 4.50)
+                    land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
