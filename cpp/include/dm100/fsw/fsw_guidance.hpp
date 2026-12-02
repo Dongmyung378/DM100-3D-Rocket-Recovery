@@ -2504,10 +2504,19 @@ private:
 
         if (q_pa > 100.0) {
             const double dep = smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0);
+            const double w_lo_alt =
+                (gnc_v2.use_block2_margin_hardening && asds_mode_active_)
+                    ? (1.0 - smoothstep((est.pos_enu_m[2] - 2'600.0) / 800.0))
+                    : 0.0;
             double ang_budget =
                 (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
                     ? (16.0 - 14.3 * smoothstep((q_pa - 2'500.0) / 5'500.0))
                     : (16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0));
+            if (w_lo_alt > 1e-6 && q_pa > 7'500.0) {
+                ang_budget = std::max(
+                    0.15, ang_budget - 2.35 * w_lo_alt * smoothstep((q_pa - 7'500.0) / 2'500.0)
+                );
+            }
             if (gnc_v2.use_hold_down_sequencer && est.pos_enu_m[2] > 14'000.0 && q_pa < 18'000.0) {
                 ang_budget = std::max(
                     ang_budget, 16.0 - 12.2 * smoothstep((q_pa - 3'000.0) / 8'000.0)
@@ -3106,7 +3115,13 @@ private:
                 if (gnc_v2.use_structural_filter) {
                     p_stop_xy = {p_xy[0] + 2.40 * v_xy[0], p_xy[1] + 2.40 * v_xy[1]};
                     const double r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
-                    const double r_vb_eff = asds_mode_active_ ? std::max(r_xy, 0.75 * r_stop) : r_xy;
+                    const double r_vb_eff =
+                        asds_mode_active_
+                            ? std::max(
+                                  r_xy,
+                                  (gnc_v2.use_block2_margin_hardening ? 1.35 : 0.75) * r_stop
+                              )
+                            : r_xy;
                     vb_mid_env = smoothstep((h_vref - 3.2) / 5.5) *
                                  smoothstep((r_vb_eff - (asds_mode_active_ ? 1.5 : 2.0)) / 2.0) *
                                  smoothstep((r_stop - 1.5) / 2.0);
@@ -3219,7 +3234,10 @@ private:
                 if (is_abort) {
                     vb_dir_xy = {vb_wind_trim_xy_[0] * wt_taper, vb_wind_trim_xy_[1] * wt_taper};
                 }
-                const double k_vb = 3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0);
+                const double k_vb =
+                    (asds_mode_active_ && gnc_v2.use_block2_margin_hardening)
+                        ? (3.8 + 1.0 * smoothstep((h_vref - 1.5) / 4.0))
+                        : (3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0));
                 a_xy_cmd = {k_vb * (des_v_xy[0] - v_xy[0]), k_vb * (des_v_xy[1] - v_xy[1])};
                 const double a_nrm = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
                 if (a_nrm > 3.5) {
@@ -3612,9 +3630,15 @@ private:
         if (vertical_body &&
             rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < (asds_mode_active_ ? 4.5 : 2.9)) {
             if (asds_mode_active_) {
-                land_rate_lim = 2.2 + 3.8 * smoothstep((h_vref - 2.00) / 4.50);
-                has_land_fb_rate_lim = true;
-                land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
+                if (gnc_v2.use_block2_margin_hardening) {
+                    land_rate_lim = 2.8 + 3.2 * smoothstep((h_vref - 2.00) / 4.50);
+                    has_land_fb_rate_lim = true;
+                    land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.40) / 4.50);
+                } else {
+                    land_rate_lim = 2.2 + 3.8 * smoothstep((h_vref - 2.00) / 4.50);
+                    has_land_fb_rate_lim = true;
+                    land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
+                }
             } else if (gnc_v2.use_structural_filter) {
                 land_rate_lim = 0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50);
             } else {
@@ -3672,11 +3696,14 @@ private:
         if (asds_mode_active_ && vertical_body) {
             const double w_om_ff = smoothstep((26.0 - h_vref) / 14.0);
             const Vec3 om_dk_b = m3_tmul_v3(r_wb, om_d_w);
-            const double om_ff_lim = deg2rad(1.18);
+            const double om_ff_lim =
+                gnc_v2.use_block2_margin_hardening ? deg2rad(2.35) : deg2rad(1.18);
             opts.target_omega_body_rad_s = {
                 clamp_val(om_dk_b[0] * w_om_ff, -om_ff_lim, om_ff_lim),
                 clamp_val(om_dk_b[1] * w_om_ff, -om_ff_lim, om_ff_lim),
-                0.0,
+                gnc_v2.use_block2_margin_hardening
+                    ? clamp_val(om_dk_b[2] * w_om_ff, -om_ff_lim, om_ff_lim)
+                    : 0.0,
             };
         }
         auto att = attitude_allocate_3d(est, q_des, throttle, opts);

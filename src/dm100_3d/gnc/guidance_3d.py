@@ -1691,11 +1691,20 @@ class RtlsController3D:
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
             dep = _smoothstep((est.vel_enu_m_s[2] - 40.0) / 60.0)
+            w_lo_alt = (
+                1.0 - _smoothstep((est.pos_enu_m[2] - 2_600.0) / 800.0)
+                if (self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active)
+                else 0.0
+            )
             ang_budget = (
                 16.0 - 14.3 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
                 if (self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active))
                 else 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             )
+            if w_lo_alt > 1e-6 and q_pa > 7_500.0:
+                ang_budget = max(
+                    0.15, ang_budget - 2.35 * w_lo_alt * _smoothstep((q_pa - 7_500.0) / 2_500.0)
+                )
             if (
                 self.gnc_v2.use_hold_down_sequencer
                 and est.pos_enu_m[2] > 14_000.0
@@ -2287,7 +2296,14 @@ class RtlsController3D:
                 if self.gnc_v2.use_structural_filter:
                     p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
-                    r_vb_eff = max(r_xy, 0.75 * r_stop) if self._asds_mode_active else r_xy
+                    r_vb_eff = (
+                        max(
+                            r_xy,
+                            (1.35 if self.gnc_v2.use_block2_margin_hardening else 0.75) * r_stop,
+                        )
+                        if self._asds_mode_active
+                        else r_xy
+                    )
                     vb_mid_env = (
                         _smoothstep((h_vref - 3.2) / 5.5)
                         * _smoothstep((r_vb_eff - (1.5 if self._asds_mode_active else 2.0)) / 2.0)
@@ -2388,7 +2404,11 @@ class RtlsController3D:
                 if is_abort:
                     # Keep gentle wind-trim in ocean abort so surface wind cannot push vh > 0.8 m/s
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper
-                k_vb = 3.2 + 0.8 * _smoothstep((h_vref - 1.5) / 4.0)
+                k_vb = (
+                    (3.8 + 1.0 * _smoothstep((h_vref - 1.5) / 4.0))
+                    if (self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening)
+                    else (3.2 + 0.8 * _smoothstep((h_vref - 1.5) / 4.0))
+                )
                 a_xy_cmd = k_vb * (des_v_xy - v_xy)
                 a_nrm = float(np.linalg.norm(a_xy_cmd))
                 if a_nrm > 3.5:
@@ -2798,8 +2818,12 @@ class RtlsController3D:
             4.5 if self._asds_mode_active else 2.9
         ):
             if self._asds_mode_active:
-                land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
-                land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
+                if self.gnc_v2.use_block2_margin_hardening:
+                    land_rate_lim = 2.8 + 3.2 * _smoothstep((h_vref - 2.00) / 4.50)
+                    land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.40) / 4.50)
+                else:
+                    land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
+                    land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
             elif self.gnc_v2.use_structural_filter:
                 # Clamp body rate smoothly down to 0.06 deg/s by h=2.0 m (taper from 6.5 m) so
                 # touchdown angular rate stays well below 0.50 deg/s under Dryden gusts & slopes.
@@ -2836,11 +2860,13 @@ class RtlsController3D:
         if self._asds_mode_active and vertical_body:
             w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
             om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
-            om_ff_lim = radians(1.18)
+            om_ff_lim = radians(2.35 if self.gnc_v2.use_block2_margin_hardening else 1.18)
             om_ff_b = (
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[0]) * w_om_ff)),
                 max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[1]) * w_om_ff)),
-                0.0,
+                max(-om_ff_lim, min(om_ff_lim, float(om_dk_b[2]) * w_om_ff))
+                if self.gnc_v2.use_block2_margin_hardening
+                else 0.0,
             )
         block2_fin_handoff = est.engine_throttle < 0.18
         gim, rcs, fins = self._attitude_allocate_3d(
