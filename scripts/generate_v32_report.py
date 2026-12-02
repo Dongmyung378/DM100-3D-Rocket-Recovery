@@ -125,9 +125,8 @@ def _make_sensor_fdir_chart(sf_rows: list[dict[str, Any]], out_path: Path) -> No
             lbl = f"{name} (P95={_pct(errs, 95):.2f} m)"
             ax2.step(np.minimum(errs, 2.5), ys, where="post", label=lbl, color=col, linewidth=2.0)
     ax2.axvline(2.0, color="#d62728", linestyle="--", linewidth=1.3, label="Spec Limit (2.0 m)")
-    ax2.set_xlim(0.0, 2.25)
-    ax2.set_ylim(0.0, 105.0)
     ax2.set_xlim(0.0, 2.15)
+    ax2.set_ylim(0.0, 105.0)
     ax2.set_xlabel("Touchdown Position Error [m]", fontsize=10, fontweight="bold")
     ax2.set_ylabel("Cumulative Flights (%)", fontsize=10, fontweight="bold")
     ax2.set_title(
@@ -144,7 +143,7 @@ def _make_sensor_fdir_chart(sf_rows: list[dict[str, Any]], out_path: Path) -> No
     total_fp = sum(1 for r in sf_rows if (r.get("sensor_fdir_metrics") or {}).get("false_positive"))
     pct = 100.0 * total_p / max(len(sf_rows), 1)
     fig.suptitle(
-        f"DM100 3D v3.2.0 Integrated Causal Sensor FDIR Scorecard — "
+        f"DM100 3D v4.1.1 Integrated Causal Sensor FDIR Scorecard — "
         f"{total_p}/{len(sf_rows)} PASS ({pct:.2f}%), Cat={total_cat}, FP={total_fp}",
         fontsize=12.5,
         fontweight="bold",
@@ -446,10 +445,17 @@ def main() -> None:
             f"| `{key}` | {desc} | **{k}/{n} ({rate_s:.1f}%)** | {cat} | {fp} | {p95_str} |"
         )  # noqa: E501
 
+    pad_rows = [
+        r for r in sf_rows if (r.get("suite_metadata") or {}).get("stratum") == "S4a-PadAbort"
+    ]
+    pad_n = len(pad_rows)
+    pad_ok = sum(1 for r in pad_rows if r.get("requirements_passed"))
+    pad_fp = sum(1 for r in sf_rows if (r.get("sensor_fdir_metrics") or {}).get("false_positive"))
+
     lines = [
-        "# DM100 3D `v3.2.0` — Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Report",
+        "# DM100 3D `v4.1.1` — Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Report",
         "",
-        "> **FSW ABI**: `320` (`dm100_fsw` SIL: `0` MuJoCo/Plant headers, `0` GCC warnings)",
+        "> **FSW ABI**: `400` (`dm100_fsw` SIL: `0` MuJoCo/Plant headers, `0` GCC warnings)",
         f"> **Total Certified Kaggle CPU Flights**: **{mc_n + sf_n:,} flights** "
         f"(`Catastrophic = {mc_cat + sf_cat}`, `Sensor FDIR FP = {mc_fp + sf_fp}`)",
         "",
@@ -457,7 +463,7 @@ def main() -> None:
         "",
         "| Campaign | Preset | Pass Rate | 95% Wilson CI | Catastrophic | FDIR FP | Archive |",
         "|---|---|---:|---:|---:|---:|---|",
-        f"| **`mc-1000` (Full v3.2.0 Realism)** | `block2` + `full_v32` | "
+        f"| **`mc-1000` (Full Realism)** | `block2` + `full_v32` | "
         f"**{mc_p}/{mc_n} ({mc_rate:.2f}%)** | `[{mc_ci[0]:.2f}%, {mc_ci[1]:.2f}%]` | "
         f"**{mc_cat}** | **{mc_fp}** | `validation_3d_v32_mc1000.json.gz` |",
         f"| **`fault-sensor-120` (Sensor FDIR + SSO)** | `block2` + `full_v32` | "
@@ -470,14 +476,17 @@ def main() -> None:
         "|---|---|---:|---:|---:|---:|",
         *strata_lines,
         "",
-        "![DM100 3D v3.2.0 Integrated Sensor FDIR Scorecard](charts/v32_sensor_fdir_scorecard.png)",
+        "![DM100 3D v4.1.1 Integrated Sensor FDIR Scorecard](charts/v32_sensor_fdir_scorecard.png)",
         "",
-        f"## 3. Full Real-World Launch, Aero-Thermal & FTS Audit (`mc-1000`, `n = {mc_n}`)",
+        (
+            f"## 3. Full Real-World Launch, Aero-Thermal & FTS Audit "
+            f"(`mc-1000`, `n = {mc_n}`; Pad Abort & SSO from `fault-sensor-120`)"
+        ),
         "",
         "| Subsystem | Physical Model | Spec Limit | Certified Result |",
         "|---|---|---:|---:|",
         "| **Hold-Down Clamps & Pad Abort** | `T = 0..1.6 s` 7-engine Pc gate | Safe shutdown | "
-        "**10/10 Pad Aborts safe**, 0 false aborts |",
+        f"**{pad_ok}/{pad_n} Pad Aborts safe**, {pad_fp} false aborts |",
         "| **36 m Launch Tower Clearance** | 7-station hull + `+1.2°` pitch-away | `≥ 0.50 m` | "
         f"Min **{min(twr_vals):.2f} m** (Mean **{np.mean(twr_vals):.2f} m**) |",
         "| **Zero-g Coast Ullage Settling** | `0.85 s / 3,600 N` axial RCS | `0` cavitation | "

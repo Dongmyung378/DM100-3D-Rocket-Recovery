@@ -194,6 +194,7 @@ struct AttAllocOpts {
     bool has_engine_mask_7{false};
     std::array<bool, 7> engine_mask_7{};
     Vec3 target_omega_body_rad_s{0.0, 0.0, 0.0};
+    bool ign_roll_guard{false};
 };
 
 class RtlsController3DCpp {
@@ -2008,6 +2009,10 @@ private:
             const double roll_urge_fj = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.7) / 1.3);
             roll_a_lim_deg = std::min(roll_a_lim_deg, 0.85 + 1.55 * roll_urge_fj);
         }
+        if (opts.ign_roll_guard) {
+            const double roll_urge_ign = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.5) / 1.5);
+            roll_a_lim_deg = std::min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign);
+        }
         const Vec3 a_lims{a_lim_xy, a_lim_xy, deg2rad(roll_a_lim_deg)};
 
         const double fb_lim_xy =
@@ -2065,8 +2070,9 @@ private:
             tb[0] = 0.0;
             tb[1] = 0.0;
         }
-        if (fdir_enabled && any_fj && fdir.has_fj_time &&
-            (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) {
+        if ((fdir_enabled && any_fj && fdir.has_fj_time &&
+             (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
+            opts.ign_roll_guard) {
             tb[2] = 0.0;
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
@@ -3827,6 +3833,8 @@ private:
             ((!vertical_body) || gnc_v2.use_structural_filter);
         opts.has_engine_mask_7 = has_land_mask;
         opts.engine_mask_7 = land_mask_7;
+        opts.ign_roll_guard = gnc_v2.use_block2_margin_hardening && (!landing_single_engine) &&
+                              (!vertical_body) && (!has_fj_land) && (el_lb <= 0.45);
         if (asds_mode_active_ && vertical_body) {
             const double w_om_ff = smoothstep((26.0 - h_vref) / 14.0);
             const Vec3 om_dk_b = m3_tmul_v3(r_wb, om_d_w);

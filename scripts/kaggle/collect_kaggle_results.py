@@ -77,6 +77,10 @@ def merge_shard_reports(
     by_name: dict[str, dict[str, Any]] = {}
     seen_shards: set[str] = set()
     presets_seen: set[tuple[str, str]] = set()
+    repo_refs_seen: list[str] = []
+    timestamps_seen: list[str] = []
+    abi_versions_seen: list[int] = []
+    vehicle_presets_seen: list[str] = []
     for p in shard_paths:
         if p.suffix == ".gz":
             with gzip.open(p, "rt", encoding="utf-8") as fh:
@@ -102,6 +106,18 @@ def merge_shard_reports(
                 str(data.get("gnc_v2_preset", "legacy")),
             )
         )
+        if data.get("repo_ref"):
+            ref_s = str(data["repo_ref"]).strip()
+            if ref_s and ref_s not in repo_refs_seen:
+                repo_refs_seen.append(ref_s)
+        if data.get("timestamp_utc"):
+            timestamps_seen.append(str(data["timestamp_utc"]))
+        if data.get("fsw_abi_version") is not None:
+            abi_versions_seen.append(int(data["fsw_abi_version"]))
+        if data.get("vehicle_preset"):
+            vp_s = str(data["vehicle_preset"]).strip()
+            if vp_s and vp_s not in vehicle_presets_seen:
+                vehicle_presets_seen.append(vp_s)
         for r in data.get("results", []):
             name = str(r["scenario"])
             if name in by_name:
@@ -128,13 +144,18 @@ def merge_shard_reports(
         if not r.get("requirements_passed")
     ]
 
-    def _max_f(key: str) -> float | None:
-        vals = [float(r[key]) for r in ordered if r.get(key) is not None]
+    def _max_f(key: str, *, exclude_aborts: bool = False) -> float | None:
+        vals = [
+            float(r[key])
+            for r in ordered
+            if r.get(key) is not None
+            and (not exclude_aborts or str(r.get("outcome", "")) != "splashdown_abort")
+        ]
         return max(vals) if vals else None
 
     phys_preset, gnc_preset = next(iter(presets_seen))
     is_v2 = phys_preset != "legacy" or gnc_preset != "legacy"
-    return {
+    merged: dict[str, Any] = {
         "schema": "dm100_3d_validation_merged_v2" if is_v2 else "dm100_3d_validation_merged_v1",
         "suite": suite,
         "physics_v2_preset": phys_preset,
@@ -144,7 +165,7 @@ def merge_shard_reports(
         "passed_cases": passed,
         "pass_rate": (passed / total) if total > 0 else 0.0,
         "failed_cases": failed,
-        "max_position_error_m": _max_f("position_error_m"),
+        "max_position_error_m": _max_f("position_error_m", exclude_aborts=True),
         "max_vertical_foot_speed_m_s": _max_f("vertical_foot_speed_m_s"),
         "max_horizontal_foot_speed_m_s": _max_f("horizontal_foot_speed_m_s"),
         "max_tilt_deg": _max_f("tilt_deg"),
@@ -156,6 +177,17 @@ def merge_shard_reports(
         "max_fin_hinge_nm": _max_f("peak_fin_hinge_nm"),
         "results": ordered,
     }
+    if repo_refs_seen:
+        merged["repo_ref"] = (
+            repo_refs_seen[0] if len(repo_refs_seen) == 1 else ",".join(repo_refs_seen)
+        )
+    if timestamps_seen:
+        merged["timestamp_utc"] = max(timestamps_seen)
+    if abi_versions_seen:
+        merged["fsw_abi_version"] = max(abi_versions_seen)
+    if vehicle_presets_seen:
+        merged["vehicle_preset"] = vehicle_presets_seen[0]
+    return merged
 
 
 def main() -> None:

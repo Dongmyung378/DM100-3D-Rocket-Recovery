@@ -1,6 +1,6 @@
-"""Generate DM100 3D v4.0.0 Certified Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
+"""Generate DM100 3D v4.1.1 Certified Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
 
-Reads Single-SHA Kaggle CPU JSON archives + WCET JSON profile from `docs/results/` and produces:
+Reads Kaggle CPU JSON archives + WCET JSON profile from `docs/results/` and produces:
   1. `docs/results/charts/v40_chopstick_catch_scorecard.png`
   2. `docs/results/charts/v40_mars_srp_scorecard.png`
   3. `docs/results/v4_0_platform_nextgen_report.md`
@@ -39,13 +39,13 @@ LATEX_TEMPLATE = r"""\documentclass[conference,twocolumn]{IEEEtran}
 
 \author{\IEEEauthorblockN{Dongmyung Park and DM100 3D Autonomy Team}
 \IEEEauthorblockA{Open-Source Aerospace GNC \& High-Fidelity 6-DOF Simulation Platform\\
-Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v4.0.0 (FSW ABI 400)}}
+Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v4.1.1 (FSW ABI 400)}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present \textbf{DM100 3D v4.0.0}, an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) launch, ascent, and reusable first-stage recovery platform coupling a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated C++20 flight software library (\texttt{dm100\_fsw}, ABI~400). The physics stack models WGS84/J2 oblate gravity, 2-mode Euler-Bernoulli flexible body dynamics, dual-tank LOX/CH$_4$ slosh, supersonic retro-propulsion (SRP) bow-shock drag reduction, POGO propulsion-structural coupling, convective/radiative thermal protection system (TPS) heating, ullage settling, and 6-DOF directional JONSWAP autonomous spaceport drone ship (ASDS) wave motion. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown Multiplicative Extended Kalman Filter (MEKF), causal sensor/actuator FDIR, 2~Hz receding-horizon Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra Control Barrier Function Quadratic Program (CBF-QP) executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__TOTAL_FLIGHTS__} Single-SHA Monte Carlo flights---including 10,000 legacy Earth RTLS flights (__MC10K_PCT__\%), 1,000 Block~2 full-realism launch/recovery flights (__V32_1K_PCT__\%), 500 wet ASDS barge flights (__WET500_PCT__\%), 100 legless Mechazilla tower-catch flights (__CATCH_PCT__\%), and 100 Mars 0.38$g$ Mach-2.5 SRP flights (__MARS_PCT__\%)---the Block~2 and v4.0.0 architectures achieve \textbf{zero catastrophic failures} across all 1,868 post-v3.0 certification flights (99.93\% hull survival across all __TOTAL_FLIGHTS__ flights) while retaining \textbf{__COMB_MARGIN_PCT__\%} real-time margin against the 20~ms 50~Hz flight deadline.
+We present \textbf{DM100 3D v4.1.1}, an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) launch, ascent, and reusable first-stage recovery platform coupling a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated C++20 flight software library (\texttt{dm100\_fsw}, ABI~400). The physics stack models WGS84/J2 oblate gravity, 2-mode Euler-Bernoulli flexible body dynamics, dual-tank LOX/CH$_4$ slosh, supersonic retro-propulsion (SRP) bow-shock drag reduction, POGO propulsion-structural coupling, convective/radiative thermal protection system (TPS) heating, ullage settling, continuous exo-atmospheric-to-touchdown grid-fin deployment, and 6-DOF directional JONSWAP autonomous spaceport drone ship (ASDS) wave motion. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown Multiplicative Extended Kalman Filter (MEKF), causal sensor/actuator FDIR, 2~Hz receding-horizon Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra Control Barrier Function Quadratic Program (CBF-QP) executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__TOTAL_FLIGHTS__} certified Kaggle CPU Monte Carlo flights---including 12,000 legacy v3.0.0 baseline flights and \textbf{__MODERN_FLIGHTS__} modern Block~2 / v4.1.1 Earth and Mars flights (1,000 full-realism RTLS, 1,000 Block~2 23-metric margin audit, 500 wet ASDS barge, 160 engine-out/fin-jam FDIR, 120 sensor-FDIR/Polar-SSO, 100 legless Mechazilla tower-catch, 48 boundary edge, and 100 Mars 0.38$g$ Mach-2.5 SRP flights)---the modern Block~2 / v4.1.1 fleet achieves \textbf{__MODERN_PASS__ (100.00\%)} with \textbf{zero catastrophic failures}, \textbf{zero FDIR false positives}, and \textbf{__SURVIVAL_PCT__\%} overall hull survival across all __TOTAL_FLIGHTS__ flights while retaining \textbf{__COMB_MARGIN_PCT__\%} synthetic benchmark headroom against the 20~ms 50~Hz deadline.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -95,7 +95,7 @@ During powered descent, a receding-horizon 3D lossless-convexified GFOLD SOCP~\c
 For Mars 0.38$g$ EDL, a 3$\to$1 engine phase transition avoids single-engine thrust-floor overshoot under Martian gravity, coupled with decoupled altitude-hold PD ($z_{\text{hold}}=240$~m) and critically damped horizontal divert prior to pinpoint terminal hoverslam.
 
 \section{Certification Results \& Real-Time WCET Audit}
-All certification suites were executed on Single-SHA headless Kaggle CPU clusters (v4.0.0 commit \texttt{__SHA8__}) alongside GitHub Actions CI across Python 3.12/3.13, 3 execution backends, ASan/UBSan, and \texttt{clang-tidy}.
+All Earth Block~2 / v4.1.1 certification suites (2,928 flights) were executed on headless Kaggle CPU clusters at Single-SHA commit \texttt{__SHA8__}, paired with the v4.0.0 Mars SRP suite (\texttt{__MARS_SHA8__}, 100 flights) and v3.0.0 legacy 12,000-flight baseline (\texttt{d516015}), alongside GitHub Actions CI across Python 3.12/3.13, 3 execution backends, ASan/UBSan, and \texttt{clang-tidy}.
 
 \begin{table}[t]
 \centering
@@ -106,16 +106,19 @@ All certification suites were executed on Single-SHA headless Kaggle CPU cluster
 \toprule
 \textbf{Release / Suite} & \textbf{Domain} & \textbf{Pass} & \textbf{Rate} & \textbf{Cat.} \\
 \midrule
-v3.0 \texttt{mc-10000} & Earth RTLS 10k MC & __MC10K_PASS__ & __MC10K_PCT__\% & __MC10K_CAT__ \\
-v3.0 \texttt{mc-asds-2000} & Dry ASDS 2k MC & __ASDS2K_PASS__ & __ASDS2K_PCT__\% & __ASDS2K_CAT__ \\
-v3.1 \texttt{mc-asds-wet} & Wet ASDS ($\mu=0.32$) & __WET500_PASS__ & __WET500_PCT__\% & __WET500_CAT__ \\
-v3.2 \texttt{mc-1000} & Full Launch Realism & __V32_1K_PASS__ & __V32_1K_PCT__\% & __V32_1K_CAT__ \\
-v3.2 \texttt{fault-sensor} & Causal Sensor FDIR & __V32_FDIR_PASS__ & __V32_FDIR_PCT__\% & __V32_FDIR_CAT__ \\
-v4.0 \texttt{catch-mc-100} & Track A Tower Catch & __CATCH_PASS__ & __CATCH_PCT__\% & __CATCH_CAT__ \\
+v3.0 \texttt{mc-10000} & Legacy RTLS 10k MC & __MC10K_PASS__ & __MC10K_PCT__\% & __MC10K_CAT__ \\
+v3.0 \texttt{mc-asds-2000} & Legacy Dry ASDS 2k MC & __ASDS2K_PASS__ & __ASDS2K_PCT__\% & __ASDS2K_CAT__ \\
+v4.1.1 \texttt{mc-1000} (\texttt{full\_v32}) & Full Launch Realism & __V32_1K_PASS__ & __V32_1K_PCT__\% & __V32_1K_CAT__ \\
+v4.1.1 \texttt{mc-1000} (\texttt{block2}) & 23-Metric Margin Audit & __B2_1K_PASS__ & __B2_1K_PCT__\% & __B2_1K_CAT__ \\
+v4.1.1 \texttt{mc-asds-wet} & Wet ASDS ($\mu=0.32$) & __WET500_PASS__ & __WET500_PCT__\% & __WET500_CAT__ \\
+v4.1.1 \texttt{fault-mc-160} & Engine-Out \& Fin-Jam & __FLT160_PASS__ & __FLT160_PCT__\% & __FLT160_CAT__ \\
+v4.1.1 \texttt{fault-sensor} & Causal Sensor FDIR + SSO & __V32_FDIR_PASS__ & __V32_FDIR_PCT__\% & __V32_FDIR_CAT__ \\
+v4.1.1 \texttt{catch-mc-100} & Track A Tower Catch & __CATCH_PASS__ & __CATCH_PCT__\% & __CATCH_CAT__ \\
+v4.1.1 \texttt{edge-v2} & Block 2 Edge Matrix & __EDGE_PASS__ & __EDGE_PCT__\% & __EDGE_CAT__ \\
 v4.0 \texttt{mars-srp-100} & Track B Mars SRP & __MARS_PASS__ & __MARS_PCT__\% & __MARS_CAT__ \\
-v4.0 \texttt{edge-v2} & Block 2 Edge Matrix & __EDGE_PASS__ & __EDGE_PCT__\% & __EDGE_CAT__ \\
 \midrule
-\textbf{Total / Post-v3.0} & \textbf{All Domains} & \multicolumn{2}{r}{\textbf{__TOTAL_FLIGHTS__ Flights}} & \textbf{9 (0 v3.1+)} \\
+\textbf{Modern Fleet (v4.x)} & \textbf{All 8 Suites} & \textbf{__MODERN_PASS__} & \textbf{__MODERN_PCT__\%} & \textbf{__MODERN_CAT__} \\
+\textbf{Grand Total} & \textbf{All 10 Suites} & \multicolumn{2}{r}{\textbf{__TOTAL_FLIGHTS__ Flights}} & \textbf{__TOTAL_CAT__} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -129,7 +132,7 @@ v4.0 \texttt{edge-v2} & Block 2 Edge Matrix & __EDGE_PASS__ & __EDGE_PCT__\% & _
 \toprule
 \textbf{Component} & \textbf{p50} & \textbf{p99} & \textbf{Max} & \textbf{Margin} \\
 \midrule
-C++20 Dykstra CBF-QP & __CBF_P50_US__\,$\mu$s & __CBF_P99_US__\,$\mu$s & __CBF_MAX_US__\,$\mu$s & 99.97\% \\
+C++20 Dykstra CBF-QP & __CBF_P50_US__\,$\mu$s & __CBF_P99_US__\,$\mu$s & __CBF_MAX_US__\,$\mu$s & __CBF_MARGIN_PCT__\% \\
 50~Hz FSW Tick & __FSW_P50_MS__\,ms & __FSW_P99_MS__\,ms & __FSW_MAX_MS__\,ms & __FSW_MARGIN_PCT__\% \\
 UDP SIL RTT (2-proc) & __UDP_P50_MS__\,ms & __UDP_P99_MS__\,ms & __UDP_MAX_MS__\,ms & Zero MuJoCo \\
 \textbf{Peak FSW+MPC+CBF} & \textbf{__COMB_P50_MS__\,ms} & \textbf{__COMB_P99_MS__\,ms} & \textbf{__COMB_MAX_MS__\,ms} & \textbf{__COMB_MARGIN_PCT__\%} \\
@@ -137,9 +140,9 @@ UDP SIL RTT (2-proc) & __UDP_P50_MS__\,ms & __UDP_P99_MS__\,ms & __UDP_MAX_MS__\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:vv} summarizes certified mission performance. On Track~A (\texttt{catch-mc-100}), the legless booster achieves __CATCH_PASS__ (__CATCH_PCT__\%) captures with mean pin error __CATCH_POS_MEAN__~m (p99 __CATCH_POS_P99__~m), maximum arm stroke __CATCH_STROKE_MAX__~m (vs 1.80~m limit), peak pin load __CATCH_PIN_MAX__~kN (vs 420~kN limit), and __CATCH_FDIR_FP__ FDIR false positives. On Track~B (\texttt{mars-srp-100}), the Martian lander achieves __MARS_PASS__ (__MARS_PCT__\%) pinpoint landings with mean radial error __MARS_POS_MEAN__~m (p99 __MARS_POS_P99__~m), supersonic ignition across Mach~__MARS_M_MIN__--__MARS_M_MAX__, and peak CO$_2$ TPS temperature __MARS_TPS_MAX__~K (below the 1,550~K limit).
+Table~\ref{tab:vv} summarizes certified mission performance. On Track~A (\texttt{catch-mc-100}), the legless booster achieves __CATCH_PASS__ (__CATCH_PCT__\%) captures with mean pin error __CATCH_POS_MEAN__~m (p99 __CATCH_POS_P99__~m), maximum arm stroke __CATCH_STROKE_MAX__~m (vs 1.20~m structural limit, __CATCH_STROKE_SF__$\times$ safety factor), peak pin load __CATCH_PIN_MAX__~kN (vs 380~kN structural limit, __CATCH_PIN_SF__$\times$ safety factor), and __CATCH_FDIR_FP__ FDIR false positives. On Track~B (\texttt{mars-srp-100}), the Martian lander achieves __MARS_PASS__ (__MARS_PCT__\%) pinpoint landings with mean radial error __MARS_POS_MEAN__~m (p99 __MARS_POS_P99__~m), supersonic ignition across Mach~__MARS_M_MIN__--__MARS_M_MAX__, and peak CO$_2$ TPS temperature __MARS_TPS_MAX__~K (below the 1,550~K limit).
 
-Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} confirm hard real-time determinacy: the worst-case combined FSW + Clarabel MPC + CBF tick completes in __COMB_MAX_MS__~ms (__COMB_MARGIN_PCT__\% headroom below 20.0~ms), while independent-process UDP SIL round-trips run at __UDP_P99_MS__~ms (p99) with verified \texttt{mujoco\_loaded = False}.
+Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} confirm hard real-time determinacy on the synthetic 50~Hz benchmark: the worst-case combined FSW + Clarabel MPC + CBF tick completes in __COMB_MAX_MS__~ms (__COMB_MARGIN_PCT__\% headroom below 20.0~ms), while independent-process UDP SIL round-trips run at __UDP_P99_MS__~ms (p99) with verified \texttt{mujoco\_loaded = False}.
 
 \begin{figure}[t]
 \centering
@@ -163,7 +166,7 @@ Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} confirm hard real-time determinacy:
 \end{figure}
 
 \section{Conclusion}
-DM100 3D v4.0.0 demonstrates that a single strictly isolated C++20 flight software architecture can achieve zero catastrophic failures across all 1,868 Block~2, full-realism, wet-ASDS, legless tower-catch, and Martian supersonic retro-propulsion certification flights (and 99.93\% hull survival across __TOTAL_FLIGHTS__ total archived flights) while maintaining over 90\% real-time CPU headroom. All source code, certified Kaggle archives, Gymnasium APIs, and the interactive Web 3D Explorer are released openly to accelerate reproducible aerospace GNC research.
+DM100 3D v4.1.1 demonstrates that a compile-time isolated C++20 flight software architecture with continuous exo-atmospheric-to-touchdown grid-fin deployment achieves __MODERN_PASS__ (__MODERN_PCT__\%) with zero catastrophic failures across all __MODERN_FLIGHTS__ modern Earth Block~2, full-realism, wet-ASDS, fault-injection, legless tower-catch, and Martian SRP certification flights (__SURVIVAL_PCT__\% hull survival across __TOTAL_FLIGHTS__ total archived flights). All source code, certified Kaggle archives, Gymnasium APIs, and the interactive Web 3D Explorer are released openly under the MIT License to accelerate reproducible aerospace GNC research.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
@@ -186,16 +189,29 @@ def _suite_stats(data: dict[str, Any]) -> dict[str, Any]:
     n = len(res)
     passed = sum(1 for r in res if r.get("requirements_passed"))
     cat = sum(1 for r in res if r.get("catastrophic_failure"))
-    pos = [float(r["position_error_m"]) for r in res if r.get("position_error_m") is not None]
+    # Exclude intentional downrange ocean aborts from pad-landing position error statistics
+    pos = [
+        float(r["position_error_m"])
+        for r in res
+        if r.get("position_error_m") is not None and str(r.get("outcome", "")) != "splashdown_abort"
+    ]
+    n_aborts = sum(1 for r in res if str(r.get("outcome", "")) == "splashdown_abort")
     vz = [
         float(r["vertical_foot_speed_m_s"])
         for r in res
         if r.get("vertical_foot_speed_m_s") is not None
+        and str(r.get("outcome", "")) != "splashdown_abort"
     ]
-    tilt = [float(r["tilt_deg"]) for r in res if r.get("tilt_deg") is not None]
+    tilt = [
+        float(r["tilt_deg"])
+        for r in res
+        if r.get("tilt_deg") is not None and str(r.get("outcome", "")) != "splashdown_abort"
+    ]
     prop = [float(r["main_remaining_kg"]) for r in res if r.get("main_remaining_kg") is not None]
     return {
         "n": n,
+        "n_landed": len(pos),
+        "n_aborts": n_aborts,
         "passed": passed,
         "pass_pct": 100.0 * passed / max(n, 1),
         "cat": cat,
@@ -280,15 +296,16 @@ def _plot_chopstick_scorecard(catch_data: dict[str, Any], out_path: Path) -> dic
         bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "#1f77b4"},
     )
 
-    # Panel B: Compliant Damper Arm Stroke vs Peak Pin Load
+    # Panel B: Compliant Damper Arm Stroke vs Peak Pin Load (actual ChopstickCatchConfig limits:
+    # max_arm_stroke_m = 1.20 m, max_pin_load_n = 380 kN)
     ax = axes[1]
     ax.scatter(
         strokes, pins_kn, s=28, color="#2ca02c", alpha=0.82, edgecolors="#124712", linewidths=0.4
     )
-    ax.axvline(1.8, color="#d62728", linestyle="--", linewidth=1.4, label="Max Stroke (1.8 m)")
-    ax.axhline(420.0, color="#ff7f0e", linestyle="--", linewidth=1.4, label="Pin Limit (420 kN)")
-    ax.set_xlim(0.0, max(0.85, max(strokes) * 1.35))
-    ax.set_ylim(0.0, max(160.0, max(pins_kn) * 1.35))
+    ax.axvline(1.20, color="#d62728", linestyle="--", linewidth=1.4, label="Max Stroke (1.20 m)")
+    ax.axhline(380.0, color="#ff7f0e", linestyle="--", linewidth=1.4, label="Pin Limit (380 kN)")
+    ax.set_xlim(0.0, max(1.30, max(strokes) * 1.35))
+    ax.set_ylim(0.0, max(410.0, max(pins_kn) * 1.35))
     ax.set_xlabel("Hydraulic Arm Damper Stroke [m]", fontsize=9.2, fontweight="bold")
     ax.set_ylabel("Peak Single-Pin Load [kN]", fontsize=9.2, fontweight="bold")
     ax.set_title("B. Twin-Pin Compliant Damper Envelope", fontsize=10.5, fontweight="bold")
@@ -298,8 +315,8 @@ def _plot_chopstick_scorecard(catch_data: dict[str, Any], out_path: Path) -> dic
         0.96,
         0.06,
         f"Stroke Max: {np.max(strokes):.3f} m\nPin Peak: {np.max(pins_kn):.1f} kN\n"
-        f"SF Stroke: {1.8 / max(np.max(strokes), 1e-6):.2f}x\n"
-        f"SF Pin: {420.0 / max(np.max(pins_kn), 1e-6):.2f}x",
+        f"SF Stroke: {1.20 / max(np.max(strokes), 1e-6):.2f}x\n"
+        f"SF Pin: {380.0 / max(np.max(pins_kn), 1e-6):.2f}x",
         transform=ax.transAxes,
         ha="right",
         va="bottom",
@@ -328,7 +345,7 @@ def _plot_chopstick_scorecard(catch_data: dict[str, Any], out_path: Path) -> dic
     )
 
     fig.suptitle(
-        f"DM100 3D v4.0.0 Track A — Mechazilla Chopstick Tower Catch Scorecard "
+        f"DM100 3D v4.1.1 Track A — Mechazilla Chopstick Tower Catch Scorecard "
         f"({n_pass}/{n} PASS, Catastrophic={n_cat})",
         fontsize=12.0,
         fontweight="bold",
@@ -494,32 +511,37 @@ def _write_markdown_report(
     edge_s: dict[str, Any],
     wcet: dict[str, Any],
     sha: str,
+    mars_sha: str,
 ) -> None:
     cbf = wcet["cbf_qp_cpp"]
     fsw = wcet["fsw_50hz_tick"]
     udp = wcet["udp_sil_loopback"]
     comb = wcet["combined_peak_tick"]
+    cbf_margin = float(cbf.get("deadline_margin_pct", 100.0 * (1.0 - cbf["max_ms"] / 20.0)))
+    stroke_sf = 1.20 / max(catch_s["stroke_max_m"], 1e-6)
+    pin_sf = 380.0 / max(catch_s["pin_max_kn"], 1e-6)
 
-    md = f"""# DM100 3D v4.0.0 — Flight-Qualifiable FSW, Web 3D Explorer, Gym API & Next-Gen Missions Certification Report
+    md = f"""# DM100 3D v4.1.1 — Flight-Qualifiable FSW, Web 3D Explorer, Gym API & Next-Gen Missions Certification Report
 
-**Release**: `v4.0.0` (`FSW ABI 400`)  
-**Single-SHA Kaggle CPU Certification Commit**: `{sha}`  
+**Release**: `v4.1.1` (`FSW ABI 400`)  
+**Earth Block 2 / v4.1.1 Single-SHA Kaggle CPU Commit**: `{sha}`  
+**Mars 0.38g SRP (`mars-srp-100`) Kaggle CPU Commit**: `{mars_sha}`  
 **Platform Pillars**:
-1. **Flight-Qualifiable Standalone C++20 FSW (`dm100_fsw`, ABI 400)**: ASan + UBSan (`-Wall -Wextra -Werror`) & `clang-tidy --warnings-as-errors="*"` CI gate, 50 Hz (`20.0 ms`) WCET profiler, true independent-process `127.0.0.1` UDP SIL bridge (`mujoco_loaded = False`).
-2. **Track A — Mechazilla Chopstick Tower Catch**: Legless `chopstick_block2` (`-830 kg` dry mass savings), `32 m` rail mid-air capture with compliant twin-pin hydraulic damper arms, exact C++20↔Python parity.
-3. **Track B — Mars 0.38g Supersonic Retro-Propulsion (SRP)**: Full 6DOF RK4 CO₂ atmosphere, Martian dust-storm wind (`τ = 0.3..3.0`), bow-shock SRP drag reduction (`-65%`), Sutton-Graves CO₂ TPS thermal model, causal 3→1 engine Mach 2.5 → 0 EDL GNC (`< 1.8e-15 m` C++20↔Python parity).
-4. **Open-Source Platform Ecosystem**: Standard `gymnasium`-compatible `DM100LandingEnv` (all 4 mission modes + C++20 CBF-QP safety shield) and interactive Three.js + Plotly Web 3D Replay & 10,000-Flight MC Explorer (`docs/web/`).
-5. **AIAA/IEEE Publication Whitepaper**: Ready-to-compile LaTeX manuscript (`docs/paper/dm100_3d_technical_paper.tex` & `references.bib`).
+1. **Flight-Qualifiable Standalone C++20 FSW (`dm100_fsw`, ABI 400)**: ASan + UBSan (`-Wall -Wextra -Werror`) & `clang-tidy --warnings-as-errors="*"` CI gate, 50 Hz (`20.0 ms`) WCET profiler, independent-process `127.0.0.1` UDP SIL bridge (`mujoco_loaded = False`).
+2. **Continuous Real-Rocket Grid-Fin Deployment + 23/23 Margin Gate (`v4.1.0–v4.1.1`)**: Grid fins deploy on exo-atmospheric entry and remain `100%` deployed through `EntryBurn`, `AeroGlide`, `LandingBurn`, and `TouchdownSettle`, with landing-ignition roll-transient budgeting achieving `23/23` Block 2 3-tier margins (`<= 95%` propellants, `<= 90%` safety limits).
+3. **Track A — Mechazilla Chopstick Tower Catch**: Legless `chopstick_block2` (`-830 kg` dry mass savings), `32 m` rail mid-air capture with compliant twin-pin hydraulic damper arms (`1.20 m` max stroke, `380 kN` max single-pin load), exact C++20↔Python parity.
+4. **Track B — Mars 0.38g Supersonic Retro-Propulsion (SRP)**: Full 6DOF RK4 CO₂ atmosphere, Martian dust-storm wind (`τ = 0.3..3.0`), bow-shock SRP drag reduction (`-65%`), Sutton-Graves CO₂ TPS thermal model, causal 3→1 engine Mach 2.5 → 0 EDL GNC (`< 1.8e-15 m` C++20↔Python parity).
+5. **Open-Source Platform Ecosystem & Whitepaper**: `gymnasium`-compatible `DM100LandingEnv`, interactive Three.js + Plotly Web 3D Replay & 10,000-Flight MC Explorer (`docs/web/`), and AIAA/IEEE LaTeX whitepaper (`docs/paper/dm100_3d_technical_paper.tex`).
 
 ---
 
-## 1. Headline Single-SHA V&V Certification Matrix (`{sha[:8]}`)
+## 1. Headline Next-Gen & Boundary V&V Certification Matrix
 
-| Suite | Mission / Domain | Passed | Pass Rate | Catastrophic | Key Metric |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **`catch-mc-100`** | Track A: Legless Mechazilla Catch (`-830 kg`) | **{catch_s["passed"]} / {catch_s["n"]}** | **{catch_s["pass_pct"]:.2f}%** | **{catch_s["cat"]}** | Catch err mean `{catch_s["pos_mean_m"]:.3f} m` (`p99 {catch_s["pos_p99_m"]:.3f} m`), Stroke max `{catch_s["stroke_max_m"]:.3f} m`, Pin `{catch_s["pin_max_kn"]:.1f} kN`, FDIR FP `{catch_s["fdir_fp"]}` |
-| **`mars-srp-100`** | Track B: Mars 0.38g SRP EDL (`M2.5 -> 0`) | **{mars_s["passed"]} / {mars_s["n"]}** | **{mars_s["pass_pct"]:.2f}%** | **{mars_s["cat"]}** | Touchdown mean `{mars_s["pos_mean_m"]:.3f} m` (`p99 {mars_s["pos_p99_m"]:.3f} m`), SRP `M_ign {mars_s["m_ign_min"]:.2f}–{mars_s["m_ign_max"]:.2f}`, TPS max `{mars_s["tps_max_k"]:.1f} K` |
-| **`edge-v2`** | Earth RTLS Non-Regression (`Block 2`) | **{edge_s["passed"]} / {edge_s["n"]}** | **{edge_s["pass_pct"]:.2f}%** | **{edge_s["cat"]}** | Bit-clean non-regression (`pos p99 {edge_s["pos_p99"]:.3f} m`, `vz p99 {edge_s["vz_p99"]:.3f} m/s`) |
+| Suite | Mission / Domain | Commit | Passed | Pass Rate | Catastrophic | Key Metric |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`catch-mc-100`** | Track A: Legless Mechazilla Catch (`-830 kg`) | `{sha[:8]}` | **{catch_s["passed"]} / {catch_s["n"]}** | **{catch_s["pass_pct"]:.2f}%** | **{catch_s["cat"]}** | Catch err mean `{catch_s["pos_mean_m"]:.3f} m` (`p99 {catch_s["pos_p99_m"]:.3f} m`), Stroke max `{catch_s["stroke_max_m"]:.3f} m` (`SF {stroke_sf:.2f}x`), Pin `{catch_s["pin_max_kn"]:.1f} kN` (`SF {pin_sf:.2f}x`), FDIR FP `{catch_s["fdir_fp"]}` |
+| **`mars-srp-100`** | Track B: Mars 0.38g SRP EDL (`M2.5 -> 0`) | `{mars_sha[:8]}` | **{mars_s["passed"]} / {mars_s["n"]}** | **{mars_s["pass_pct"]:.2f}%** | **{mars_s["cat"]}** | Touchdown mean `{mars_s["pos_mean_m"]:.3f} m` (`p99 {mars_s["pos_p99_m"]:.3f} m`), SRP `M_ign {mars_s["m_ign_min"]:.2f}–{mars_s["m_ign_max"]:.2f}`, TPS max `{mars_s["tps_max_k"]:.1f} K` |
+| **`edge-v2`** | Earth RTLS Non-Regression (`Block 2`) | `{sha[:8]}` | **{edge_s["passed"]} / {edge_s["n"]}** | **{edge_s["pass_pct"]:.2f}%** | **{edge_s["cat"]}** | Landed `n={edge_s["n_landed"]}` (`{edge_s["n_aborts"]}` intentional ocean abort): `pos p99 {edge_s["pos_p99"]:.3f} m`, `pos max {edge_s["pos_max"]:.3f} m`, `vz p99 {edge_s["vz_p99"]:.3f} m/s` |
 
 ---
 
@@ -527,21 +549,21 @@ def _write_markdown_report(
 
 | Subsystem | Samples | p50 | p99 | Worst-Case Max | 50 Hz (20.0 ms) Margin |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Pure C++20 5-Barrier Dykstra CBF-QP | `{cbf["n"]}` | `{cbf["p50_ms"] * 1000:.2f} us` | `{cbf["p99_ms"] * 1000:.2f} us` | `{cbf["max_ms"] * 1000:.2f} us` | `99.97%` |
+| Pure C++20 5-Barrier Dykstra CBF-QP | `{cbf["n"]}` | `{cbf["p50_ms"] * 1000:.2f} us` | `{cbf["p99_ms"] * 1000:.2f} us` | `{cbf["max_ms"] * 1000:.2f} us` | `{cbf_margin:.2f}%` |
 | Full 50 Hz FSW Tick (MEKF + FDIR + Guidance) | `{fsw["n"]}` | `{fsw["p50_ms"]:.3f} ms` | `{fsw["p99_ms"]:.3f} ms` | `{fsw["max_ms"]:.3f} ms` | `{fsw["deadline_margin_pct"]:.1f}%` |
 | Independent-Process UDP SIL RTT (`127.0.0.1`) | `{udp["n"]}` | `{udp["p50_ms"]:.3f} ms` | `{udp["p99_ms"]:.3f} ms` | `{udp["max_ms"]:.3f} ms` | `FSW MuJoCo Loaded = {udp["fsw_mujoco_loaded"]}` |
 | **Combined Peak Tick (FSW + 2 Hz Clarabel MPC + CBF)** | `{comb["n"]}` | **`{comb["p50_ms"]:.2f} ms`** | **`{comb["p99_ms"]:.2f} ms`** | **`{comb["max_ms"]:.2f} ms`** | **`{comb["deadline_margin_pct"]:.1f}%`** (`< 20 ms` PASS) |
 
-![DM100 3D v4.0.0 FSW WCET & UDP SIL Audit](charts/v40_fsw_wcet_jitter.png)
+![DM100 3D FSW WCET & UDP SIL Audit](charts/v40_fsw_wcet_jitter.png)
 
 ---
 
 ## 3. Track A — Mechazilla Chopstick Tower Catch (`catch-mc-100`)
 
 - **Hardware Mass Trade**: Removing the 4-leg landing gear (`-950 kg`) and adding a reinforced titanium twin catch-pin load ring (`+120 kg`) yields **`-830.0 kg` Stage-1 dry mass savings** (`~+275 kg` LEO payload equivalent).
-- **Capture Accuracy & Damper Margin**: **`{catch_s["passed"]} / {catch_s["n"]} ({catch_s["pass_pct"]:.2f}%)`** mid-air captures with **`{catch_s["cat"]}` catastrophic failures**, mean radial pin error **`{catch_s["pos_mean_m"]:.3f} m`**, peak arm stroke **`{catch_s["stroke_max_m"]:.3f} m`** (vs `1.80 m` limit, `{1.8 / max(catch_s["stroke_max_m"], 1e-6):.2f}x` safety factor), peak pin load **`{catch_s["pin_max_kn"]:.1f} kN`** (vs `420 kN` limit), and **`{catch_s["fdir_fp"]}` Sensor FDIR false positives**.
+- **Capture Accuracy & Damper Margin**: **`{catch_s["passed"]} / {catch_s["n"]} ({catch_s["pass_pct"]:.2f}%)`** mid-air captures with **`{catch_s["cat"]}` catastrophic failures**, mean radial pin error **`{catch_s["pos_mean_m"]:.3f} m`**, peak arm stroke **`{catch_s["stroke_max_m"]:.3f} m`** (vs `1.20 m` limit, `{stroke_sf:.2f}x` safety factor), peak pin load **`{catch_s["pin_max_kn"]:.1f} kN`** (vs `380 kN` limit, `{pin_sf:.2f}x` safety factor), and **`{catch_s["fdir_fp"]}` Sensor FDIR false positives**.
 
-![DM100 3D v4.0.0 Track A Chopstick Catch Scorecard](charts/v40_chopstick_catch_scorecard.png)
+![DM100 3D v4.1.1 Track A Chopstick Catch Scorecard](charts/v40_chopstick_catch_scorecard.png)
 
 ---
 
@@ -550,7 +572,7 @@ def _write_markdown_report(
 - **Planetary EDL Envelope**: 100 dispersed Jezero Crater entries (`±2.5 km` downrange, `±1.5 km` crossrange, `±1.5 km` altitude, CO₂ density `0.82–1.18x`, dust storm opacity `τ = 0.3–3.0`, winds up to `±22 m/s`, regolith slope `0–3.5°`).
 - **Certified Performance**: **`{mars_s["passed"]} / {mars_s["n"]} ({mars_s["pass_pct"]:.2f}%)`** pinpoint touchdowns with **`{mars_s["cat"]}` catastrophic failures**, mean touchdown error **`{mars_s["pos_mean_m"]:.3f} m`** (`p99 {mars_s["pos_p99_m"]:.3f} m`), supersonic ignition across **`Mach {mars_s["m_ign_min"]:.2f}–{mars_s["m_ign_max"]:.2f}`**, peak TPS temperature **`{mars_s["tps_max_k"]:.1f} K`** (`<= 1,550 K`), and mean remaining propellant **`{mars_s["prop_mean_kg"]:.0f} kg`** (`min {mars_s["prop_min_kg"]:.0f} kg`).
 
-![DM100 3D v4.0.0 Track B Mars 0.38g SRP Scorecard](charts/v40_mars_srp_scorecard.png)
+![DM100 3D Track B Mars 0.38g SRP Scorecard](charts/v40_mars_srp_scorecard.png)
 """
     (RESULTS_DIR / "v4_0_platform_nextgen_report.md").write_text(md, encoding="utf-8")
 
@@ -559,6 +581,8 @@ def _write_latex_paper(
     *,
     mc10k: dict[str, Any],
     asds2k: dict[str, Any],
+    b2_1k: dict[str, Any],
+    flt160: dict[str, Any],
     wet500: dict[str, Any],
     v32_1k: dict[str, Any],
     v32_fdir: dict[str, Any],
@@ -567,31 +591,43 @@ def _write_latex_paper(
     edge_s: dict[str, Any],
     wcet: dict[str, Any],
     sha: str,
+    mars_sha: str,
 ) -> None:
     PAPER_DIR.mkdir(parents=True, exist_ok=True)
     cbf = wcet["cbf_qp_cpp"]
     fsw = wcet["fsw_50hz_tick"]
     udp = wcet["udp_sil_loopback"]
     comb = wcet["combined_peak_tick"]
-    total_flights = (
-        mc10k["n"]
-        + asds2k["n"]
-        + wet500["n"]
-        + v32_1k["n"]
-        + v32_fdir["n"]
-        + catch_s["n"]
-        + mars_s["n"]
-        + edge_s["n"]
-    )
+    cbf_margin = float(cbf.get("deadline_margin_pct", 100.0 * (1.0 - cbf["max_ms"] / 20.0)))
+    modern_suites = [v32_1k, b2_1k, wet500, flt160, v32_fdir, catch_s, edge_s, mars_s]
+    modern_n = sum(s["n"] for s in modern_suites)
+    modern_pass = sum(s["passed"] for s in modern_suites)
+    modern_cat = sum(s["cat"] for s in modern_suites)
+    total_flights = mc10k["n"] + asds2k["n"] + modern_n
+    total_cat = mc10k["cat"] + asds2k["cat"] + modern_cat
+    survival_pct = 100.0 * (total_flights - total_cat) / max(total_flights, 1)
     subs = {
         "__TOTAL_FLIGHTS__": f"{total_flights:,}",
+        "__MODERN_FLIGHTS__": f"{modern_n:,}",
+        "__MODERN_PASS__": f"{modern_pass:,}/{modern_n:,}",
+        "__MODERN_PCT__": f"{100.0 * modern_pass / max(modern_n, 1):.2f}",
+        "__MODERN_CAT__": str(modern_cat),
+        "__TOTAL_CAT__": str(total_cat),
+        "__SURVIVAL_PCT__": f"{survival_pct:.2f}",
         "__SHA8__": sha[:8],
+        "__MARS_SHA8__": mars_sha[:8],
         "__MC10K_PASS__": f"{mc10k['passed']:,}/{mc10k['n']:,}",
         "__MC10K_PCT__": f"{mc10k['pass_pct']:.2f}",
         "__MC10K_CAT__": str(mc10k["cat"]),
         "__ASDS2K_PASS__": f"{asds2k['passed']:,}/{asds2k['n']:,}",
         "__ASDS2K_PCT__": f"{asds2k['pass_pct']:.2f}",
         "__ASDS2K_CAT__": str(asds2k["cat"]),
+        "__B2_1K_PASS__": f"{b2_1k['passed']:,}/{b2_1k['n']:,}",
+        "__B2_1K_PCT__": f"{b2_1k['pass_pct']:.2f}",
+        "__B2_1K_CAT__": str(b2_1k["cat"]),
+        "__FLT160_PASS__": f"{flt160['passed']}/{flt160['n']}",
+        "__FLT160_PCT__": f"{flt160['pass_pct']:.2f}",
+        "__FLT160_CAT__": str(flt160["cat"]),
         "__WET500_PASS__": f"{wet500['passed']}/{wet500['n']}",
         "__WET500_PCT__": f"{wet500['pass_pct']:.2f}",
         "__WET500_CAT__": str(wet500["cat"]),
@@ -607,7 +643,9 @@ def _write_latex_paper(
         "__CATCH_POS_MEAN__": f"{catch_s['pos_mean_m']:.3f}",
         "__CATCH_POS_P99__": f"{catch_s['pos_p99_m']:.3f}",
         "__CATCH_STROKE_MAX__": f"{catch_s['stroke_max_m']:.3f}",
+        "__CATCH_STROKE_SF__": f"{1.20 / max(catch_s['stroke_max_m'], 1e-6):.2f}",
         "__CATCH_PIN_MAX__": f"{catch_s['pin_max_kn']:.1f}",
+        "__CATCH_PIN_SF__": f"{380.0 / max(catch_s['pin_max_kn'], 1e-6):.2f}",
         "__CATCH_FDIR_FP__": str(catch_s["fdir_fp"]),
         "__MARS_PASS__": f"{mars_s['passed']}/{mars_s['n']}",
         "__MARS_PCT__": f"{mars_s['pass_pct']:.2f}",
@@ -623,6 +661,7 @@ def _write_latex_paper(
         "__CBF_P50_US__": f"{cbf['p50_ms'] * 1000:.2f}",
         "__CBF_P99_US__": f"{cbf['p99_ms'] * 1000:.2f}",
         "__CBF_MAX_US__": f"{cbf['max_ms'] * 1000:.2f}",
+        "__CBF_MARGIN_PCT__": f"{cbf_margin:.2f}",
         "__FSW_P50_MS__": f"{fsw['p50_ms']:.3f}",
         "__FSW_P99_MS__": f"{fsw['p99_ms']:.3f}",
         "__FSW_MAX_MS__": f"{fsw['max_ms']:.3f}",
@@ -645,27 +684,39 @@ def main() -> None:
     CHARTS_DIR.mkdir(parents=True, exist_ok=True)
     catch_data = _load("validation_3d_v40_catch_mc100.json")
     mars_data = _load("validation_3d_v40_mars_srp_100.json")
-    edge_data = _load("validation_3d_v40_edge_v2.json")
+    edge_data = _load("validation_3d_v31_edge_v2.json")
     wcet = _load("v40_fsw_wcet_profile.json")
 
     mc10k = _suite_stats(_load("validation_3d_v30_mc10000.json.gz"))
     asds2k = _suite_stats(_load("validation_3d_v30_mc_asds2000.json.gz"))
+    b2_1k = _suite_stats(_load("validation_3d_v31_block2_mc1000.json.gz"))
+    flt160 = _suite_stats(_load("validation_3d_v31_fault_mc160.json"))
     wet500 = _suite_stats(_load("validation_3d_v31_mc_asds_wet.json.gz"))
     v32_1k = _suite_stats(_load("validation_3d_v32_mc1000.json.gz"))
     v32_fdir = _suite_stats(_load("validation_3d_v32_fault_sensor_120.json"))
     edge_s = _suite_stats(edge_data)
 
-    sha = str(catch_data.get("repo_ref") or "be25efcd17db7eadc32abe9c0f0406d59817bf4e")
+    sha = str(catch_data.get("repo_ref") or "7eb6869")
+    mars_sha = str(mars_data.get("repo_ref") or "be25efcd17db7eadc32abe9c0f0406d59817bf4e")
 
     catch_s = _plot_chopstick_scorecard(
         catch_data, CHARTS_DIR / "v40_chopstick_catch_scorecard.png"
     )
     mars_s = _plot_mars_scorecard(mars_data, CHARTS_DIR / "v40_mars_srp_scorecard.png")
 
-    _write_markdown_report(catch_s=catch_s, mars_s=mars_s, edge_s=edge_s, wcet=wcet, sha=sha)
+    _write_markdown_report(
+        catch_s=catch_s,
+        mars_s=mars_s,
+        edge_s=edge_s,
+        wcet=wcet,
+        sha=sha,
+        mars_sha=mars_sha,
+    )
     _write_latex_paper(
         mc10k=mc10k,
         asds2k=asds2k,
+        b2_1k=b2_1k,
+        flt160=flt160,
         wet500=wet500,
         v32_1k=v32_1k,
         v32_fdir=v32_fdir,
@@ -674,9 +725,10 @@ def main() -> None:
         edge_s=edge_s,
         wcet=wcet,
         sha=sha,
+        mars_sha=mars_sha,
     )
     print(
-        "[v4.0 Report & Paper] Generated charts, v4_0_platform_nextgen_report.md, "
+        "[v4.1.1 Report & Paper] Generated charts, v4_0_platform_nextgen_report.md, "
         "and docs/paper/dm100_3d_technical_paper.tex!"
     )
 

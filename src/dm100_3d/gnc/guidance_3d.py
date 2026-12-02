@@ -1039,6 +1039,7 @@ class RtlsController3D:
         use_xy_torque_bias: bool = False,
         engine_mask_7: tuple[bool, ...] | None = None,
         target_omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        ign_roll_guard: bool = False,
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1159,6 +1160,13 @@ class RtlsController3D:
             # while smoothly restoring full authority if |roll| grows past 2.0 deg.
             roll_urge_fj = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.7) / 1.3)
             roll_a_lim_deg = min(roll_a_lim_deg, 0.85 + 1.55 * roll_urge_fj)
+        if ign_roll_guard:
+            # Budget roll-PD acceleration during the initial 0.45 s 3-engine atmospheric ignition
+            # side-load pulse so commanded roll torque never stacks onto random-azimuth nozzle
+            # side-loads above the 90% (4.5 deg/s^2) Block 2 safety cap, while restoring full
+            # roll authority smoothly if |roll| grows past 1.5 deg.
+            roll_urge_ign = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.5) / 1.5)
+            roll_a_lim_deg = min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign)
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)
@@ -1231,9 +1239,9 @@ class RtlsController3D:
             and any(self.fdir.fin_jammed)
             and self.fdir.fin_jam_detected_time_s is not None
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
-        ):
-            # Suppress Roll DOB during the 1.05 s Fin-Jam runaway & healthy-fin reconfiguration
-            # slew so transient resolver lag cannot wind up wrong-sign roll bias.
+        ) or ign_roll_guard:
+            # Suppress Roll DOB during Fin-Jam reconfiguration or the 0.45 s 3-engine landing
+            # ignition side-load pulse so transient disturbance cannot wind up wrong-sign roll bias.
             tb[2] = 0.0
         if (
             self.fdir is not None
@@ -3007,6 +3015,13 @@ class RtlsController3D:
             (not self.landing_single_engine) and (el_lb < 1.8) and (est.engine_throttle < 0.18)
         )
         block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
+        ign_roll_guard = (
+            self.gnc_v2.use_block2_margin_hardening
+            and (not self.landing_single_engine)
+            and (not vertical_body)
+            and (not has_fj_land)
+            and (el_lb <= 0.45)
+        )
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
@@ -3044,6 +3059,7 @@ class RtlsController3D:
             ),
             engine_mask_7=land_mask_7,
             target_omega_body_rad_s=om_ff_b,
+            ign_roll_guard=ign_roll_guard,
         )
         if est.engine_throttle < lit_thr:
             gim = (0.0, 0.0)

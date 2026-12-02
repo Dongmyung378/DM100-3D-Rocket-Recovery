@@ -1,6 +1,6 @@
 # DM100 3D 대규모 6DOF 검증 리포트 (`full-3d`: 96 / 96, 100.0% 통과)
 
-본 문서는 **DM100 3D**의 전체 6자유도(6DOF) MuJoCo `float64` RK4 폐루프 시뮬레이션 검증 결과를 정리합니다. 로컬 CPU 부하 없이 **Kaggle 무료 CPU 샤드(4 병렬 커널 × 4 vCPU = 16 vCPU, 0 GPU 할당량)**에서 실행하여 산출된 공식 결과([validation_3d_full96.json](file:///d:/Projects/DM100-3D-Rocket-Recovery/docs/results/validation_3d_full96.json))를 기반으로 합니다.
+본 문서는 **DM100 3D**의 전체 6자유도(6DOF) MuJoCo `float64` RK4 폐루프 시뮬레이션 검증 결과를 정리합니다. 로컬 CPU 부하 없이 **Kaggle 무료 CPU 샤드(4 병렬 커널 × 4 vCPU = 16 vCPU, 0 GPU 할당량)**에서 실행하여 산출된 공식 결과([validation_3d_full96.json](results/validation_3d_full96.json))를 기반으로 합니다.
 
 ---
 
