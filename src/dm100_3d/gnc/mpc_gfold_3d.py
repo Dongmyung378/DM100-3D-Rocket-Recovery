@@ -362,7 +362,7 @@ class OnlineGfoldMpc3D:
         # losslessness (dJ/dsigma_k > 0 everywhere), and by Cauchy-Schwarz produces a smooth
         # non-cliff-dive deceleration profile matching the v1 Stage-B landing envelope!
         p_data = np.empty(4 * n, dtype=np.float64)
-        eff_lat_w = 1.80 if self.cfg.moving_deck_enabled else self.cfg.lat_control_weight
+        eff_lat_w = 1.80
         p_lat = eff_lat_w * dt
         p_z = self.cfg.control_reg_weight * dt
         p_sig = self.cfg.sigma_quad_weight * dt
@@ -379,7 +379,7 @@ class OnlineGfoldMpc3D:
             q_obj[self._sgs(k)] = self.cfg.slack_gs_weight * dt
         q_obj[self._s_xy_off] = self.cfg.slack_xy_weight
         q_obj[self._s_xy_off + 1] = self.cfg.slack_xy_weight
-        w_vxy = 14_000.0 if self.cfg.moving_deck_enabled else self.cfg.slack_vxy_weight
+        w_vxy = 14_000.0
         q_obj[self._s_vxy_off] = w_vxy
         q_obj[self._s_vxy_off + 1] = w_vxy
 
@@ -468,12 +468,15 @@ class OnlineGfoldMpc3D:
             float(pos0[0]) - float(p_target_enu_m[0]),
             float(pos0[1]) - float(p_target_enu_m[1]),
         )
-        u_rt = min(1.0, max(0.0, (r_xy_0 - 80.0) / 80.0))
-        eff_max_tilt_deg = (
-            (11.5 + 1.8 * (u_rt * u_rt * (3.0 - 2.0 * u_rt)))
-            if self.cfg.moving_deck_enabled
-            else self.cfg.max_tilt_deg
+        vx_rel_0 = float(vel0[0]) - vx_targ
+        vy_rel_0 = float(vel0[1]) - vy_targ
+        v_xy_0 = hypot(vx_rel_0, vy_rel_0)
+        r_stop_0 = hypot(
+            (float(pos0[0]) - float(p_target_enu_m[0])) + 2.0 * vx_rel_0,
+            (float(pos0[1]) - float(p_target_enu_m[1])) + 2.0 * vy_rel_0,
         )
+        u_rt = min(1.0, max(0.0, (r_xy_0 - 80.0) / 80.0))
+        eff_max_tilt_deg = self.cfg.max_tilt_deg + 1.8 * (u_rt * u_rt * (3.0 - 2.0 * u_rt))
         cos_max = cos(radians(eff_max_tilt_deg))
         max_mdot = alpha_isp * t_max_n
         for k in range(n):
@@ -499,25 +502,25 @@ class OnlineGfoldMpc3D:
         # the 4.5 s CSI-certified attitude loop finishes unwinding well before h = 30 m handoff.
         tan_fin = tan(radians(self.cfg.final_tilt_deg))
         alt_rel = float(pos0[2]) - float(p_target_enu_m[2])
+        u_emg_t = min(1.0, max(0.0, (max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0))
+        emg_s = u_emg_t * u_emg_t * (3.0 - 2.0 * u_emg_t)
+        emg_tilt_floor = 3.0 + 7.0 * emg_s * min(1.0, max(0.0, (alt_rel - 14.0) / 18.0))
         if self.cfg.moving_deck_enabled:
             alt_frac = min(1.0, max(0.0, (alt_rel - 34.0) / 52.0))
-            r_stop_0 = hypot(
-                (float(pos0[0]) - float(p_target_enu_m[0])) + 1.8 * (float(vel0[0]) - vx_targ),
-                (float(pos0[1]) - float(p_target_enu_m[1])) + 1.8 * (float(vel0[1]) - vy_targ),
-            )
-            u_emg_t = min(1.0, max(0.0, (r_stop_0 - 3.5) / 6.0))
-            emg_tilt_floor = 3.0 + 4.5 * (u_emg_t * u_emg_t * (3.0 - 2.0 * u_emg_t)) * min(
-                1.0, max(0.0, (alt_rel - 18.0) / 20.0)
-            )
             top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_tilt_floor)
-            mid_tilt_deg = min(max(4.8, emg_tilt_floor), top_tilt_deg)
+            mid_tilt_deg = min(max(4.8, 0.85 * emg_tilt_floor), top_tilt_deg)
         else:
             alt_frac = min(1.0, max(0.0, (alt_rel - 48.0) / 70.0))
-            top_tilt_deg = 3.0 + (eff_max_tilt_deg - 3.0) * alt_frac
-            mid_tilt_deg = min(3.5, top_tilt_deg)
+            top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_tilt_floor)
+            mid_tilt_deg = min(max(3.5, 0.85 * emg_tilt_floor), top_tilt_deg)
+        emg_kvert_tan = (
+            tan(radians(max(self.cfg.final_tilt_deg, 0.55 * emg_tilt_floor)))
+            if (emg_tilt_floor > 3.5 and alt_rel > 20.0)
+            else tan_fin
+        )
         for k in range(n):
             if k >= k_vert:
-                t_lim = tan_fin
+                t_lim = emg_kvert_tan if (k < n - 1) else tan_fin
             else:
                 frac_rem = (k_vert - k) / max(k_vert, 1)
                 theta_k_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
