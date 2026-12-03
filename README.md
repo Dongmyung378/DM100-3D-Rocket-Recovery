@@ -1,10 +1,12 @@
-# DM100 3D v4.1.1 — Flight-Qualifiable C++20 FSW (ABI 400), Continuous Real-Rocket Grid-Fin Deployment, 23/23 Margin Gate, Mechazilla Catch, Mars 0.38g SRP & 100% Wet ASDS (`3,028 / 3,028` Modern Suites `100.00%`, `0` Catastrophic · `15,028` Total Certified)
+# DM100-R (v4.2.0) — 100-Ton Earth Reusable Orbital Launch Vehicle, Flight-Qualifiable C++20 FSW (ABI 420) & 12,360-Flight Single-SHA V&V (`99.36%` Pass · `99.96%` Hull Survival · `100.00%` Stage 2 Orbit)
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 [![Live Web 3D Explorer](https://img.shields.io/badge/Web%203D%20Explorer-GitHub%20Pages-0284c7?logo=githubpages)](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 
-Open-source (MIT), flight-qualifiable 6DOF launch, ascent, and multi-domain reusable booster recovery platform pairing a strict IEEE-754 `float64` MuJoCo plant with a compile-time isolated ISO C++20 flight software library (**`dm100_fsw`, `ABI 400`** — CI-verified under **AddressSanitizer + UndefinedBehaviorSanitizer + `-Wall -Wextra -Werror` + `clang-tidy --warnings-as-errors="*"`**, running in an **independent MuJoCo-free OS process over CRC32-framed `127.0.0.1` UDP** with **`90.1%` synthetic benchmark headroom** against the 50 Hz `20.0 ms` flight deadline). **`v4.1.1`** upgrades all modern Block 2 / v4 architectures with **continuous real-rocket grid-fin deployment** (`fin_extension = 1.00` uninterrupted from exo-atmospheric entry through aero glide, active 1-engine hoverslam aero trim, and touchdown settle) plus **landing-ignition roll-transient budgeting**, achieving a **perfect `23 / 23` Block 2 3-tier margin scorecard** (`3/3` propellants `≤ 94.8%`, `20/20` safety limits `≤ 86.3%`, `0` violations across `1,000` flights) and **`100.00%` (`2,928 / 2,928` Earth flights on Single-SHA `3aa60184`, plus `100 / 100` Mars SRP = `3,028 / 3,028`, `0` catastrophic, `0` FDIR FP)** across **Earth RTLS (`1,000/1,000` `full_v32` & `1,000/1,000` `block2`)**, **Wet 6DOF JONSWAP ASDS (`500/500`)**, **Track A: Legless Mechazilla Chopstick Tower Catch (`-830 kg` dry trade, `100/100`, `0.072 m` mean error)**, **Fault/Sensor FDIR (`160/160` + `120/120` + `48/48`)**, and **Track B: Mars 0.38g Mach-2.5 SRP (`100/100`, `< 1.8e-15 m` C++20↔Python parity)** — paired with a **`gymnasium` RL & CBF-QP safety API (`dm100_3d.gym_env`)**, a live **Three.js + Plotly Web 3D Explorer ([Launch Live Demo](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) · `docs/web/`)** featuring hull-base-aligned geometry, pivoted titanium waffle grid fins, animated landing legs, 6DOF rolling ASDS barge, fixed Mars SRP telemetry/plumes, and free-flying Stage 2 departure, an **AIAA/IEEE two-column LaTeX Technical Whitepaper (`docs/paper/`)**, and an **Unreal Engine 5.4** 1080p 30 fps CFR visualization suite.
+Open-source (MIT), flight-qualifiable 6DOF **Earth orbital launch and reusable booster recovery platform** pairing a strict IEEE-754 `float64` MuJoCo plant with a compile-time isolated ISO C++20 flight software library (**`dm100_fsw`, `ABI 420`** — CI-verified under **AddressSanitizer + UndefinedBehaviorSanitizer + `-Wall -Wextra -Werror` + header-wide `clang-tidy` + Windows MSVC**, running as a **zero-pickle native C++20 daemon `dm100_fsw_daemon` over CRC32-framed binary `DM42` `127.0.0.1` UDP** with `mujoco_loaded = False` and **`26.8 μs` p99** native FSW execution).
+
+**`DM100-R` (`v4.2.0`)** centers **100% on Earth orbital reusability & optimization** inside a **pluggable recovery architecture** (`Stage 1 RTLS + Stage 1 Wet 6DOF JONSWAP ASDS + Polar SSO`, extensible to novel recovery concepts). The flagship vehicle closes a physically realistic **`100,000.0 kg` GLOW** delivering **`1,500.0 kg` to a `700 km` circular orbit** (`S1 dry 6,650 kg`, `S1 Methalox 69,230 kg` @ `Isp_sl = 332 s`, `120 kg` hot-gas `GOX/GCH4` RCS, `S2 dry 1,450 kg`, `220 kg` payload fairing jettisoned at `110 km`, `S2 prop 20,830 kg` @ `Isp_vac = 380 s`, closed-loop **Stage 2 PEG** capped at `≤ 4.50 g`, and a mandatory **`180 m/s` (`71.8 kg`) controlled deorbit reserve**), paired with an upgraded **turbulent `T_aw` + Methalox base-plume/SRP aerothermal TPS model**, a **12-regime CSI Bode stability gate (`12/12 PASS`, `GM ≥ 6.44 dB`, `PM ≥ 44.9°`, `Flex1 ≤ -13.01 dB`)**, and **bit-exact `0.00e+00` C++20↔Python parity**. Across **`12,360` Single-SHA (`2c4ea34`) certified Earth flights**, `DM100-R` achieves **`12,281 / 12,360 (99.36%)` PASS**, **`99.960%` hull survival**, **`0` FDIR false positives**, **`12,350 / 12,350 (100.00%)` Stage 2 700 km orbit & fairing jettison**, and **`100.00%` TPS thermal safety (`max 1,104.4 K < 1,550 K`)** — paired with a **`gymnasium` RL & CBF-QP safety API (`dm100_3d.gym_env`)**, a live **Three.js + Plotly Web 3D Explorer ([Launch Live Demo](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) · `docs/web/`)**, an **AIAA/IEEE two-column LaTeX Technical Whitepaper (`docs/paper/`)**, and an **Unreal Engine 5.4** 1080p 30 fps CFR visualization suite. *(Earlier `v4.0` experimental modules remain strictly opt-in archived reference modules for non-regression.)*
 
 | UE 5.4 3-Way Split-Screen OOD Showcase (`Pure MPC` vs `Pure RL` vs `Hybrid RL+MPC+CBF`) |
 | :---: |
@@ -20,34 +22,59 @@ Open-source (MIT), flight-qualifiable 6DOF launch, ascent, and multi-domain reus
 
 ---
 
-## Verified DM100 3D v4.1.1 — Continuous Real-Rocket Grid-Fin Deployment, 23/23 Margin Gate, Flight-Qualifiable FSW (ABI 400), Mechazilla Catch, Mars 0.38g SRP & 100% Wet ASDS (`3,028 / 3,028` 100.00%, `0` Catastrophic, `0` FDIR FP)
+## Flagship `DM100-R` 100-Ton Vehicle & Propulsion Specification (`100,000.0 kg` Exact GLOW)
 
-All **7 Earth Block 2 / v4 certification suites (`2,928 / 2,928` flights)** were freshly re-certified from a **single frozen commit (`3aa60184`)** on **4 reusable free Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`, strict SIL `cpp_full`, `ABI 400`)** with grid fins remaining **100% unfolded (`fin_extension = 1.00`) continuously from entry burn through 1-engine hoverslam aero trim and touchdown settle** and **landing-ignition roll-transient budgeting** closing the final Block 2 margin outlier for a **perfect `23 / 23` 3-tier margin scorecard** (`n_over = 0`). Combined with **`mars-srp-100` (`100 / 100`, grid-finless, `be25efcd`)**, every modern certification campaign stands at **`100.00%`** with **`0` catastrophic failures**, **`0` FDIR false positives**, and verified C++20↔Python float64 parity (`4.34e-08 m` / `1.79e-11 deg/s²` on worst-case roll outlier):
+| Subsystem | Parameter | Certified `DM100-R` Value |
+| :--- | :--- | :---: |
+| **Stack Total** | Gross Liftoff Weight (GLOW) / Total Height | **`100,000.0 kg`** / **`33.2 m`** (`24.0 m` S1 + `9.2 m` S2) |
+| **Stage 1 Structure** | Dry Mass (Airframe, 7 Engines, Legs, Titanium Grid Fins, TPS) | **`6,650.0 kg`** |
+| **Stage 1 Propellant** | Main LOX/CH₄ + Hot-Gas GOX/GCH₄ RCS | **`69,230.0 kg`** + **`120.0 kg`** |
+| **Stage 1 Propulsion** | 7× Methalox Cluster (`Isp_sl / Isp_vac`, MECO Recovery Gate) | **`332 s`** / **`362 s`**, `sep_min_prop = 15,000 kg` |
+| **Stage 2 Structure** | Dry Mass + Payload Fairing (Jettison @ `110 km`) | **`1,450.0 kg`** + **`220.0 kg`** |
+| **Stage 2 Propulsion** | Vacuum Methalox + Closed-Loop PEG + Structural Axial Cap | **`380 s`**, **`≤ 4.50 g`** |
+| **Stage 2 Propellant** | Main Propellant (incl. `180 m/s` / `71.8 kg` Controlled Deorbit) | **`20,830.0 kg`** |
+| **Orbital Payload** | Target `700 km` Circular LEO / Polar SSO | **`1,500.0 kg`** |
+| **CSI Stability Gate** | 12-Regime Flexible-Body Bode Gate (`verify_dm100_r_csi_gate`) | **`12 / 12 PASS`** (`GM ≥ 6.44 dB`, `PM ≥ 44.9°`, `Flex1 ≤ -13.01 dB`, `Ms ≤ 2.00`) |
 
-| Campaign | Mission / Domain | Cases | Passed | Pass Rate | Catastrophic | Sensor FDIR FP | Key Certified Metrics (`v4.1.1`, Earth `SHA 3aa60184` + Mars `be25efcd`) |
+### Representative Certified Earth Mission Profiles (`DM100-R`, `SHA 2c4ea34`)
+
+| Mission Profile | Touchdown Error | Peak TPS Temp (`≤ 1,550 K`) | Stage 1 Main Used | Stage 2 Net Margin (Post-Deorbit) | Status |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **RTLS 37° LEO (700 km)** | **`0.001 m`** | `827 K` (`53.4%`) | `94.84%` | `+590 kg` | **PASS** |
+| **Wet ASDS SS3 (358 km Downrange)** | **`0.070 m`** | `1,064 K` (`68.6%`) | `92.30%` | `+646 kg` | **PASS** |
+| **Wet ASDS SS4 Rough Sea** | **`0.133 m`** | `1,064 K` (`68.6%`) | `92.30%` | `+644 kg` | **PASS** |
+| **Polar SSO RTLS (`96.2°`, 700 km)** | **`0.0007 m`** | `827 K` (`53.4%`) | `94.93%` | `+99 kg` | **PASS** |
+| **Polar SSO Wet ASDS (`98.0°`, 700 km)** | **`0.096 m`** | `1,087 K` (`70.1%`) | `92.16%` | `+151 kg` | **PASS** |
+
+---
+
+## Verified `DM100-R` (v4.2.0) — 12,360-Flight Single-SHA (`2c4ea34`) Earth Reusability Certification (`99.36%` Pass · `99.960%` Hull Survival · `0` FDIR FP)
+
+All **6 official `DM100-R` Earth certification suites (`12,360` closed-loop 6DOF flights)** were executed at a **single frozen commit (`2c4ea34`, `FSW ABI 420`, strict SIL `cpp_full`)** on **4 reusable Kaggle CPU workers (`dm100-3d-cpu-worker-0..3`)** and local stress suites, with continuous real-rocket grid-fin deployment (`fin_extension = 1.00` through hoverslam and touchdown settle), upgraded turbulent `T_aw` + base-plume/SRP TPS, and complete Stage 2 700 km orbital closure:
+
+| Campaign (`DM100-R`) | Earth Mission / Domain | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Key Certified Metrics (`SHA 2c4ea34`) |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |
-| **`mc-1000` (`full_v32`)** | **Full Real-World Launch & RTLS (POGO/TPS/Ullage/SSO)** | 1,000 | **1,000** | **`100.00%`** | **`0 / 1,000`** | **`0 / 1,000`** | `SHA 3aa60184` (`95% CI [99.62%, 100.00%]`): Pos med **`0.065 m`** (`max 0.397 m`), `0/1,000` cavitation, Tower min `12.72 m`, POGO max `0.0252 g`, TPS max `346.2 K` |
-| **`mc-1000` (`block2`)** | **Block 2 54-Scalar LHS RTLS (`Δm = 0.0 kg`)** | 1,000 | **1,000** | **`100.00%`** | **`0 / 1,000`** | **`0 / 1,000`** | `SHA 3aa60184`: Pos med **`0.067 m`** (`max 0.827 m`); **`23/23` PERFECT GATE** — **3/3 propellants `≤ 94.8%`**, **20/20 safety limits `≤ 86.3%`** (`Peak Ang Accel 86.3%`, `P99 77.9%`; `Flex Tip 7.3%` vs `0.18 m`) |
-| **`mc-asds-wet`** | **Wet 6DOF JONSWAP ASDS (`μ ∈ [0.25, 0.40]`, SS2–4)** | 500 | **500** | **`100.00%`** | **`0 / 500`** | **`0 / 500`** | `SHA 3aa60184` (`95% CI [99.24%, 100.00%]`): Pos med **`0.161 m`** (`max 1.831 m`), Vh max **`0.402 m/s`**, Contact rate max **`0.338°/s`**, Crush-core med **`5.7 cm`** (`max 18.0 cm`) |
-| **`fault-mc-160`** | **Engine-Out (`7→6`, `3→2`) & Fin-Jam (`±10°`) FDIR** | 160 | **160** | **`100.00%`** | **`0 / 160`** | **`0 / 160`** | `SHA 3aa60184`: S1–S3 Engine-Out **`120/120`**, S4 Fin-Jam **`40/40`** (`pos med 0.053 m`, `max 0.160 m`) with 100% deployed fins through hoverslam & settle |
-| **`fault-sensor-120`** | **6-Stratum Causal Sensor FDIR + Pad Abort + Polar SSO** | 120 | **120** | **`100.00%`** | **`0 / 120`** | **`0 / 120`** | `SHA 3aa60184`: S1 Stuck Radar `30/30`, S2 `χ²` RAIM `30/30`, S3 Gyro TMR `30/30`, S4a Pad Abort `10/10`, S4b Polar SSO `10/10`, S4c Zero-FP `10/10` (`pos max 0.614 m`) |
-| **`catch-mc-100`** | **Track A: Legless Mechazilla Catch (`-830 kg`)** | 100 | **100** | **`100.00%`** | **`0 / 100`** | **`0 / 100`** | `SHA 3aa60184`: 32 m Catch err mean **`0.072 m`** (`p99 0.183 m`, max `0.203 m`); Arm stroke max **`0.444 m`** (`SF 2.70×` vs `1.20 m`); Pin peak **`61.3 kN`** (`SF 6.20×` vs `380 kN`); Prop mean **`4,271 kg`** |
-| **`mars-srp-100`** | **Track B: Mars 0.38g SRP EDL (`M2.5 → 0`)** | 100 | **100** | **`100.00%`** | **`0 / 100`** | **`0 / 100`** | `SHA be25efcd`: Jezero Crater err mean **`0.045 m`** (`p99 0.097 m`, max `0.100 m`); SRP `M_ign 2.32–2.85`; Dust `τ = 0.3–3.0`; TPS max **`217.6 K`**; C++↔Py parity **`< 1.8e-15 m`** |
-| **`edge-v2`** | **Deterministic 48-Corner Boundary Suite (`Block 2`)** | 48 | **48** | **`100.00%`** | **`0 / 48`** | **`0 / 48`** | `SHA 3aa60184`: Full 48/48 boundary sweep (47 landed `p99 0.144 m`, `max 0.169 m` + 1 intentional ocean abort) with `fin_extension = 1.00` through landing |
-| **50 Hz WCET & UDP SIL** | **Standalone `dm100_fsw` + 2-Process Loopback** | 5,000+ | **PASS** | **`100.00%`** | — | — | C++20 CBF-QP **`p99 = 2.20 μs`**; 50 Hz FSW **`p99 = 0.662 ms`**; UDP SIL RTT **`p99 = 0.693 ms`** (`mujoco_loaded = False`); Synthetic peak FSW+MPC **`max = 1.97 ms`** (**`90.1%`** margin) |
+| **`mc-10000` (`full_v32`)** | **Full Real-World Launch & RTLS (54-Scalar LHS)** | 10,000 | **9,965** | **`99.65%`** (`[99.51%, 99.75%]`) | **`99.99%`** (`1`) | **`0`** | CP95 LCB **`99.54%`**; Pos **`p50 0.0645 m` / `p99 0.2199 m`**; TPS max **`928.9 K`**; S2 Orbit & Fairing **`10,000/10,000 (100%)`** (`≤ 4.50 g`, min rem `377.3 kg`) |
+| **`mc-asds-wet-2000`** | **Wet 6DOF JONSWAP ASDS + TPS (`μ ∈ [0.25, 0.40]`, SS2–4)** | 2,000 | **1,960** | **`98.00%`** (`[97.29%, 98.53%]`) | **`99.80%`** (`4`) | **`0`** | CP95 LCB **`97.40%`**; Pos **`p50 0.1566 m` / `p99 0.9411 m`**; TPS max **`1,104.4 K`** (`71.3%` limit); S2 Orbit & Fairing **`2,000/2,000 (100%)`** (`≤ 4.50 g`, min rem `144.4 kg`) |
+| **`fault-mc-160`** | **Engine-Out (`7→6`, `3→2`) & Fin-Jam (`±10°`) FDIR** | 160 | **159** | **`99.38%`** (`[96.55%, 99.89%]`) | **`100.00%`** (`0`) | **`0`** | S1–S3 Engine-Out **`120/120`**, S4 Fin-Jam **`39/40`**; Pos `p50 0.0598 m` / `p99 0.1738 m`; TPS max `1,068.6 K`; S2 **`160/160 (100%)`** |
+| **`fault-sensor-120`** | **6-Stratum Causal Sensor FDIR + Pad Abort + Polar SSO** | 120 | **119** | **`99.17%`** (`[95.43%, 99.85%]`) | **`100.00%`** (`0`) | **`0`** | Polar SSO **`10/10`**, Pad Abort **`10/10`**, Zero-FP **`10/10`**; Pos `p50 0.0723 m` / `p99 0.1993 m`; S2 **`110/110 (100%)`** |
+| **`edge-v2`** | **48-Corner RTLS Boundary Matrix (`block2`)** | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | Full **48/48** boundary sweep (`47` landed `max 0.276 m` + `1` intentional ocean abort); S2 **`48/48 (100%)`** |
+| **`edge-asds`** | **32-Corner Wet ASDS SS2–5 Boundary + TPS** | 32 | **30** | **`93.75%`** (`[79.85%, 98.27%]`) | **`100.00%`** (`0`) | **`0`** | Both SS5 (`Hs = 3.75 m`) storms upright on deck; Pos `p50 0.0748 m` / `max 0.705 m`; TPS max `1,087.2 K`; S2 **`32/32 (100%)`** |
+| **Grand Total (`DM100-R`)** | **All 6 Official Earth Reusability Suites** | **12,360** | **12,281** | **`99.36%`** (`[99.20%, 99.49%]`) | **`99.960%`** (`5`) | **`0`** | **Stage 2 700 km Orbit & Fairing `12,350/12,350 (100.00%)`**, **`4.50 g` Cap `100%`**, **Deorbit Reserve `100%`**, **TPS `< 1,550 K` `100%`** |
+| **Dual-Rate WCET & UDP SIL** | **Real-Flight `DM100-R` Wet ASDS (`27,583` Ticks, `0.078 m`)** | `27,583` | **PASS** | **`100.00%`** | — | — | C++20 CBF-QP **`p99 = 2.40 μs`**; Native C++20 `dm100_fsw_daemon` **`p99 = 26.8 μs`** (`DM42` UDP RTT `p99 = 0.150 ms`, `mujoco_loaded = False`); 2 Hz MPC warm track `max 5.89 ms`, 5-probe lock `23.61 ms` (**`95.3%`** margin) |
 
-| Track A: Mechazilla Chopstick Tower Catch Scorecard (`100/100`) | Track B: Mars 0.38g Supersonic Retro-Propulsion Scorecard (`100/100`) |
+| `DM100-R` 12,000-Flight Earth Certification vs Legacy `v3.0.0` | `DM100-R` Turbulent/Plume TPS, Stage 2 Orbit+Deorbit & 12-Regime CSI Bode |
 | :---: | :---: |
-| ![v4.1.1 Track A Chopstick Catch Scorecard](docs/results/charts/v40_chopstick_catch_scorecard.png) | ![v4.1.1 Track B Mars 0.38g SRP Scorecard](docs/results/charts/v40_mars_srp_scorecard.png) |
+| ![DM100-R 12k Earth V&V Scorecard](docs/results/charts/dm100r_12k_earth_vv_scorecard.png) | ![DM100-R TPS, Stage 2 & CSI Envelope](docs/results/charts/dm100r_aerothermal_stage2_envelope.png) |
 
-| Flight-Qualifiable FSW (`ABI 400`) 50 Hz (`20 ms`) WCET Jitter & Independent-Process UDP SIL Audit |
+| `DM100-R` Dual-Rate (`50 Hz / 2 Hz`) Real-Flight Wet ASDS WCET & Native Binary `DM42` UDP SIL Audit (`ABI 420`) |
 | :---: |
-| ![v4.1.1 FSW WCET & UDP SIL Audit](docs/results/charts/v40_fsw_wcet_jitter.png) |
+| ![DM100-R FSW WCET & UDP SIL Audit](docs/results/charts/v40_fsw_wcet_jitter.png) |
 
-- **Full `v4.1.1` Next-Gen & Platform Certification Report**: [docs/results/v4_0_platform_nextgen_report.md](docs/results/v4_0_platform_nextgen_report.md)
+- **Full `DM100-R` (v4.2.0) 12,360-Flight Earth Certification Report**: [docs/results/dm100_r_certification_report.md](docs/results/dm100_r_certification_report.md)
 - **AIAA/IEEE Publication Whitepaper (LaTeX + BibTeX)**: [docs/paper/dm100_3d_technical_paper.tex](docs/paper/dm100_3d_technical_paper.tex) · [docs/paper/references.bib](docs/paper/references.bib)
-- **Interactive Three.js + Plotly Web 3D Replay & 10,000-Flight MC Explorer**: [**Open Live on GitHub Pages**](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) · [docs/web/index.html](docs/web/index.html) (or local `python -m http.server 8000 -d docs/web`)
-- **Standard Gymnasium RL & Safety-Shield API**: [`dm100_3d.gym_env.DM100LandingEnv`](src/dm100_3d/gym_env.py) supporting `"rtls"`, `"asds"`, `"chopstick_catch"`, and `"mars_srp"` with pure C++20 5-barrier CBF-QP shielding.
+- **Interactive Three.js + Plotly Web 3D Replay & 12k Earth MC Explorer**: [**Open Live on GitHub Pages**](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) · [docs/web/index.html](docs/web/index.html) (or local `python -m http.server 8000 -d docs/web`)
+- **Standard Gymnasium RL & Pluggable Recovery Safety API**: [`dm100_3d.gym_env.DM100LandingEnv`](src/dm100_3d/gym_env.py) supporting Earth `"rtls"` and `"asds"` modes (plus archived `v4.0` opt-in reference modules) with pure C++20 5-barrier CBF-QP shielding.
 
 ---
 
@@ -217,19 +244,20 @@ ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Py
 # 3. Generate all 10 exact-dimension DM100 procedural GLB meshes for UE 5.4
 python ue5/scripts/generate_rocket_glb.py --out ue5/assets/meshes
 
-# 4. Offload v2 validation suites to free Kaggle CPU shards (4 vCPU/shard, 0 GPU quota)
-python scripts/kaggle/push_kaggle_shards.py --suite edge-v2 --shards 4 --backend cpp --physics-v2-preset full --gnc-v2-preset full
-python scripts/kaggle/push_kaggle_shards.py --suite mc-1000 --shards 20 --backend cpp --physics-v2-preset full --gnc-v2-preset full
+# 4. Run DM100-R local validation or offload mass Monte Carlo shards to free Kaggle CPU (4 vCPU/shard)
+python scripts/evaluate_3d.py --suite edge-v2 --vehicle-preset dm100_r --physics-v2-preset block2 --gnc-v2-preset block2 --backend cpp_full
+python scripts/kaggle/push_kaggle_shards.py --suite mc-10000 --shards 12 --batch 0/3 --vehicle-preset dm100_r --physics-v2-preset full_v32 --gnc-v2-preset full_v32 --backend cpp_full
 
-# 5. Render 1080p 30 fps CFR UE 5.4 + SpaceX HUD showcase videos locally
+# 5. Render 1080p 30 fps CFR UE 5.4 + Live Telemetry HUD showcase videos locally
 python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-dir ue5/renders/v2_showcase
 ```
 
 ## Documentation & Benchmarks
 
 - [Interactive Web 3D Explorer — Live GitHub Pages Demo](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) (`docs/web/index.html`)
-- [v4.1.1 Flight-Qualifiable FSW, Mechazilla Catch & Mars SRP Report (docs/results/v4_0_platform_nextgen_report.md)](docs/results/v4_0_platform_nextgen_report.md)
+- [**DM100-R (v4.2.0) 12,360-Flight Earth Orbital Reusability & FSW Certification Report** (docs/results/dm100_r_certification_report.md)](docs/results/dm100_r_certification_report.md)
 - [AIAA/IEEE Two-Column LaTeX Whitepaper (docs/paper/dm100_3d_technical_paper.tex)](docs/paper/dm100_3d_technical_paper.tex)
+- [v4.0–v4.1.1 Platform Archive & Opt-In Reference Modules Note (docs/results/v4_0_platform_nextgen_report.md)](docs/results/v4_0_platform_nextgen_report.md)
 - [v4.1.1 Full Real-World Launch, Aero-Thermal & Causal Sensor FDIR Report (docs/results/v3_2_full_realism_report.md)](docs/results/v3_2_full_realism_report.md)
 - [v4.1.1 Block 2 23/23 Margin Audit, Pareto Trade & Wet ASDS Report (docs/results/v3_1_block2_report.md)](docs/results/v3_1_block2_report.md)
 - [v3.0.0 12,000-Flight MC Certification & 3-Way AI-Hybrid GNC Report (docs/results/v3_final_benchmark_report.md)](docs/results/v3_final_benchmark_report.md)

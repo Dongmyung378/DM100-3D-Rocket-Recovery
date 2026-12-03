@@ -150,10 +150,16 @@ class _RealFlightWcEtControllerProxy:
 
 
 def _profile_real_wet_asds_flight() -> dict[str, Any]:
-    """Run a real closed-loop 6DOF Block 2 Wet ASDS flight and time every 50 Hz FSW tick."""
-    veh = DM100VehicleConfig.block2()
-    scen = Scenario3D(name="v42-wcet-wet-asds-ss3", seed=4201)
-    pv2 = PhysicsV2Config.asds_wet_v31(sea_state=3, wave_seed=4201)
+    """Run a real closed-loop 6DOF DM100-R Wet ASDS flight and time every 50 Hz FSW tick."""
+    veh = DM100VehicleConfig.dm100_r()
+    scen = Scenario3D(name="dm100r-wcet-wet-asds-ss3", seed=4201)
+    pv2_base = PhysicsV2Config.asds_wet_v31(sea_state=3, wave_seed=4201)
+    pv2 = PhysicsV2Config(
+        **{
+            **{f: getattr(pv2_base, f) for f in pv2_base.__dataclass_fields__},
+            "tps_thermal_enabled": True,
+        }
+    )
     gv2 = GncV2Config.asds_wet_v31()
     scfg = SimConfig3D(
         seed=4201,
@@ -191,7 +197,7 @@ def _profile_real_wet_asds_flight() -> dict[str, Any]:
 
 def _profile_native_udp_sil(sample_packets: list[TelemetryPacket3D]) -> dict[str, Any]:
     """Profile standalone native C++20 `dm100_fsw_daemon` over zero-pickle DM42 binary UDP."""
-    veh = DM100VehicleConfig.block2()
+    veh = DM100VehicleConfig.dm100_r()
     atmo = Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True)
     wind = Wind3DConfig()
     sens = SensorConfig3D()

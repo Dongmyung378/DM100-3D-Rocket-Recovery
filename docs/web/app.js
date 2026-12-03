@@ -1,10 +1,10 @@
-/* DM100 3D v4.1.1 Interactive Three.js 3D Mission Replay & 10k MC Explorer */
+/* DM100-R (v4.2.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
   let bundle = null;
-  let activeMissionKey = "chopstick_catch";
-  let activeMcKey = "mc_10000";
+  let activeMissionKey = "dm100r_rtls";
+  let activeMcKey = "dm100r_mc_10000";
   let camMode = "follow";
   let playing = true;
   let speedMult = 4.0;
@@ -488,7 +488,15 @@
       { l: "Tilt", v: s.tilt_deg.toFixed(2) + " deg", cls: "ok" },
       { l: "Prop Remain", v: s.prop_rem_kg.toFixed(0) + " kg", cls: "" },
     ];
-    if (s.arm_stroke_m !== undefined) {
+    if (s.peak_tps_temp_k !== undefined && s.peak_tps_temp_k > 0) {
+      kpis.push({ l: "Peak TPS", v: s.peak_tps_temp_k.toFixed(0) + " K", cls: "accent" });
+    }
+    if (s.stage2_orbit_inserted !== undefined) {
+      const s2Txt = s.stage2_orbit_inserted
+        ? `PASS (+${Number(s.stage2_rem_kg || 0).toFixed(0)} kg)`
+        : "N/A";
+      kpis.push({ l: "Stage 2 700km", v: s2Txt, cls: s.stage2_orbit_inserted ? "ok" : "" });
+    } else if (s.arm_stroke_m !== undefined) {
       kpis.push({ l: "Arm Stroke", v: s.arm_stroke_m.toFixed(3) + " m", cls: "accent" });
       kpis.push({ l: "Pin Load", v: s.pin_load_kn.toFixed(1) + " kN", cls: "ok" });
     } else if (s.srp_ignition_mach !== undefined) {
@@ -735,10 +743,11 @@
   function renderWcetAndCert() {
     const w = bundle.wcet || {};
     if (w.cbf_qp_cpp) {
-      const labels = ["C++20 CBF-QP", "50 Hz FSW Tick", "UDP SIL RTT", "Peak FSW+MPC"];
-      const p50 = [w.cbf_qp_cpp.p50_ms, w.fsw_50hz_tick.p50_ms, w.udp_sil_loopback.p50_ms, w.combined_peak_tick.p50_ms];
-      const p99 = [w.cbf_qp_cpp.p99_ms, w.fsw_50hz_tick.p99_ms, w.udp_sil_loopback.p99_ms, w.combined_peak_tick.p99_ms];
-      const mx = [w.cbf_qp_cpp.max_ms, w.fsw_50hz_tick.max_ms, w.udp_sil_loopback.max_ms, w.combined_peak_tick.max_ms];
+      const mpcTrk = w.mpc_tracking_tick || w.gfold_mpc_2hz || w.combined_peak_tick;
+      const labels = ["C++20 CBF-QP", "DM42 UDP RTT", "50 Hz Ref FSW", "2 Hz MPC Track", "2 Hz Init Lock"];
+      const p50 = [w.cbf_qp_cpp.p50_ms, w.udp_sil_loopback.p50_ms, w.fsw_50hz_tick.p50_ms, mpcTrk.p50_ms, w.combined_peak_tick.p50_ms];
+      const p99 = [w.cbf_qp_cpp.p99_ms, w.udp_sil_loopback.p99_ms, w.fsw_50hz_tick.p99_ms, mpcTrk.p99_ms, w.combined_peak_tick.p99_ms];
+      const mx = [w.cbf_qp_cpp.max_ms, w.udp_sil_loopback.max_ms, w.fsw_50hz_tick.max_ms, mpcTrk.max_ms, w.combined_peak_tick.max_ms];
       Plotly.newPlot("plotWcet", [
         { x: labels, y: p50, name: "p50 [ms]", type: "bar", marker: { color: "#38bdf8" } },
         { x: labels, y: p99, name: "p99 [ms]", type: "bar", marker: { color: "#818cf8" } },
@@ -746,21 +755,25 @@
       ], {
         ...PLOT_LAYOUT_BASE,
         barmode: "group",
-        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Execution Time [ms] (50 Hz Limit = 20 ms)" },
+        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Real Wet ASDS Execution Time [ms]" },
         legend: { orientation: "h", y: 1.12, x: 0 },
       }, { responsive: true });
 
+      const execUs = (w.udp_sil_loopback.fsw_exec_p99_ms || 0.03) * 1000;
       document.getElementById("wcetKpis").innerHTML = [
-        { l: "FSW ABI", v: `v${w.fsw_abi_version || 400}`, cls: "accent" },
+        { l: "FSW ABI", v: `v${w.fsw_abi_version || 420}`, cls: "accent" },
         { l: "CBF-QP p99", v: `${(w.cbf_qp_cpp.p99_ms * 1000).toFixed(2)} us`, cls: "ok" },
-        { l: "Peak Tick Max", v: `${w.combined_peak_tick.max_ms.toFixed(2)} ms`, cls: "ok" },
-        { l: "50 Hz Margin", v: `${w.combined_peak_tick.deadline_margin_pct.toFixed(1)}%`, cls: "ok" },
+        { l: "Native C++ FSW", v: `${execUs.toFixed(1)} us p99`, cls: "ok" },
+        { l: "MPC Track Max", v: `${mpcTrk.max_ms.toFixed(2)} ms`, cls: "ok" },
+        { l: "2 Hz Margin", v: `${w.combined_peak_tick.deadline_margin_pct.toFixed(1)}%`, cls: "ok" },
         { l: "FSW MuJoCo", v: String(w.udp_sil_loopback.fsw_mujoco_loaded), cls: "ok" },
       ].map((k) => `<div class="kpi"><label>${k.l}</label><div class="val ${k.cls}">${k.v}</div></div>`).join("");
     }
 
-    const catchMc = bundle.mc_clouds.catch_mc100;
-    const marsMc = bundle.mc_clouds.mars_srp100;
+    const dm10k = bundle.mc_clouds.dm100r_mc_10000;
+    const dmWet2k = bundle.mc_clouds.dm100r_asds_wet_2000;
+    const dmFlt160 = bundle.mc_clouds.dm100r_fault_160;
+    const dmSens120 = bundle.mc_clouds.dm100r_sensor_120;
     const rows = [
       ["v2.2.0", "C++20 Full Engine + SIL ABI", "mc-1000 + fault-160 + edge-v2", "99.7% / 99.4%", "0", "48-52x speedup vs Py, 0-diff SIL parity"],
       ["v2.3.0", "6DOF JONSWAP ASDS Ocean Barge", "mc-asds (500) + edge-asds (32)", "98.4% / 87.5%", "0", "Moving deck wave-sync MPC + datalink"],
@@ -768,28 +781,20 @@
       ["v3.1.0", "Block 2 Mass-Neutral + Wet ASDS", "mc-1000 + fault-160 + wet-500", "100% / 100% / 98%", "0", "Crush-core + hydraulic lockout, UE 5.4"],
       ["v3.2.0", "Full Real-World Launch & Sensor FDIR", "mc-1000 + fault-sensor-120", "100.00% / 100.00%", "0", "POGO, TPS, Ullage, Polar SSO, 0 FDIR FP"],
       [
-        "v4.0.0",
-        "Flight FSW + Chopstick Catch + Mars SRP",
-        "catch-mc-100 + mars-srp-100 + edge-v2",
-        `${catchMc ? catchMc.pass_rate_pct.toFixed(1) + "%" : "100%"} / ${marsMc ? marsMc.pass_rate_pct.toFixed(1) + "%" : "100%"}`,
-        `${(catchMc ? catchMc.catastrophic : 0) + (marsMc ? marsMc.catastrophic : 0)}`,
-        "ASan/UBSan/clang-tidy, UDP SIL, Gym, Web 3D, Paper",
-      ],
-      [
-        "v4.1.0",
-        "Continuous Real-Rocket Grid-Fin Deployment",
-        "All 7 Earth Block 2/v4 Suites (2,928) + Mars (100)",
+        "v4.0–4.1",
+        "Flight FSW + Continuous Grid Fins",
+        "All Earth Block 2 Suites (2,928) + opt-in v4.0 refs",
         "100.00%",
         "0",
-        "100% deployed fins through hoverslam & settle, Web 3D waffle fins",
+        "ASan/UBSan/clang-tidy, 23/23 margin gate, pluggable recovery API",
       ],
       [
-        "v4.1.1",
-        "23/23 Margin Gate + Web 3D Alignment + Integrity",
-        "All 7 Earth Block 2/v4 Suites (2,928) + Mars (100)",
-        "100.00%",
-        "0",
-        "23/23 3-tier margin gate (<=95% prop, <=90% safety), base-aligned Web 3D + Pages",
+        "DM100-R (v4.2.0)",
+        "100t Realistic Earth Reusable Flagship + ABI 420 UDP SIL",
+        "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
+        `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "99.65%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "98.00%"}`,
+        `${(dm10k ? dm10k.catastrophic : 1) + (dmWet2k ? dmWet2k.catastrophic : 4) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
+        "99.96% hull survival, 100% S2 700km PEG+Fairing+4.5g+Deorbit, 100% TPS (<1105K), 12/12 CSI Bode, 0 FDIR FP",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -900,7 +905,8 @@
       });
     });
 
-    selectMission("chopstick_catch");
+    const firstMissionKey = bundle.replays.dm100r_rtls ? "dm100r_rtls" : Object.keys(bundle.replays)[0];
+    selectMission(firstMissionKey);
     requestAnimationFrame(animate);
   }
 
