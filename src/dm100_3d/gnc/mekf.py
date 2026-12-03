@@ -544,6 +544,7 @@ class CausalEstimator3D:
                         bool(pkt.on_pad and pkt.upper_attached),
                         bool(pkt.gps_valid),
                         float(self.sensor_config.gyro_noise_deg_s),
+                        bool(self.gnc_v2.use_block2_margin_hardening),
                     )
                     self.last_meas_t = pkt.measurement_time_s
                 else:
@@ -562,7 +563,12 @@ class CausalEstimator3D:
                         # Couple velocity->attitude only under >= 1.5 m/s^2 specific force;
                         # in zero-g vacuum coast attitude is unobservable from GPS velocity.
                         if a_mag >= 1.5:
-                            f_mat[3:6, 6:9] = -r_wb @ _skew(a_b_corr) * dt
+                            if self.gnc_v2.use_block2_margin_hardening:
+                                # Decouple body-Z roll (col 8) from lateral flex/slosh accel so
+                                # GPS velocity noise never injects spurious roll drift via P[3:6,8].
+                                f_mat[3:6, 6:8] = (-r_wb @ _skew(a_b_corr))[:, 0:2] * dt
+                            else:
+                                f_mat[3:6, 6:9] = -r_wb @ _skew(a_b_corr) * dt
                         f_mat[3:6, 9:12] = -r_wb * dt
                     f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
                     f_mat[6:9, 12:15] = -np.eye(3) * dt
@@ -1201,7 +1207,7 @@ class CausalEstimator3D:
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
             tau_gl = (
-                0.08 + 0.04 * s_q_gl
+                (0.08 - 0.022 * s_q_gl if self.gnc_v2.use_asds_landing else 0.08 + 0.04 * s_q_gl)
                 if self.gnc_v2.use_block2_margin_hardening
                 else 0.08 + 0.10 * s_q_gl
             )
