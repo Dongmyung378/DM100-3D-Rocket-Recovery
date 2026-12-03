@@ -190,7 +190,7 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2"],
+        choices=["legacy", "block2", "chopstick_block2", "dm100_r"],
     )
     parser.add_argument(
         "--physics-v2-preset",

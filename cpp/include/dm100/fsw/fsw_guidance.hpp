@@ -371,7 +371,14 @@ public:
         fdir_enabled = gv2.use_fdir_v2;
         if (fdir_enabled) {
             fdir.reset(
-                veh, gs.control_dt_s, sc.observation_delay_steps, sc.action_delay_steps
+                veh,
+                gs.control_dt_s,
+                sc.observation_delay_steps,
+                sc.action_delay_steps,
+                0.20,
+                0.030,
+                9000.0,
+                gv2.use_block2_margin_hardening
             );
         }
         asds_target_xy_ = gv2.asds_anchor_xy_m;
@@ -1306,6 +1313,7 @@ public:
                             q_cap = std::min(hi_z_cap, q_cap + divert_boost);
                         }
                     } else if (gnc_v2.use_block2_margin_hardening && asds_mode_active_) {
+                        q_cap -= 1.0 * smoothstep((q_pa - 13'500.0) / 5'000.0);
                         const double iip_err_gl = std::hypot(
                             cached_iip_xy_m[0] - asds_target_xy_[0],
                             cached_iip_xy_m[1] - asds_target_xy_[1]
@@ -1415,14 +1423,16 @@ public:
                 const double gl_acc_lim =
                     gnc_v2.use_structural_filter
                         ? (asds_mode_active_
-                               ? (2.00 - 0.15 * hi_q_gl)
+                               ? (gnc_v2.use_block2_margin_hardening ? (1.65 - 0.55 * hi_q_gl)
+                                                                     : (2.00 - 0.15 * hi_q_gl))
                                : (gnc_v2.use_block2_margin_hardening ? (1.18 - 0.30 * hi_q_gl)
                                                                      : (1.45 - 0.35 * hi_q_gl)))
                         : 2.2;
                 double gl_acc_guard =
                     gnc_v2.use_structural_filter
                         ? (asds_mode_active_
-                               ? (2.65 - 0.15 * hi_q_gl)
+                               ? (gnc_v2.use_block2_margin_hardening ? (2.15 - 0.70 * hi_q_gl)
+                                                                     : (2.65 - 0.15 * hi_q_gl))
                                : (gnc_v2.use_block2_margin_hardening ? (1.55 - 0.38 * hi_q_gl)
                                                                      : (1.85 - 0.45 * hi_q_gl)))
                         : 2.3;
@@ -1434,7 +1444,7 @@ public:
                         smoothstep((roll_rate_gl - 0.40) / 0.80)
                     );
                     if (gnc_v2.use_block2_margin_hardening) {
-                        gl_acc_guard = std::max(gl_acc_guard, 1.35 + 0.55 * roll_urge);
+                        gl_acc_guard = std::max(gl_acc_guard, 1.30 + 0.45 * roll_urge);
                     } else {
                         gl_acc_guard = std::max(gl_acc_guard, 1.40 + 1.35 * roll_urge);
                     }
@@ -2054,7 +2064,13 @@ private:
             des_alpha[1] *= a_lim_xy / xy_norm;
         }
         const double alpha_norm = norm3(des_alpha);
-        const double max_vec_acc = deg2rad(std::min(opts.accel_guard_deg_s2, 3.6));
+        double max_vec_acc_deg = std::min(opts.accel_guard_deg_s2, 3.6);
+        if (gnc_v2.use_block2_margin_hardening && (!est.upper_attached) && throttle_cmd > 0.20 &&
+            q_pa >= 1'500.0) {
+            const double hi_q_pwr = smoothstep((q_pa - 1'500.0) / 3'500.0);
+            max_vec_acc_deg = std::min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr);
+        }
+        const double max_vec_acc = deg2rad(max_vec_acc_deg);
         if (alpha_norm > max_vec_acc && alpha_norm > 1e-12) {
             const double sc_v = max_vec_acc / alpha_norm;
             des_alpha = {des_alpha[0] * sc_v, des_alpha[1] * sc_v, des_alpha[2] * sc_v};
@@ -2530,7 +2546,8 @@ private:
                           clamp_val(gt_gain * (target_gt - flow_inert_x), -trim_lim, trim_lim);
                 const bool use_asds_fts =
                     asds_b2 && est.pos_enu_m[2] > 10'000.0 && q_pa < 24'000.0;
-                if ((gnc_v2.use_hold_down_sequencer && q_pa < 18'000.0) || use_asds_fts) {
+                const double fts_q_lim = gnc_v2.use_block2_margin_hardening ? 24'000.0 : 18'000.0;
+                if ((gnc_v2.use_hold_down_sequencer && q_pa < fts_q_lim) || use_asds_fts) {
                     const double p_cr = has_custom_az
                                             ? (est.pos_enu_m[0] * u_cr_x + est.pos_enu_m[1] * u_cr_y)
                                             : est.pos_enu_m[1];
@@ -2539,9 +2556,12 @@ private:
                     const double t_imp_f =
                         (vz_f + std::sqrt(std::max(0.0, vz_f * vz_f + 2.0 * kG0 * z_f))) / kG0;
                     const double iip_cr = p_cr + v_in_cr * t_imp_f;
-                    const double fts_lim_deg = use_asds_fts ? 26.0 : 12.0;
+                    const double fts_lim_deg =
+                        use_asds_fts ? 26.0 : (gnc_v2.use_block2_margin_hardening ? 18.0 : 12.0);
+                    const double fts_div_m =
+                        (use_asds_fts || (!gnc_v2.use_block2_margin_hardening)) ? 1'800.0 : 1'150.0;
                     const double fts_trim = clamp_val(
-                        -deg2rad(iip_cr / 1'800.0), -deg2rad(fts_lim_deg), deg2rad(fts_lim_deg)
+                        -deg2rad(iip_cr / fts_div_m), -deg2rad(fts_lim_deg), deg2rad(fts_lim_deg)
                     );
                     const double y_trim_lim =
                         use_asds_fts
@@ -2551,7 +2571,10 @@ private:
                               )
                             : std::max(
                                   trim_lim,
-                                  deg2rad(3.2 + 13.8 * smoothstep((16'000.0 - q_pa) / 10'000.0))
+                                  deg2rad(
+                                      3.2 + (gnc_v2.use_block2_margin_hardening ? 20.8 : 13.8) *
+                                                smoothstep((16'000.0 - q_pa) / 10'000.0)
+                                  )
                               );
                     pitch_y = flow_inert_y +
                               clamp_val(
@@ -2580,11 +2603,18 @@ private:
                 );
             }
             if (gnc_v2.use_hold_down_sequencer && est.pos_enu_m[2] > 14'000.0 && q_pa < 18'000.0) {
-                ang_budget = std::max(
-                    ang_budget, 16.0 - 12.2 * smoothstep((q_pa - 3'000.0) / 8'000.0)
-                );
-            } else if (gnc_v2.use_block2_margin_hardening && asds_mode_active_ &&
-                       est.pos_enu_m[2] > 14'000.0 && q_pa < 22'000.0) {
+                if (gnc_v2.use_block2_margin_hardening && q_pa < 9'500.0) {
+                    ang_budget = std::max(
+                        ang_budget, 28.0 - 24.2 * smoothstep((q_pa - 1'500.0) / 8'000.0)
+                    );
+                } else {
+                    ang_budget = std::max(
+                        ang_budget, 16.0 - 12.2 * smoothstep((q_pa - 3'000.0) / 8'000.0)
+                    );
+                }
+            }
+            if (gnc_v2.use_block2_margin_hardening && asds_mode_active_ &&
+                est.pos_enu_m[2] > 14'000.0 && q_pa < 22'000.0) {
                 if (q_pa < 9'500.0) {
                     ang_budget = std::max(
                         ang_budget, 36.0 - 32.2 * smoothstep((q_pa - 1'500.0) / 8'000.0)
@@ -2732,11 +2762,12 @@ private:
         const double dt = sol.dt_s;
         const int k = std::min(n - 1, std::max(0, static_cast<int>(t_q / std::max(dt, 1e-6))));
         const double tau = clamp_val((t_q - static_cast<double>(k) * dt) / std::max(dt, 1e-6), 0.0, 1.0);
-        const Vec3& p0 = sol.pos_enu_m[static_cast<std::size_t>(k)];
-        const Vec3& p1 = sol.pos_enu_m[static_cast<std::size_t>(k + 1)];
-        const Vec3& v0 = sol.vel_enu_m_s[static_cast<std::size_t>(k)];
-        const Vec3& v1 = sol.vel_enu_m_s[static_cast<std::size_t>(k + 1)];
-        const Vec3& a_ref = sol.accel_enu_m_s2[static_cast<std::size_t>(k)];
+        const auto k_idx = static_cast<std::size_t>(k);
+        const Vec3& p0 = sol.pos_enu_m[k_idx];
+        const Vec3& p1 = sol.pos_enu_m[k_idx + 1];
+        const Vec3& v0 = sol.vel_enu_m_s[k_idx];
+        const Vec3& v1 = sol.vel_enu_m_s[k_idx + 1];
+        const Vec3& a_ref = sol.accel_enu_m_s2[k_idx];
         return {
             true,
             {p0[0] + tau * (p1[0] - p0[0]), p0[1] + tau * (p1[1] - p0[1]), p0[2] + tau * (p1[2] - p0[2])},
@@ -2960,7 +2991,7 @@ private:
         double az_net = 0.0;
         double a_t_sm = 0.0;
         Vec2 a_xy_cmd{0.0, 0.0};
-        double max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
+        double max_tilt = 0.0;
 
         if (!landing_single_engine) {
             const double v_sw = std::min(s.landing_v_switch_m_s, v_stage_b_cap);

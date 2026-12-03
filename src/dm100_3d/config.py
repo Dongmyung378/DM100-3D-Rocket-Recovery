@@ -164,16 +164,23 @@ class UpperStageConfig:
     dry_mass_kg: float = 1_550.0
     propellant_mass_kg: float = 20_650.0
     payload_mass_kg: float = 1_800.0
+    fairing_mass_kg: float = 0.0
+    fairing_jettison_alt_m: float = 110_000.0
     vacuum_thrust_n: float = 240_000.0
     vacuum_isp_s: float = 380.0
     target_altitude_m: float = 700_000.0
     altitude_tolerance_m: float = 15_000.0
     ignition_coast_s: float = 4.0
     replay_post_sep_duration_s: float = 25.0
+    use_peg_guidance: bool = False
+    max_axial_g: float = 4.5
+    deorbit_dv_m_s: float = 0.0
 
     @property
     def total_mass_kg(self) -> float:
-        return self.dry_mass_kg + self.propellant_mass_kg + self.payload_mass_kg
+        return (
+            self.dry_mass_kg + self.fairing_mass_kg + self.propellant_mass_kg + self.payload_mass_kg
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +308,67 @@ class DM100VehicleConfig:
             landing_gear=base.landing_gear,
             upper_stage=base.upper_stage,
             ascent_gate=base.ascent_gate,
+        )
+
+    @classmethod
+    def dm100_r(cls) -> DM100VehicleConfig:
+        """DM100-R Realistic 100-Ton Reusable Methalox Launch Vehicle (`1,500 kg @ 700 km`).
+
+        First-principles CDR-verified mass, propulsion, tank-dome, and thermal budget
+        (exact `100,000.0 kg` GLOW = `76,000 kg` Stage 1 + `24,000 kg` Stage 2 Stack):
+          - Stage 1 Dry `6,650 kg` (`IMF1 = 8.75%`): 7 x `190 kg` (`T/W = 118.8`) 260-bar
+            staged-combustion Methalox engines (`1,330 kg`), Al-Li 2195 cryo tanks + thrust
+            structure + interstage + `300 kg` Inconel/cork TPS + `+300 kg` unallocated NASA
+            growth margin (`3,770 kg`), crush-core/lockout legs (`950 kg`), and forged Ti
+            grid fins (`600 kg`, `0.95 m^2/fin`, `tau = 0.045 s`, `90 deg/s`).
+          - Stage 1 Propellants `69,350 kg`: `69,230 kg` LOX/LCH4 + `120 kg` Hot-gas
+            GOX/GCH4 RCS (`Isp = 260 s`, `10.5 kN`).
+          - Stage 1 Propulsion: `1,550 kN` SL (`TWR = 1.58`, `1.35` on 6/7 EO), `Isp_sl = 332 s`
+            (`Isp_vac = 362.6 s`), `36%` min single-engine throttle (`TWR_min = 0.80`).
+          - Stage 2 Stack `24,000 kg` (`9.2 m` = `4.6 m` elliptical-dome tank + `4.6 m` fairing,
+            total vehicle `33.2 m`, `L/D = 10.71`):
+              * Stage 2 Dry `1,450 kg` (`IMF2 = 6.51%`, incl. `320 kg` Vac engine + `+110 kg`
+                unallocated margin)
+              * Separable Carbon-Honeycomb Fairing `220 kg` (jettisoned at `110 km` vacuum)
+              * Stage 2 Propellant `20,830 kg` (`Isp_vac = 380 s` RVac realistic ceiling,
+                closed-loop PEG steering, `<= 4.5 g` throttle-down, `180 m/s` deorbit reserve)
+              * Payload `1,500 kg` (`1.50%` reusable payload fraction to `700 km` circular orbit)
+        """
+        return cls(
+            vehicle_name="DM100-R",
+            geometry=VehicleGeometry(
+                engine_mass_kg=1_330.0,
+                airframe_mass_kg=3_770.0,
+                gear_mass_kg=950.0,
+                upper_length_m=9.2,
+            ),
+            propellant=PropellantBudget(main_propellant_kg=69_230.0, rcs_propellant_kg=120.0),
+            propulsion=PropulsionConfig(sea_level_isp_s=332.0),
+            fins=GridFinConfig(
+                installed_area_m2=3.8,
+                per_fin_area_m2=0.95,
+                deflection_rate_deg_s=90.0,
+                actuator_time_constant_s=0.045,
+            ),
+            landing_gear=LandingGearConfig(
+                per_leg_stiffness_n_m=115_000.0,
+                per_leg_damping_n_s_m=26_000.0,
+            ),
+            upper_stage=UpperStageConfig(
+                dry_mass_kg=1_450.0,
+                fairing_mass_kg=220.0,
+                fairing_jettison_alt_m=110_000.0,
+                propellant_mass_kg=20_830.0,
+                payload_mass_kg=1_500.0,
+                vacuum_isp_s=380.0,
+                use_peg_guidance=True,
+                max_axial_g=4.5,
+                deorbit_dv_m_s=180.0,
+            ),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=15_000.0,
+                separation_min_speed_m_s=1_420.0,
+            ),
         )
 
 

@@ -24,6 +24,7 @@ public:
     double restart_ign_delay_s{0.20};
     double chamber_p_tau_s{0.030};
     double rtls_min_prop_reserve_kg{9000.0};
+    bool allow_powered_fin_jam_fdir{false};
 
     // Fixed-capacity ring buffer for delayed command FIFO (max delay << 32)
     static constexpr std::size_t kFifoCap = 32;
@@ -89,7 +90,8 @@ public:
         int action_delay_steps = 0,
         double restart_ign_delay = 0.20,
         double chamber_p_tau = 0.030,
-        double rtls_min_prop_reserve = 9000.0
+        double rtls_min_prop_reserve = 9000.0,
+        bool powered_fin_jam_fdir = false
     ) noexcept {
         *this = CausalFdir3DCpp{};
         vehicle = v;
@@ -100,6 +102,7 @@ public:
         restart_ign_delay_s = restart_ign_delay;
         chamber_p_tau_s = chamber_p_tau;
         rtls_min_prop_reserve_kg = rtls_min_prop_reserve;
+        allow_powered_fin_jam_fdir = powered_fin_jam_fdir;
     }
 
     void record_command(const abi::ActuatorCommand3DCpp& cmd) noexcept {
@@ -213,7 +216,16 @@ public:
                 }
                 double med_active = 0.0;
                 if (n_act >= 3) {
-                    std::sort(active_p, active_p + n_act);
+                    // Insertion sort for tiny n_act <= 7 (faster than std::sort & zero GCC -O3 warning)
+                    for (int a = 1; a < n_act; ++a) {
+                        const double key = active_p[a];
+                        int b = a - 1;
+                        while (b >= 0 && active_p[b] > key) {
+                            active_p[b + 1] = active_p[b];
+                            --b;
+                        }
+                        active_p[b + 1] = key;
+                    }
                     if ((n_act & 1) == 1) {
                         med_active = active_p[n_act / 2];
                     } else {
@@ -288,8 +300,11 @@ public:
             has_prev_omega_z_ = true;
             prev_omega_z_ = om_z_now;
 
-            if (!pkt.upper_attached && pkt.fin_extension >= 0.90 && q_pa >= 400.0 &&
-                pkt.engine_throttle < 0.02) {
+            const bool is_powered = pkt.engine_throttle >= 0.02;
+            const bool fin_monitor_active = !pkt.upper_attached && pkt.fin_extension >= 0.90 &&
+                                            q_pa >= 400.0 &&
+                                            (!is_powered || allow_powered_fin_jam_fdir);
+            if (fin_monitor_active) {
                 const double max_lead = f_rate * dt;
                 const bool already_jammed = any_fin_jammed();
                 for (int j = 0; j < 4; ++j) {
@@ -331,29 +346,45 @@ public:
                     fin_prev_err_rad_[j] = err_signed_j;
 
                     const double mult_j = already_jammed ? 1.6 : 1.0;
-                    const double thresh = mult_j * std::max(deg2rad(1.5), 1.5 * slew_step_j);
-                    const double thresh_fast_2 =
-                        mult_j * std::max(deg2rad(0.36), 1.35 * slew_step_j);
-                    const double thresh_fast_1 =
-                        mult_j * std::max(deg2rad(0.62), 1.45 * slew_step_j);
-
-                    if (err_min > thresh_fast_2 && roll_kick_deg_s2 > 3.5 &&
-                        (fin_fast_count_[j] == 0 || (err_signed_j * prev_err_j) > 0.0)) {
-                        fin_fast_count_[j] += 1;
-                    } else {
+                    double thresh = 0.0;
+                    bool fast_corrob = false;
+                    int err_req = 3;
+                    if (is_powered) {
+                        const double mult_p = 1.25 * mult_j;
+                        thresh = mult_p * std::max(deg2rad(1.5), 1.5 * slew_step_j);
                         fin_fast_count_[j] = 0;
-                    }
-                    if ((slew_step_j < deg2rad(0.35)) && (err_min > mult_j * deg2rad(1.10))) {
-                        fin_steady_count_[j] += 1;
+                        if ((slew_step_j < deg2rad(0.35)) && (err_min > mult_p * deg2rad(1.25))) {
+                            fin_steady_count_[j] += 1;
+                        } else {
+                            fin_steady_count_[j] = 0;
+                        }
+                        fast_corrob = fin_steady_count_[j] >= 3;
+                        err_req = 4;
                     } else {
-                        fin_steady_count_[j] = 0;
+                        thresh = mult_j * std::max(deg2rad(1.5), 1.5 * slew_step_j);
+                        const double thresh_fast_2 =
+                            mult_j * std::max(deg2rad(0.36), 1.35 * slew_step_j);
+                        const double thresh_fast_1 =
+                            mult_j * std::max(deg2rad(0.62), 1.45 * slew_step_j);
+
+                        if (err_min > thresh_fast_2 && roll_kick_deg_s2 > 3.5 &&
+                            (fin_fast_count_[j] == 0 || (err_signed_j * prev_err_j) > 0.0)) {
+                            fin_fast_count_[j] += 1;
+                        } else {
+                            fin_fast_count_[j] = 0;
+                        }
+                        if ((slew_step_j < deg2rad(0.35)) && (err_min > mult_j * deg2rad(1.10))) {
+                            fin_steady_count_[j] += 1;
+                        } else {
+                            fin_steady_count_[j] = 0;
+                        }
+                        fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
+                                      fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
+                        err_req = 3;
                     }
-                    const bool fast_corrob =
-                        (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
-                        fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
                     if (err_min > thresh || fast_corrob) {
                         fin_err_count_[j] += 1;
-                        if (fin_err_count_[j] >= 3 || fast_corrob) {
+                        if (fin_err_count_[j] >= err_req || fast_corrob) {
                             fin_jammed[j] = true;
                             fin_jam_pos_rad_[j] = meas_j;
                             fin_jam_lead_scale_[j] = 1.0;

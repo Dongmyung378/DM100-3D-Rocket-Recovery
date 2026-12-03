@@ -43,7 +43,7 @@ from dm100_3d.physics.slosh_3d import DualTankSloshSettings, _tank_modal_params
 class FlightRegimeSpec:
     name: str
     axis: str  # "pitch_yaw" or "roll"
-    actuator: str  # "tvc", "fin", or "rcs"
+    actuator: str  # "tvc", "fin", "rcs", or "tvc_fin" (v4.2 dual-actuator landing/entry)
     upper_attached: bool
     main_prop_kg: float
     rcs_prop_kg: float
@@ -53,6 +53,9 @@ class FlightRegimeSpec:
     axial_accel_m_s2: float
     kp: float
     kd: float
+    tvc_share: float = 1.0
+    include_aero_stiffness: bool = False
+    air_density_kg_m3: float = 0.45
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +202,398 @@ CDR_NINE_REGIMES: tuple[FlightRegimeSpec, ...] = (
 )
 
 
+# v4.2.0 Block 2 12-Regime CSI Suite (150 kg RCS, 0.95 m^2 Ti fins, aero M_alpha, & TVC+Fin blend)
+BLOCK2_TWELVE_REGIMES: tuple[FlightRegimeSpec, ...] = (
+    FlightRegimeSpec(
+        name="block2_ascent_liftoff_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=True,
+        main_prop_kg=69_500.0,
+        rcs_prop_kg=150.0,
+        gear_ext=0.0,
+        thrust_n=1_550_000.0,
+        dynamic_pressure_pa=500.0,
+        axial_accel_m_s2=15.5,
+        kp=0.40,
+        kd=1.20,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="block2_ascent_maxq_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=True,
+        main_prop_kg=38_000.0,
+        rcs_prop_kg=150.0,
+        gear_ext=0.0,
+        thrust_n=1_350_000.0,
+        dynamic_pressure_pa=30_000.0,
+        axial_accel_m_s2=22.0,
+        kp=0.40,
+        kd=1.20,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.45,
+    ),
+    FlightRegimeSpec(
+        name="block2_entry_burn_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=5_200.0,
+        rcs_prop_kg=120.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="block2_entry_burn_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=4_800.0,
+        rcs_prop_kg=115.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.60,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="block2_entry_burn_fin_py",
+        axis="pitch_yaw",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=4_800.0,
+        rcs_prop_kg=115.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="block2_aero_glide_fin_py",
+        axis="pitch_yaw",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=3_500.0,
+        rcs_prop_kg=105.0,
+        gear_ext=0.0,
+        thrust_n=0.0,
+        dynamic_pressure_pa=18_000.0,
+        axial_accel_m_s2=12.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.55,
+    ),
+    FlightRegimeSpec(
+        name="block2_landing_3eng_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=3_000.0,
+        rcs_prop_kg=95.0,
+        gear_ext=0.0,
+        thrust_n=640_000.0,
+        dynamic_pressure_pa=4_500.0,
+        axial_accel_m_s2=45.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.05,
+    ),
+    FlightRegimeSpec(
+        name="block2_landing_3eng_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=3_000.0,
+        rcs_prop_kg=95.0,
+        gear_ext=0.0,
+        thrust_n=640_000.0,
+        dynamic_pressure_pa=4_500.0,
+        axial_accel_m_s2=45.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.05,
+    ),
+    FlightRegimeSpec(
+        name="block2_landing_1eng_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=2_000.0,
+        rcs_prop_kg=85.0,
+        gear_ext=1.0,
+        thrust_n=180_000.0,
+        dynamic_pressure_pa=200.0,
+        axial_accel_m_s2=18.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="block2_landing_1eng_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=2_000.0,
+        rcs_prop_kg=85.0,
+        gear_ext=1.0,
+        thrust_n=180_000.0,
+        dynamic_pressure_pa=1_200.0,
+        axial_accel_m_s2=18.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.75,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="block2_ascent_roll_rcs",
+        axis="roll",
+        actuator="rcs",
+        upper_attached=True,
+        main_prop_kg=45_000.0,
+        rcs_prop_kg=150.0,
+        gear_ext=0.0,
+        thrust_n=1_450_000.0,
+        dynamic_pressure_pa=25_000.0,
+        axial_accel_m_s2=20.0,
+        kp=1.20,
+        kd=2.50,
+    ),
+    FlightRegimeSpec(
+        name="block2_aero_glide_roll_fin",
+        axis="roll",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=3_500.0,
+        rcs_prop_kg=105.0,
+        gear_ext=0.0,
+        thrust_n=0.0,
+        dynamic_pressure_pa=18_000.0,
+        axial_accel_m_s2=12.0,
+        kp=1.20,
+        kd=2.50,
+    ),
+)
+
+
+# DM100-R 12-Regime CSI Suite (6,650 kg S1 dry / 1,330 kg engines, 120 kg hot-gas RCS, 9.2 m S2)
+DM100_R_TWELVE_REGIMES: tuple[FlightRegimeSpec, ...] = (
+    FlightRegimeSpec(
+        name="dm100_r_ascent_liftoff_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=True,
+        main_prop_kg=69_230.0,
+        rcs_prop_kg=120.0,
+        gear_ext=0.0,
+        thrust_n=1_550_000.0,
+        dynamic_pressure_pa=500.0,
+        axial_accel_m_s2=15.5,
+        kp=0.38,
+        kd=1.15,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_ascent_maxq_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=True,
+        main_prop_kg=38_000.0,
+        rcs_prop_kg=120.0,
+        gear_ext=0.0,
+        thrust_n=1_350_000.0,
+        dynamic_pressure_pa=30_000.0,
+        axial_accel_m_s2=22.0,
+        kp=0.38,
+        kd=1.15,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.45,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_entry_burn_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=5_200.0,
+        rcs_prop_kg=95.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_entry_burn_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=4_800.0,
+        rcs_prop_kg=90.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.60,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_entry_burn_fin_py",
+        axis="pitch_yaw",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=4_800.0,
+        rcs_prop_kg=90.0,
+        gear_ext=0.0,
+        thrust_n=660_000.0,
+        dynamic_pressure_pa=22_000.0,
+        axial_accel_m_s2=42.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.06,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_aero_glide_fin_py",
+        axis="pitch_yaw",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=3_500.0,
+        rcs_prop_kg=85.0,
+        gear_ext=0.0,
+        thrust_n=0.0,
+        dynamic_pressure_pa=18_000.0,
+        axial_accel_m_s2=12.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=0.55,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_landing_3eng_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=3_000.0,
+        rcs_prop_kg=75.0,
+        gear_ext=0.0,
+        thrust_n=640_000.0,
+        dynamic_pressure_pa=4_500.0,
+        axial_accel_m_s2=45.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.05,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_landing_3eng_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=3_000.0,
+        rcs_prop_kg=75.0,
+        gear_ext=0.0,
+        thrust_n=640_000.0,
+        dynamic_pressure_pa=4_500.0,
+        axial_accel_m_s2=45.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.05,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_landing_1eng_tvc_py",
+        axis="pitch_yaw",
+        actuator="tvc",
+        upper_attached=False,
+        main_prop_kg=2_000.0,
+        rcs_prop_kg=65.0,
+        gear_ext=1.0,
+        thrust_n=180_000.0,
+        dynamic_pressure_pa=200.0,
+        axial_accel_m_s2=18.0,
+        kp=0.55,
+        kd=1.65,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_landing_1eng_tvc_fin_py",
+        axis="pitch_yaw",
+        actuator="tvc_fin",
+        upper_attached=False,
+        main_prop_kg=2_000.0,
+        rcs_prop_kg=65.0,
+        gear_ext=1.0,
+        thrust_n=180_000.0,
+        dynamic_pressure_pa=1_200.0,
+        axial_accel_m_s2=18.0,
+        kp=0.55,
+        kd=1.65,
+        tvc_share=0.75,
+        include_aero_stiffness=True,
+        air_density_kg_m3=1.225,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_ascent_roll_rcs",
+        axis="roll",
+        actuator="rcs",
+        upper_attached=True,
+        main_prop_kg=45_000.0,
+        rcs_prop_kg=120.0,
+        gear_ext=0.0,
+        thrust_n=1_450_000.0,
+        dynamic_pressure_pa=25_000.0,
+        axial_accel_m_s2=20.0,
+        kp=1.35,
+        kd=3.10,
+    ),
+    FlightRegimeSpec(
+        name="dm100_r_aero_glide_roll_fin",
+        axis="roll",
+        actuator="fin",
+        upper_attached=False,
+        main_prop_kg=3_500.0,
+        rcs_prop_kg=85.0,
+        gear_ext=0.0,
+        thrust_n=0.0,
+        dynamic_pressure_pa=18_000.0,
+        axial_accel_m_s2=12.0,
+        kp=1.35,
+        kd=3.10,
+    ),
+)
+
+
 def _compute_bode_margins(
     freqs_hz: NDArray[np.float64],
     loop_tf: NDArray[np.complex128],
@@ -298,17 +693,36 @@ def evaluate_regime_loop_tf(
     )
     i_ax = mp.inertia_diag_kg_m2[2] if regime.axis == "roll" else mp.inertia_diag_kg_m2[1]
 
-    # 1. Actuator dynamics + gain dispersion
-    if regime.actuator == "tvc":
+    # 1. Actuator dynamics + gain dispersion (single or blended TVC+Fin)
+    is_blended = regime.actuator == "tvc_fin"
+    w_tvc = max(0.0, min(1.0, float(regime.tvc_share)))
+    w_fin = 1.0 - w_tvc
+    if is_blended:
+        g_tvc_nom = 1.0 / (veh.propulsion.gimbal_tau_s * s + 1.0)
+        g_fin_nom = 1.0 / (veh.fins.actuator_time_constant_s * s + 1.0)
+        g_tvc = act_gain_scale * g_tvc_nom
+        g_fin = act_gain_scale * g_fin_nom
+        g_act = w_tvc * g_tvc + w_fin * g_fin
+        g_act_nom = w_tvc * g_tvc_nom + w_fin * g_fin_nom
+        z_tvc = veh.geometry.nozzle_station_m
+        arm_tvc = max(mp.cg_station_m - z_tvc, 1.0)
+        z_fin = veh.fins.station_m
+        arm_fin = max(z_fin - mp.cg_station_m, 1.0)
+        z_act = z_tvc
+        act_arm = arm_tvc
+    elif regime.actuator == "tvc":
         g_act = act_gain_scale / (veh.propulsion.gimbal_tau_s * s + 1.0)
+        g_act_nom = g_act / act_gain_scale
         z_act = veh.geometry.nozzle_station_m
         act_arm = max(mp.cg_station_m - z_act, 1.0)
     elif regime.actuator == "fin":
         g_act = act_gain_scale / (veh.fins.actuator_time_constant_s * s + 1.0)
+        g_act_nom = g_act / act_gain_scale
         z_act = veh.fins.station_m
         act_arm = max(z_act - mp.cg_station_m, 1.0)
     else:
         g_act = np.full_like(s, act_gain_scale, dtype=np.complex128)
+        g_act_nom = np.ones_like(s, dtype=np.complex128)
         z_act = veh.geometry.rcs_station_m
         act_arm = max(z_act - mp.cg_station_m, 1.0)
 
@@ -353,6 +767,7 @@ def evaluate_regime_loop_tf(
     if regime.axis == "roll":
         # Roll axis has zero lateral bending & zero axisymmetric cylindrical slosh coupling
         p_theta = 1.0 / (i_ax * s * s)
+        g_act_p_theta = g_act * p_theta
     else:
         # Coupled rigid + 2-tank slosh exact 3x3 frequency response
         m_lox, h_lox, _, m_ch4, h_ch4, _ = dual_tank_propellant_levels(regime.main_prop_kg, dtg)
@@ -383,24 +798,79 @@ def evaluate_regime_loop_tf(
         z_slosh = (b1_s * (a22 * b1_s - a12 * b2_s) + b2_s * (a11 * b2_s - a12 * b1_s)) / np.where(
             np.abs(det_sl) > 1e-12, det_sl, 1.0
         )
-        p_rig_slosh = 1.0 / (i_ax * s * s - z_slosh)
+
+        # Linearized aerodynamic pitch/yaw stiffness M_alpha + rotational damping M_q
+        # (matching forces_3d.py:219). Since RtlsController3D cancels nominal body+fin
+        # weathercock torque via aero feedforward (bg_tau), we model conservative 25%
+        # unmodeled aero stiffness dispersion alongside physical rotational damping.
+        m_alpha_rad = 0.0
+        c_aero_damp = 0.0
+        if regime.include_aero_stiffness and regime.dynamic_pressure_pa > 0.0:
+            s_ref = pi * (veh.geometry.body_radius_m**2)
+            c_n_a = veh.aerodynamics.slender_lift_slope
+            rho_reg = max(regime.air_density_kg_m3, 1e-4)
+            v_air = sqrt(2.0 * regime.dynamic_pressure_pa / rho_reg)
+            s_norm = 2.0 * veh.geometry.body_radius_m * veh.geometry.body_length_m
+            c_aero_damp = (
+                0.5
+                * rho_reg
+                * s_norm
+                * (veh.geometry.body_length_m**2)
+                * veh.aerodynamics.rotation_damping
+                * v_air
+            )
+            if regime.upper_attached:
+                m_alpha_full = (
+                    (veh.aerodynamics.pressure_center_ascent_m - mp.cg_station_m)
+                    * regime.dynamic_pressure_pa
+                    * s_ref
+                    * c_n_a
+                )
+            else:
+                m_alpha_body = (
+                    -(veh.aerodynamics.pressure_center_descent_m - mp.cg_station_m)
+                    * regime.dynamic_pressure_pa
+                    * s_ref
+                    * c_n_a
+                )
+                m_alpha_fin = 0.0
+                if regime.actuator in ("fin", "tvc_fin"):
+                    m_alpha_fin = (
+                        -(veh.fins.station_m - mp.cg_station_m)
+                        * regime.dynamic_pressure_pa
+                        * (2.0 * veh.fins.per_fin_area_m2 * veh.fins.lift_slope_rad_inv)
+                    )
+                m_alpha_full = m_alpha_body + m_alpha_fin
+            # 25% uncancelled aero weathercock stiffness dispersion residual
+            m_alpha_rad = 0.25 * m_alpha_full
+
+        p_rig_slosh = 1.0 / (i_ax * s * s + c_aero_damp * s - m_alpha_rad - z_slosh)
 
         # Additive 2-mode elastic slope at IMU station z_imu = 21.8 m (force F = tau / act_arm)
         z_imu = min(21.8, fprops.length_m)
-        p_flex = np.zeros_like(s, dtype=np.complex128)
-        for k in range(2):
-            phi_a = free_free_mode_eval(z_act, fprops.length_m, k)[0]
-            sig_imu = free_free_mode_eval(z_imu, fprops.length_m, k)[1]
-            wk = 2.0 * pi * fprops.freq_hz[k]
-            zk = fprops.zeta[k]
-            mk = flex_mk_frac * tot_m
-            # Sign of actuator force relative to positive pitch torque:
-            # TVC at nozzle (z < cg): +tau_y requires -F_x; FIN/RCS (z > cg): +tau_y requires +F_x.
-            sgn_f = -1.0 if z_act < mp.cg_station_m else 1.0
-            gain_k = (sgn_f * phi_a * sig_imu) / (act_arm * mk)
-            p_flex = p_flex + gain_k / (s * s + 2.0 * zk * wk * s + wk * wk)
 
-        p_theta = p_rig_slosh + p_flex
+        def _flex_tf_at(z_loc: float, arm_loc: float) -> NDArray[np.complex128]:
+            pf = np.zeros_like(s, dtype=np.complex128)
+            sgn_f = -1.0 if z_loc < mp.cg_station_m else 1.0
+            for k in range(2):
+                phi_a = free_free_mode_eval(z_loc, fprops.length_m, k)[0]
+                sig_imu = free_free_mode_eval(z_imu, fprops.length_m, k)[1]
+                wk = 2.0 * pi * fprops.freq_hz[k]
+                zk = fprops.zeta[k]
+                mk = flex_mk_frac * tot_m
+                gain_k = (sgn_f * phi_a * sig_imu) / (arm_loc * mk)
+                pf = pf + gain_k / (s * s + 2.0 * zk * wk * s + wk * wk)
+            return pf
+
+        if is_blended:
+            p_flex_tvc = _flex_tf_at(z_tvc, arm_tvc)
+            p_flex_fin = _flex_tf_at(z_fin, arm_fin)
+            g_act_p_theta = w_tvc * g_tvc * (p_rig_slosh + p_flex_tvc) + w_fin * g_fin * (
+                p_rig_slosh + p_flex_fin
+            )
+        else:
+            p_theta = p_rig_slosh + _flex_tf_at(z_act, act_arm)
+            g_act_p_theta = g_act * p_theta
 
     # 6. Outer attitude PD controller (I_nom * (kd*kp + kd*s)) + Matched DOB
     c_pd = i_ax * (regime.kd * regime.kp + regime.kd * s)
@@ -408,13 +878,12 @@ def evaluate_regime_loop_tf(
         tau_dob = 0.25 if regime.axis == "roll" else 0.50
         q_dob = 1.0 / (tau_dob * s + 1.0)
         # Matched DOB filters measured angular accel and delayed model torque with identical H_filt
-        g_act_nom = g_act / act_gain_scale
-        g_meas = g_act * g_delay * h_aa * p_theta
+        g_meas = g_act_p_theta * g_delay * h_aa
         l_pd = c_pd * h_filt * g_meas
         l_dob = q_dob * h_filt * (i_ax * s * s * g_meas - g_act_nom * g_delay)
         loop_tf = l_pd + l_dob
     else:
-        loop_tf = c_pd * h_filt * g_act * g_delay * h_aa * p_theta
+        loop_tf = c_pd * h_filt * g_act_p_theta * g_delay * h_aa
 
     return loop_tf, f1_hz, f2_hz
 
@@ -443,7 +912,7 @@ def verify_all_nine_regimes(
 
         act_gains = (
             (1.0, 1.13)
-            if reg.actuator == "fin"
+            if reg.actuator in ("fin", "tvc_fin")
             else ((1.0, 1.06) if reg.actuator == "tvc" else (1.0,))
         )
         flex_scales = (0.90, 1.0, 1.10) if reg.axis == "pitch_yaw" else (1.0,)
@@ -495,3 +964,41 @@ def verify_all_nine_regimes(
             )
         )
     return reports
+
+
+def verify_block2_csi_gate(
+    *,
+    vehicle: DM100VehicleConfig | None = None,
+    filter_cfg: StructuralFilterConfig | None = None,
+    gm_min_db: float = 6.0,
+    pm_min_deg: float = 35.0,
+    flex_max_db: float = -10.0,
+) -> list[RegimeMarginReport]:
+    """Run v4.2 Block 2 12-regime worst-case CSI gate (with M_alpha & TVC+Fin dual-actuator)."""
+    return verify_all_nine_regimes(
+        vehicle=vehicle or DM100VehicleConfig.block2(),
+        filter_cfg=filter_cfg,
+        regimes=BLOCK2_TWELVE_REGIMES,
+        gm_min_db=gm_min_db,
+        pm_min_deg=pm_min_deg,
+        flex_max_db=flex_max_db,
+    )
+
+
+def verify_dm100_r_csi_gate(
+    *,
+    vehicle: DM100VehicleConfig | None = None,
+    filter_cfg: StructuralFilterConfig | None = None,
+    gm_min_db: float = 6.0,
+    pm_min_deg: float = 35.0,
+    flex_max_db: float = -10.0,
+) -> list[RegimeMarginReport]:
+    """Run DM100-R 12-regime worst-case CSI gate (6,650 kg S1 dry, 120 kg RCS, 9.2 m S2)."""
+    return verify_all_nine_regimes(
+        vehicle=vehicle or DM100VehicleConfig.dm100_r(),
+        filter_cfg=filter_cfg,
+        regimes=DM100_R_TWELVE_REGIMES,
+        gm_min_db=gm_min_db,
+        pm_min_deg=pm_min_deg,
+        flex_max_db=flex_max_db,
+    )

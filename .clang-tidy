@@ -1,0 +1,14 @@
+Checks: >-
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-unnecessary-copy-initialization,
+  performance-for-range-copy,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-branch-clone,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -clang-analyzer-optin.performance.Padding
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'cpp/include/dm100/.*'
+FormatStyle: none

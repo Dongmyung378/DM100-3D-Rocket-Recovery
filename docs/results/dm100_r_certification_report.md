@@ -1,0 +1,81 @@
+# DM100-R (v4.2.0) — 100-Ton Realistic Earth Orbital Reusable Launch Vehicle & 12,360-Flight Single-SHA Certification Report
+
+**Release**: `DM100-R / v4.2.0` (`FSW ABI 420`)  
+**Single-SHA Certified Commit**: `2c4ea34`  
+**Mission Focus**: **100% Earth Orbital Reusability & Optimization** (`Stage 1 RTLS + Stage 1 Wet 6DOF JONSWAP ASDS + Stage 2 700 km Circular LEO & Polar SSO + Pluggable Recovery Architecture`)
+
+---
+
+## 1. Flagship `DM100-R` 100-Ton Physical Mass & Propulsion Budget (`100,000.0 kg` Exact GLOW)
+
+| Subsystem | Parameter | Certified `DM100-R` Value |
+| :--- | :--- | :---: |
+| **Stack Total** | Gross Liftoff Weight (GLOW) / Total Height | **`100,000.0 kg`** / **`33.2 m`** (`24.0 m` S1 + `9.2 m` S2) |
+| **Stage 1 Structure** | Dry Mass (Airframe, 7 Engines, Legs, Grid Fins, TPS) | **`6,650.0 kg`** |
+| **Stage 1 Propellant** | Main LOX/CH₄ + Hot-Gas GOX/GCH₄ RCS | **`69,230.0 kg`** + **`120.0 kg`** |
+| **Stage 1 Propulsion** | 7× Methalox Cluster (`Isp_sl / Isp_vac`) | **`332 s`** / **`362 s`** (`MECO min reserve = 15,000 kg`) |
+| **Stage 2 Structure** | Dry Mass + Payload Fairing (Jettison @ `110 km`) | **`1,450.0 kg`** + **`220.0 kg`** |
+| **Stage 2 Propulsion** | Vacuum Methalox + Closed-Loop PEG + Axial Cap | **`380 s`**, **`≤ 4.50 g`** |
+| **Stage 2 Propellant** | Main Propellant (incl. `180 m/s` / `71.8 kg` Deorbit Reserve) | **`20,830.0 kg`** |
+| **Orbital Payload** | Target `700 km` Circular LEO / Polar SSO | **`1,500.0 kg`** |
+
+---
+
+## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`2c4ea34`) Earth V&V Scorecard
+
+| Suite | Earth Domain & Realism Preset | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Stage 2 700 km Orbit | Key Certified Metrics (`DM100-R`) |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
+| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **9,965** | **`99.65%`** (`[99.51%, 99.75%]`) | **`99.99%`** (`1`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.54%`; Pos `p50 0.0645 m` / `p99 0.2199 m`; TPS max `928.9 K`; S2 min `377.3 kg` |
+| **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **1,960** | **`98.00%`** (`[97.29%, 98.53%]`) | **`99.80%`** (`4`) | **`0`** | **`2,000/2,000`** | CP95 LCB `97.40%`; Pos `p50 0.1566 m` / `p99 0.9411 m`; TPS max `1104.4 K`; S2 min `144.4 kg` |
+| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **159** | **`99.38%`** (`[96.55%, 99.89%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `39/40`; Pos `p50 0.0598 m` / `p99 0.1738 m`; TPS max `1068.6 K` |
+| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **119** | **`99.17%`** (`[95.43%, 99.85%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0723 m` / `p99 0.1993 m` |
+| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`block2`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.276 m`) + `1` intentional ocean abort; `0` failures |
+| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **30** | **`93.75%`** (`[79.85%, 98.27%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0748 m` / `max 0.705 m`; TPS max `1087.2 K` |
+| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,281** | **`99.36%`** (`[99.20%, 99.49%]`) | **`99.960%`** (`5`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,104.4 K < 1,550 K` (`100%`) |
+
+![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)
+
+![DM100-R Aerothermal TPS, Stage 2 Orbit & 12-Regime CSI Bode](charts/dm100r_aerothermal_stage2_envelope.png)
+
+---
+
+## 3. 12-Regime `DM100-R` Coupled Structure-Interaction (CSI) Bode Gate (`12 / 12 PASS`)
+
+All 12 flexible-body flight regimes pass with **`GM ≥ 6.44 dB`** (gate `≥ 6.0 dB`), **`PM ≥ 44.9°`** (gate `≥ 35.0°`), **`Flex 1 ≤ -13.01 dB`** (gate `≤ -10.0 dB`), **`Flex 2 ≤ -19.60 dB`**, and **`Ms ≤ 2.00`**:
+
+| Flight Regime | Axis | Actuator | Gain Margin | Phase Margin | Flex 1 Peak | Flex 2 Peak | Sensitivity `Ms` | Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `dm100_r_ascent_liftoff_tvc_py` | `pitch_yaw` | `tvc` | `6.44 dB` | `44.9°` | `-18.25 dB` | `-45.96 dB` | `2.00` | **PASS** |
+| `dm100_r_ascent_maxq_tvc_py` | `pitch_yaw` | `tvc` | `7.61 dB` | `56.6°` | `-19.19 dB` | `-44.42 dB` | `1.80` | **PASS** |
+| `dm100_r_entry_burn_tvc_py` | `pitch_yaw` | `tvc` | `7.10 dB` | `85.6°` | `-20.64 dB` | `-39.22 dB` | `1.88` | **PASS** |
+| `dm100_r_entry_burn_tvc_fin_py` | `pitch_yaw` | `tvc_fin` | `7.07 dB` | `78.4°` | `-28.32 dB` | `-40.88 dB` | `1.93` | **PASS** |
+| `dm100_r_entry_burn_fin_py` | `pitch_yaw` | `fin` | `7.91 dB` | `80.0°` | `-25.62 dB` | `-46.78 dB` | `1.81` | **PASS** |
+| `dm100_r_aero_glide_fin_py` | `pitch_yaw` | `fin` | `10.98 dB` | `90.0°` | `-25.85 dB` | `-45.94 dB` | `1.43` | **PASS** |
+| `dm100_r_landing_3eng_tvc_py` | `pitch_yaw` | `tvc` | `8.96 dB` | `86.0°` | `-21.42 dB` | `-37.92 dB` | `1.58` | **PASS** |
+| `dm100_r_landing_3eng_tvc_fin_py` | `pitch_yaw` | `tvc_fin` | `8.93 dB` | `110.7°` | `-27.56 dB` | `-39.48 dB` | `1.60` | **PASS** |
+| `dm100_r_landing_1eng_tvc_py` | `pitch_yaw` | `tvc` | `7.82 dB` | `57.4°` | `-20.92 dB` | `-36.65 dB` | `1.76` | **PASS** |
+| `dm100_r_landing_1eng_tvc_fin_py` | `pitch_yaw` | `tvc_fin` | `8.18 dB` | `81.4°` | `-24.55 dB` | `-37.57 dB` | `1.69` | **PASS** |
+| `dm100_r_ascent_roll_rcs` | `roll` | `rcs` | `14.94 dB` | `55.7°` | `-13.01 dB` | `-19.60 dB` | `1.30` | **PASS** |
+| `dm100_r_aero_glide_roll_fin` | `roll` | `fin` | `11.27 dB` | `46.9°` | `-20.80 dB` | `-29.55 dB` | `1.56` | **PASS** |
+
+---
+
+## 4. Real-Flight `DM100-R` Wet ASDS Dual-Rate WCET & Native Binary `DM42` UDP SIL (`ABI 420`)
+
+Profiled over a complete closed-loop 6DOF `DM100-R` Wet ASDS + TPS flight (`outcome = landed`, touchdown error **`0.078 m`**, `27,583` real 50 Hz ticks):
+
+| Subsystem (RTOS Schedule) | Samples | p50 | p99 | Worst-Case Max | Deadline Margin |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Pure C++20 5-Barrier Dykstra CBF-QP (50 Hz / 20 ms) | `5000` | `1.60 us` | `2.40 us` | `16.70 us` | `99.92%` |
+| Native C++20 `dm100_fsw_daemon` `DM42` UDP SIL RTT | `295` | `0.072 ms` | `0.150 ms` | `12.042 ms` | `FSW Exec p99 = 26.8 us`, `MuJoCo = False` |
+| Real-Flight 50 Hz Python Reference FSW Tick (20 ms) | `27549` | `0.428 ms` | `0.826 ms` | `15.406 ms` | `23.0%` (`< 20 ms` PASS) |
+| Real-Flight 2 Hz Clarabel MPC Warm Tracking (20 ms) | `33` | `4.67 ms` | `5.66 ms` | `5.89 ms` | `70.6%` (`< 20 ms` PASS) |
+| **Real-Flight 2 Hz MPC incl. 5-Probe Lock (500 ms)** | `34` | **`4.69 ms`** | **`17.76 ms`** | **`23.61 ms`** | **`95.3%`** (`< 500 ms` PASS) |
+
+![DM100-R Dual-Rate WCET & Native DM42 UDP SIL](charts/v40_fsw_wcet_jitter.png)
+
+---
+
+## 5. Architecture Note on Archived `v4.0` Reference Modules
+
+DM100 3D focuses strictly on **Earth orbital launch and booster reusability (`DM100-R`)** with a pluggable recovery architecture designed to support novel future recovery mechanisms. Earlier `v4.0` experimental modules (`chopstick_catch`, `mars_srp`) remain preserved solely as opt-in reference modules for backward compatibility and non-regression testing; they are intentionally omitted from flagship specifications and V&V headlines.

@@ -28,7 +28,7 @@ for _env_var in (
 
 import numpy as np  # noqa: E402
 
-from dm100_3d._backend import active_backend_name, use_cpp_full_engine  # noqa: E402
+from dm100_3d._backend import active_backend_name, get_cpp_backend, use_cpp_full_engine  # noqa: E402
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config  # noqa: E402
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
@@ -53,6 +53,8 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.block2()
     if preset == "chopstick_block2":
         return DM100VehicleConfig.chopstick_block2()
+    if preset == "dm100_r":
+        return DM100VehicleConfig.dm100_r()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -151,6 +153,11 @@ def _run_one(
                     phys_v2,
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
+                    tps_thermal_enabled=(
+                        True
+                        if (vehicle_preset == "dm100_r" and phys_preset == "asds_wet")
+                        else phys_v2.tps_thermal_enabled
+                    ),
                 )
             elif phys_preset == "full_v32":
                 phys_v2 = replace(
@@ -292,12 +299,14 @@ def summarize_results(
         ]
         return max(vals) if vals else None
 
+    cpp_mod = get_cpp_backend()
+    abi_ver = int(cpp_mod.fsw_abi_version()) if cpp_mod is not None else 420
     return {
         "schema": "dm100_3d_validation_v2"
         if (physics_v2_preset != "legacy" or gnc_v2_preset != "legacy")
         else "dm100_3d_validation_v1",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "fsw_abi_version": 400,
+        "fsw_abi_version": abi_ver,
         "suite": suite,
         "shard": shard,
         "physics_v2_preset": physics_v2_preset,
@@ -366,8 +375,8 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2"],
-        help="Vehicle hardware specification ('legacy', 'block2', or 'chopstick_block2')",
+        choices=["legacy", "block2", "chopstick_block2", "dm100_r"],
+        help="Vehicle hardware preset ('legacy', 'block2', 'chopstick_block2', or 'dm100_r')",
     )
     parser.add_argument(
         "--physics-v2-preset",

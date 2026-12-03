@@ -1,17 +1,16 @@
 #pragma once
 
 #include <cmath>
-#include <stdexcept>
 
 #include "dm100/linalg.hpp"
 
 namespace dm100::coords {
 
-[[nodiscard]] inline Vec4 normalize_quat_wxyz(const Vec4& q, bool canonical = false) {
+[[nodiscard]] inline Vec4 normalize_quat_wxyz(const Vec4& q, bool canonical = false) noexcept {
     const double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
     const double norm = std::sqrt(n2);
     if (!std::isfinite(norm) || norm < 1e-15) {
-        throw std::invalid_argument("Quaternion norm must be finite and strictly positive");
+        return {1.0, 0.0, 0.0, 0.0};
     }
     const double inv = 1.0 / norm;
     Vec4 u{q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv};
@@ -45,7 +44,7 @@ namespace dm100::coords {
     return {std::cos(half), axis[0] * inv * s, axis[1] * inv * s, axis[2] * inv * s};
 }
 
-[[nodiscard]] inline Mat3 quat_to_rotmat(const Vec4& q) {
+[[nodiscard]] inline Mat3 quat_to_rotmat(const Vec4& q) noexcept {
     const Vec4 u = normalize_quat_wxyz(q, false);
     const double w = u[0], x = u[1], y = u[2], z = u[3];
     const double xx = x * x, yy = y * y, zz = z * z;
@@ -58,7 +57,7 @@ namespace dm100::coords {
     };
 }
 
-[[nodiscard]] inline Vec4 rotmat_to_quat_wxyz(const Mat3& r) {
+[[nodiscard]] inline Vec4 rotmat_to_quat_wxyz(const Mat3& r) noexcept {
     const double tr = r[0] + r[4] + r[8];
     Vec4 q{};
     if (tr > 0.0) {
@@ -77,13 +76,13 @@ namespace dm100::coords {
     return normalize_quat_wxyz(q, true);
 }
 
-[[nodiscard]] inline double tilt_angle_rad(const Vec4& q) {
+[[nodiscard]] inline double tilt_angle_rad(const Vec4& q) noexcept {
     const Vec4 u = normalize_quat_wxyz(q, false);
     const double r22 = 1.0 - 2.0 * (u[1] * u[1] + u[2] * u[2]);
     return std::acos(clamp_val(r22, -1.0, 1.0));
 }
 
-[[nodiscard]] inline double roll_angle_rad(const Vec4& q) {
+[[nodiscard]] inline double roll_angle_rad(const Vec4& q) noexcept {
     const Mat3 r = quat_to_rotmat(q);
     const Vec3 zb{r[2], r[5], r[8]};
     const Vec3 yb{r[1], r[4], r[7]};
@@ -101,7 +100,7 @@ namespace dm100::coords {
 
 [[nodiscard]] inline Vec3 com_to_base_pos_enu(
     const Vec3& pos_com_enu_m, const Vec4& q_wxyz, double cg_station_m
-) {
+) noexcept {
     const Mat3 r = quat_to_rotmat(q_wxyz);
     return {
         pos_com_enu_m[0] - cg_station_m * r[2],
@@ -112,7 +111,7 @@ namespace dm100::coords {
 
 [[nodiscard]] inline Vec3 base_to_com_pos_enu(
     const Vec3& pos_base_enu_m, const Vec4& q_wxyz, double cg_station_m
-) {
+) noexcept {
     const Mat3 r = quat_to_rotmat(q_wxyz);
     return {
         pos_base_enu_m[0] + cg_station_m * r[2],
@@ -121,11 +120,11 @@ namespace dm100::coords {
     };
 }
 
-[[nodiscard]] inline Vec3 rotate_body_to_world(const Vec4& q_wxyz, const Vec3& vec_body) {
+[[nodiscard]] inline Vec3 rotate_body_to_world(const Vec4& q_wxyz, const Vec3& vec_body) noexcept {
     return m3_mul_v3(quat_to_rotmat(q_wxyz), vec_body);
 }
 
-[[nodiscard]] inline Vec3 rotate_world_to_body(const Vec4& q_wxyz, const Vec3& vec_world) {
+[[nodiscard]] inline Vec3 rotate_world_to_body(const Vec4& q_wxyz, const Vec3& vec_world) noexcept {
     return m3_tmul_v3(quat_to_rotmat(q_wxyz), vec_world);
 }
 
@@ -141,7 +140,7 @@ struct ComStateOut {
     const Vec3& v_base,
     const Vec3& omega_b,
     double cg_station_m
-) {
+) noexcept {
     const Vec4 q = normalize_quat_wxyz(q_raw, true);
     const double w = q[0], x = q[1], y = q[2], z = q[3];
     const double xx = x * x, yy = y * y, zz = z * z;
@@ -164,7 +163,7 @@ struct ComStateOut {
     return {p_com, v_com, q};
 }
 
-[[nodiscard]] inline Vec4 pointing_dir_to_quat_wxyz(const Vec3& dir_enu) {
+[[nodiscard]] inline Vec4 pointing_dir_to_quat_wxyz(const Vec3& dir_enu) noexcept {
     const double nrm = v3_norm(dir_enu);
     const Vec3 zb = nrm < 1e-12 ? Vec3{0.0, 0.0, 1.0} : v3_scale(dir_enu, 1.0 / nrm);
     Vec3 y_ref{0.0, 1.0, 0.0};

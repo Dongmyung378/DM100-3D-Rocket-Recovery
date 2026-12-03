@@ -59,6 +59,9 @@ class UpperStageOrbitResult:
     mean_radius_altitude_km: float | None = None
     mean_eccentricity: float | None = None
     inclination_deg: float | None = None
+    fairing_jettisoned: bool = False
+    deorbit_propellant_kg: float = 0.0
+    peak_axial_g: float | None = None
 
 
 def _heading_pitch_to_quat_wxyz(
@@ -121,7 +124,6 @@ def _evaluate_upper_stage_wgs84_j2(
     """Exact 3D ECI + WGS84 J2 RK4 2-burn 700 km orbit insertion & 1-rev mean-radius audit."""
     s = settings
     m_inert = s.dry_mass_kg + s.payload_mass_kg
-    mdot = s.vacuum_thrust_n / (s.vacuum_isp_s * G0)
     target_km = s.target_altitude_m / 1000.0
     r_target = WGS84_R_MEAN_M + s.target_altitude_m
 
@@ -134,10 +136,16 @@ def _evaluate_upper_stage_wgs84_j2(
 
     # 2. Burn 1: Steer in instantaneous orbital plane until true J2 transfer apogee >= r_target
     m_prop = s.propellant_mass_kg
+    fairing_attached = s.fairing_mass_kg > 0.0
+    fairing_jettisoned = False
+    peak_axial_g = 0.0
     burn1_s = 0.0
     dt = 0.2
-    while m_prop > 0.0 and burn1_s < 460.0:
+    while m_prop > 0.0 and burn1_s < 520.0:
         r_mag = float(np.linalg.norm(r_eci))
+        if fairing_attached and (r_mag - WGS84_R_MEAN_M) >= s.fairing_jettison_alt_m:
+            fairing_attached = False
+            fairing_jettisoned = True
         v_sq = float(v_eci @ v_eci)
         eps = 0.5 * v_sq - WGS84_MU_M3_S2 / r_mag
         h_vec = np.cross(r_eci, v_eci)
@@ -165,13 +173,37 @@ def _evaluate_upper_stage_wgs84_j2(
             u_t /= max(float(np.linalg.norm(u_t)), 1e-12)
         else:
             u_t = v_eci / max(sqrt(v_sq), 1.0)
-        pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn1_s))
-        mass = m_inert + m_prop
-        a_thr_mag = s.vacuum_thrust_n / mass
-        a_thr = a_thr_mag * (sin(pitch_rad) * u_r + cos(pitch_rad) * u_t)
 
+        m_fair = s.fairing_mass_kg if fairing_attached else 0.0
+        mass = m_inert + m_fair + m_prop
+        thrust_cur = s.vacuum_thrust_n
+        if s.use_peg_guidance and s.max_axial_g > 0.0:
+            thrust_cur = min(thrust_cur, s.max_axial_g * G0 * mass)
+        a_thr_mag = thrust_cur / mass
+        peak_axial_g = max(peak_axial_g, a_thr_mag / G0)
+
+        if s.use_peg_guidance:
+            # Closed-loop Powered Explicit Guidance (PEG) pitch steering:
+            # Keeps perigee safely above atmosphere while minimizing cosine/gravity steering loss.
+            v_r = float(r_eci @ v_eci) / r_mag
+            v_t = h_mag / r_mag
+            alt_m = r_mag - WGS84_R_MEAN_M
+            g_eff = WGS84_MU_M3_S2 / (r_mag * r_mag) - (v_t * v_t) / r_mag
+            # Target smooth radial climb rate tapering to ~0 near transfer insertion
+            h_safe = 185_000.0
+            v_r_tgt = max(0.0, min(420.0, (h_safe - alt_m) * 0.0042))
+            t_hor = max(12.0, min(55.0, (7_850.0 - v_t) / max(a_thr_mag, 5.0)))
+            a_r_cmd = g_eff + (v_r_tgt - v_r) / t_hor
+            sin_p = max(-0.08, min(0.38, a_r_cmd / max(a_thr_mag, 1.0)))
+            cos_p = sqrt(max(0.0, 1.0 - sin_p * sin_p))
+            a_thr = a_thr_mag * (sin_p * u_r + cos_p * u_t)
+        else:
+            pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn1_s))
+            a_thr = a_thr_mag * (sin(pitch_rad) * u_r + cos(pitch_rad) * u_t)
+
+        mdot_cur = thrust_cur / (s.vacuum_isp_s * G0)
         r_eci, v_eci = rk4_step_eci_j2(r_eci, v_eci, step_dt, a_thr)
-        m_prop = max(0.0, m_prop - mdot * step_dt)
+        m_prop = max(0.0, m_prop - mdot_cur * step_dt)
         burn1_s += step_dt
 
     r_mag = float(np.linalg.norm(r_eci))
@@ -193,6 +225,9 @@ def _evaluate_upper_stage_wgs84_j2(
             replay_samples=samples,
             mean_radius_altitude_km=None,
             mean_eccentricity=None,
+            fairing_jettisoned=fairing_jettisoned,
+            deorbit_propellant_kg=0.0,
+            peak_axial_g=peak_axial_g if peak_axial_g > 0.0 else None,
         )
 
     h_mag = float(np.linalg.norm(np.cross(r_eci, v_eci)))
@@ -213,15 +248,23 @@ def _evaluate_upper_stage_wgs84_j2(
     v_target_vec = v_circ * u_t_ap
     dv_circ = float(np.linalg.norm(v_target_vec - v_ap))
 
-    m_before = m_inert + m_prop
+    m_fair_circ = s.fairing_mass_kg if fairing_attached else 0.0
+    m_before = m_inert + m_fair_circ + m_prop
     m_after = m_before / exp(dv_circ / (s.vacuum_isp_s * G0))
-    prop_rem = m_after - m_inert
+    prop_rem = m_after - (m_inert + m_fair_circ)
+
+    # Controlled Stage-2 ocean deorbit propellant reserve (after payload release at 700 km)
+    m_deorbit = (
+        s.dry_mass_kg * (exp(s.deorbit_dv_m_s / (s.vacuum_isp_s * G0)) - 1.0)
+        if s.deorbit_dv_m_s > 0.0
+        else 0.0
+    )
 
     # 4. Propagate 1 full J2 orbit via RK4 to audit mean radius and mean eccentricity
     audit = audit_j2_orbit_one_rev(r_ap, v_target_vec, dt_s=10.0)
     tol_km = s.altitude_tolerance_m / 1000.0
     ok = (
-        (prop_rem > 0.0)
+        (prop_rem > m_deorbit)
         and (abs(audit.mean_altitude_km - target_km) <= tol_km)
         and (audit.mean_eccentricity < 0.005)
     )
@@ -246,6 +289,9 @@ def _evaluate_upper_stage_wgs84_j2(
         mean_radius_altitude_km=audit.mean_altitude_km,
         mean_eccentricity=audit.mean_eccentricity,
         inclination_deg=incl_deg,
+        fairing_jettisoned=fairing_jettisoned,
+        deorbit_propellant_kg=m_deorbit,
+        peak_axial_g=peak_axial_g if peak_axial_g > 0.0 else None,
     )
 
 
@@ -319,7 +365,12 @@ def evaluate_upper_stage_orbit_3d(
         ay = 0.0
         az = -g_loc + a_cent
         if lit:
-            mass_rec = m_inert + m_prop_rec
+            m_fair_rec = (
+                s.fairing_mass_kg
+                if (s.fairing_mass_kg > 0.0 and float(p_rec[2]) < s.fairing_jettison_alt_m)
+                else 0.0
+            )
+            mass_rec = m_inert + m_fair_rec + m_prop_rec
             a_thr = s.vacuum_thrust_n / mass_rec
             ax += a_thr * cos(pitch_rad) * hx
             ay += a_thr * cos(pitch_rad) * hy
@@ -357,8 +408,15 @@ def evaluate_upper_stage_orbit_3d(
     r_target = EARTH_RADIUS_M + s.target_altitude_m
     dt = 0.2
     burn1_s = 0.0
+    fairing_attached_leg = s.fairing_mass_kg > 0.0
+    fairing_jettisoned_leg = False
+    peak_axial_g_leg = 0.0
 
     while m_prop > 0.0 and burn1_s < 460.0:
+        if fairing_attached_leg and (r - EARTH_RADIUS_M) >= s.fairing_jettison_alt_m:
+            fairing_attached_leg = False
+            fairing_jettisoned_leg = True
+
         v2 = vr * vr + vt * vt
         eps = 0.5 * v2 - EARTH_MU_M3_S2 / r
         h_ang = r * vt
@@ -374,14 +432,24 @@ def evaluate_upper_stage_orbit_3d(
         else:
             break
 
-        mass = m_inert + m_prop
+        m_fair_leg = s.fairing_mass_kg if fairing_attached_leg else 0.0
+        mass = m_inert + m_fair_leg + m_prop
+        thrust_leg = s.vacuum_thrust_n
+        mdot_leg = mdot
+        if s.use_peg_guidance and s.max_axial_g > 0.0:
+            max_thr_g = mass * s.max_axial_g * G0
+            if thrust_leg > max_thr_g:
+                scale_leg = max_thr_g / thrust_leg
+                thrust_leg = max_thr_g
+                mdot_leg = mdot * scale_leg
+            peak_axial_g_leg = max(peak_axial_g_leg, thrust_leg / (mass * G0))
         pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn1_s))
-        ar = (s.vacuum_thrust_n * sin(pitch_rad)) / mass - EARTH_MU_M3_S2 / (r * r) + (vt * vt) / r
-        at = (s.vacuum_thrust_n * cos(pitch_rad)) / mass - (vr * vt) / r
+        ar = (thrust_leg * sin(pitch_rad)) / mass - EARTH_MU_M3_S2 / (r * r) + (vt * vt) / r
+        at = (thrust_leg * cos(pitch_rad)) / mass - (vr * vt) / r
         vr += ar * step_dt
         vt += at * step_dt
         r += vr * step_dt
-        m_prop = max(0.0, m_prop - mdot * step_dt)
+        m_prop = max(0.0, m_prop - mdot_leg * step_dt)
         burn1_s += step_dt
 
     v_end = hypot(vr, vt)
@@ -402,6 +470,8 @@ def evaluate_upper_stage_orbit_3d(
             circularization_dv_m_s=None,
             upper_propellant_remaining_kg=0.0,
             replay_samples=tuple(samples),
+            fairing_jettisoned=fairing_jettisoned_leg,
+            peak_axial_g=peak_axial_g_leg if peak_axial_g_leg > 0.0 else None,
         )
 
     a_orb = -EARTH_MU_M3_S2 / (2.0 * eps)
@@ -412,12 +482,18 @@ def evaluate_upper_stage_orbit_3d(
     v_at_ra = sqrt(max(0.0, EARTH_MU_M3_S2 * (2.0 / ra - 1.0 / a_orb)))
     v_circ = sqrt(EARTH_MU_M3_S2 / ra)
     dv_circ = max(0.0, v_circ - v_at_ra)
-    m_before = m_inert + m_prop
+    m_fair_circ_leg = s.fairing_mass_kg if fairing_attached_leg else 0.0
+    m_before = m_inert + m_fair_circ_leg + m_prop
     m_after = m_before / exp(dv_circ / (s.vacuum_isp_s * G0))
-    prop_rem = m_after - m_inert
+    prop_rem = m_after - (m_inert + m_fair_circ_leg)
+    m_deorbit_leg = (
+        s.dry_mass_kg * (exp(s.deorbit_dv_m_s / (s.vacuum_isp_s * G0)) - 1.0)
+        if s.deorbit_dv_m_s > 0.0
+        else 0.0
+    )
     alt_km = (ra - EARTH_RADIUS_M) / 1000.0
     tol_km = s.altitude_tolerance_m / 1000.0
-    ok = (prop_rem > 0.0) and (abs(alt_km - target_km) <= tol_km)
+    ok = (prop_rem > m_deorbit_leg) and (abs(alt_km - target_km) <= tol_km)
 
     return UpperStageOrbitResult(
         orbit_inserted=bool(ok),
@@ -432,4 +508,7 @@ def evaluate_upper_stage_orbit_3d(
         circularization_dv_m_s=dv_circ,
         upper_propellant_remaining_kg=max(0.0, prop_rem),
         replay_samples=tuple(samples),
+        fairing_jettisoned=fairing_jettisoned_leg,
+        deorbit_propellant_kg=m_deorbit_leg,
+        peak_axial_g=peak_axial_g_leg if peak_axial_g_leg > 0.0 else None,
     )

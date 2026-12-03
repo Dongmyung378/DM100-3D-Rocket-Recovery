@@ -2212,6 +2212,59 @@ def build_mc_asds_wet_suite() -> list[Scenario3D]:
     return out
 
 
+def build_mc_asds_wet_2000_suite() -> list[Scenario3D]:
+    """2,000-case v4.2.0 Wet ASDS + Full v3.2 Launch Realism certification suite (40x50 LHS)."""
+    base_cases = build_mc_asds_suite(
+        n_replicates=40,
+        per_replicate=50,
+        root_seed=2026420,
+        name_prefix="mcasdswet2k",
+        suite_name="mc-asds-wet-2000",
+        wave_seed_base=520_000,
+    )
+    rng = np.random.default_rng(2026421)
+    out: list[Scenario3D] = []
+    for sc in base_cases:
+        mu_wet = float(rng.uniform(0.25, 0.40))
+        spread_deg = float(rng.uniform(20.0, 35.0))
+        dp_amp = float(rng.uniform(0.8, 2.2))
+        dp_per = float(rng.uniform(55.0, 80.0))
+        pv2 = replace(
+            sc.physics_v2 or PhysicsV2Config.asds_v23(),
+            use_crush_core_gear=True,
+            use_hydraulic_lockout=True,
+            asds_deck_friction_mu=mu_wet,
+            asds_directional_spread_deg=spread_deg,
+            asds_dp_drift_amp_m=dp_amp,
+            asds_dp_drift_period_s=dp_per,
+            hold_down_enabled=True,
+            tower_clearance_enabled=True,
+            ullage_enabled=True,
+            pogo_enabled=True,
+            pogo_freq_hz=float(rng.uniform(15.0, 21.0)),
+            pogo_coupling_gain=float(rng.uniform(0.018, 0.032)),
+            transonic_cp_jump_enabled=True,
+            transonic_cp_shift_m=float(rng.uniform(1.0, 1.55)),
+            tps_thermal_enabled=True,
+            fts_corridor_enabled=True,
+            fts_corridor_half_width_m=65_000.0,
+        )
+        gv2 = replace(
+            sc.gnc_v2 or GncV2Config.asds_v23(),
+            use_block2_margin_hardening=True,
+            use_hold_down_sequencer=True,
+            use_ullage_sequencer=True,
+            use_sensor_fdir=True,
+        )
+        meta = dict(sc.suite_metadata or {})
+        meta["deck_friction_mu"] = mu_wet
+        meta["directional_spread_deg"] = spread_deg
+        meta["dp_drift_amp_m"] = dp_amp
+        meta["v32_realism_combined"] = True
+        out.append(replace(sc, physics_v2=pv2, gnc_v2=gv2, suite_metadata=meta))
+    return out
+
+
 def build_asds_envelope_suite() -> list[Scenario3D]:
     """50-case deterministic ASDS destruction-boundary grid (10 Hs x 5 crosswind)."""
     base_phys = PhysicsV2Config.asds_v23(sea_state=3)
@@ -2980,6 +3033,141 @@ def build_mars_srp_100_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_catch_fault_40_suite() -> list[Scenario3D]:
+    """40-case v4.2.0 Mechazilla Chopstick Catch FDIR & Powered Landing-Burn Fin-Jam suite.
+
+    4 fault strata x 10 cases on legless `chopstick_block2`:
+      - S1 (10): Late-ascent Engine-Out (7->6) -> Mechazilla Chopstick Catch
+      - S2 (10): Aero-glide Grid-Fin Jam -> Mechazilla Chopstick Catch
+      - S3 (10): Powered landing-burn Grid-Fin Jam (new v4.2 FDIR) -> Mechazilla Chopstick Catch
+      - S4 (10): Terminal Radar Bias / Stuck Sensor Fault -> Mechazilla Chopstick Catch
+    """
+    base_100 = build_catch_mc_100_suite()
+    rng = np.random.default_rng(420_040)
+    cases: list[Scenario3D] = []
+
+    # S1: Late-ascent Engine-Out (7->6) -> Chopstick Catch
+    for i in range(10):
+        sc = base_100[i]
+        eng_idx = int(rng.integers(1, 7))
+        t_eo = float(rng.uniform(76.0, 102.0))
+        pv2 = replace(
+            sc.physics_v2 or PhysicsV2Config.chopstick_v40(),
+            engine_out_index=eng_idx,
+            engine_out_time_s=t_eo,
+            engine_out_spindown_tau_s=0.25,
+        )
+        cases.append(
+            replace(
+                sc,
+                name=f"catchf40-s1-eo-{i + 1:02d}",
+                seed=420_100 + i,
+                physics_v2=pv2,
+                suite_metadata={
+                    "suite": "catch-fault-40",
+                    "stratum": "S1-Catch-EO-Ascent",
+                    "engine_out_index": eng_idx,
+                    "engine_out_time_s": t_eo,
+                },
+            )
+        )
+
+    # S2: Aero-glide Fin-Jam -> Chopstick Catch
+    for i in range(10):
+        sc = base_100[10 + i]
+        fin_idx = i % 4
+        sign_j = 1.0 if (i % 2 == 0) else -1.0
+        jam_deg = sign_j * float(rng.uniform(6.0, 9.0))
+        jam_el = float(rng.uniform(4.0, 26.0))
+        pv2 = replace(
+            sc.physics_v2 or PhysicsV2Config.chopstick_v40(),
+            fin_jam_index=fin_idx,
+            fin_jam_phase="aero_glide",
+            fin_jam_phase_elapsed_s=jam_el,
+            fin_jam_angle_deg=jam_deg,
+        )
+        cases.append(
+            replace(
+                sc,
+                name=f"catchf40-s2-fj-glide-{i + 1:02d}",
+                seed=420_200 + i,
+                physics_v2=pv2,
+                suite_metadata={
+                    "suite": "catch-fault-40",
+                    "stratum": "S2-Catch-FinJam-Glide",
+                    "fin_jam_index": fin_idx,
+                    "fin_jam_angle_deg": jam_deg,
+                },
+            )
+        )
+
+    # S3: Powered Landing-Burn Fin-Jam (v4.2 powered FDIR) -> Chopstick Catch
+    for i in range(10):
+        sc = base_100[20 + i]
+        fin_idx = i % 4
+        sign_j = 1.0 if (i % 2 == 0) else -1.0
+        jam_deg = sign_j * float(rng.uniform(6.0, 9.0))
+        jam_el = float(rng.uniform(0.5, 2.2))
+        pv2 = replace(
+            sc.physics_v2 or PhysicsV2Config.chopstick_v40(),
+            fin_jam_index=fin_idx,
+            fin_jam_phase="landing_burn",
+            fin_jam_phase_elapsed_s=jam_el,
+            fin_jam_angle_deg=jam_deg,
+        )
+        cases.append(
+            replace(
+                sc,
+                name=f"catchf40-s3-fj-land-{i + 1:02d}",
+                seed=420_300 + i,
+                physics_v2=pv2,
+                suite_metadata={
+                    "suite": "catch-fault-40",
+                    "stratum": "S3-Catch-FinJam-LandingBurn",
+                    "fin_jam_index": fin_idx,
+                    "fin_jam_angle_deg": jam_deg,
+                    "fin_jam_phase_elapsed_s": jam_el,
+                },
+            )
+        )
+
+    # S4: Terminal Radar Bias / Stuck Sensor Fault -> Chopstick Catch
+    for i in range(10):
+        sc = base_100[30 + i]
+        t_flt = float(rng.uniform(350.0, 480.0))
+        if i % 2 == 0:
+            pv2 = replace(
+                sc.physics_v2 or PhysicsV2Config.chopstick_v40(),
+                sensor_fault_radar_stuck_time_s=t_flt,
+                sensor_fault_plume_multipath_enabled=True,
+            )
+            kind = "radar_stuck"
+        else:
+            sign_b = 1.0 if ((i // 2) % 2 == 0) else -1.0
+            pv2 = replace(
+                sc.physics_v2 or PhysicsV2Config.chopstick_v40(),
+                sensor_fault_radar_bias_time_s=t_flt,
+                sensor_fault_radar_bias_m=sign_b * float(rng.uniform(4.5, 9.0)),
+                sensor_fault_plume_multipath_enabled=True,
+            )
+            kind = "radar_bias"
+        cases.append(
+            replace(
+                sc,
+                name=f"catchf40-s4-sens-{i + 1:02d}",
+                seed=420_400 + i,
+                physics_v2=pv2,
+                suite_metadata={
+                    "suite": "catch-fault-40",
+                    "stratum": "S4-Catch-SensorFault",
+                    "fault_kind": kind,
+                    "fault_time_s": t_flt,
+                },
+            )
+        )
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -2994,16 +3182,18 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "mc-asds",
     "mc-asds-2000",
     "mc-asds-wet",
+    "mc-asds-wet-2000",
     "asds-envelope",
     "gnc-bench-indist",
     "gnc-bench-ood",
     "catch-mc-100",
+    "catch-fault-40",
     "mars-srp-100",
 )
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, v3.2 FDIR, and v4.0 suites."""
+    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, v3.2 FDIR, v4.0, and v4.2 suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -3030,6 +3220,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_mc_asds_2000_suite()
     if name == "mc-asds-wet":
         return build_mc_asds_wet_suite()
+    if name == "mc-asds-wet-2000":
+        return build_mc_asds_wet_2000_suite()
     if name == "asds-envelope":
         return build_asds_envelope_suite()
     if name == "gnc-bench-indist":
@@ -3038,6 +3230,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_gnc_bench_ood_suite()
     if name == "catch-mc-100":
         return build_catch_mc_100_suite()
+    if name == "catch-fault-40":
+        return build_catch_fault_40_suite()
     if name == "mars-srp-100":
         return build_mars_srp_100_suite()
     raise ValueError(

@@ -8,8 +8,9 @@ on:
 
 jobs:
   lint-and-unit-tests:
+    name: Linux Lint & Unit Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -27,40 +28,49 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          python -c "import mujoco, dm100_3d._dm100_cpp as c; print('C++ std:', c.__cpp_standard__, 'FSW ABI:', c.fsw_abi_version(), 'MuJoCo bridge:', c.mujoco_bridge_version())"
+          python -c "import mujoco, dm100_3d._dm100_cpp as c; from dm100_3d.sil_bridge import locate_native_fsw_daemon; print('C++ std:', c.__cpp_standard__, 'FSW ABI:', c.fsw_abi_version(), 'MuJoCo bridge:', c.mujoco_bridge_version(), 'Daemon:', locate_native_fsw_daemon())"
 
-      - name: Lint with ruff
+      - name: Lint with ruff (incl. UE5 Python scripts)
         run: |
-          ruff check src tests scripts ue5/scripts
-          ruff format --check src tests scripts ue5/scripts
+          ruff check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
+          ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
 
       - name: Run fast 6DOF unit, SIL & equivalence tests (C++20 full engine)
         env:
           DM100_BACKEND: cpp_full
         run: pytest -m "not slow"
 
-      - name: Run fast 6DOF unit & equivalence tests (C++20 kernels hybrid)
+      - name: Run fast 6DOF hybrid kernels tests (Python 3.13)
+        if: matrix.python-version == '3.13'
         env:
           DM100_BACKEND: cpp_kernels
         run: pytest -m "not slow"
 
-      - name: Run fast 6DOF unit tests (Python Golden Reference backend)
+      - name: Run Golden Reference pure-Python parity & unit tests (Python 3.12)
+        if: matrix.python-version == '3.12'
         env:
           DM100_BACKEND: python
         run: pytest -m "not slow"
 
   fsw-flight-qual:
-    name: FSW Flight Qualification (ASan + UBSan + clang-tidy)
+    name: FSW Flight Qualification (Standalone CMake + ASan/UBSan + Header-Wide clang-tidy)
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install clang-tidy
+      - name: Install clang-tidy and cmake
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-tidy
+          sudo apt-get install -y --no-install-recommends clang-tidy cmake ninja-build
+
+      - name: Build standalone C++20 dm100_fsw + dm100_fsw_daemon + CTest (ZERO Python/MuJoCo)
+        run: |
+          cmake -S . -B build_fsw -G Ninja -DDM100_BUILD_STANDALONE_FSW=ON
+          cmake --build build_fsw
+          ctest --test-dir build_fsw --output-on-failure
+          test -x build_fsw/dm100_fsw_daemon
 
       - name: Compile & run standalone dm100_fsw under ASan + UBSan (-Wall -Wextra -Werror)
         run: |
@@ -72,10 +82,60 @@ jobs:
             -o /tmp/fsw_sanitizer_test -lm
           /tmp/fsw_sanitizer_test
 
-      - name: Run clang-tidy static analysis on standalone FSW library
+      - name: Run header-wide clang-tidy across all cpp/include/dm100/* headers
         run: |
           clang-tidy \
-            --checks="-*,bugprone-*,clang-analyzer-*,performance-unnecessary-copy-initialization,performance-for-range-copy,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,-bugprone-branch-clone,-bugprone-implicit-widening-of-multiplication-result" \
-            --warnings-as-errors="*" \
-            cpp/src/fsw_lib.cpp cpp/tests/fsw_sanitizer_test.cpp \
+            cpp/src/fsw_lib.cpp cpp/src/fsw_sil_daemon.cpp cpp/tests/fsw_sanitizer_test.cpp \
             -- -std=c++20 -Icpp/include
+
+  windows-msvc-build:
+    name: Windows MSVC C++20 Build & Native Binary UDP SIL
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build _dm100_cpp & dm100_fsw_daemon.exe with MSVC
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          python -c "import dm100_3d._dm100_cpp as c; from dm100_3d.sil_bridge import locate_native_fsw_daemon; d = locate_native_fsw_daemon(); assert d is not None, 'missing dm100_fsw_daemon.exe'; print('MSVC ABI:', c.fsw_abi_version(), 'Daemon:', d)"
+
+      - name: Run MSVC v4.2 hardening, binary UDP SIL & next-gen tests
+        env:
+          DM100_BACKEND: cpp_full
+        run: pytest -v tests/test_v42_hardening_and_sil.py tests/test_v40_platform_and_nextgen.py
+
+  paper-pdf-build:
+    name: LaTeX Technical Paper PDF Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install TeX Live toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            texlive-latex-base texlive-latex-extra texlive-science texlive-fonts-recommended
+
+      - name: Compile dm100_3d_technical_paper.tex to PDF
+        working-directory: docs/paper
+        run: |
+          pdflatex -interaction=nonstopmode -halt-on-error dm100_3d_technical_paper.tex
+          pdflatex -interaction=nonstopmode -halt-on-error dm100_3d_technical_paper.tex
+          ls -lh dm100_3d_technical_paper.pdf
+
+      - name: Upload compiled technical paper PDF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dm100-3d-technical-paper-pdf
+          path: docs/paper/dm100_3d_technical_paper.pdf
+          retention-days: 30

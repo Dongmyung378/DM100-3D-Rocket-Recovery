@@ -159,17 +159,43 @@ public:
     }
 
     [[nodiscard]] TpsStepOut step(
-        double dt_s, double heat_flux_w_m2, double t_amb_k, double q_pa
+        double dt_s,
+        double heat_flux_w_m2,
+        double t_amb_k,
+        double q_pa,
+        double mach = 0.0,
+        double throttle_total = 0.0,
+        bool upper_attached = true
     ) noexcept {
-        const double q_in = std::max(0.0, heat_flux_w_m2);
-        total_heat_load_j_m2 += q_in * dt_s;
+        const auto sstep = [](double x) noexcept -> double {
+            const double u = clamp_val(x, 0.0, 1.0);
+            return u * u * (3.0 - 2.0 * u);
+        };
         const double t_a = clamp_val(t_amb_k, 180.0, 330.0);
+        const double m = std::max(0.0, mach);
+        const double q_dyn = std::max(0.0, q_pa);
+        const double thr = clamp_val(throttle_total, 0.0, 1.0);
+
+        // 1. Local aft-skirt / nozzle-rim supersonic stagnation intensification (R_eff ~ 0.25 m)
+        const double q_aero =
+            std::max(0.0, heat_flux_w_m2) * (1.0 + 1.5 * sstep((m - 0.8) / 1.2));
+        // 2. Methalox base plume radiation + SRP retro-plume recirculation (zero in vacuum)
+        const double q_plume_rad = 42'000.0 * thr;
+        double q_srp_recirc = 0.0;
+        if ((!upper_attached) && thr > 0.01 && m > 0.8 && q_dyn > 1.0) {
+            q_srp_recirc = 380'000.0 * std::min(1.0, thr / 0.42) * sstep((m - 0.8) / 1.5) *
+                           sstep(q_dyn / 2'800.0);
+        }
+        const double q_in = q_aero + q_plume_rad + q_srp_recirc;
+        total_heat_load_j_m2 += q_in * dt_s;
+
+        // 3. Radiative cooling + turbulent convection toward adiabatic recovery wall temp T_aw
+        const double t_aw = clamp_val(t_a * (1.0 + 0.178 * m * m), 180.0, 3'500.0);
         const double t4 = temp_k * temp_k * temp_k * temp_k;
         const double ta4 = t_a * t_a * t_a * t_a;
         const double q_rad = emissivity * kStefanBoltzmann * (t4 - ta4);
-        // Subsonic/dense-air convective cooling coefficient scales gently with sqrt(q_pa)
-        const double h_conv = 0.14 * std::sqrt(std::max(q_pa, 0.0));
-        const double q_conv = h_conv * (temp_k - t_a);
+        const double h_conv = 0.11 * std::sqrt(q_dyn);
+        const double q_conv = h_conv * (temp_k - t_aw);
         const double dtemp = ((q_in - q_rad - q_conv) / heat_capacity_j_m2_k) * dt_s;
         temp_k = clamp_val(temp_k + dtemp, 180.0, 3'500.0);
         if (temp_k > peak_temp_k) {
