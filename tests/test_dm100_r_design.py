@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import replace
 
 import pytest
 
+from dm100_3d._backend import active_backend_name, backend_override, cpp_module_available
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config
 from dm100_3d.gnc.stability_analysis import verify_dm100_r_csi_gate
 from dm100_3d.physics.orbit_3d import evaluate_upper_stage_orbit_3d
@@ -87,18 +87,35 @@ def test_dm100_r_stage2_fairing_peg_deorbit_and_axial_g_cap() -> None:
     assert res.mean_eccentricity < 0.005
 
 
-def test_dm100_r_closed_loop_rtls_and_wet_asds_cpp_python_parity(
-    monkeypatch: pytest.MonkeyPatch,
+def _assert_dm100r_flight_margins(
+    tag: str, summary: dict[str, object], veh: DM100VehicleConfig
 ) -> None:
-    """DM100-R RTLS and Wet ASDS SS3 pass all criteria with bit-exact C++20<->Python parity."""
+    assert summary["requirements_passed"] is True, f"{tag} failed: {summary['failed_criteria']}"
+    s1_rem = float(summary["main_remaining_kg"])  # type: ignore[arg-type]
+    rcs_rem = float(summary["rcs_remaining_kg"])  # type: ignore[arg-type]
+    s1_used_pct = 100.0 * (1.0 - s1_rem / veh.propellant.main_propellant_kg)
+    rcs_used_pct = 100.0 * (1.0 - rcs_rem / veh.propellant.rcs_propellant_kg)
+    assert s1_used_pct <= 95.0, f"{tag} S1 main used {s1_used_pct:.2f}% > 95%"
+    assert rcs_used_pct <= 95.0, f"{tag} RCS used {rcs_used_pct:.2f}% > 95%"
+
+    u = summary["upper_stage_orbit"]
+    assert isinstance(u, dict)
+    assert u["orbit_inserted"] is True
+    assert u["fairing_jettisoned"] is True
+    assert float(u["upper_propellant_remaining_kg"]) > float(u["deorbit_propellant_kg"])
+    assert float(u["peak_axial_g"]) <= 4.501
+
+    v32m = summary["v32_realism_metrics"]
+    assert isinstance(v32m, dict)
+    tps_k = float(v32m["peak_tps_temp_k"])
+    assert 650.0 < tps_k < 1_550.0
+
+
+def test_dm100_r_closed_loop_rtls_and_wet_asds_cpp_python_parity() -> None:
+    """DM100-R RTLS & Wet ASDS SS3 pass all margins + genuine C++20<->Python float64 parity."""
     veh = DM100VehicleConfig.dm100_r()
     cases = (
-        (
-            "rtls",
-            PhysicsV2Config.full_v32(),
-            GncV2Config.full_v32(),
-            101,
-        ),
+        ("rtls", PhysicsV2Config.full_v32(), GncV2Config.full_v32(), 101),
         (
             "wet_asds_ss3",
             replace(
@@ -110,54 +127,81 @@ def test_dm100_r_closed_loop_rtls_and_wet_asds_cpp_python_parity(
             201,
         ),
     )
+    active = active_backend_name()
+    has_cpp = cpp_module_available()
+
     for tag, p2, g2, seed in cases:
         scen = Scenario3D(name=f"test-dm100r-{tag}", seed=seed)
         scfg = SimConfig3D(seed=seed, sensor_seed=seed + 1000, physics_v2=p2, gnc_v2=g2)
 
-        monkeypatch.setenv("DM100_BACKEND", "cpp_full")
+        if has_cpp:
+            with backend_override("cpp_full"):
+                s_cpp, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
+            _assert_dm100r_flight_margins(f"{tag}[cpp_full]", s_cpp, veh)
+        else:
+            s_cpp = None
+
+        # Run genuine pure-Python closed-loop flight during the pure-Python CI pass
+        # (RTLS in fast CI to stay well under CI budget; Wet ASDS parity covered in slow test).
+        if active == "python" and (tag == "rtls" or not has_cpp):
+            with backend_override("python"):
+                s_py, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
+            _assert_dm100r_flight_margins(f"{tag}[python]", s_py, veh)
+            if s_cpp is not None:
+                assert abs(s_cpp["position_error_m"] - s_py["position_error_m"]) < 1e-6
+                assert (
+                    abs(
+                        float(s_cpp["v32_realism_metrics"]["peak_tps_temp_k"])
+                        - float(s_py["v32_realism_metrics"]["peak_tps_temp_k"])
+                    )
+                    < 1e-6
+                )
+                assert (
+                    abs(
+                        s_cpp["peak_angular_acceleration_deg_s2"]
+                        - s_py["peak_angular_acceleration_deg_s2"]
+                    )
+                    < 1e-6
+                )
+
+
+@pytest.mark.slow
+def test_dm100_r_wet_asds_full_cpp_python_parity_slow() -> None:
+    """Full pure-Python vs C++20 closed-loop parity on DM100-R Wet ASDS SS3."""
+    if not cpp_module_available():
+        pytest.skip("C++20 extension not built")
+    veh = DM100VehicleConfig.dm100_r()
+    p2 = replace(
+        PhysicsV2Config.asds_wet_v31(),
+        tps_thermal_enabled=True,
+        transonic_cp_jump_enabled=True,
+    )
+    g2 = GncV2Config.asds_wet_v31()
+    scen = Scenario3D(name="test-dm100r-wet-asds-parity", seed=201)
+    scfg = SimConfig3D(seed=201, sensor_seed=1201, physics_v2=p2, gnc_v2=g2)
+    with backend_override("cpp_full"):
         s_cpp, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
-
-        monkeypatch.setenv("DM100_BACKEND", "python")
+    with backend_override("python"):
         s_py, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
-
-        assert s_cpp["requirements_passed"] is True, f"{tag} failed: {s_cpp['failed_criteria']}"
-        assert s_py["requirements_passed"] is True, f"{tag} py failed: {s_py['failed_criteria']}"
-
-        # Practical fuel & thermal margins
-        s1_used_pct = 100.0 * (1.0 - s_cpp["main_remaining_kg"] / veh.propellant.main_propellant_kg)
-        rcs_used_pct = 100.0 * (1.0 - s_cpp["rcs_remaining_kg"] / veh.propellant.rcs_propellant_kg)
-        assert s1_used_pct <= 95.0, f"{tag} S1 main used {s1_used_pct:.2f}% > 95%"
-        assert rcs_used_pct <= 95.0, f"{tag} RCS used {rcs_used_pct:.2f}% > 95%"
-
-        u = s_cpp["upper_stage_orbit"]
-        assert u is not None
-        assert u["orbit_inserted"] is True
-        assert u["fairing_jettisoned"] is True
-        assert u["upper_propellant_remaining_kg"] > u["deorbit_propellant_kg"]
-        assert u["peak_axial_g"] <= 4.501
-
-        tps_cpp = float(s_cpp["v32_realism_metrics"]["peak_tps_temp_k"])
-        tps_py = float(s_py["v32_realism_metrics"]["peak_tps_temp_k"])
-        assert 650.0 < tps_cpp < 1_550.0
-
-        # Exact C++20 <-> Python parity
-        assert abs(s_cpp["position_error_m"] - s_py["position_error_m"]) < 1e-6
-        assert abs(tps_cpp - tps_py) < 1e-6
-        assert (
-            abs(
-                s_cpp["peak_angular_acceleration_deg_s2"] - s_py["peak_angular_acceleration_deg_s2"]
-            )
-            < 1e-6
+    _assert_dm100r_flight_margins("wet_asds[cpp_full]", s_cpp, veh)
+    _assert_dm100r_flight_margins("wet_asds[python]", s_py, veh)
+    assert abs(s_cpp["position_error_m"] - s_py["position_error_m"]) < 1e-6
+    assert (
+        abs(
+            float(s_cpp["v32_realism_metrics"]["peak_tps_temp_k"])
+            - float(s_py["v32_realism_metrics"]["peak_tps_temp_k"])
         )
+        < 1e-6
+    )
 
 
 def test_dm100_r_native_cpp_udp_sil_daemon() -> None:
     """Native C++20 dm100_fsw_daemon handles DM100-R DM42 init and lands cleanly over UDP."""
     if locate_native_fsw_daemon() is None:
         pytest.skip("Native C++20 dm100_fsw_daemon binary not built")
-    prev_backend = os.environ.get("DM100_BACKEND")
-    os.environ["DM100_BACKEND"] = "cpp_full"
-    try:
+    if not cpp_module_available():
+        pytest.skip("C++20 extension not built")
+    with backend_override("cpp_full"):
         veh = DM100VehicleConfig.dm100_r()
         scen = Scenario3D(name="test-dm100r-udp-sil", seed=401)
         p2 = PhysicsV2Config.full_v32()
@@ -184,8 +228,3 @@ def test_dm100_r_native_cpp_udp_sil_daemon() -> None:
         assert summary["position_error_m"] < 0.1
         assert summary["upper_stage_orbit"]["orbit_inserted"] is True
         assert summary["upper_stage_orbit"]["fairing_jettisoned"] is True
-    finally:
-        if prev_backend is None:
-            os.environ.pop("DM100_BACKEND", None)
-        else:
-            os.environ["DM100_BACKEND"] = prev_backend

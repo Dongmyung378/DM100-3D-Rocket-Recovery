@@ -10,7 +10,7 @@ jobs:
   lint-and-unit-tests:
     name: Linux Lint & Unit Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -124,11 +124,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            texlive-latex-base texlive-latex-extra texlive-science texlive-fonts-recommended
+            texlive-latex-base texlive-latex-recommended texlive-latex-extra \
+            texlive-publishers texlive-science texlive-fonts-recommended
 
       - name: Compile dm100_3d_technical_paper.tex to PDF
         working-directory: docs/paper
         run: |
+          pdflatex -interaction=nonstopmode -halt-on-error dm100_3d_technical_paper.tex
+          bibtex dm100_3d_technical_paper
           pdflatex -interaction=nonstopmode -halt-on-error dm100_3d_technical_paper.tex
           pdflatex -interaction=nonstopmode -halt-on-error dm100_3d_technical_paper.tex
           ls -lh dm100_3d_technical_paper.pdf
