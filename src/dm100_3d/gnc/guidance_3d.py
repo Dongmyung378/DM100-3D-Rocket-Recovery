@@ -245,6 +245,10 @@ class RtlsController3D:
         self._land_bxy_smooth: NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self._land_bz_smooth: float = 0.0
         self._vb_wind_trim_xy: NDArray[np.float64] = np.zeros(2, dtype=np.float64)
+        self._vb_v_hist_x: list[float] = [0.0] * 8
+        self._vb_v_hist_y: list[float] = [0.0] * 8
+        self._vb_v_hist_idx: int = 0
+        self._vb_v_hist_cnt: int = 0
         self._eb_steer_xy_deg: NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self._eb_iip_vel_xy_m_s: NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self._glide_alpha_xy_deg: NDArray[np.float64] = np.zeros(2, dtype=np.float64)
@@ -2118,6 +2122,12 @@ class RtlsController3D:
             v_rel_xy = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             vz_eff = est.vel_enu_m_s[2]
             vz_down = max(0.0, -est.vel_enu_m_s[2])
+            if self.gnc_v2.use_block2_margin_hardening:
+                self._vb_v_hist_x[self._vb_v_hist_idx] = float(v_rel_xy[0])
+                self._vb_v_hist_y[self._vb_v_hist_idx] = float(v_rel_xy[1])
+                self._vb_v_hist_idx = (self._vb_v_hist_idx + 1) % 8
+                if self._vb_v_hist_cnt < 8:
+                    self._vb_v_hist_cnt += 1
 
         # Smooth causal horizontal/vertical acceleration bias compensation
         blend_b = _smoothstep((950.0 - h) / 250.0)
@@ -2888,7 +2898,22 @@ class RtlsController3D:
                     if self.gnc_v2.use_block2_margin_hardening
                     else (3.2 + 0.8 * _smoothstep((h_vref - 1.5) / 4.0))
                 )
-                a_xy_cmd = k_vb * (des_v_xy - v_xy)
+                v_xy_vb = v_xy
+                if (
+                    self.gnc_v2.use_block2_margin_hardening
+                    and (not self._asds_mode_active)
+                    and self._vb_v_hist_cnt > 0
+                ):
+                    # 8-tap (0.16 s @ 50 Hz) FIR notch placing exact zeros at 6.25 Hz (Flex 1)
+                    # and 12.5 Hz (Flex 2) so IMU flex bending never drives a VB TVC+RCS cycle.
+                    sx_vb = 0.0
+                    sy_vb = 0.0
+                    for k_vb_i in range(self._vb_v_hist_cnt):
+                        sx_vb += self._vb_v_hist_x[k_vb_i]
+                        sy_vb += self._vb_v_hist_y[k_vb_i]
+                    inv_cnt_vb = 1.0 / float(self._vb_v_hist_cnt)
+                    v_xy_vb = np.array([sx_vb * inv_cnt_vb, sy_vb * inv_cnt_vb], dtype=np.float64)
+                a_xy_cmd = k_vb * (des_v_xy - v_xy_vb)
                 a_nrm = float(np.linalg.norm(a_xy_cmd))
                 if a_nrm > 3.5:
                     a_xy_cmd *= 3.5 / a_nrm
@@ -4611,7 +4636,16 @@ class RtlsController3D:
                         _smoothstep((roll_err_gl - 0.25) / 0.65),
                         _smoothstep((roll_rate_gl - 0.40) / 0.80),
                     )
-                    roll_rate_urge = _smoothstep((roll_rate_gl - 0.25) / 0.35)
+                    # Only boost aero-glide roll acceleration guard when the causal DOB
+                    # confirms a sustained external roll disturbance (|tau_bias_z| > 440 Nm
+                    # with omega_z * tau_bias_z > 0); ignore brief gyro-noise/gust blips.
+                    tbz_gl = float(est.torque_bias_body_nm[2])
+                    w_roll_push = (
+                        _smoothstep((abs(tbz_gl) - 440.0) / 180.0)
+                        if (est.omega_body_rad_s[2] * tbz_gl > 0.0)
+                        else 0.0
+                    )
+                    roll_rate_urge = _smoothstep((roll_rate_gl - 0.25) / 0.35) * w_roll_push
                     if self.gnc_v2.use_block2_margin_hardening:
                         gl_acc_guard = max(
                             gl_acc_guard,

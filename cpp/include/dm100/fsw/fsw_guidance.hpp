@@ -246,6 +246,9 @@ public:
     Vec2 land_bxy_smooth_{0.0, 0.0};
     double land_bz_smooth_{0.0};
     Vec2 vb_wind_trim_xy_{0.0, 0.0};
+    std::array<Vec2, 8> vb_v_hist_{};
+    std::size_t vb_v_hist_idx_{0};
+    std::size_t vb_v_hist_cnt_{0};
     Vec2 eb_steer_xy_deg_{0.0, 0.0};
     Vec2 eb_iip_vel_xy_m_s_{0.0, 0.0};
     Vec2 glide_alpha_xy_deg_{0.0, 0.0};
@@ -1462,7 +1465,16 @@ public:
                         smoothstep((roll_err_gl - 0.25) / 0.65),
                         smoothstep((roll_rate_gl - 0.40) / 0.80)
                     );
-                    const double roll_rate_urge = smoothstep((roll_rate_gl - 0.25) / 0.35);
+                    // Only boost aero-glide roll acceleration guard when the causal DOB
+                    // confirms a sustained external roll disturbance (|tau_bias_z| > 440 Nm
+                    // with omega_z * tau_bias_z > 0); ignore brief gyro-noise/gust blips.
+                    const double tbz_gl = est.torque_bias_body_nm[2];
+                    const double w_roll_push =
+                        (est.omega_body_rad_s[2] * tbz_gl > 0.0)
+                            ? smoothstep((std::abs(tbz_gl) - 440.0) / 180.0)
+                            : 0.0;
+                    const double roll_rate_urge =
+                        smoothstep((roll_rate_gl - 0.25) / 0.35) * w_roll_push;
                     if (gnc_v2.use_block2_margin_hardening) {
                         gl_acc_guard = std::max(
                             gl_acc_guard,
@@ -2983,6 +2995,12 @@ private:
                 est.vel_enu_m_s[1] - v_d[1] * w_dvel,
             };
             vz_eff = est.vel_enu_m_s[2] - v_d[2] * w_dvel;
+        } else if (gnc_v2.use_block2_margin_hardening) {
+            vb_v_hist_[vb_v_hist_idx_] = v_rel_xy;
+            vb_v_hist_idx_ = (vb_v_hist_idx_ + 1) % 8;
+            if (vb_v_hist_cnt_ < 8) {
+                ++vb_v_hist_cnt_;
+            }
         }
         const double vz_down = std::max(0.0, -vz_eff);
 
@@ -3690,7 +3708,21 @@ private:
                     gnc_v2.use_block2_margin_hardening
                         ? (3.7 + 0.9 * smoothstep((h_vref - 1.5) / 4.0))
                         : (3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0));
-                a_xy_cmd = {k_vb * (des_v_xy[0] - v_xy[0]), k_vb * (des_v_xy[1] - v_xy[1])};
+                Vec2 v_xy_vb = v_xy;
+                if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_) &&
+                    vb_v_hist_cnt_ > 0) {
+                    // 8-tap (0.16 s @ 50 Hz) FIR notch placing exact zeros at 6.25 Hz (Flex 1)
+                    // and 12.5 Hz (Flex 2) so IMU flex bending never drives a VB TVC+RCS cycle.
+                    double sx_vb = 0.0;
+                    double sy_vb = 0.0;
+                    for (std::size_t k_vb_i = 0; k_vb_i < vb_v_hist_cnt_; ++k_vb_i) {
+                        sx_vb += vb_v_hist_[k_vb_i][0];
+                        sy_vb += vb_v_hist_[k_vb_i][1];
+                    }
+                    const double inv_cnt_vb = 1.0 / static_cast<double>(vb_v_hist_cnt_);
+                    v_xy_vb = {sx_vb * inv_cnt_vb, sy_vb * inv_cnt_vb};
+                }
+                a_xy_cmd = {k_vb * (des_v_xy[0] - v_xy_vb[0]), k_vb * (des_v_xy[1] - v_xy_vb[1])};
                 const double a_nrm = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
                 if (a_nrm > 3.5) {
                     a_xy_cmd[0] *= 3.5 / a_nrm;
