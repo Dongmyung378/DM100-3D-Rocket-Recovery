@@ -102,9 +102,9 @@ struct UdpInitReqV42 {
     double hold_down_duration_s;
     double ullage_burn_duration_s;
     double asds_rtls_min_prop_kg;
-    double reserved_d0;
-    double reserved_d1;
-    double reserved_d2;
+    double engine_mass_kg;
+    double upper_length_m;
+    double upper_fairing_mass_kg;
 
     // Forecast wind knots (up to 8): zx[8], wx[8], zy[8], wy[8] + 2x2nd-order SOS ascent/booster (16 doubles)
     double wind_zx[kUdpMaxWindKnots];

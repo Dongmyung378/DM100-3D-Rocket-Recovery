@@ -1712,7 +1712,13 @@ class MuJoCoPlant3D:
                 f_w_ext = f_w_ext + r_wb @ np.array([0.0, 0.0, ullage_thr_now], dtype=np.float64)
             if pv2.tps_thermal_enabled:
                 _, hl_mj, fin_scale = self._tps_model.step(
-                    dt, ft.heat_flux_w_m2, t_k_cur, ft.dynamic_pressure_pa
+                    dt,
+                    ft.heat_flux_w_m2,
+                    t_k_cur,
+                    ft.dynamic_pressure_pa,
+                    ft.mach,
+                    self.engine_throttle,
+                    self.upper_attached,
                 )
                 self.peak_tps_temp_k = self._tps_model.peak_temp_k
                 self.total_heat_load_mj_m2 = hl_mj
@@ -2752,6 +2758,9 @@ class MuJoCoPlant3D:
                     "upper_propellant_remaining_kg": (
                         self.upper_orbit_result.upper_propellant_remaining_kg
                     ),
+                    "fairing_jettisoned": self.upper_orbit_result.fairing_jettisoned,
+                    "deorbit_propellant_kg": self.upper_orbit_result.deorbit_propellant_kg,
+                    "peak_axial_g": self.upper_orbit_result.peak_axial_g,
                     "replay_samples_count": len(self.upper_orbit_result.replay_samples),
                 }
                 if self.upper_orbit_result is not None

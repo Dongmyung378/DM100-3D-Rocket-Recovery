@@ -251,8 +251,14 @@ int main(int argc, char** argv) {
             abi::VehicleConfigCpp veh{};
             veh.body_length_m = req.body_length_m;
             veh.body_radius_m = req.body_radius_m;
+            if (req.engine_mass_kg > 0.0) {
+                veh.engine_mass_kg = req.engine_mass_kg;
+            }
             veh.airframe_mass_kg = req.airframe_mass_kg;
             veh.gear_mass_kg = req.gear_mass_kg;
+            if (req.upper_length_m > 0.0) {
+                veh.upper_length_m = req.upper_length_m;
+            }
             veh.main_propellant_kg = req.main_propellant_kg;
             veh.rcs_propellant_kg = req.rcs_propellant_kg;
             veh.sea_level_thrust_n = req.sea_level_thrust_n;
@@ -261,8 +267,8 @@ int main(int argc, char** argv) {
             veh.fin_per_area_m2 = req.fin_per_area_m2;
             veh.fin_deflection_rate_deg_s = req.fin_deflection_rate_deg_s;
             veh.fin_actuator_tau_s = req.fin_actuator_tau_s;
-            veh.upper_total_mass_kg =
-                req.upper_dry_mass_kg + req.upper_prop_mass_kg + req.upper_payload_mass_kg;
+            veh.upper_total_mass_kg = req.upper_dry_mass_kg + req.upper_fairing_mass_kg +
+                                      req.upper_prop_mass_kg + req.upper_payload_mass_kg;
             veh.ascent_separation_min_main_propellant_kg = req.sep_min_main_prop_kg;
 
             atmo_lut = std::make_unique<atmo::AtmosphereLUTCORE>(

@@ -1711,8 +1711,15 @@ private:
                 f_w_ext = f_w_ext + mat3_vec(r_wb, {0.0, 0.0, ullage_thr_now});
             }
             if (flags.tps_thermal_enabled) {
-                const auto tps_out =
-                    tps_model_.step(dt, ft.heat_flux_w_m2, t_k_cur, ft.dynamic_pressure_pa);
+                const auto tps_out = tps_model_.step(
+                    dt,
+                    ft.heat_flux_w_m2,
+                    t_k_cur,
+                    ft.dynamic_pressure_pa,
+                    ft.mach,
+                    engine_throttle,
+                    upper_attached
+                );
                 const double fin_df = tps_out.fin_thermal_scale - 1.0;
                 if (std::abs(fin_df) > 1e-12) {
                     f_w_ext = f_w_ext + ft.fin_force_world_n * fin_df;

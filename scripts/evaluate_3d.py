@@ -53,6 +53,8 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.block2()
     if preset == "chopstick_block2":
         return DM100VehicleConfig.chopstick_block2()
+    if preset == "dm100_r":
+        return DM100VehicleConfig.dm100_r()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -151,6 +153,11 @@ def _run_one(
                     phys_v2,
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
+                    tps_thermal_enabled=(
+                        True
+                        if (vehicle_preset == "dm100_r" and phys_preset == "asds_wet")
+                        else phys_v2.tps_thermal_enabled
+                    ),
                 )
             elif phys_preset == "full_v32":
                 phys_v2 = replace(
@@ -368,8 +375,8 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2"],
-        help="Vehicle hardware specification ('legacy', 'block2', or 'chopstick_block2')",
+        choices=["legacy", "block2", "chopstick_block2", "dm100_r"],
+        help="Vehicle hardware preset ('legacy', 'block2', 'chopstick_block2', or 'dm100_r')",
     )
     parser.add_argument(
         "--physics-v2-preset",

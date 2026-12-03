@@ -26,6 +26,11 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
+def _smoothstep(x: float) -> float:
+    u = _clamp(x, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
 def compute_transonic_cp_shift_m(
     mach: float, shift_amplitude_m: float, upper_attached: bool
 ) -> float:
@@ -143,17 +148,51 @@ class TpsThermalModel1D:
         self.total_heat_load_j_m2 = 0.0
 
     def step(
-        self, dt_s: float, heat_flux_w_m2: float, t_amb_k: float, q_pa: float
+        self,
+        dt_s: float,
+        heat_flux_w_m2: float,
+        t_amb_k: float,
+        q_pa: float,
+        mach: float = 0.0,
+        throttle_total: float = 0.0,
+        upper_attached: bool = True,
     ) -> tuple[float, float, float]:
-        """Advance 1D TPS temperature ODE and return `(temp_k, heat_load_mj_m2, fin_scale)`."""
-        q_in = max(0.0, heat_flux_w_m2)
-        self.total_heat_load_j_m2 += q_in * dt_s
+        """Advance 1D TPS temperature ODE and return `(temp_k, heat_load_mj_m2, fin_scale)`.
+
+        Includes:
+          1. Local aft-skirt/nozzle-rim supersonic stagnation intensification (`R_eff ~ 0.25 m`)
+          2. Methalox base plume thermal radiation + supersonic retro-plume recirculation heating
+             during powered atmospheric entry (strictly zero in vacuum)
+          3. Radiative cooling + turbulent boundary-layer convection toward the true adiabatic
+             recovery wall temperature `T_aw = T_amb * (1 + 0.178 * M^2)`
+        """
         t_a = _clamp(t_amb_k, 180.0, 330.0)
+        m = max(0.0, mach)
+        q_dyn = max(0.0, q_pa)
+        thr = _clamp(throttle_total, 0.0, 1.0)
+
+        # 1. Local aft-skirt / nozzle-rim supersonic stagnation factor (1.0x subsonic -> 2.5x M>=2)
+        q_aero = max(0.0, heat_flux_w_m2) * (1.0 + 1.5 * _smoothstep((m - 0.8) / 1.2))
+        # 2. Methalox base plume radiation + SRP retro-plume recirculation (zero in vacuum)
+        q_plume_rad = 42_000.0 * thr
+        q_srp_recirc = 0.0
+        if (not upper_attached) and thr > 0.01 and m > 0.8 and q_dyn > 1.0:
+            q_srp_recirc = (
+                380_000.0
+                * min(1.0, thr / 0.42)
+                * _smoothstep((m - 0.8) / 1.5)
+                * _smoothstep(q_dyn / 2_800.0)
+            )
+        q_in = q_aero + q_plume_rad + q_srp_recirc
+        self.total_heat_load_j_m2 += q_in * dt_s
+
+        # 3. Radiative emission + convective heat transfer toward adiabatic recovery temperature
+        t_aw = _clamp(t_a * (1.0 + 0.178 * m * m), 180.0, 3_500.0)
         t4 = self.temp_k * self.temp_k * self.temp_k * self.temp_k
         ta4 = t_a * t_a * t_a * t_a
         q_rad = self.emissivity * STEFAN_BOLTZMANN * (t4 - ta4)
-        h_conv = 0.14 * sqrt(max(q_pa, 0.0))
-        q_conv = h_conv * (self.temp_k - t_a)
+        h_conv = 0.11 * sqrt(q_dyn)
+        q_conv = h_conv * (self.temp_k - t_aw)
         dtemp = ((q_in - q_rad - q_conv) / self.heat_capacity_j_m2_k) * dt_s
         self.temp_k = _clamp(self.temp_k + dtemp, 180.0, 3_500.0)
         if self.temp_k > self.peak_temp_k:

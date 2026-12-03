@@ -78,7 +78,7 @@ def test_v32_kernels_cpp_python_parity() -> None:
         assert np.isclose(py_pogo.peak_pogo_g, cc_o[3], rtol=1e-11, atol=1e-11)
     assert 0.001 < py_pogo.peak_pogo_g < 0.50
 
-    # 3. 1D TPS Thermal Model (30 s entry heating pulse exercises > 600 K Ti fin thermal scale)
+    # 3. 1D TPS Thermal Model (both legacy 4-arg call and realistic 7-arg SRP plume + T_aw call)
     py_tps = TpsThermalModel1D()
     py_tps.reset(288.15)
     cc_tps = cpp.TpsThermalModelCpp()
@@ -91,6 +91,23 @@ def test_v32_kernels_cpp_python_parity() -> None:
         assert np.isclose(py_t[1], cc_t[1], rtol=1e-11, atol=1e-11)
         assert np.isclose(py_t[2], cc_t[2], rtol=1e-11, atol=1e-11)
     assert py_tps.peak_temp_k > 550.0
+
+    # Supersonic SRP entry burn (Mach 3.8, 3 engines, q_pa=3 kPa) + vacuum boostback (q_pa=0)
+    py_tps.reset(288.15)
+    cc_tps.reset(288.15)
+    for k in range(350):
+        in_srp = 50 <= k < 300
+        mach_k = 3.8 if in_srp else (4.2 if k < 50 else 0.5)
+        q_k = 3_200.0 if in_srp else (0.0 if k < 50 else 14_000.0)
+        thr_k = 0.42 if k < 300 else 0.0
+        hf_k = 12_000.0 if in_srp else 0.0
+        py_t = py_tps.step(0.10, hf_k, 230.0, q_k, mach_k, thr_k, False)
+        cc_t = cc_tps.step_tuple(0.10, hf_k, 230.0, q_k, mach_k, thr_k, False)
+        assert np.isclose(py_t[0], cc_t[0], rtol=1e-11, atol=1e-9)
+        assert np.isclose(py_t[1], cc_t[1], rtol=1e-11, atol=1e-11)
+        assert np.isclose(py_t[2], cc_t[2], rtol=1e-11, atol=1e-11)
+    assert 750.0 < py_tps.peak_temp_k < 1_350.0
+    assert py_tps.temp_k < py_tps.peak_temp_k  # Subsonic dense-air glide genuinely cools TPS
 
     # 4. Ullage Settling + Vapor Ingestion
     py_u = UllageSettlingState3D()
@@ -252,7 +269,7 @@ def test_v32_full_realism_closed_loop_nominal_and_polar_sso() -> None:
         assert v32m["ullage_burns_completed"] >= 1
         assert v32m["ullage_vapor_ingestion_events"] == 0
         assert v32m["peak_pogo_g"] < 0.50
-        assert v32m["peak_tps_temp_k"] < 1_550.0
+        assert 700.0 < v32m["peak_tps_temp_k"] < 1_550.0
         assert v32m["max_fts_corridor_err_m"] < 25_000.0
         sfm = summary["sensor_fdir_metrics"]
         assert sfm["false_positive"] is False

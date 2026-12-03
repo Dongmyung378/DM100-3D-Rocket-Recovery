@@ -299,9 +299,9 @@ def encode_init_req(
         float(gnc_v2.hold_down_duration_s),
         0.0,  # reserved ullage
         float(gnc_v2.asds_rtls_min_prop_kg),
-        0.0,
-        0.0,
-        0.0,
+        float(vehicle.geometry.engine_mass_kg),
+        float(vehicle.geometry.upper_length_m),
+        float(vehicle.upper_stage.fairing_mass_kg),
         *zx,
         *wx,
         *zy,
@@ -345,8 +345,10 @@ def decode_init_req(
         geometry=VehicleGeometry(
             body_length_m=float(d[10]),
             body_radius_m=float(d[11]),
+            engine_mass_kg=float(d[31]) if float(d[31]) > 0.0 else 1_050.0,
             airframe_mass_kg=float(d[12]),
             gear_mass_kg=float(d[13]),
+            upper_length_m=float(d[32]) if float(d[32]) > 0.0 else 9.0,
         ),
         propellant=PropellantBudget(
             main_propellant_kg=float(d[14]),
@@ -366,6 +368,7 @@ def decode_init_req(
             dry_mass_kg=float(d[22]),
             propellant_mass_kg=float(d[23]),
             payload_mass_kg=float(d[24]),
+            fairing_mass_kg=max(0.0, float(d[33])),
         ),
         ascent_gate=AscentGateConfig(
             separation_min_main_propellant_kg=float(d[25]),

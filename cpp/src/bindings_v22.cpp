@@ -1888,10 +1888,31 @@ void register_v22_bindings(nb::module_& m) {
     nb::class_<v32::TpsThermalModelCpp>(m, "TpsThermalModelCpp")
         .def(nb::init<>())
         .def("reset", &v32::TpsThermalModelCpp::reset, nb::arg("t_init_k") = 288.15)
-        .def("step_tuple", [](v32::TpsThermalModelCpp& self, double dt_s, double heat_flux_w_m2, double t_amb_k, double q_pa) {
-            const auto o = self.step(dt_s, heat_flux_w_m2, t_amb_k, q_pa);
-            return std::make_tuple(o.temp_k, o.total_heat_load_mj_m2, o.fin_thermal_scale, self.peak_temp_k);
-        });
+        .def(
+            "step_tuple",
+            [](v32::TpsThermalModelCpp& self,
+               double dt_s,
+               double heat_flux_w_m2,
+               double t_amb_k,
+               double q_pa,
+               double mach,
+               double throttle_total,
+               bool upper_attached) {
+                const auto o = self.step(
+                    dt_s, heat_flux_w_m2, t_amb_k, q_pa, mach, throttle_total, upper_attached
+                );
+                return std::make_tuple(
+                    o.temp_k, o.total_heat_load_mj_m2, o.fin_thermal_scale, self.peak_temp_k
+                );
+            },
+            nb::arg("dt_s"),
+            nb::arg("heat_flux_w_m2"),
+            nb::arg("t_amb_k"),
+            nb::arg("q_pa"),
+            nb::arg("mach") = 0.0,
+            nb::arg("throttle_total") = 0.0,
+            nb::arg("upper_attached") = true
+        );
     nb::class_<v32::UllageSettlingCpp>(m, "UllageSettlingCpp")
         .def(nb::init<>())
         .def("reset", &v32::UllageSettlingCpp::reset, nb::arg("min_dv_m_s") = 0.12)
