@@ -1,4 +1,4 @@
-/* DM100-R (v4.2.1) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v4.3.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -1434,16 +1434,17 @@
     rocketGroup.position.copy(pos3);
     setMeshQuaternionEnu(rocketGroup, fr.q);
 
+    const s2Coast = (m.summary && m.summary.stage2_coast_s) || 4.8;
     upperMesh.visible = fr.up === 1;
     if (fr.up === 0 && fr.up_p && fr.up_q) {
       stage2Group.visible = true;
       stage2Group.position.copy(enuToThree(fr.up_p, originXY));
       setMeshQuaternionEnu(stage2Group, fr.up_q);
-      const dtSep = activeSepTime !== null ? (fr.t - activeSepTime) : 5.0;
-      const s2Firing = dtSep >= 4.0;
+      const dtSep = activeSepTime !== null ? (fr.t - activeSepTime) : (s2Coast + 1.0);
+      const s2Firing = dtSep >= s2Coast;
       stage2PlumeGroup.visible = s2Firing;
       if (s2Firing) {
-        const ramp = Math.min(1.0, (dtSep - 4.0) / 1.2);
+        const ramp = Math.min(1.0, (dtSep - s2Coast) / 1.2);
         const fl2 = 0.94 + 0.10 * Math.sin(nowMs * 0.045);
         stage2PlumeGroup.scale.set(0.85 + 0.20 * ramp, (0.55 + 0.50 * ramp) * fl2, 0.85 + 0.20 * ramp);
         if (stage2NozzleMat) {
@@ -1472,10 +1473,10 @@
     if (isMars) {
       s2StateLbl = "N/A";
     } else if (fr.up === 0) {
-      if (dtSepNow < 4.0) {
+      if (dtSepNow < s2Coast) {
         s2On = 0;
         s2StateLbl = "Coast";
-      } else if (dtSepNow <= 4.0 + s2BurnDur) {
+      } else if (dtSepNow <= s2Coast + s2BurnDur) {
         s2On = 1;
         s2StateLbl = "Burn";
       } else {
@@ -1872,10 +1873,18 @@
       [
         "DM100-R (v4.2.1)",
         "100t Realistic Earth Reusable Flagship + ABI 420 UDP SIL",
+        "10k RTLS + 2k Wet ASDS + 360 Fault/Edge (12,360)",
+        "100.00% / 100.00%",
+        "0 / 12,360",
+        "100% S2 700km PEG+Fairing+4.5g+Deorbit, 100% TPS (<=1104.5K), 12/12 CSI Bode, 0 FDIR FP",
+      ],
+      [
+        "DM100-R (v4.3.0)",
+        "High-Throttle Hoverslam + Late Legs + 2.2 m/s S2 Cold Sep",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "100.00% pass & hull survival, 100% S2 700km PEG+Fairing+4.5g+Deorbit, 100% TPS (<=1104.5K), 12/12 CSI Bode, 0 FDIR FP",
+        "Crisp ~19s high-throttle hoverslam (-340 kg prop), late leg deploy, 4.8s/13+m S2 cold sep + vac plume, MEKF roll decoupling, 0 FDIR FP",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows

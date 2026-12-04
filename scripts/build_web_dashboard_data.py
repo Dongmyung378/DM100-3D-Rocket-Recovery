@@ -1,12 +1,11 @@
-"""Build compact certified JSON bundle for the DM100-R (v4.2.1) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v4.3.0) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 4 flagship DM100-R Earth orbital reusability missions:
-       - Earth RTLS — Full Launch Realism (LZ-1, 37 deg LEO, 700 km)
-       - Wet ASDS Ocean Barge — Sea State 3 (358 km downrange, JONSWAP + TPS)
-       - Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout
+  1. Live certified 6DOF runs of 3 flagship DM100-R Earth orbital reusability missions:
+       - Earth RTLS — Full Launch Realism (LC-01, 37 deg LEO, 700 km)
+       - Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + TPS
        - Polar SSO RTLS — High-Azimuth Sun-Synchronous Orbit (700 km SSO + RTLS)
-  2. Archived Single-SHA (`f388d56`) Kaggle & Local DM100-R Monte Carlo datasets:
+  2. Archived Single-SHA (`c59934d`) Kaggle & Local DM100-R Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -76,9 +75,11 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
         t = float(fr.time_s)
         ph = str(fr.phase).lower()
         fin_ext = float(fr.fin_extension)
+        gear_ext = float(fr.gear_extension)
         if (
             (t <= 12.0 and (i % 12 == 0))
             or (sep_t is not None and (sep_t - 2.0 <= t <= sep_t + 26.0) and (i % 8 == 0))
+            or (0.01 < gear_ext < 0.99 and (i % 4 == 0))
             or (t >= t_end - 22.0 and (i % 6 == 0))
         ):
             keep_idx.add(i)
@@ -176,6 +177,9 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
         "stage2_inclination_deg": round(float(s2.get("inclination_deg") or 0.0), 2),
         "stage2_rem_kg": round(float(s2.get("upper_propellant_remaining_kg") or 0.0), 1),
         "stage2_burn_s": round(float(s2.get("burn1_duration_s") or 0.0), 1),
+        "stage2_coast_s": round(float(s2.get("ignition_coast_s") or 4.8), 2),
+        "sep_clearance_m": round(float(s2.get("sep_clearance_at_s2_ignition_m") or 0.0), 2),
+        "peak_s2_plume_kn": round(float(s2.get("peak_stage2_plume_force_n") or 0.0) / 1000.0, 2),
     }
 
 
@@ -406,7 +410,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "4.2.1-dm100r",
+        "version": "4.3.0-dm100r",
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,
