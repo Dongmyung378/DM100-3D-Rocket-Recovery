@@ -350,6 +350,17 @@ struct VehicleConfigCpp {
     double main_propellant_kg{69500.0};
     double rcs_propellant_kg{300.0};
     double upper_total_mass_kg{24000.0};
+    double upper_dry_mass_kg{1550.0};
+    double upper_fairing_mass_kg{0.0};
+    double upper_fairing_jettison_alt_m{110000.0};
+    double upper_propellant_mass_kg{20650.0};
+    double upper_payload_mass_kg{1800.0};
+    double upper_vacuum_thrust_n{240000.0};
+    double upper_vacuum_isp_s{380.0};
+    double upper_ignition_coast_s{4.0};
+    double upper_sep_rel_speed_m_s{0.5};
+    bool upper_plume_impingement_enabled{false};
+    bool use_v43_hoverslam_sep{false};
 
     // Propulsion
     int total_engines{7};

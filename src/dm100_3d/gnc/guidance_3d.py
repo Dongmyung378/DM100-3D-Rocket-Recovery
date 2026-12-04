@@ -262,6 +262,10 @@ class RtlsController3D:
         self.socp_plan_start_s: float = 0.0
         self.last_diag = GuidanceDiagnostics3D()
         self._was_upper_attached: bool = True
+        self._sep_detected_time_s: float | None = None
+        self._gear_deploy_latched: bool = False
+        self._land_divert_w: float = 0.0
+        self._last_ig_divert_w: float = 0.0
         # v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
         self._pad_abort_latched: bool = False
         self._hold_down_anom_count: int = 0
@@ -1555,17 +1559,62 @@ class RtlsController3D:
         a_min_1 = max(1.35 if self._asds_mode_active else 0.5, t_min_1 / m_b - g_loc)
         a_min_w = max(a_min_1, 1.04 * t_min_1 / m_light - g_loc)
         a_max_1 = max(a_min_w + 2.5, t_max_1 / m_b - g_loc)
-        a_lo = min(a_max_1 - 3.0, a_min_w + 0.45)
-        a_hi = min(a_max_1 - 2.0, max(a_lo + 2.0, a_min_1 + 0.58 * (a_max_1 - a_min_1)))
-        h_shape = 680.0
-        v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
-        v_sw = min(s.landing_v_switch_m_s, v_top)
+        a_lo_safe = min(a_max_1 - 3.0, a_min_w + 0.45)
+        a_hi_safe = min(a_max_1 - 2.0, max(a_lo_safe + 2.0, a_min_1 + 0.58 * (a_max_1 - a_min_1)))
+        if self.vehicle.use_v43_hoverslam_sep:
+            p_tx = self._asds_target_xy[0] if self._asds_mode_active else 0.0
+            p_ty = self._asds_target_xy[1] if self._asds_mode_active else 0.0
+            r_now_ig = hypot(est.pos_enu_m[0] - p_tx, est.pos_enu_m[1] - p_ty)
+            v_now_ig = hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1])
+            r_iip_ig = hypot(self.cached_iip_xy_m[0] - p_tx, self.cached_iip_xy_m[1] - p_ty)
+            d_err_ig = max(r_now_ig, r_iip_ig, 3.0 * v_now_ig)
+            has_fault_ig = self.fdir is not None and (
+                any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
+            )
+            d_err_ig_thr = 32.0 if self._asds_mode_active else 65.0
+            d_err_ig_span = 40.0 if self._asds_mode_active else 75.0
+            wd = 1.0 if has_fault_ig else _smoothstep((d_err_ig - d_err_ig_thr) / d_err_ig_span)
+            self._last_ig_divert_w = wd
+            thr_3_cap = (0.86 + 0.14 * wd) * hi3
+            g_3_cap = 3.30 + 0.45 * wd
+            thr_3 = self.vehicle.propulsion.quantize_throttle(
+                min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), 3
+            )
+            t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
+            a_lo_tgt = 1.18 if self._asds_mode_active else 1.12
+            a_lo_fast = min(a_max_1 - 3.0, max(a_min_w + 0.45, a_lo_tgt))
+            a_hi_fast = min(
+                a_max_1 - 1.55, max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
+            )
+            a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
+            a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
+            h_shape_fast = 330.0 if self._asds_mode_active else 260.0
+            h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
+            ign_margin_fast = 55.0 if self._asds_mode_active else 40.0
+            ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m
+            v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
+            v_sw_fast = min(s.landing_v_switch_m_s, 72.0)
+            v_sw_safe = min(
+                s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
+            )
+            v_sw = (1.0 - wd) * v_sw_fast + wd * v_sw_safe
+        else:
+            a_lo = a_lo_safe
+            a_hi = a_hi_safe
+            h_shape = 680.0
+            ign_margin = s.ignition_height_margin_m
+            v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
+            v_sw = min(s.landing_v_switch_m_s, v_top)
 
         k2 = (a_hi - a_lo) / h_shape
-        rhs_v = max(0.0, min(v, v_sw) ** 2 - v_td * v_td)
-        h_stage_b = (
-            (-a_lo + sqrt(a_lo * a_lo + k2 * rhs_v)) / k2 if k2 > 1e-6 else rhs_v / (2.0 * a_lo)
-        )
+        v_b = min(v, v_sw)
+        if v_b <= v_top:
+            rhs_v = max(0.0, v_b * v_b - v_td * v_td)
+            h_stage_b = (
+                (-a_lo + sqrt(a_lo * a_lo + k2 * rhs_v)) / k2 if k2 > 1e-6 else rhs_v / (2.0 * a_lo)
+            )
+        else:
+            h_stage_b = h_shape + (v_b * v_b - v_top * v_top) / (2.0 * max(a_hi, 1.0))
 
         dt = 0.05
         h_stage_a = 0.0
@@ -1577,7 +1626,7 @@ class RtlsController3D:
             v -= a_dec * step_t
             m = max(self.vehicle.booster_dry_mass_kg, m - f_3 * step_t)
 
-        return dist + h_stage_a + h_stage_b + s.ignition_height_margin_m
+        return dist + h_stage_a + h_stage_b + ign_margin
 
     def _ascent_guidance(self, est: EstimatedState3D) -> ActuatorCommand3D:
         s = self.settings
@@ -2151,13 +2200,11 @@ class RtlsController3D:
         a_min_1_w = max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc)
         a_min_1_eff = a_min_1_w + 0.25
         a_max_1_net = max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc)
-        a_lo = min(a_max_1_net - 3.0, a_min_1_eff + 0.16)
-        a_hi = min(
+        a_lo_safe = min(a_max_1_net - 3.0, a_min_1_eff + 0.16)
+        a_hi_safe = min(
             a_max_1_net - 2.0,
-            max(a_lo + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk)),
+            max(a_lo_safe + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk)),
         )
-        h_shape = 680.0
-        h_c = min(h_vref, h_shape)
         if self._asds_mode_active:
             v_td = 0.28 if self.gnc_v2.use_block2_margin_hardening else 0.35
         else:
@@ -2166,12 +2213,55 @@ class RtlsController3D:
                 if self.gnc_v2.use_online_mpc
                 else (0.50 if self.gnc_v2.use_strapdown_mekf else s.landing_touchdown_speed_m_s)
             )
+        if self.vehicle.use_v43_hoverslam_sep:
+            r_div_b = hypot(p_rel_xy[0], p_rel_xy[1])
+            v_div_b = hypot(v_rel_xy[0], v_rel_xy[1])
+            r_stop_b = hypot(p_rel_xy[0] + 2.5 * v_rel_xy[0], p_rel_xy[1] + 2.5 * v_rel_xy[1])
+            d_err_b = max(r_div_b, r_stop_b, 2.8 * v_div_b)
+            has_fault_b = self.fdir is not None and (
+                any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
+            )
+            # Upward-only ratchet so divert envelope never collapses mid-braking
+            if has_fault_b:
+                self._land_divert_w = 1.0
+            elif h_vref > 18.0:
+                d_err_b_thr = 24.0 if self._asds_mode_active else 48.0
+                d_err_b_span = 36.0 if self._asds_mode_active else 60.0
+                w_req_b = _smoothstep((d_err_b - d_err_b_thr) / d_err_b_span)
+                if w_req_b > self._land_divert_w:
+                    self._land_divert_w = w_req_b
+            wd = self._land_divert_w
+            a_lo_tgt = 1.18 if self._asds_mode_active else 1.12
+            a_lo_fast = min(a_max_1_net - 3.0, max(a_min_1_eff + 0.16, a_lo_tgt))
+            a_hi_fast = min(
+                a_max_1_net - 1.55,
+                max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk)),
+            )
+            a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
+            a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
+            h_shape_fast = 330.0 if self._asds_mode_active else 260.0
+            h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
+        else:
+            wd = 1.0
+            a_lo = a_lo_safe
+            a_hi = a_hi_safe
+            h_shape = 680.0
+        h_c = min(h_vref, h_shape)
         v_stage_b_cap = sqrt(
             v_td * v_td
             + 2.0 * a_lo * h_vref
             + ((a_hi - a_lo) / h_shape) * h_c * h_c
             + 2.0 * a_hi * max(0.0, h_vref - h_shape)
         )
+        v_top_b = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
+        if self.vehicle.use_v43_hoverslam_sep:
+            v_sw_fast = min(s.landing_v_switch_m_s, 72.0)
+            v_sw_safe = min(
+                s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
+            )
+            v_sw_lim = (1.0 - wd) * v_sw_fast + wd * v_sw_safe
+        else:
+            v_sw_lim = s.landing_v_switch_m_s
 
         is_abort = self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         land_mask_7: tuple[bool, bool, bool, bool, bool, bool, bool] | None = None
@@ -2203,7 +2293,7 @@ class RtlsController3D:
 
         # Monotone 3 -> 1 engine switch + one-shot Clarabel 3D GFOLD SOCP reference plan
         if not self.landing_single_engine and (
-            vz_down <= min(s.landing_v_switch_m_s, v_stage_b_cap) or h <= 200.0
+            vz_down <= min(v_sw_lim, v_stage_b_cap) or h <= 200.0
         ):
             self.landing_single_engine = True
             if s.use_socp_reference and (not is_abort) and h > 30.0:
@@ -2291,11 +2381,14 @@ class RtlsController3D:
         mpc_ref: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None = None
 
         if not self.landing_single_engine:
-            v_sw = min(s.landing_v_switch_m_s, v_stage_b_cap)
+            v_sw = min(v_sw_lim, v_stage_b_cap)
             t_go = max(0.0, (vz_down - v_sw) / 28.0) + max(1.0, (v_sw - v_td) / max(a_avg_b, 1.5))
             k2 = (a_hi - a_lo) / h_shape
-            rhs_sw = max(0.0, v_sw * v_sw - v_td * v_td)
-            h_sw = (-a_lo + sqrt(a_lo * a_lo + k2 * rhs_sw)) / max(k2, 1e-6)
+            if v_sw <= v_top_b:
+                rhs_sw = max(0.0, v_sw * v_sw - v_td * v_td)
+                h_sw = (-a_lo + sqrt(a_lo * a_lo + k2 * rhs_sw)) / max(k2, 1e-6)
+            else:
+                h_sw = h_shape + (v_sw * v_sw - v_top_b * v_top_b) / (2.0 * max(a_hi, 1.0))
             dh = max(h - h_sw, 25.0)
             az_net = max(
                 t_min / mass - g_loc,
@@ -2374,13 +2467,28 @@ class RtlsController3D:
                 w_fuel_h = _smoothstep((est.main_propellant_kg - 1_850.0) / 350.0) * (
                     1.0 - _smoothstep((t_min_eff_ratio - 0.895) / 0.040)
                 )
-                w_alt_h = _smoothstep((h_vref - 12.0) / 6.0) * (
-                    1.0 - _smoothstep((h_vref - 65.0) / 35.0)
-                )
-                w_err_h = max(
-                    _smoothstep((align_err_h - 0.85) / 1.45),
-                    _smoothstep((tilt_h_deg - 1.8) / 1.8),
-                )
+                if self.vehicle.use_v43_hoverslam_sep:
+                    h_hc_top = (44.0 + 21.0 * wd) if self._asds_mode_active else (34.0 + 31.0 * wd)
+                    h_hc_span = (16.0 + 19.0 * wd) if self._asds_mode_active else (10.0 + 25.0 * wd)
+                    err_hc_thr = (
+                        (2.20 - 1.35 * wd) if self._asds_mode_active else (3.20 - 2.35 * wd)
+                    )
+                    tl_hc_thr = (3.20 - 1.40 * wd) if self._asds_mode_active else (4.20 - 2.40 * wd)
+                    w_alt_h = _smoothstep((h_vref - 12.0) / 6.0) * (
+                        1.0 - _smoothstep((h_vref - h_hc_top) / h_hc_span)
+                    )
+                    w_err_h = max(
+                        _smoothstep((align_err_h - err_hc_thr) / 1.45),
+                        _smoothstep((tilt_h_deg - tl_hc_thr) / 1.8),
+                    )
+                else:
+                    w_alt_h = _smoothstep((h_vref - 12.0) / 6.0) * (
+                        1.0 - _smoothstep((h_vref - 65.0) / 35.0)
+                    )
+                    w_err_h = max(
+                        _smoothstep((align_err_h - 0.85) / 1.45),
+                        _smoothstep((tilt_h_deg - 1.8) / 1.8),
+                    )
                 w_hold = w_fuel_h * w_alt_h * w_err_h
                 if w_hold > 1e-4:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
@@ -3406,6 +3514,16 @@ class RtlsController3D:
             land_acc_lim = min(
                 land_acc_lim, 0.55 if self.gnc_v2.use_block2_margin_hardening else 0.65
             )
+        if (
+            self.vehicle.use_v43_hoverslam_sep
+            and (not vertical_body)
+            and self.fdir is not None
+            and self.fdir.engine_out_detected_time_s is not None
+        ):
+            dt_eo_lb = est.time_s - self.fdir.engine_out_detected_time_s
+            if 0.0 <= dt_eo_lb < 2.6:
+                eo_acc_cap = 1.85 + 0.95 * _smoothstep((dt_eo_lb - 1.6) / 1.0)
+                land_acc_lim = min(land_acc_lim, eo_acc_cap)
 
         om_ff_b = (0.0, 0.0, 0.0)
         if self._asds_mode_active and vertical_body:
@@ -3507,6 +3625,19 @@ class RtlsController3D:
                 ),
             },
         )
+        if self.vehicle.use_v43_hoverslam_sep:
+            t_go_gear = 2.0 * max(h, 0.0) / max(vz_down + v_td, 1.0)
+            t_need_gear = self.vehicle.landing_gear.deployment_time_s + (
+                2.3 if self._asds_mode_active else 1.9
+            )
+            h_floor_gear = 46.0 if self._asds_mode_active else 36.0
+            if (h <= h_floor_gear) or (h <= 150.0 and t_go_gear <= t_need_gear):
+                self._gear_deploy_latched = True
+            deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and self._gear_deploy_latched
+        else:
+            deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and (
+                h <= s.gear_deploy_height_m
+            )
         return ActuatorCommand3D(
             throttle_cmd=throttle,
             active_engines=active_engines,
@@ -3514,7 +3645,7 @@ class RtlsController3D:
             rcs_torque_nm=rcs,
             fin_deflection_rad=fins,
             deploy_fins=self.gnc_v2.use_block2_margin_hardening,
-            deploy_gear=(not self.gnc_v2.use_chopstick_catch) and (h <= s.gear_deploy_height_m),
+            deploy_gear=deploy_gear_cmd,
             phase="landing_burn",
             engine_mask_7=(
                 (False, False, False, False, False, False, False) if meco3 else land_mask_7
@@ -3826,6 +3957,8 @@ class RtlsController3D:
 
         if self.phase == "ascent":
             self.phase = "flip"
+            if self._sep_detected_time_s is None:
+                self._sep_detected_time_s = est.time_s
 
         # Phase 2: Low-q 3-Axis RCS Flip
         if self.phase == "flip":
@@ -3834,7 +3967,12 @@ class RtlsController3D:
                 self.phase = "coast"
             else:
                 if self.flip_started_s is None:
-                    if q_pa > s.flip_max_q_pa:
+                    sep_el = est.time_s - (self._sep_detected_time_s or est.time_s)
+                    hold_for_sep_clear = self.vehicle.use_v43_hoverslam_sep and (sep_el < 1.0)
+                    eff_flip_max_q = (
+                        800.0 if self.vehicle.use_v43_hoverslam_sep else s.flip_max_q_pa
+                    )
+                    if hold_for_sep_clear or q_pa > eff_flip_max_q:
                         v_air = self._air_vel(est)
                         d_hold = (
                             v_air if est.vel_enu_m_s[2] > 0.0 else self._retro_dir(v_air, 260.0)
@@ -4408,6 +4546,8 @@ class RtlsController3D:
             if h <= h_ignite:
                 self.phase = "landing_burn"
                 self.landing_started_s = est.time_s
+                if self.vehicle.use_v43_hoverslam_sep:
+                    self._land_divert_w = getattr(self, "_last_ig_divert_w", 0.0)
             else:
                 if est.time_s >= self.last_iip_time_s + s.glide_iip_period_s - 1e-9:
                     xi, yi, _ = self._predict_rtls_iip_3d(
@@ -4526,7 +4666,10 @@ class RtlsController3D:
                         )
                         if sign_ok:
                             w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i]
-                            glide_target_xy[ax_i] += max(-55.0, min(55.0, -4.5 * w_low * dense_w))
+                            w_lead_k = -3.4 if self.vehicle.use_v43_hoverslam_sep else -4.5
+                            glide_target_xy[ax_i] += max(
+                                -55.0, min(55.0, w_lead_k * w_low * dense_w)
+                            )
 
                 gl_ramp = _smoothstep((est.time_s - (self.glide_started_s or est.time_s)) / 2.5)
                 iip_vec = np.array(self.cached_iip_xy_m, dtype=np.float64) - glide_target_xy
@@ -4724,7 +4867,11 @@ class RtlsController3D:
                     fin_deflection_rad=fins,
                     deploy_fins=deploy_fins_gl,
                     deploy_gear=(not self.gnc_v2.use_chopstick_catch)
-                    and (h <= s.gear_deploy_height_m),
+                    and (
+                        h <= (46.0 if self._asds_mode_active else 36.0)
+                        if self.vehicle.use_v43_hoverslam_sep
+                        else h <= s.gear_deploy_height_m
+                    ),
                     phase="aero_glide",
                     mission_mode=m_mode,
                     fdir_state=f_state,

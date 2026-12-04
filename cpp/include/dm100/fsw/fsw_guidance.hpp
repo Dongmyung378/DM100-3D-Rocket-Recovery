@@ -278,6 +278,11 @@ public:
     static constexpr double kMpcMaxFallbackHoldS = 1.50;
 
     bool was_upper_attached_{true};
+    bool has_sep_detected_time_{false};
+    double sep_detected_time_s_{0.0};
+    bool gear_deploy_latched_{false};
+    double land_divert_w_{0.0};
+    mutable double last_ig_divert_w_{0.0};
     bool has_fdir_status_{false};
     abi::FdirStatus3DCpp fdir_status_{};
     bool has_land_mask_7_{false};
@@ -729,6 +734,10 @@ public:
 
         if (phase == abi::PhaseId::Ascent) {
             phase = abi::PhaseId::Flip;
+            if (!has_sep_detected_time_) {
+                has_sep_detected_time_ = true;
+                sep_detected_time_s_ = est.time_s;
+            }
         }
 
         // Phase 2: Low-q 3-Axis RCS Flip
@@ -737,7 +746,13 @@ public:
                 phase = abi::PhaseId::Coast;
             } else {
                 if (!has_flip_started) {
-                    if (q_pa > s.flip_max_q_pa) {
+                    const double sep_el =
+                        has_sep_detected_time_ ? (est.time_s - sep_detected_time_s_) : 0.0;
+                    const bool hold_for_sep_clear =
+                        vehicle.use_v43_hoverslam_sep && (sep_el < 1.0);
+                    const double eff_flip_max_q =
+                        vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa;
+                    if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
                         const Vec3 v_air = air_vel(est);
                         const Vec3 d_hold =
                             (est.vel_enu_m_s[2] > 0.0) ? v_air : retro_dir(v_air, 260.0);
@@ -1271,6 +1286,9 @@ public:
                 phase = abi::PhaseId::LandingBurn;
                 has_landing_started = true;
                 landing_started_s = est.time_s;
+                if (vehicle.use_v43_hoverslam_sep) {
+                    land_divert_w_ = last_ig_divert_w_;
+                }
             } else {
                 if (est.time_s >= last_iip_time_s + s.glide_iip_period_s - 1e-9) {
                     const Vec3 iip3 = predict_rtls_iip_3d(
@@ -1367,7 +1385,10 @@ public:
                                    w_gnd[ax_i] * w_hi[ax_i] > 0.0);
                         if (sign_ok) {
                             const double w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i];
-                            glide_target_xy[ax_i] += clamp_val(-4.5 * w_low * dense_w, -55.0, 55.0);
+                            const double w_lead_k =
+                                vehicle.use_v43_hoverslam_sep ? -3.4 : -4.5;
+                            glide_target_xy[ax_i] +=
+                                clamp_val(w_lead_k * w_low * dense_w, -55.0, 55.0);
                         }
                     }
                 }
@@ -1537,7 +1558,11 @@ public:
                 cmd.rcs_torque_nm = att.rcs_torque_body_nm;
                 cmd.fin_deflection_rad = att.fin_deflection_rad;
                 cmd.deploy_fins = deploy_fins_gl;
-                cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
+                const double glide_gear_h =
+                    vehicle.use_v43_hoverslam_sep
+                        ? (asds_mode_active_ ? 46.0 : 36.0)
+                        : s.gear_deploy_height_m;
+                cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= glide_gear_h);
                 cmd.phase = abi::PhaseId::AeroGlide;
                 cmd.mission_mode = m_mode;
                 cmd.fdir_state = f_state;
@@ -2389,10 +2414,10 @@ private:
 
         const double full_t = engine_thrust_n(1.0, p_pa);
         const double hi3 = vehicle.throttle_bounds(3).second;
-        const double thr_3 =
+        double thr_3 =
             vehicle.quantize_throttle(std::min(hi3, 3.75 * kG0 * m / std::max(full_t, 1.0)), 3);
-        const double t_3 = engine_thrust_n(thr_3, p_pa);
-        const double f_3 = engine_flow_kg_s(thr_3);
+        double t_3 = engine_thrust_n(thr_3, p_pa);
+        double f_3 = engine_flow_kg_s(thr_3);
         const auto [lo1, hi1] = vehicle.throttle_bounds(1);
         const double t_min_1 = engine_thrust_n(lo1, p_pa);
         const double t_max_1 = engine_thrust_n(hi1, p_pa);
@@ -2403,18 +2428,76 @@ private:
         const double a_min_1 = std::max(asds_mode_active_ ? 1.35 : 0.5, t_min_1 / m_b - g_loc);
         const double a_min_w = std::max(a_min_1, 1.04 * t_min_1 / m_light - g_loc);
         const double a_max_1 = std::max(a_min_w + 2.5, t_max_1 / m_b - g_loc);
-        const double a_lo = std::min(a_max_1 - 3.0, a_min_w + 0.45);
-        const double a_hi =
-            std::min(a_max_1 - 2.0, std::max(a_lo + 2.0, a_min_1 + 0.58 * (a_max_1 - a_min_1)));
-        constexpr double h_shape = 680.0;
-        const double v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
-        const double v_sw = std::min(s.landing_v_switch_m_s, v_top);
+        const double a_lo_safe = std::min(a_max_1 - 3.0, a_min_w + 0.45);
+        const double a_hi_safe = std::min(
+            a_max_1 - 2.0, std::max(a_lo_safe + 2.0, a_min_1 + 0.58 * (a_max_1 - a_min_1))
+        );
+        double a_lo = a_lo_safe;
+        double a_hi = a_hi_safe;
+        double h_shape = 680.0;
+        double ign_margin = s.ignition_height_margin_m;
+        double v_top = 0.0;
+        double v_sw = 0.0;
+        if (vehicle.use_v43_hoverslam_sep) {
+            const double p_tx = asds_mode_active_ ? asds_target_xy_[0] : 0.0;
+            const double p_ty = asds_mode_active_ ? asds_target_xy_[1] : 0.0;
+            const double r_now_ig = std::hypot(est.pos_enu_m[0] - p_tx, est.pos_enu_m[1] - p_ty);
+            const double v_now_ig = std::hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1]);
+            const double r_iip_ig = std::hypot(cached_iip_xy_m[0] - p_tx, cached_iip_xy_m[1] - p_ty);
+            const double d_err_ig = std::max({r_now_ig, r_iip_ig, 3.0 * v_now_ig});
+            bool has_fault_ig = false;
+            if (fdir_enabled) {
+                for (bool ef : fdir.engine_failed) {
+                    if (ef) has_fault_ig = true;
+                }
+                for (bool fj : fdir.fin_jammed) {
+                    if (fj) has_fault_ig = true;
+                }
+            }
+            const double d_err_ig_thr = asds_mode_active_ ? 32.0 : 65.0;
+            const double d_err_ig_span = asds_mode_active_ ? 40.0 : 75.0;
+            const double wd =
+                has_fault_ig ? 1.0 : smoothstep((d_err_ig - d_err_ig_thr) / d_err_ig_span);
+            last_ig_divert_w_ = wd;
+            const double thr_3_cap = (0.86 + 0.14 * wd) * hi3;
+            const double g_3_cap = 3.30 + 0.45 * wd;
+            thr_3 = vehicle.quantize_throttle(
+                std::min(thr_3_cap, g_3_cap * kG0 * m / std::max(full_t, 1.0)), 3
+            );
+            t_3 = engine_thrust_n(thr_3, p_pa);
+            f_3 = engine_flow_kg_s(thr_3);
+            const double a_lo_tgt = asds_mode_active_ ? 1.18 : 1.12;
+            const double a_lo_fast = std::min(a_max_1 - 3.0, std::max(a_min_w + 0.45, a_lo_tgt));
+            const double a_hi_fast = std::min(
+                a_max_1 - 1.55, std::max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
+            );
+            a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
+            a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
+            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
+            const double ign_margin_fast = asds_mode_active_ ? 55.0 : 40.0;
+            ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m;
+            v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
+            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_safe = std::min(
+                s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
+            );
+            v_sw = (1.0 - wd) * v_sw_fast + wd * v_sw_safe;
+        } else {
+            v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
+            v_sw = std::min(s.landing_v_switch_m_s, v_top);
+        }
 
         const double k2 = (a_hi - a_lo) / h_shape;
         const double v_min_sw = std::min(v, v_sw);
-        const double rhs_v = std::max(0.0, v_min_sw * v_min_sw - v_td * v_td);
-        const double h_stage_b =
-            (k2 > 1e-6) ? ((-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_v)) / k2) : (rhs_v / (2.0 * a_lo));
+        double h_stage_b = 0.0;
+        if (v_min_sw <= v_top) {
+            const double rhs_v = std::max(0.0, v_min_sw * v_min_sw - v_td * v_td);
+            h_stage_b = (k2 > 1e-6) ? ((-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_v)) / k2)
+                                    : (rhs_v / (2.0 * a_lo));
+        } else {
+            h_stage_b = h_shape + (v_min_sw * v_min_sw - v_top * v_top) / (2.0 * std::max(a_hi, 1.0));
+        }
 
         constexpr double dt = 0.05;
         double h_stage_a = 0.0;
@@ -2426,7 +2509,7 @@ private:
             v -= a_dec * step_t;
             m = std::max(vehicle.booster_dry_mass_kg(), m - f_3 * step_t);
         }
-        return dist + h_stage_a + h_stage_b + s.ignition_height_margin_m;
+        return dist + h_stage_a + h_stage_b + ign_margin;
     }
 
     [[nodiscard]] abi::ActuatorCommand3DCpp ascent_guidance(
@@ -3024,22 +3107,73 @@ private:
         const double a_min_1_w = std::max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc);
         const double a_min_1_eff = a_min_1_w + 0.25;
         const double a_max_1_net = std::max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc);
-        const double a_lo = std::min(a_max_1_net - 3.0, a_min_1_eff + 0.16);
-        const double a_hi = std::min(
-            a_max_1_net - 2.0, std::max(a_lo + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk))
+        const double a_lo_safe = std::min(a_max_1_net - 3.0, a_min_1_eff + 0.16);
+        const double a_hi_safe = std::min(
+            a_max_1_net - 2.0,
+            std::max(a_lo_safe + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk))
         );
-        constexpr double h_shape = 680.0;
-        const double h_c = std::min(h_vref, h_shape);
         const double v_td =
             asds_mode_active_
                 ? (gnc_v2.use_block2_margin_hardening ? 0.28 : 0.35)
                 : (gnc_v2.use_online_mpc
                        ? 0.38
                        : (gnc_v2.use_strapdown_mekf ? 0.50 : s.landing_touchdown_speed_m_s));
+        double wd = 1.0;
+        double a_lo = a_lo_safe;
+        double a_hi = a_hi_safe;
+        double h_shape = 680.0;
+        if (vehicle.use_v43_hoverslam_sep) {
+            const double r_div_b = std::hypot(p_rel_xy[0], p_rel_xy[1]);
+            const double v_div_b = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+            const double r_stop_b = std::hypot(
+                p_rel_xy[0] + 2.5 * v_rel_xy[0], p_rel_xy[1] + 2.5 * v_rel_xy[1]
+            );
+            const double d_err_b = std::max({r_div_b, r_stop_b, 2.8 * v_div_b});
+            bool has_fault_b = false;
+            if (fdir_enabled) {
+                for (bool ef : fdir.engine_failed) {
+                    if (ef) has_fault_b = true;
+                }
+                for (bool fj : fdir.fin_jammed) {
+                    if (fj) has_fault_b = true;
+                }
+            }
+            if (has_fault_b) {
+                land_divert_w_ = 1.0;
+            } else if (h_vref > 18.0) {
+                const double d_err_b_thr = asds_mode_active_ ? 24.0 : 48.0;
+                const double d_err_b_span = asds_mode_active_ ? 36.0 : 60.0;
+                const double w_req_b = smoothstep((d_err_b - d_err_b_thr) / d_err_b_span);
+                if (w_req_b > land_divert_w_) {
+                    land_divert_w_ = w_req_b;
+                }
+            }
+            wd = land_divert_w_;
+            const double a_lo_tgt = asds_mode_active_ ? 1.18 : 1.12;
+            const double a_lo_fast = std::min(a_max_1_net - 3.0, std::max(a_min_1_eff + 0.16, a_lo_tgt));
+            const double a_hi_fast = std::min(
+                a_max_1_net - 1.55,
+                std::max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk))
+            );
+            a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
+            a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
+            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
+        }
+        const double h_c = std::min(h_vref, h_shape);
         const double v_stage_b_cap = std::sqrt(
             v_td * v_td + 2.0 * a_lo * h_vref + ((a_hi - a_lo) / h_shape) * h_c * h_c +
             2.0 * a_hi * std::max(0.0, h_vref - h_shape)
         );
+        const double v_top_b = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
+        double v_sw_lim = s.landing_v_switch_m_s;
+        if (vehicle.use_v43_hoverslam_sep) {
+            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_safe = std::min(
+                s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
+            );
+            v_sw_lim = (1.0 - wd) * v_sw_fast + wd * v_sw_safe;
+        }
 
         const bool is_abort =
             fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
@@ -3071,7 +3205,7 @@ private:
         }
 
         if ((!landing_single_engine) &&
-            (vz_down <= std::min(s.landing_v_switch_m_s, v_stage_b_cap) || h <= 200.0)) {
+            (vz_down <= std::min(v_sw_lim, v_stage_b_cap) || h <= 200.0)) {
             landing_single_engine = true;
             if (s.use_socp_reference && (!is_abort) && h > 30.0 && mpc_solver != nullptr) {
                 abi::SocpOneShotRequestCpp req{};
@@ -3179,13 +3313,18 @@ private:
         double max_tilt = 0.0;
 
         if (!landing_single_engine) {
-            const double v_sw = std::min(s.landing_v_switch_m_s, v_stage_b_cap);
+            const double v_sw = std::min(v_sw_lim, v_stage_b_cap);
             const double t_go =
                 std::max(0.0, (vz_down - v_sw) / 28.0) +
                 std::max(1.0, (v_sw - v_td) / std::max(a_avg_b, 1.5));
             const double k2 = (a_hi - a_lo) / h_shape;
-            const double rhs_sw = std::max(0.0, v_sw * v_sw - v_td * v_td);
-            const double h_sw = (-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_sw)) / std::max(k2, 1e-6);
+            double h_sw = 0.0;
+            if (v_sw <= v_top_b) {
+                const double rhs_sw = std::max(0.0, v_sw * v_sw - v_td * v_td);
+                h_sw = (-a_lo + std::sqrt(a_lo * a_lo + k2 * rhs_sw)) / std::max(k2, 1e-6);
+            } else {
+                h_sw = h_shape + (v_sw * v_sw - v_top_b * v_top_b) / (2.0 * std::max(a_hi, 1.0));
+            }
             const double dh = std::max(h - h_sw, 25.0);
             az_net = clamp_val(
                 (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh), t_min / mass - g_loc, 2.85 * kG0
@@ -3245,11 +3384,31 @@ private:
                 const double w_fuel_h =
                     smoothstep((est.main_propellant_kg - 1'850.0) / 350.0) *
                     (1.0 - smoothstep((t_min_eff_ratio - 0.895) / 0.040));
-                const double w_alt_h =
-                    smoothstep((h_vref - 12.0) / 6.0) * (1.0 - smoothstep((h_vref - 65.0) / 35.0));
-                const double w_err_h = std::max(
-                    smoothstep((align_err_h - 0.85) / 1.45), smoothstep((tilt_h_deg - 1.8) / 1.8)
-                );
+                double w_alt_h = 0.0;
+                double w_err_h = 0.0;
+                if (vehicle.use_v43_hoverslam_sep) {
+                    const double h_hc_top =
+                        asds_mode_active_ ? (44.0 + 21.0 * wd) : (34.0 + 31.0 * wd);
+                    const double h_hc_span =
+                        asds_mode_active_ ? (16.0 + 19.0 * wd) : (10.0 + 25.0 * wd);
+                    const double err_hc_thr =
+                        asds_mode_active_ ? (2.20 - 1.35 * wd) : (3.20 - 2.35 * wd);
+                    const double tl_hc_thr =
+                        asds_mode_active_ ? (3.20 - 1.40 * wd) : (4.20 - 2.40 * wd);
+                    w_alt_h = smoothstep((h_vref - 12.0) / 6.0) *
+                              (1.0 - smoothstep((h_vref - h_hc_top) / h_hc_span));
+                    w_err_h = std::max(
+                        smoothstep((align_err_h - err_hc_thr) / 1.45),
+                        smoothstep((tilt_h_deg - tl_hc_thr) / 1.8)
+                    );
+                } else {
+                    w_alt_h = smoothstep((h_vref - 12.0) / 6.0) *
+                              (1.0 - smoothstep((h_vref - 65.0) / 35.0));
+                    w_err_h = std::max(
+                        smoothstep((align_err_h - 0.85) / 1.45),
+                        smoothstep((tilt_h_deg - 1.8) / 1.8)
+                    );
+                }
                 w_hold = w_fuel_h * w_alt_h * w_err_h;
                 if (w_hold > 1e-4) {
                     const double v_down_floor =
@@ -4198,6 +4357,13 @@ private:
             land_acc_lim =
                 std::min(land_acc_lim, gnc_v2.use_block2_margin_hardening ? 0.55 : 0.65);
         }
+        if (vehicle.use_v43_hoverslam_sep && (!vertical_body) && fdir_enabled && fdir.has_eo_time) {
+            const double dt_eo_lb = est.time_s - fdir.engine_out_detected_time_s;
+            if (dt_eo_lb >= 0.0 && dt_eo_lb < 2.6) {
+                const double eo_acc_cap = 1.85 + 0.95 * smoothstep((dt_eo_lb - 1.6) / 1.0);
+                land_acc_lim = std::min(land_acc_lim, eo_acc_cap);
+            }
+        }
         AttAllocOpts opts{};
         opts.has_rate_limit = true;
         opts.rate_limit_deg_s = land_rate_lim;
@@ -4276,7 +4442,18 @@ private:
         cmd.rcs_torque_nm = att.rcs_torque_body_nm;
         cmd.fin_deflection_rad = att.fin_deflection_rad;
         cmd.deploy_fins = gnc_v2.use_block2_margin_hardening;
-        cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
+        if (vehicle.use_v43_hoverslam_sep) {
+            const double t_go_gear = 2.0 * std::max(h, 0.0) / std::max(vz_down + v_td, 1.0);
+            const double t_need_gear =
+                vehicle.gear_deployment_time_s + (asds_mode_active_ ? 2.3 : 1.9);
+            const double h_floor_gear = asds_mode_active_ ? 46.0 : 36.0;
+            if ((h <= h_floor_gear) || (h <= 150.0 && t_go_gear <= t_need_gear)) {
+                gear_deploy_latched_ = true;
+            }
+            cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && gear_deploy_latched_;
+        } else {
+            cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
+        }
         cmd.phase = abi::PhaseId::LandingBurn;
         cmd.has_engine_mask_7 = has_land_mask || meco3;
         cmd.engine_mask_7 =

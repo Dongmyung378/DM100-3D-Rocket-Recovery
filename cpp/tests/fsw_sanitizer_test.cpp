@@ -370,6 +370,58 @@ int main() {
             }
         }
 
+        // 8. Exercise v4.3.0 DM100-R hoverslam, immediate flip & late leg deployment path
+        abi::VehicleConfigCpp veh_v43 = veh;
+        veh_v43.use_v43_hoverslam_sep = true;
+        veh_v43.upper_ignition_coast_s = 4.8;
+        veh_v43.upper_sep_rel_speed_m_s = 2.2;
+        veh_v43.upper_plume_impingement_enabled = true;
+        fsw::RtlsController3DCpp ctrl_v43{};
+        ctrl_v43.init(
+            veh_v43, &atmo_lut, &wind_lut, 37.0, true, false,
+            sc, gs, gv2, {}, {}, {}, {}, nullptr
+        );
+        for (const auto& pr : probes) {
+            for (int k = 0; k < 5; ++k) {
+                const double t = pr.t0 + k * 0.02;
+                abi::TelemetryPacket3DCpp pkt{};
+                pkt.time_s = t;
+                pkt.measurement_time_s = t;
+                pkt.pos_enu_m = pr.pos;
+                pkt.vel_enu_m_s = pr.vel;
+                pkt.quat_wxyz = pr.quat;
+                pkt.omega_body_rad_s = {0.01, -0.01, 0.005};
+                pkt.accel_body_m_s2 = {0.0, 0.0, pr.thr > 0.0 ? 22.0 : 0.5};
+                pkt.main_propellant_kg = pr.prop;
+                pkt.rcs_propellant_kg = 120.0;
+                pkt.upper_attached = pr.upper;
+                pkt.on_pad = pr.on_pad;
+                pkt.touchdown_detected = pr.td;
+                pkt.fin_extension = pr.fin_ext;
+                pkt.gear_extension = pr.gear_ext;
+                pkt.active_engines = pr.engines;
+                pkt.engine_throttle = pr.thr;
+                pkt.gps_valid = pr.gps_ok;
+                pkt.has_gps_pos = pr.gps_ok;
+                pkt.gps_pos_enu_m = pr.pos;
+                pkt.has_gps_vel = pr.gps_ok;
+                pkt.gps_vel_enu_m_s = pr.vel;
+                pkt.attitude_valid = true;
+                pkt.radar_alt_valid = (pr.pos[2] < 2'000.0);
+                pkt.radar_range_m = std::max(0.1, pr.pos[2] - 10.4);
+                pkt.radar_range_rate_m_s = pr.vel[2];
+                pkt.baro_alt_valid = (pr.pos[2] < 25'000.0);
+                pkt.baro_alt_m = pr.pos[2];
+                pkt.has_tmr_imu = true;
+                pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
+                pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
+
+                const auto cmd = ctrl_v43.step(pkt);
+                check_cmd_finite(cmd, pr.label);
+                ++total_ctrl_ticks;
+            }
+        }
+
         std::printf(
             "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | CBF=1000 | Wave=200 | "
             "Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=%d ticks\n",

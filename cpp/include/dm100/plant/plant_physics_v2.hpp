@@ -19,6 +19,7 @@
 
 #include "dm100/abi/wire_types.hpp"
 #include "dm100/coords.hpp"
+#include "dm100/earth_wgs84.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/srp_ge_feed.hpp"
 
@@ -1056,6 +1057,181 @@ struct SeparationResultCpp {
     const Vec3 p_lin_post = v_b_post * booster_mass_kg + v_u_post * upper_mass_kg;
     const double lin_res = norm3(p_lin_post - p_lin_pre);
     return {p_b, v_b_post, om_b_post, p_u, v_u_post, lin_res};
+}
+
+// ---------------------------------------------------------------------------
+// 6. Stage-2 Vacuum Plume Impingement Impulse on Stage-1 Interstage (v4.3.0)
+// ---------------------------------------------------------------------------
+struct Stage2PlumeStateCpp {
+    bool active{false};
+    double elapsed_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
+    double prop_kg{0.0};
+    double heading_rad{0.0};
+    bool has_clearance_at_ign{false};
+    double clearance_at_ignition_m{0.0};
+    double peak_force_n{0.0};
+};
+
+struct Stage2PlumeOutCpp {
+    Vec3 force_world_n{0.0, 0.0, 0.0};
+    Vec3 torque_body_nm{0.0, 0.0, 0.0};
+};
+
+inline void init_stage2_plume_state_cpp(
+    Stage2PlumeStateCpp& st, const Vec3& pos_enu_m, const Vec3& vel_enu_m_s, double prop_kg
+) noexcept {
+    st = Stage2PlumeStateCpp{};
+    st.active = true;
+    st.pos_enu_m = pos_enu_m;
+    st.vel_enu_m_s = vel_enu_m_s;
+    st.prop_kg = prop_kg;
+    const double vh = std::hypot(vel_enu_m_s[0], vel_enu_m_s[1]);
+    st.heading_rad = (vh > 1e-3) ? std::atan2(vel_enu_m_s[1], vel_enu_m_s[0]) : 0.0;
+}
+
+[[nodiscard]] inline Stage2PlumeOutCpp step_stage2_plume_impingement_3d_cpp(
+    Stage2PlumeStateCpp& st,
+    double dt_s,
+    const Vec3& booster_pos_com_enu_m,
+    const Mat3& booster_rot_wb,
+    double booster_cg_station_m,
+    double body_length_m,
+    double body_radius_m,
+    double ignition_coast_s,
+    double vacuum_thrust_n,
+    double vacuum_isp_s,
+    double dry_mass_kg,
+    double payload_mass_kg,
+    double fairing_mass_kg,
+    double fairing_jettison_alt_m,
+    double latitude_deg,
+    bool use_wgs84_j2
+) noexcept {
+    Stage2PlumeOutCpp out{};
+    if ((!st.active) || st.elapsed_s > ignition_coast_s + 12.0) {
+        st.active = false;
+        return out;
+    }
+
+    const double t_rel = st.elapsed_s;
+    const bool lit = (t_rel >= ignition_coast_s) && (st.prop_kg > 0.0);
+    const double burn_t = std::max(0.0, t_rel - ignition_coast_s);
+    const double hx = std::cos(st.heading_rad);
+    const double hy = std::sin(st.heading_rad);
+    const double px = st.pos_enu_m[0], py = st.pos_enu_m[1], pz = st.pos_enu_m[2];
+    const double vx = st.vel_enu_m_s[0], vy = st.vel_enu_m_s[1], vz = st.vel_enu_m_s[2];
+
+    double ux = hx, uy = hy, uz = 0.0;
+    if (!lit) {
+        const double v_mag = std::sqrt(vx * vx + vy * vy + vz * vz);
+        if (v_mag > 1.0) {
+            ux = vx / v_mag;
+            uy = vy / v_mag;
+            uz = vz / v_mag;
+        }
+    } else {
+        const double pitch_rad = deg2rad(std::max(0.0, 14.0 - 0.06 * burn_t));
+        const double cp = std::cos(pitch_rad);
+        const double sp = std::sin(pitch_rad);
+        ux = cp * hx;
+        uy = cp * hy;
+        uz = sp;
+    }
+
+    if (lit) {
+        const double pnx = px - 4.0 * ux;
+        const double pny = py - 4.0 * uy;
+        const double pnz = pz - 4.0 * uz;
+        const double z_top_rel = body_length_m - booster_cg_station_m;
+        const double zbx = booster_rot_wb[2];
+        const double zby = booster_rot_wb[5];
+        const double zbz = booster_rot_wb[8];
+        const double dx = booster_pos_com_enu_m[0] + z_top_rel * zbx - pnx;
+        const double dy = booster_pos_com_enu_m[1] + z_top_rel * zby - pny;
+        const double dz = booster_pos_com_enu_m[2] + z_top_rel * zbz - pnz;
+        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!st.has_clearance_at_ign) {
+            st.has_clearance_at_ign = true;
+            st.clearance_at_ignition_m = d;
+        }
+        const double d_safe = std::max(d, 0.5);
+        const double udx = dx / d_safe;
+        const double udy = dy / d_safe;
+        const double udz = dz / d_safe;
+        const double cos_phi = -(udx * ux + udy * uy + udz * uz);
+        if (cos_phi > 0.15 && d < 120.0) {
+            const double u_r = clamp_val(burn_t / 0.15, 0.0, 1.0);
+            const double ramp = u_r * u_r * (3.0 - 2.0 * u_r);
+            const double c2 = cos_phi * cos_phi;
+            const double d_eff = std::max(d, 1.0);
+            const double p_plume =
+                (3.0 * vacuum_thrust_n * ramp) / (kPi * d_eff * d_eff) * (c2 * c2);
+            const double a_top = kPi * body_radius_m * body_radius_m;
+            const double u_dot_zb = udx * zbx + udy * zby + udz * zbz;
+            const double cos_inc = std::max(0.0, -u_dot_zb);
+            if (cos_inc > 1e-6) {
+                const double f_ax = p_plume * a_top * (cos_inc * cos_inc);
+                const double f_sh = 0.25 * p_plume * a_top * cos_inc;
+                const double tx = udx - u_dot_zb * zbx;
+                const double ty = udy - u_dot_zb * zby;
+                const double tz = udz - u_dot_zb * zbz;
+                const double fw_x = -f_ax * zbx + f_sh * tx;
+                const double fw_y = -f_ax * zby + f_sh * ty;
+                const double fw_z = -f_ax * zbz + f_sh * tz;
+                const double fb_x =
+                    booster_rot_wb[0] * fw_x + booster_rot_wb[3] * fw_y + booster_rot_wb[6] * fw_z;
+                const double fb_y =
+                    booster_rot_wb[1] * fw_x + booster_rot_wb[4] * fw_y + booster_rot_wb[7] * fw_z;
+                out.force_world_n = {fw_x, fw_y, fw_z};
+                out.torque_body_nm = {-z_top_rel * fb_y, z_top_rel * fb_x, 0.0};
+                const double f_mag = std::sqrt(fw_x * fw_x + fw_y * fw_y + fw_z * fw_z);
+                if (f_mag > st.peak_force_n) {
+                    st.peak_force_n = f_mag;
+                }
+            }
+        }
+    }
+
+    double g_loc = 0.0;
+    double a_cent = 0.0;
+    if (use_wgs84_j2) {
+        const double h_s2 = std::max(pz, 0.0);
+        g_loc = earth::wgs84_normal_gravity(latitude_deg, h_s2);
+        const auto [r_m, r_n] = earth::wgs84_radii_of_curvature(latitude_deg);
+        a_cent = (vx * vx) / (r_n + h_s2) + (vy * vy) / (r_m + h_s2);
+    } else {
+        const double r_loc = kEarthRadiusM + std::max(pz, 0.0);
+        g_loc = earth::kWgs84Mu / (r_loc * r_loc);
+        a_cent = (vx * vx + vy * vy) / r_loc;
+    }
+
+    double ax = 0.0, ay = 0.0, az = -g_loc + a_cent;
+    if (lit) {
+        const double m_fair =
+            (fairing_mass_kg > 0.0 && pz < fairing_jettison_alt_m) ? fairing_mass_kg : 0.0;
+        const double m_s2 = dry_mass_kg + payload_mass_kg + m_fair + st.prop_kg;
+        const double a_thr = vacuum_thrust_n / std::max(m_s2, 1.0);
+        ax += a_thr * ux;
+        ay += a_thr * uy;
+        az += a_thr * uz;
+        const double mdot = vacuum_thrust_n / (vacuum_isp_s * kG0);
+        st.prop_kg = std::max(0.0, st.prop_kg - mdot * dt_s);
+    }
+
+    const double half_dt2 = 0.5 * dt_s * dt_s;
+    st.pos_enu_m = {
+        px + vx * dt_s + ax * half_dt2,
+        py + vy * dt_s + ay * half_dt2,
+        pz + vz * dt_s + az * half_dt2,
+    };
+    st.vel_enu_m_s = {vx + ax * dt_s, vy + ay * dt_s, vz + az * dt_s};
+    st.elapsed_s += dt_s;
+    if (st.elapsed_s > ignition_coast_s + 12.0) {
+        st.active = false;
+    }
+    return out;
 }
 
 }  // namespace dm100::plant

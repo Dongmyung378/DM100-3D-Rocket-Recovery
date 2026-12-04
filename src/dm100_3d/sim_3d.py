@@ -75,6 +75,7 @@ from dm100_3d.physics import (
     Slosh3DState,
     Srp3DSettings,
     SrpBuffetFilter,
+    Stage2PlumeState3D,
     TpsThermalModel1D,
     UllageSettlingState3D,
     UpperStageOrbitResult,
@@ -96,12 +97,14 @@ from dm100_3d.physics import (
     evaluate_upper_stage_orbit_3d,
     feed_rates,
     ignition_ready,
+    init_stage2_plume_state_3d,
     initial_feed_state,
     project_flex_state_at_separation,
     separation_event_3d,
     slosh_3d_response,
     slosh_body_offset_3d,
     step_flex_body_3d,
+    step_stage2_plume_impingement_3d,
     wgs84_coriolis_and_transport_enu,
     wgs84_normal_gravity,
 )
@@ -246,7 +249,12 @@ class MuJoCoPlant3D:
             if pv2.sensors_v2
             else None
         )
-        self.separation_settings = Separation3DSettings()
+        self.separation_settings = Separation3DSettings(
+            relative_axial_speed_m_s=self.vehicle.upper_stage.separation_rel_speed_m_s
+        )
+        self._stage2_plume_state: Stage2PlumeState3D = Stage2PlumeState3D()
+        self.sep_clearance_at_s2_ignition_m: float = 0.0
+        self.peak_stage2_plume_force_n: float = 0.0
         self.fault_model: EngineClusterFaultModel3D | None = (
             EngineClusterFaultModel3D(
                 seed=self.config.seed,
@@ -1142,6 +1150,10 @@ class MuJoCoPlant3D:
         )
         up_p = np.asarray(imp["upper_pos_enu_m"], dtype=np.float64)
         up_v = np.asarray(imp["upper_vel_enu_m_s"], dtype=np.float64)
+        if self.vehicle.upper_stage.stage2_plume_impingement_enabled:
+            self._stage2_plume_state = init_stage2_plume_state_3d(
+                up_p, up_v, self.vehicle.upper_stage.propellant_mass_kg
+            )
         self.upper_orbit_result = evaluate_upper_stage_orbit_3d(
             pos_sep_enu_m=(float(up_p[0]), float(up_p[1]), float(up_p[2])),
             vel_sep_enu_m_s=(float(up_v[0]), float(up_v[1]), float(up_v[2])),
@@ -1357,9 +1369,10 @@ class MuJoCoPlant3D:
             else ((pv2.chopstick_rail_height_m + 10.0) if pv2.chopstick_catch_enabled else 0.0)
         )
         in_contact_zone = (not self.upper_attached) and (float(p_c0[2]) < 35.0 + z_zone_off)
+        gear_strut_thr = 0.999 if self.vehicle.use_v43_hoverslam_sep else 0.85
         struts_on = (
             (not self.upper_attached)
-            and (self.gear_extension >= 0.85)
+            and (self.gear_extension >= gear_strut_thr)
             and (float(p_c0[2]) < 45.0 + z_zone_off)
         )
         block2_gear_on = (pv2.use_crush_core_gear or pv2.use_hydraulic_lockout) and struts_on
@@ -1710,6 +1723,34 @@ class MuJoCoPlant3D:
                 f_w_ext = f_w_ext + r_wb @ np.asarray(cluster_side_f_b, dtype=np.float64)
             if ullage_thr_now > 0.0:
                 f_w_ext = f_w_ext + r_wb @ np.array([0.0, 0.0, ullage_thr_now], dtype=np.float64)
+            if (not self.upper_attached) and self._stage2_plume_state.active:
+                us = self.vehicle.upper_stage
+                f_s2_w, tau_s2_b = step_stage2_plume_impingement_3d(
+                    self._stage2_plume_state,
+                    dt_s=dt,
+                    booster_pos_com_enu_m=p_com,
+                    booster_rot_wb=r_wb,
+                    booster_cg_station_m=mp.cg_station_m,
+                    body_length_m=self.vehicle.geometry.body_length_m,
+                    body_radius_m=self.vehicle.geometry.body_radius_m,
+                    ignition_coast_s=us.ignition_coast_s,
+                    vacuum_thrust_n=us.vacuum_thrust_n,
+                    vacuum_isp_s=us.vacuum_isp_s,
+                    dry_mass_kg=us.dry_mass_kg,
+                    payload_mass_kg=us.payload_mass_kg,
+                    fairing_mass_kg=us.fairing_mass_kg,
+                    fairing_jettison_alt_m=us.fairing_jettison_alt_m,
+                    latitude_deg=self.scenario.atmosphere.latitude_deg,
+                    use_wgs84_j2=pv2.earth_wgs84_j2,
+                )
+                if f_s2_w != (0.0, 0.0, 0.0):
+                    f_w_ext = f_w_ext + np.asarray(f_s2_w, dtype=np.float64)
+                    tau_b = tau_b + np.asarray(tau_s2_b, dtype=np.float64)
+                if self._stage2_plume_state.has_clearance_at_ign:
+                    self.sep_clearance_at_s2_ignition_m = (
+                        self._stage2_plume_state.clearance_at_ignition_m
+                    )
+                self.peak_stage2_plume_force_n = self._stage2_plume_state.peak_force_n
             if pv2.tps_thermal_enabled:
                 _, hl_mj, fin_scale = self._tps_model.step(
                     dt,
@@ -2751,6 +2792,10 @@ class MuJoCoPlant3D:
             "upper_stage_orbit": (
                 {
                     "orbit_inserted": self.upper_orbit_result.orbit_inserted,
+                    "burn1_duration_s": self.upper_orbit_result.burn1_duration_s,
+                    "ignition_coast_s": self.vehicle.upper_stage.ignition_coast_s,
+                    "sep_clearance_at_s2_ignition_m": self.sep_clearance_at_s2_ignition_m,
+                    "peak_stage2_plume_force_n": self.peak_stage2_plume_force_n,
                     "final_apogee_km": self.upper_orbit_result.final_apogee_km,
                     "mean_radius_altitude_km": self.upper_orbit_result.mean_radius_altitude_km,
                     "mean_eccentricity": self.upper_orbit_result.mean_eccentricity,

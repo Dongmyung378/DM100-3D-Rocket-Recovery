@@ -39,6 +39,10 @@ def test_dm100_r_mass_budget_and_block2_non_regression() -> None:
     assert v.upper_stage.use_peg_guidance is True
     assert v.upper_stage.max_axial_g == pytest.approx(4.5)
     assert v.upper_stage.deorbit_dv_m_s == pytest.approx(180.0)
+    assert v.upper_stage.separation_rel_speed_m_s == pytest.approx(2.2)
+    assert v.upper_stage.ignition_coast_s == pytest.approx(4.8)
+    assert v.upper_stage.stage2_plume_impingement_enabled is True
+    assert v.use_v43_hoverslam_sep is True
 
     # Legacy Block 2 preset must remain strictly untouched for non-regression
     b2 = DM100VehicleConfig.block2()
@@ -48,6 +52,10 @@ def test_dm100_r_mass_budget_and_block2_non_regression() -> None:
     assert b2.upper_stage.fairing_mass_kg == pytest.approx(0.0)
     assert b2.upper_stage.use_peg_guidance is False
     assert b2.upper_stage.deorbit_dv_m_s == pytest.approx(0.0)
+    assert b2.upper_stage.separation_rel_speed_m_s == pytest.approx(0.5)
+    assert b2.upper_stage.ignition_coast_s == pytest.approx(4.0)
+    assert b2.upper_stage.stage2_plume_impingement_enabled is False
+    assert b2.use_v43_hoverslam_sep is False
 
 
 def test_dm100_r_12_regime_csi_bode_gate() -> None:
@@ -228,3 +236,61 @@ def test_dm100_r_native_cpp_udp_sil_daemon() -> None:
         assert summary["position_error_m"] < 0.1
         assert summary["upper_stage_orbit"]["orbit_inserted"] is True
         assert summary["upper_stage_orbit"]["fairing_jettisoned"] is True
+        assert float(summary["upper_stage_orbit"]["sep_clearance_at_s2_ignition_m"]) >= 10.0
+        assert 0.0 < float(summary["upper_stage_orbit"]["peak_stage2_plume_force_n"]) < 15_000.0
+
+
+def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
+    """v4.3.0 DM100-R hoverslam, late leg deploy, >=10 m S2 gap, and C++<->Py parity."""
+    veh = DM100VehicleConfig.dm100_r()
+    scen = Scenario3D(name="test-dm100r-v43-hoverslam", seed=101)
+    p2 = PhysicsV2Config.full_v32()
+    g2 = GncV2Config.full_v32()
+
+    # Run with replay recording to verify crisp hoverslam duration, high 1-engine throttle,
+    # late leg deployment (<60 m), >=10 m Stage 2 separation clearance, and bounded plume load.
+    s_rec, frames = run_flight_3d(
+        scen,
+        vehicle=veh,
+        sim_config=SimConfig3D(
+            record_replay=True,
+            seed=101,
+            sensor_seed=1101,
+            physics_v2=p2,
+            gnc_v2=g2,
+        ),
+    )
+    _assert_dm100r_flight_margins("v43_rec", s_rec, veh)
+    lb = [fr for fr in frames if fr.phase == "landing_burn"]
+    assert len(lb) > 100
+    lb_dur_s = float(lb[-1].time_s) - float(lb[0].time_s)
+    assert 12.0 <= lb_dur_s <= 23.0, f"Expected crisp hoverslam burn <=23 s, got {lb_dur_s:.2f} s"
+    peak_1e_frac = max(
+        (float(fr.throttle) * 7.0 for fr in lb if int(fr.active_engines) == 1),
+        default=0.0,
+    )
+    assert peak_1e_frac >= 0.80, f"Expected high-throttle 1E >=80%, got {peak_1e_frac * 100:.1f}%"
+
+    # Legs must stay stowed until low altitude (<65 m AGL) and lock >=0.99 before touchdown
+    high_alt_gear = [float(fr.gear_extension) for fr in lb if float(fr.base_pos_enu_m[2]) > 65.0]
+    assert high_alt_gear and max(high_alt_gear) == 0.0, "Legs deployed too early above 65 m AGL"
+    assert float(lb[-1].gear_extension) >= 0.99, "Legs not locked before touchdown"
+
+    # Upgraded Stage 2 cold separation (2.2 m/s, 4.8 s coast) + vacuum plume impingement
+    u_rec = s_rec["upper_stage_orbit"]
+    gap_m = float(u_rec["sep_clearance_at_s2_ignition_m"])
+    plume_n = float(u_rec["peak_stage2_plume_force_n"])
+    assert gap_m >= 10.0, f"Expected >=10 m S2 ignition clearance, got {gap_m:.2f} m"
+    assert 100.0 < plume_n < 15_000.0, f"Unexpected S2 plume impingement force: {plume_n:.1f} N"
+    assert float(u_rec["ignition_coast_s"]) == pytest.approx(4.8)
+    assert float(u_rec["burn1_duration_s"]) > 100.0
+
+    # Verify strict C++20 <-> Python float64 parity on separation clearance & plume impingement
+    if cpp_module_available():
+        scfg = SimConfig3D(seed=101, sensor_seed=1101, physics_v2=p2, gnc_v2=g2)
+        with backend_override("cpp_full"):
+            s_cpp, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
+        u_cpp = s_cpp["upper_stage_orbit"]
+        assert abs(float(u_cpp["sep_clearance_at_s2_ignition_m"]) - gap_m) < 1e-6
+        assert abs(float(u_cpp["peak_stage2_plume_force_n"]) - plume_n) < 1e-3
+        assert abs(float(s_cpp["position_error_m"]) - float(s_rec["position_error_m"])) < 1e-6
