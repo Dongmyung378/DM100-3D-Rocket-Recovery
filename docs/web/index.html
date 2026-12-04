@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>DM100-R (v4.2.1) — Orbital 6DOF Flight Replay &amp; 12,360-Flight V&amp;V Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=4.2.1g" />
+  <link rel="stylesheet" href="styles.css?v=4.2.1h" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -67,14 +67,32 @@
             <span class="badge-pass-dark" id="missionOutcome">CERTIFIED</span>
           </div>
           <div id="viewport3d">
-            <div class="hud-overlay">
-              <div class="hud-chip"><span>Mission Time</span><strong id="hudTime">T+0.0 s</strong></div>
-              <div class="hud-chip"><span>Altitude</span><strong id="hudAlt">0 m</strong></div>
-              <div class="hud-chip"><span>Speed</span><strong id="hudSpd">0 m/s</strong></div>
-              <div class="hud-chip"><span>Throttle</span><strong id="hudThr">0%</strong></div>
-              <div class="hud-chip"><span>Propellant</span><strong id="hudProp">0 kg</strong></div>
-              <div class="hud-chip"><span>Grid Fins</span><strong id="hudFins">0%</strong></div>
-              <div class="hud-chip"><span>Phase</span><strong id="hudPhase">Pad</strong></div>
+            <div class="hud-panel" aria-label="Live flight telemetry">
+              <div class="hud-panel-head">
+                <span>FLIGHT TELEMETRY</span>
+                <strong id="hudPhase">PAD</strong>
+              </div>
+              <div class="hud-grid">
+                <div class="hud-kv"><span>Time</span><strong id="hudTime">T+0.0 s</strong></div>
+                <div class="hud-kv"><span>Altitude</span><strong id="hudAlt">0.0 m</strong></div>
+                <div class="hud-kv"><span>Speed</span><strong id="hudSpd">0.0 m/s</strong></div>
+                <div class="hud-kv"><span>Throttle</span><strong id="hudThr">0%</strong></div>
+                <div class="hud-kv"><span>Propellant</span><strong id="hudProp">0 kg</strong></div>
+                <div class="hud-kv"><span>Grid Fins</span><strong id="hudFins">0%</strong></div>
+              </div>
+              <div class="hud-engines">
+                <div class="hud-eng-title">PROPULSION (ON / OFF)</div>
+                <div class="hud-eng-row">
+                  <span class="hud-eng-stage">S1 (7×)</span>
+                  <span class="eng-dots" id="hudS1Dots"></span>
+                  <strong class="hud-eng-count" id="hudS1Text">0 ON · 7 OFF</strong>
+                </div>
+                <div class="hud-eng-row">
+                  <span class="hud-eng-stage">S2 (1×)</span>
+                  <span class="eng-dots" id="hudS2Dots"></span>
+                  <strong class="hud-eng-count" id="hudS2Text">0 ON · 1 OFF</strong>
+                </div>
+              </div>
             </div>
             <div class="cam-bar">
               <button class="cam-btn active" data-cam="follow">Follow Booster</button>
@@ -213,6 +231,6 @@ print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
     </footer>
   </main>
 
-  <script src="app.js?v=4.2.1g"></script>
+  <script src="app.js?v=4.2.1h"></script>
 </body>
 </html>

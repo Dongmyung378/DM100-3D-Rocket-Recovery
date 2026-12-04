@@ -64,7 +64,9 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
     for i in range(0, n, bg_stride):
         keep_idx.add(i)
     for i in range(1, n):
-        if str(frames[i].phase) != str(frames[i - 1].phase):
+        if str(frames[i].phase) != str(frames[i - 1].phase) or int(
+            getattr(frames[i], "active_engines", 0)
+        ) != int(getattr(frames[i - 1], "active_engines", 0)):
             keep_idx.add(i - 1)
             keep_idx.add(i)
 
@@ -117,6 +119,7 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
             ],
             "spd": round(spd, 1),
             "thr": round(float(fr.throttle), 3),
+            "eng": int(getattr(fr, "active_engines", 0)),
             "prop": round(float(fr.main_propellant_kg), 1),
             "gear": round(float(fr.gear_extension), 2),
             "fin": fin_ext,
@@ -172,6 +175,7 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
         "stage2_orbit_inserted": bool(s2.get("orbit_inserted", False)),
         "stage2_inclination_deg": round(float(s2.get("inclination_deg") or 0.0), 2),
         "stage2_rem_kg": round(float(s2.get("upper_propellant_remaining_kg") or 0.0), 1),
+        "stage2_burn_s": round(float(s2.get("burn1_duration_s") or 0.0), 1),
     }
 
 

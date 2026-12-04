@@ -19,7 +19,8 @@
   let finFoldPivots = [], finDeflectPivots = [], legPivots = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
-  let skyDomeMesh, skyUniforms, starPoints, oceanUniforms, impingementMesh, envFog;
+  let skyDomeMesh, skyUniforms, starPoints, oceanMesh, oceanUniforms, impingementMesh, envFog;
+  let activeLaunchPos3 = null;
   let orbitTheta = 0.78, orbitPhi = 1.12, orbitRadius = 74.0;
   let dragging = false, lastX = 0, lastY = 0;
 
@@ -147,38 +148,41 @@
     oceanUniforms = {
       uTime: { value: 0.0 },
       uSunDir: { value: new THREE.Vector3(0.48, 0.62, 0.42).normalize() },
-      uCamPos: { value: new THREE.Vector3() },
+      uCamY: { value: 40.0 },
+      uWaveOrigin: { value: new THREE.Vector2(0, 0) },
       uSpace: { value: 0.0 },
     };
     return new THREE.ShaderMaterial({
       uniforms: oceanUniforms,
       fog: false,
       vertexShader: [
-        "varying vec3 vWorldPos;",
+        "varying vec2 vRelXZ;",
         "void main() {",
-        "  vec4 wp = modelMatrix * vec4(position, 1.0);",
-        "  vWorldPos = wp.xyz;",
-        "  gl_Position = projectionMatrix * viewMatrix * wp;",
+        "  // PlaneGeometry rotated -PI/2 around X maps local (x, y) -> world offset (x, -y)",
+        "  vRelXZ = vec2(position.x, -position.y);",
+        "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
         "}",
       ].join("\n"),
       fragmentShader: [
-        "varying vec3 vWorldPos;",
+        "varying vec2 vRelXZ;",
         "uniform float uTime;",
         "uniform vec3 uSunDir;",
-        "uniform vec3 uCamPos;",
+        "uniform float uCamY;",
+        "uniform vec2 uWaveOrigin;",
         "uniform float uSpace;",
+        "const float K = 0.0015339807878856412;", // exact 2*PI / 4096.0 -> seamless infinite wrap!
         "float waveH(vec2 p, float t) {",
         "  float h = 0.0;",
-        "  h += sin(dot(p, vec2(0.085, 0.052)) + t * 0.95) * 0.42;",
-        "  h += sin(dot(p, vec2(-0.043, 0.118)) + t * 1.25) * 0.30;",
-        "  h += sin(dot(p, vec2(0.21, -0.17)) + t * 1.75) * 0.14;",
-        "  h += sin(dot(p, vec2(-0.34, -0.26)) + t * 2.15) * 0.08;",
-        "  h += sin(dot(p, vec2(0.57, 0.41)) - t * 2.60) * 0.04;",
+        "  h += sin(dot(p, vec2(55.0, 34.0) * K) + t * 0.95) * 0.42;",
+        "  h += sin(dot(p, vec2(-28.0, 76.0) * K) + t * 1.25) * 0.30;",
+        "  h += sin(dot(p, vec2(136.0, -110.0) * K) + t * 1.75) * 0.14;",
+        "  h += sin(dot(p, vec2(-221.0, -169.0) * K) + t * 2.15) * 0.08;",
+        "  h += sin(dot(p, vec2(371.0, 267.0) * K) - t * 2.60) * 0.04;",
         "  return h;",
         "}",
         "void main() {",
-        "  vec2 p = vWorldPos.xz;",
-        "  vec3 viewVec = uCamPos - vWorldPos;",
+        "  vec2 p = vRelXZ + uWaveOrigin;",
+        "  vec3 viewVec = vec3(-vRelXZ.x, uCamY, -vRelXZ.y);",
         "  float dist = length(viewVec);",
         "  vec3 V = viewVec / max(dist, 0.001);",
         "  float eps = 0.45;",
@@ -271,7 +275,7 @@
     return tex;
   }
 
-  function makeLandingPadTexture() {
+  function makeLandingPadTexture(label = "LZ-1") {
     const c = document.createElement("canvas");
     c.width = 1024;
     c.height = 1024;
@@ -316,7 +320,7 @@
     ctx.font = "700 104px 'Segoe UI', Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("LZ-1", 512, 512);
+    ctx.fillText(label, 512, 512);
 
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 8;
@@ -870,10 +874,13 @@
     leftArmMesh = null;
     rightArmMesh = null;
     carriageMesh = null;
+    oceanMesh = null;
     oceanUniforms = null;
     impingementMesh = null;
 
     const env = mission.environment;
+    const originXY = mission.target_xy || [0, 0];
+    activeLaunchPos3 = mission.frames.length ? enuToThree(mission.frames[0].p, originXY) : new THREE.Vector3(0, 0, 0);
     if (skyUniforms) {
       skyUniforms.uMars.value = env === "mars_crater" ? 1.0 : 0.0;
     }
@@ -897,12 +904,89 @@
     } else if (env === "asds_ocean") {
       scene.background = new THREE.Color(0x162d47);
       if (envFog) envFog.color.setHex(0x4e6c88);
-      const ocean = new THREE.Mesh(
+      oceanMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(180000, 180000),
         buildOceanWaterMaterial()
       );
-      ocean.rotation.x = -Math.PI / 2;
-      envGroup.add(ocean);
+      oceanMesh.rotation.x = -Math.PI / 2;
+      envGroup.add(oceanMesh);
+
+      // Coastal Launch Complex (LC-01) at actual liftoff site (358 km west of ASDS barge!)
+      if (Math.hypot(activeLaunchPos3.x, activeLaunchPos3.z) > 120) {
+        const lcGroup = new THREE.Group();
+        lcGroup.position.set(activeLaunchPos3.x, 0, activeLaunchPos3.z);
+
+        // Coastal headland landmass rising cleanly above the Atlantic shoreline
+        const island = new THREE.Mesh(
+          new THREE.CylinderGeometry(165, 220, 1.4, 48),
+          new THREE.MeshStandardMaterial({ color: 0x1e2c26, roughness: 0.95, metalness: 0.02 })
+        );
+        island.position.y = -0.32;
+        lcGroup.add(island);
+
+        // Concrete launch apron & flame-trench pad (LC-01)
+        const apron = new THREE.Mesh(
+          new THREE.CylinderGeometry(52, 56, 0.24, 48),
+          new THREE.MeshStandardMaterial({ color: 0x39424d, roughness: 0.90 })
+        );
+        apron.position.y = 0.44;
+        lcGroup.add(apron);
+
+        const lcPadTex = makeLandingPadTexture("LC-01");
+        const lcPad = new THREE.Mesh(
+          new THREE.CylinderGeometry(20, 21.5, 0.22, 48),
+          [
+            new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
+            new THREE.MeshStandardMaterial({ map: lcPadTex, roughness: 0.86, metalness: 0.05 }),
+            new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
+          ]
+        );
+        lcPad.position.y = 0.56;
+        lcGroup.add(lcPad);
+
+        // Steel lattice umbilical launch tower right beside the rocket
+        const steelMat = new THREE.MeshStandardMaterial({ color: 0x475567, metalness: 0.58, roughness: 0.46 });
+        const towerBase = new THREE.Mesh(
+          new THREE.BoxGeometry(10, 2.4, 10),
+          new THREE.MeshStandardMaterial({ color: 0x454f5b, roughness: 0.88 })
+        );
+        towerBase.position.set(-14.5, 1.4, -10.5);
+        lcGroup.add(towerBase);
+        [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]].forEach(([cx, cz]) => {
+          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 37.0, 8), steelMat);
+          col.position.set(-14.5 + cx, 20.0, -10.5 + cz);
+          lcGroup.add(col);
+        });
+        for (let lv = 6; lv <= 36; lv += 6) {
+          const ring = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 4.2), steelMat);
+          ring.position.set(-14.5, lv, -10.5);
+          lcGroup.add(ring);
+        }
+        // Umbilical strongback swing arm pointing toward vehicle
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.75, 1.1), steelMat);
+        arm.position.set(-8.6, 26.0, -7.2);
+        arm.rotation.y = -0.45;
+        lcGroup.add(arm);
+        const towerBeacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.38, 10, 10),
+          new THREE.MeshBasicMaterial({ color: 0xef4444 })
+        );
+        towerBeacon.position.set(-14.5, 39.2, -10.5);
+        lcGroup.add(towerBeacon);
+
+        // 4 Coastal lightning protection masts around LC-01
+        const lMat = new THREE.MeshStandardMaterial({ color: 0x5d6a79, metalness: 0.55, roughness: 0.45 });
+        const bMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
+        [[-38, -38], [38, -38], [-38, 38], [38, 38]].forEach(([mx, mz]) => {
+          const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.32, 34.0, 8), lMat);
+          mast.position.set(mx, 17.4, mz);
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 10), bMat);
+          lamp.position.set(mx, 34.7, mz);
+          lcGroup.add(mast, lamp);
+        });
+
+        envGroup.add(lcGroup);
+      }
 
       // Detailed 90 m x 52 m ASDS Autonomous Spaceport Drone Ship
       bargeMesh = new THREE.Group();
@@ -1059,7 +1143,6 @@
     envGroup.add(impingementMesh);
 
     // Translucent 3D booster trajectory path (never visually dominates the rocket)
-    const originXY = mission.target_xy || [0, 0];
     const pts = mission.frames.map((f) => enuToThree(f.p, originXY));
     const trajGeo = new THREE.BufferGeometry().setFromPoints(pts);
     const trajColor = env === "mars_crater" ? 0xf97316 : (env === "chopstick_tower" ? 0xf43f5e : 0x7eb8e8);
@@ -1111,6 +1194,7 @@
       q: lerpQuat(a.q, b.q),
       spd: lerp(a.spd, b.spd),
       thr: lerp(a.thr, b.thr),
+      eng: a.eng !== undefined ? a.eng : undefined,
       prop: lerp(a.prop, b.prop),
       gear: lerp(a.gear || 0, b.gear || 0),
       fin: lerp(a.fin || 0, b.fin || 0),
@@ -1286,7 +1370,32 @@
     }
 
     const phLow = String(fr.ph || "").toLowerCase();
+    const thr = fr.thr || 0;
     const isMars = m.environment === "mars_crater";
+    const s1On = thr <= 0.008
+      ? 0
+      : (fr.eng !== undefined
+        ? Math.max(0, Math.min(7, Math.round(fr.eng)))
+        : (phLow === "ascent" ? 7 : (phLow === "landing_burn" ? 1 : 3)));
+    const dtSepNow = (fr.up === 0 && activeSepTime !== null) ? (fr.t - activeSepTime) : -1.0;
+    const s2BurnDur = (m.summary && m.summary.stage2_burn_s) || 345.0;
+    let s2On = 0;
+    let s2StateLbl = "Stowed";
+    if (isMars) {
+      s2StateLbl = "N/A";
+    } else if (fr.up === 0) {
+      if (dtSepNow < 4.0) {
+        s2On = 0;
+        s2StateLbl = "Coast";
+      } else if (dtSepNow <= 4.0 + s2BurnDur) {
+        s2On = 1;
+        s2StateLbl = "Burn";
+      } else {
+        s2On = 0;
+        s2StateLbl = "SECO";
+      }
+    }
+
     if (rcsGroup) {
       rcsGroup.visible = !isMars && fr.up === 0 && phLow === "flip" && fr.p[2] > 20000;
       if (rcsGroup.visible) {
@@ -1316,21 +1425,19 @@
     }
     pinRingMesh.visible = m.environment === "chopstick_tower";
 
-    // Phase-aware Stage 1 Methalox exhaust plume (7-eng ascent vs 3-eng entry vs 1-eng hoverslam)
-    const thr = fr.thr || 0;
-    plumeGroup.visible = thr > 0.015;
+    // Phase & active-engine-count aware Stage 1 Methalox exhaust plume
+    plumeGroup.visible = s1On > 0 && thr > 0.012;
     if (plumeGroup.visible) {
       const flicker = 0.93 + 0.13 * Math.sin(nowMs * 0.055) + 0.05 * Math.cos(nowMs * 0.13);
       const pNorm = Math.pow(Math.min(1.0, thr), 0.42);
       let wScale = 0.62 + 0.68 * pNorm;
       let lScale = 0.55 + 0.95 * pNorm;
-      if (phLow === "landing_burn") {
-        // 1-engine landing burn (thr ~ 0.06..0.22): crisp focused supersonic torch
+      if (s1On === 1) {
         const e1 = Math.min(1.0, thr / 0.15);
         wScale = 0.46 + 0.24 * e1;
         lScale = 0.52 + 0.46 * e1;
-      } else if (phLow === "entry_burn" || phLow === "boostback") {
-        wScale = 0.72 + 0.32 * pNorm;
+      } else if (s1On <= 3) {
+        wScale = 0.72 + 0.30 * pNorm;
         lScale = 0.75 + 0.45 * pNorm;
       }
       plumeGroup.scale.set(wScale, lScale * flicker, wScale);
@@ -1345,22 +1452,23 @@
       if (fr.dq) setMeshQuaternionEnu(bargeMesh, fr.dq);
     }
 
-    // Subtle ground/deck exhaust impingement glow beneath active landing/ascent plume
+    // Ground/deck exhaust impingement glow on BOTH coastal launch pad (liftoff) AND ASDS/LZ-1 (landing)
     if (impingementMesh) {
-      const deckY = bargeMesh ? bargeMesh.position.y + 0.45 : 0.42;
+      const nearBarge = bargeMesh && Math.hypot(pos3.x - bargeMesh.position.x, pos3.z - bargeMesh.position.z) < 75;
+      const deckY = nearBarge ? bargeMesh.position.y + 0.45 : 0.72;
       const hAbove = pos3.y - deckY;
-      if (thr > 0.015 && hAbove >= -0.5 && hAbove < 52.0) {
-        const prox = Math.max(0, 1.0 - hAbove / 52.0);
-        const s = 0.65 + 1.45 * (1.0 - prox * 0.45);
+      if (s1On > 0 && thr > 0.015 && hAbove >= -1.0 && hAbove < 55.0) {
+        const prox = Math.max(0, 1.0 - Math.max(0, hAbove) / 55.0);
+        const s = (s1On >= 5 ? 1.35 : 0.72) + 1.45 * (1.0 - prox * 0.45);
         impingementMesh.position.set(pos3.x, deckY, pos3.z);
         impingementMesh.scale.set(s, s, 1.0);
-        impingementMesh.material.opacity = Math.min(0.88, prox * (0.45 + 0.55 * Math.pow(thr, 0.35)));
+        impingementMesh.material.opacity = Math.min(0.90, prox * (0.48 + 0.52 * Math.pow(thr, 0.35)));
       } else {
         impingementMesh.material.opacity = 0.0;
       }
     }
 
-    // Update procedural ocean shader time & camera uniforms
+    // Update procedural ocean shader time
     if (oceanUniforms) {
       oceanUniforms.uTime.value = nowMs * 0.001;
     }
@@ -1376,15 +1484,34 @@
       if (carriageMesh) carriageMesh.position.y = railY;
     }
 
-    // Update HUD
+    // Update unified HUD telemetry panel + real-time Stage 1 / Stage 2 engine status
     document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
     document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
     document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s (M${fr.mach.toFixed(2)})` : `${fr.spd.toFixed(1)} m/s`;
     document.getElementById("hudThr").textContent = `${(thr * 100).toFixed(0)}%`;
-    document.getElementById("hudProp").textContent = `${fr.prop.toFixed(0)} kg`;
+    document.getElementById("hudProp").textContent = `${Math.round(fr.prop).toLocaleString()} kg`;
     const hudFinsEl = document.getElementById("hudFins");
     if (hudFinsEl) hudFinsEl.textContent = isMars ? "N/A" : `${(finExt * 100).toFixed(0)}%`;
     document.getElementById("hudPhase").textContent = fr.ph;
+
+    const s1DotsEl = document.getElementById("hudS1Dots");
+    const s1TxtEl = document.getElementById("hudS1Text");
+    if (s1DotsEl && s1TxtEl) {
+      let dHtml = "";
+      for (let i = 0; i < 7; i++) {
+        dHtml += `<span class="eng-dot${i < s1On ? " on-s1" : ""}"></span>`;
+      }
+      s1DotsEl.innerHTML = dHtml;
+      s1TxtEl.textContent = `${s1On} ON · ${7 - s1On} OFF`;
+      s1TxtEl.classList.toggle("lit", s1On > 0);
+    }
+    const s2DotsEl = document.getElementById("hudS2Dots");
+    const s2TxtEl = document.getElementById("hudS2Text");
+    if (s2DotsEl && s2TxtEl) {
+      s2DotsEl.innerHTML = `<span class="eng-dot${s2On > 0 ? " on-s2" : ""}"></span>`;
+      s2TxtEl.textContent = isMars ? "N/A" : `${s2On} ON · ${1 - s2On} OFF (${s2StateLbl})`;
+      s2TxtEl.classList.toggle("lit", s2On > 0);
+    }
 
     // Camera target (look along booster body midpoint +12 m along actual nose axis)
     const target = new THREE.Vector3();
@@ -1406,15 +1533,20 @@
     );
     camera.lookAt(target);
 
-    // Altitude-driven atmosphere-to-space transition + starfield + horizon fog
+    // Altitude-driven atmosphere-to-space transition + infinite ocean tracking + starfield
     const camAlt = Math.max(0, camera.position.y);
     const spaceFrac = Math.max(0, Math.min(1, (camAlt - 10000) / 36000));
     if (skyDomeMesh) {
       skyDomeMesh.position.copy(camera.position);
       if (skyUniforms) skyUniforms.uSpace.value = spaceFrac;
     }
-    if (oceanUniforms) {
-      oceanUniforms.uCamPos.value.copy(camera.position);
+    if (oceanMesh && oceanUniforms) {
+      oceanMesh.position.set(camera.position.x, 0.0, camera.position.z);
+      oceanUniforms.uCamY.value = Math.max(0.5, camera.position.y);
+      oceanUniforms.uWaveOrigin.value.set(
+        ((camera.position.x % 4096) + 4096) % 4096,
+        ((camera.position.z % 4096) + 4096) % 4096
+      );
       oceanUniforms.uSpace.value = spaceFrac;
     }
     if (starPoints) {
@@ -1657,7 +1789,13 @@
       playing = !playing;
       e.target.textContent = playing ? "Pause" : "Play";
     });
-    document.getElementById("btnReset").addEventListener("click", () => { simTime = 0; });
+    document.getElementById("btnReset").addEventListener("click", () => {
+      simTime = 0;
+      setCamMode("follow");
+      orbitRadius = 74;
+      orbitPhi = 1.18;
+      orbitTheta = 0.72;
+    });
     document.getElementById("btnStageSep").addEventListener("click", () => {
       const m = bundle.replays[activeMissionKey];
       if (m.environment === "mars_crater") return;
