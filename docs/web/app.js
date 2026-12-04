@@ -21,14 +21,17 @@
   let orbitTheta = 0.72, orbitPhi = 1.08, orbitRadius = 85.0;
   let dragging = false, lastX = 0, lastY = 0;
 
-  const PLOT_LAYOUT_BASE = {
-    paper_bgcolor: "rgba(0,0,0,0)",
-    plot_bgcolor: "rgba(9,14,26,0.75)",
-    font: { family: "Space Grotesk, sans-serif", color: "#cfe0ff", size: 11 },
-    margin: { l: 48, r: 16, t: 18, b: 34 },
-    xaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66" },
-    yaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66" },
-  };
+  function plotLayoutBase(extra = {}) {
+    return {
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(9,14,26,0.75)",
+      font: { family: "Space Grotesk, sans-serif", color: "#cfe0ff", size: 11 },
+      margin: { l: 48, r: 16, t: 18, b: 34 },
+      ...extra,
+      xaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66", ...(extra.xaxis || {}) },
+      yaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66", ...(extra.yaxis || {}) },
+    };
+  }
 
   function showError(msg) {
     const el = document.getElementById("loadError");
@@ -534,7 +537,7 @@
     Plotly.newPlot(
       "plotAlt",
       [{ x: ts, y: alts, type: "scatter", mode: "lines", line: { color: "#38bdf8", width: 2 }, name: "Altitude [km]" }],
-      { ...PLOT_LAYOUT_BASE, yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Alt [km]" }, xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Time [s]" } },
+      plotLayoutBase({ yaxis: { title: "Alt [km]" }, xaxis: { title: "Time [s]" } }),
       { displayModeBar: false, responsive: true }
     );
     Plotly.newPlot(
@@ -543,13 +546,13 @@
         { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#a78bfa", width: 2 }, name: "Speed [m/s]" },
         { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#f97316", width: 1.6 }, name: "Throttle [%]" },
       ],
-      {
-        ...PLOT_LAYOUT_BASE,
+      plotLayoutBase({
         margin: { l: 48, r: 44, t: 18, b: 34 },
-        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Speed [m/s]" },
+        xaxis: { title: "Time [s]" },
+        yaxis: { title: "Speed [m/s]" },
         yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#f97316" },
         legend: { orientation: "h", y: 1.15, x: 0 },
-      },
+      }),
       { displayModeBar: false, responsive: true }
     );
   }
@@ -705,13 +708,12 @@
     Plotly.newPlot("plotMcBullseye", [
       { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#38bdf8", opacity: 0.65 } },
       { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#ef4444", symbol: "x" } },
-    ], {
-      ...PLOT_LAYOUT_BASE,
+    ], plotLayoutBase({
       shapes,
-      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "East Error [m]", range: [-maxR, maxR] },
-      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "North Error [m]", range: [-maxR, maxR], scaleanchor: "x" },
+      xaxis: { title: "East Error [m]", range: [-maxR, maxR] },
+      yaxis: { title: "North Error [m]", range: [-maxR, maxR], scaleanchor: "x" },
       legend: { orientation: "h", y: 1.08, x: 0 },
-    }, { responsive: true });
+    }), { responsive: true });
 
     Plotly.newPlot("plotMcVzPos", [
       {
@@ -725,19 +727,17 @@
           opacity: 0.65,
         },
       },
-    ], {
-      ...PLOT_LAYOUT_BASE,
-      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Radial Position Error [m]" },
-      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Touchdown Vertical Speed [m/s]" },
-    }, { responsive: true });
+    ], plotLayoutBase({
+      xaxis: { title: "Radial Position Error [m]" },
+      yaxis: { title: "Touchdown Vertical Speed [m/s]" },
+    }), { responsive: true });
 
     Plotly.newPlot("plotMcProp", [
       { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "#818cf8", line: { color: "#1e1b4b", width: 1 } } },
-    ], {
-      ...PLOT_LAYOUT_BASE,
-      xaxis: { ...PLOT_LAYOUT_BASE.xaxis, title: "Remaining Main Propellant [kg]" },
-      yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Flight Count" },
-    }, { responsive: true });
+    ], plotLayoutBase({
+      xaxis: { title: "Remaining Main Propellant [kg]" },
+      yaxis: { title: "Flight Count" },
+    }), { responsive: true });
   }
 
   function renderWcetAndCert() {
@@ -753,12 +753,11 @@
         { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#38bdf8" } },
         { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#818cf8" } },
         { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#f97316" } },
-      ], {
-        ...PLOT_LAYOUT_BASE,
-        margin: { l: 62, r: 16, t: 22, b: 36 },
+      ], plotLayoutBase({
+        margin: { l: 62, r: 16, t: 22, b: 42 },
         barmode: "group",
+        xaxis: { type: "category" },
         yaxis: {
-          ...PLOT_LAYOUT_BASE.yaxis,
           type: "log",
           range: [-3.1, 1.75],
           tickvals: [0.001, 0.01, 0.1, 1, 10, 20],
@@ -789,7 +788,7 @@
           },
         ],
         legend: { orientation: "h", y: 1.12, x: 0 },
-      }, { responsive: true });
+      }), { responsive: true });
 
       const execUs = (w.udp_sil_loopback.fsw_exec_p99_ms || 0.03) * 1000;
       document.getElementById("wcetKpis").innerHTML = [

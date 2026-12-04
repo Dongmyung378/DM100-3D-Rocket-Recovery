@@ -55,6 +55,8 @@ header.topbar {
   padding: 5px 9px;
   border-radius: 6px;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand h1 {
