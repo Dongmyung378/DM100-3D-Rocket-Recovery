@@ -248,7 +248,7 @@ main {
   position: absolute;
   top: 12px;
   left: 12px;
-  max-width: calc(100% - 265px);
+  max-width: calc(100% - 335px);
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
