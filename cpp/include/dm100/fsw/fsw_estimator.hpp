@@ -932,7 +932,7 @@ private:
 
                     if (allow_gps) {
                         if (vehicle.use_v43_hoverslam_sep && gnc_v2.use_block2_margin_hardening &&
-                            (!pkt.upper_attached)) {
+                            (!gnc_v2.use_asds_landing) && (!pkt.upper_attached)) {
                             for (std::size_t r_idx : {std::size_t{8}, std::size_t{14}}) {
                                 for (std::size_t c_idx = 0; c_idx < 15; ++c_idx) {
                                     if (c_idx != 8 && c_idx != 14) {

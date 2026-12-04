@@ -643,6 +643,7 @@ class CausalEstimator3D:
                         if (
                             self.vehicle.use_v43_hoverslam_sep
                             and self.gnc_v2.use_block2_margin_hardening
+                            and (not self.gnc_v2.use_asds_landing)
                             and (not pkt.upper_attached)
                         ):
                             for r_idx in (8, 14):

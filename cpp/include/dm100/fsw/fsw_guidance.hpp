@@ -3412,10 +3412,18 @@ private:
                 if (w_hold > 1e-4) {
                     const double v_down_floor =
                         0.75 * smoothstep((t_min_eff_ratio - 0.880) / 0.045);
-                    const double v_hold_down = std::max(
-                        -0.8 + v_down_floor,
-                        std::min(v_stage_b_cap, std::max(v_down_floor, 0.28 * (h_vref - 25.0)))
-                    );
+                    double v_hold_down = 0.0;
+                    if (vehicle.use_v43_hoverslam_sep && (!asds_mode_active_) && h_vref < 23.0) {
+                        v_hold_down = std::max(
+                            -0.8 + v_down_floor,
+                            std::min(v_stage_b_cap, 0.28 * (h_vref - 23.0))
+                        );
+                    } else {
+                        v_hold_down = std::max(
+                            -0.8 + v_down_floor,
+                            std::min(v_stage_b_cap, std::max(v_down_floor, 0.28 * (h_vref - 25.0)))
+                        );
+                    }
                     const double vz_hold_des = -v_hold_down;
                     const double az_hold =
                         clamp_val(1.25 * (vz_hold_des - est.vel_enu_m_s[2]), -2.5, a_max_1_net);

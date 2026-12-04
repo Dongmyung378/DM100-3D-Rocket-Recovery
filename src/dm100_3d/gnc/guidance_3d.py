@@ -2491,10 +2491,20 @@ class RtlsController3D:
                 w_hold = w_fuel_h * w_alt_h * w_err_h
                 if w_hold > 1e-4:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
-                    v_hold_down = max(
-                        -0.8 + v_down_floor,
-                        min(v_stage_b_cap, max(v_down_floor, 0.28 * (h_vref - 25.0))),
-                    )
+                    if (
+                        self.vehicle.use_v43_hoverslam_sep
+                        and (not self._asds_mode_active)
+                        and h_vref < 23.0
+                    ):
+                        v_hold_down = max(
+                            -0.8 + v_down_floor,
+                            min(v_stage_b_cap, 0.28 * (h_vref - 23.0)),
+                        )
+                    else:
+                        v_hold_down = max(
+                            -0.8 + v_down_floor,
+                            min(v_stage_b_cap, max(v_down_floor, 0.28 * (h_vref - 25.0))),
+                        )
                     vz_hold_des = -v_hold_down
                     az_hold = max(
                         -2.5,
