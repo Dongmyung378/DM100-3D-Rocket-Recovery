@@ -249,6 +249,7 @@ inline constexpr std::uint32_t kInitUseDualTank = 1u << 14;
 inline constexpr std::uint32_t kInitUseOnlineMpc = 1u << 15;
 inline constexpr std::uint32_t kInitUseCatchTower = 1u << 16;
 inline constexpr std::uint32_t kInitUseV43HoverslamSep = 1u << 17;
+inline constexpr std::uint32_t kInitUseV50FullThermoTvc = 1u << 18;
 
 // Actuator bool_flags bit assignments
 inline constexpr std::uint32_t kActDeployFins = 1u << 0;

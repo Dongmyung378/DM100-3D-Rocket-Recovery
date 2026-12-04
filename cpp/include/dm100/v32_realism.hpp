@@ -369,4 +369,133 @@ public:
     return std::abs(iip_x * uy - iip_y * ux);
 }
 
+// ---------------------------------------------------------------------------
+// 7. v5.0.0 Realistic 500 Hz PWM Solenoid RCS Actuator (25 ms lag + MIB)
+// ---------------------------------------------------------------------------
+class RcsPwmActuatorCpp {
+public:
+    double bank_max_xy_nm{45'000.0};
+    double bank_max_z_nm{12'000.0};
+    double roll_low_bank_nm{1'500.0};
+    double deadband_xy_nm{280.0};
+    double deadband_z_nm{80.0};
+    double valve_tau_s{0.025};
+    Vec3 valve_nm{0.0, 0.0, 0.0};
+    double peak_xy_nm{0.0};
+    double peak_z_nm{0.0};
+    double peak_landing_xy_nm{0.0};
+    int pulse_count{0};
+
+    void reset(double max_xy_nm = 45'000.0, double max_z_nm = 12'000.0) noexcept {
+        bank_max_xy_nm = std::max(1'000.0, max_xy_nm);
+        bank_max_z_nm = std::max(500.0, max_z_nm);
+        valve_nm = {0.0, 0.0, 0.0};
+        peak_xy_nm = 0.0;
+        peak_z_nm = 0.0;
+        peak_landing_xy_nm = 0.0;
+        pulse_count = 0;
+    }
+
+    [[nodiscard]] Vec3 step(
+        double dt_s,
+        const Vec3& cmd_nm,
+        int sub_i,
+        int n_sub,
+        double rcs_prop_kg,
+        bool in_landing_burn = false
+    ) noexcept {
+        const double alpha_v = 1.0 - std::exp(-dt_s / std::max(valve_tau_s, 1e-4));
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double b_max = (i < 2) ? bank_max_xy_nm : bank_max_z_nm;
+            const double db = (i < 2) ? deadband_xy_nm : deadband_z_nm;
+            int k_on = 0;
+            double v_cmd = 0.0;
+            if (rcs_prop_kg > 0.0) {
+                const double u = clamp_val(cmd_nm[i], -b_max, b_max);
+                const double au = std::abs(u);
+                if (au >= db) {
+                    const double b_act =
+                        (i < 2 || au > roll_low_bank_nm) ? b_max : roll_low_bank_nm;
+                    const double duty = clamp_val(au / b_act, 0.0, 1.0);
+                    k_on = static_cast<int>(std::floor(duty * 10.0 + 0.5));
+                    const double sgn = (u >= 0.0) ? 1.0 : -1.0;
+                    if (n_sub >= 4) {
+                        const int slot = static_cast<int>(
+                            std::floor((static_cast<double>(sub_i) * 10.0) /
+                                       static_cast<double>(n_sub))
+                        );
+                        v_cmd = (slot < k_on) ? (sgn * b_act) : 0.0;
+                    } else {
+                        v_cmd = sgn * b_act * (static_cast<double>(k_on) / 10.0);
+                    }
+                }
+            }
+            if (sub_i == 0 && k_on > 0) {
+                ++pulse_count;
+            }
+            valve_nm[i] += (v_cmd - valve_nm[i]) * alpha_v;
+        }
+        const double xy_nrm = std::hypot(valve_nm[0], valve_nm[1]);
+        if (xy_nrm > peak_xy_nm) {
+            peak_xy_nm = xy_nrm;
+        }
+        if (in_landing_burn && xy_nrm > peak_landing_xy_nm) {
+            peak_landing_xy_nm = xy_nrm;
+        }
+        const double az = std::abs(valve_nm[2]);
+        if (az > peak_z_nm) {
+            peak_z_nm = az;
+        }
+        return valve_nm;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 8. v5.0.0 Landing Leg Deployment Aerodynamic Drag & Pitch/Yaw Moment
+// ---------------------------------------------------------------------------
+struct LegAeroOut {
+    Vec3 force_world_n{0.0, 0.0, 0.0};
+    Vec3 torque_body_nm{0.0, 0.0, 0.0};
+    double drag_mag_n{0.0};
+};
+
+[[nodiscard]] inline LegAeroOut compute_leg_deploy_aero_3d(
+    const Vec3& vel_air_enu_m_s,
+    const Mat3& rot_wb,
+    double rho_kg_m3,
+    double gear_extension,
+    double cg_station_m,
+    bool upper_attached
+) noexcept {
+    if (upper_attached || gear_extension <= 0.005 || rho_kg_m3 <= 1e-6) {
+        return {};
+    }
+    const double g_ext = clamp_val(gear_extension, 0.0, 1.0);
+    const double s_th = std::sin(0.5 * kPi * g_ext);
+    const double vx = vel_air_enu_m_s[0];
+    const double vy = vel_air_enu_m_s[1];
+    const double vz = vel_air_enu_m_s[2];
+    const double vb_x = rot_wb[0] * vx + rot_wb[3] * vy + rot_wb[6] * vz;
+    const double vb_y = rot_wb[1] * vx + rot_wb[4] * vy + rot_wb[7] * vz;
+    const double vb_z = rot_wb[2] * vx + rot_wb[5] * vy + rot_wb[8] * vz;
+    const double spd = std::sqrt(vb_x * vb_x + vb_y * vb_y + vb_z * vb_z);
+    if (spd <= 0.05) {
+        return {};
+    }
+    const double q_half_cd = 0.5 * rho_kg_m3 * 1.15 * spd;
+    const double a_ax = 5.80 * (s_th * s_th);
+    const double a_lat = 3.19 * s_th;
+    const double fb_x = -q_half_cd * a_lat * vb_x;
+    const double fb_y = -q_half_cd * a_lat * vb_y;
+    const double fb_z = -q_half_cd * a_ax * vb_z;
+    const double arm_z = (1.4 - 1.1 * s_th) - cg_station_m;
+    const double tau_x = -arm_z * fb_y;
+    const double tau_y = arm_z * fb_x;
+    const double fw_x = rot_wb[0] * fb_x + rot_wb[1] * fb_y + rot_wb[2] * fb_z;
+    const double fw_y = rot_wb[3] * fb_x + rot_wb[4] * fb_y + rot_wb[5] * fb_z;
+    const double fw_z = rot_wb[6] * fb_x + rot_wb[7] * fb_y + rot_wb[8] * fb_z;
+    const double drag_mag = std::sqrt(fb_x * fb_x + fb_y * fb_y + fb_z * fb_z);
+    return {{fw_x, fw_y, fw_z}, {tau_x, tau_y, 0.0}, drag_mag};
+}
+
 }  // namespace dm100::v32

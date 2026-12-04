@@ -407,6 +407,10 @@ struct EpisodeResultCpp {
     // v4.3.0 Stage-2 cold separation clearance & plume impingement telemetry
     double sep_clearance_at_s2_ignition_m{0.0};
     double peak_stage2_plume_force_n{0.0};
+    double peak_rcs_xy_nm{0.0};
+    double peak_landing_rcs_xy_nm{0.0};
+    int rcs_pwm_pulse_count{0};
+    double peak_leg_aero_drag_n{0.0};
 
     // Records
     bool has_separation_time{false};
@@ -542,6 +546,7 @@ public:
     v32::PogoOscillatorCpp pogo_osc_{};
     v32::TpsThermalModelCpp tps_model_{};
     v32::UllageSettlingCpp ullage_state_{};
+    v32::RcsPwmActuatorCpp rcs_pwm_{};
     Stage2PlumeStateCpp stage2_plume_state_{};
     std::uint64_t v32_aux_rng_state_{0};
     bool radar_stuck_latched_{false};
@@ -564,6 +569,10 @@ public:
         pogo_osc_.reset(flags.pogo_freq_hz, flags.pogo_damping_zeta, flags.pogo_coupling_gain);
         tps_model_.reset(288.15);
         ullage_state_.reset(flags.ullage_min_dv_m_s);
+        rcs_pwm_.reset(
+            std::min(vehicle.rcs_torque_limit_nm, 45'000.0),
+            std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
+        );
         v40::ChopstickCatchConfigCpp ch_cfg{};
         ch_cfg.enabled = flags.chopstick_catch_enabled;
         ch_cfg.rail_height_m = flags.chopstick_rail_height_m;
@@ -643,6 +652,9 @@ public:
         res.peak_pogo_g = pogo_osc_.peak_pogo_g;
         res.peak_tps_temp_k = tps_model_.peak_temp_k;
         res.total_heat_load_mj_m2 = tps_model_.total_heat_load_j_m2 * 1e-6;
+        res.peak_rcs_xy_nm = rcs_pwm_.peak_xy_nm;
+        res.peak_landing_rcs_xy_nm = rcs_pwm_.peak_landing_xy_nm;
+        res.rcs_pwm_pulse_count = rcs_pwm_.pulse_count;
         res.sensor_fdir_radar_fault = ctrl->estimator.sensor_fdir_radar_fault;
         res.sensor_fdir_gyro_fault = ctrl->estimator.sensor_fdir_gyro_fault;
         res.sensor_fdir_pyro_isolated = ctrl->estimator.sensor_fdir_pyro_isolated;
@@ -1591,10 +1603,20 @@ private:
                 (has_asds && cmd.mission_mode == abi::MissionModeId::Asds) ? 4.75 : 3.5;
             const bool td_rcs_ok =
                 pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= td_rcs_lim_s);
-            const Vec3 rcs_cmd =
+            Vec3 rcs_cmd =
                 (rcs_prop_kg > 0.0 && (!res.has_touchdown_time || td_rcs_ok))
                     ? cmd.rcs_torque_nm
                     : Vec3{0.0, 0.0, 0.0};
+            if (vehicle.use_v50_full_thermo_tvc) {
+                rcs_cmd = rcs_pwm_.step(
+                    dt,
+                    rcs_cmd,
+                    sub_i,
+                    n_sub,
+                    rcs_prop_kg,
+                    phase == abi::PhaseId::LandingBurn
+                );
+            }
             last_applied_rcs_nm_ = rcs_cmd;
 
             Vec3 extra_wind{0.0, 0.0, 0.0};
@@ -1719,6 +1741,20 @@ private:
             }
 
             Vec3 f_w_ext = ft.force_world_n;
+            if (vehicle.use_v50_full_thermo_tvc && (!upper_attached) && gear_extension > 0.005) {
+                const Vec3 w_lg = plant_wind->at(p_com[2], time_s) + extra_wind;
+                const Vec3 v_air_lg = v_com - w_lg;
+                const auto leg_a = v32::compute_leg_deploy_aero_3d(
+                    v_air_lg, r_wb, rho_cur, gear_extension, mp.cg_station_m, upper_attached
+                );
+                if (leg_a.drag_mag_n > 0.0) {
+                    f_w_ext = f_w_ext + leg_a.force_world_n;
+                    tau_b = tau_b + leg_a.torque_body_nm;
+                    if (leg_a.drag_mag_n > res.peak_leg_aero_drag_n) {
+                        res.peak_leg_aero_drag_n = leg_a.drag_mag_n;
+                    }
+                }
+            }
             if (cluster_side_f_b[0] != 0.0 || cluster_side_f_b[1] != 0.0 || cluster_side_f_b[2] != 0.0) {
                 f_w_ext = f_w_ext + mat3_vec(r_wb, cluster_side_f_b);
             }

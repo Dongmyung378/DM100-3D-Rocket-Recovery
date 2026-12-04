@@ -227,6 +227,7 @@ class DM100VehicleConfig:
     safety: FlightSafetyLimits = field(default_factory=FlightSafetyLimits)
     ascent_gate: AscentGateConfig = field(default_factory=AscentGateConfig)
     use_v43_hoverslam_sep: bool = False
+    use_v50_full_thermo_tvc: bool = False
 
     @property
     def booster_dry_mass_kg(self) -> float:
@@ -376,6 +377,7 @@ class DM100VehicleConfig:
                 separation_min_speed_m_s=1_420.0,
             ),
             use_v43_hoverslam_sep=True,
+            use_v50_full_thermo_tvc=True,
         )
 
 

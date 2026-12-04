@@ -420,7 +420,10 @@ public:
             double gy_raw = std::asin(clamp_val(-res_after_fin[1] / t_lev, -1.0, 1.0));
             double gx_raw = std::asin(clamp_val(res_after_fin[0] / t_lev, -1.0, 1.0));
             if (inp.has_thrust_tilt_cmd) {
-                const double rcs_lim = vehicle.rcs_torque_limit_nm;
+                const double rcs_lim =
+                    vehicle.use_v50_full_thermo_tvc
+                        ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                        : vehicle.rcs_torque_limit_nm;
                 const double des_gy = inp.thrust_tilt_cmd_body_xy[0];
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
                 const double max_step = deg2rad(inp.vb_gimbal_max_step_deg);
@@ -497,11 +500,15 @@ public:
                                  (inp.sizing_thrust_n > 1.0 && t_cur < 0.85 * inp.sizing_thrust_n);
             const Vec3 eff_tvc = use_mid ? tvc_tau_mid : tvc_tau;
             const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc);
-            const Vec3 lims{
-                vehicle.rcs_torque_limit_nm,
-                vehicle.rcs_torque_limit_nm,
-                vehicle.rcs_roll_torque_limit_nm,
-            };
+            const double eff_rcs_xy =
+                vehicle.use_v50_full_thermo_tvc
+                    ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                    : vehicle.rcs_torque_limit_nm;
+            const double eff_rcs_z =
+                vehicle.use_v50_full_thermo_tvc
+                    ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
+                    : vehicle.rcs_roll_torque_limit_nm;
+            const Vec3 lims{eff_rcs_xy, eff_rcs_xy, eff_rcs_z};
             const double i_ref = std::max(i_vec[0], 1.0);
             const double eff_deadband =
                 (has_jam && active_fin_slew)

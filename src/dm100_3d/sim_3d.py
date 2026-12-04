@@ -68,6 +68,7 @@ from dm100_3d.physics import (
     GroundEffect3DSettings,
     IgnitionSettings,
     PogoOscillator3D,
+    RcsPwmActuator3D,
     SensorSuiteV2,
     SensorV2Settings,
     Separation3DSettings,
@@ -88,6 +89,7 @@ from dm100_3d.physics import (
     compute_forces_and_torques_3d,
     compute_ground_effect_3d,
     compute_ground_effect_asds_3d,
+    compute_leg_deploy_aero_3d,
     compute_srp_effects,
     compute_tower_clearance_m,
     compute_transonic_buffet_torque_nm,
@@ -481,6 +483,15 @@ class MuJoCoPlant3D:
         self._tps_model.reset(288.15)
         self._ullage_state = UllageSettlingState3D()
         self._ullage_state.reset(pv2.ullage_min_dv_m_s)
+        self._rcs_pwm = RcsPwmActuator3D()
+        self._rcs_pwm.reset(
+            min(self.vehicle.propulsion.rcs_torque_limit_nm, 45_000.0),
+            min(self.vehicle.propulsion.rcs_roll_torque_limit_nm, 12_000.0),
+        )
+        self.peak_rcs_xy_nm: float = 0.0
+        self.peak_landing_rcs_xy_nm: float = 0.0
+        self.rcs_pwm_pulse_count: int = 0
+        self.peak_leg_aero_drag_n: float = 0.0
         self._v32_aux_rng_state: int = (
             int(self.config.sensor_seed) ^ 0x56333200
         ) & 0xFFFFFFFFFFFFFFFF
@@ -1427,7 +1438,7 @@ class MuJoCoPlant3D:
         g_lim = radians(prop.gimbal_limit_deg)
 
         last_ft = None
-        for _ in range(n_sub):
+        for sub_i in range(n_sub):
             # 1. Update actuator first-order + rate-limited states (or 7-engine fault cluster)
             for i in range(2):
                 dg = cmd.gimbal_rad[i] - self.gimbal[i]
@@ -1562,6 +1573,18 @@ class MuJoCoPlant3D:
                 if (self.rcs_prop_kg > 0.0 and (self.touchdown_time_s is None or td_rcs_ok))
                 else (0.0, 0.0, 0.0)
             )
+            if self.vehicle.use_v50_full_thermo_tvc:
+                rcs_cmd = self._rcs_pwm.step(
+                    dt_s=dt,
+                    cmd_nm=(float(rcs_cmd[0]), float(rcs_cmd[1]), float(rcs_cmd[2])),
+                    sub_i=sub_i,
+                    n_sub=n_sub,
+                    rcs_prop_kg=self.rcs_prop_kg,
+                    in_landing_burn=(self.phase == "landing_burn"),
+                )
+                self.peak_rcs_xy_nm = self._rcs_pwm.peak_xy_nm
+                self.peak_landing_rcs_xy_nm = self._rcs_pwm.peak_landing_xy_nm
+                self.rcs_pwm_pulse_count = self._rcs_pwm.pulse_count
             self._last_applied_rcs_nm = (float(rcs_cmd[0]), float(rcs_cmd[1]), float(rcs_cmd[2]))
 
             extra_wind = (0.0, 0.0, 0.0)
@@ -1719,6 +1742,30 @@ class MuJoCoPlant3D:
                 tau_b[2] += dist.roll_disturbance_torque_nm * env
 
             f_w_ext = np.asarray(ft.force_world_n, dtype=np.float64)
+            if (
+                self.vehicle.use_v50_full_thermo_tvc
+                and (not self.upper_attached)
+                and self.gear_extension > 0.005
+            ):
+                wx_lg, wy_lg, wz_lg = self.wind_lut.at(float(p_com[2]), self.time_s)
+                v_air_lg = (
+                    float(v_com[0]) - (wx_lg + extra_wind[0]),
+                    float(v_com[1]) - (wy_lg + extra_wind[1]),
+                    float(v_com[2]) - (wz_lg + extra_wind[2]),
+                )
+                f_leg_w, tau_leg_b, leg_drag_n = compute_leg_deploy_aero_3d(
+                    vel_air_enu_m_s=v_air_lg,
+                    rot_wb=r_wb,
+                    rho_kg_m3=rho_cur,
+                    gear_extension=self.gear_extension,
+                    cg_station_m=mp.cg_station_m,
+                    upper_attached=self.upper_attached,
+                )
+                if leg_drag_n > 0.0:
+                    f_w_ext = f_w_ext + np.asarray(f_leg_w, dtype=np.float64)
+                    tau_b = tau_b + np.asarray(tau_leg_b, dtype=np.float64)
+                    if leg_drag_n > self.peak_leg_aero_drag_n:
+                        self.peak_leg_aero_drag_n = leg_drag_n
             if cluster_side_f_b != (0.0, 0.0, 0.0):
                 f_w_ext = f_w_ext + r_wb @ np.asarray(cluster_side_f_b, dtype=np.float64)
             if ullage_thr_now > 0.0:
@@ -2825,6 +2872,16 @@ class MuJoCoPlant3D:
                     "total_heat_load_mj_m2": self.total_heat_load_mj_m2,
                     "max_fts_corridor_err_m": self.max_fts_corridor_err_m,
                     "launch_azimuth_deg": pv2.launch_azimuth_deg,
+                    **(
+                        {
+                            "peak_rcs_xy_nm": self.peak_rcs_xy_nm,
+                            "peak_landing_rcs_xy_nm": self.peak_landing_rcs_xy_nm,
+                            "rcs_pwm_pulse_count": self.rcs_pwm_pulse_count,
+                            "peak_leg_aero_drag_n": self.peak_leg_aero_drag_n,
+                        }
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else {}
+                    ),
                 }
                 if has_v32_phys
                 else None

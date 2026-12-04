@@ -11,8 +11,8 @@ Exact IEEE-754 float64 mirror of `cpp/include/dm100/v32_realism.hpp`:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from math import ceil, cos, exp, hypot, pi, radians, sin, sqrt
+from dataclasses import dataclass, field
+from math import ceil, cos, exp, floor, hypot, pi, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -342,3 +342,130 @@ def compute_ascent_iip_cross_track_m(
     ux = sin(az)
     uy = cos(az)
     return abs(iip_x * uy - iip_y * ux)
+
+
+@dataclass(slots=True)
+class RcsPwmActuator3D:
+    """Realistic 500 Hz PWM solenoid RCS actuator with 25 ms valve lag, MIB deadband, and bank cap.
+
+    Exact IEEE-754 float64 mirror of `dm100::v32::RcsPwmActuatorCpp`.
+    """
+
+    bank_max_xy_nm: float = 45_000.0
+    bank_max_z_nm: float = 12_000.0
+    roll_low_bank_nm: float = 1_500.0
+    deadband_xy_nm: float = 280.0
+    deadband_z_nm: float = 80.0
+    valve_tau_s: float = 0.025
+    valve_nm: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    peak_xy_nm: float = 0.0
+    peak_z_nm: float = 0.0
+    peak_landing_xy_nm: float = 0.0
+    pulse_count: int = 0
+
+    def reset(
+        self,
+        bank_max_xy_nm: float = 45_000.0,
+        bank_max_z_nm: float = 12_000.0,
+    ) -> None:
+        self.bank_max_xy_nm = max(1_000.0, bank_max_xy_nm)
+        self.bank_max_z_nm = max(500.0, bank_max_z_nm)
+        self.valve_nm = [0.0, 0.0, 0.0]
+        self.peak_xy_nm = 0.0
+        self.peak_z_nm = 0.0
+        self.peak_landing_xy_nm = 0.0
+        self.pulse_count = 0
+
+    def step(
+        self,
+        dt_s: float,
+        cmd_nm: tuple[float, float, float],
+        sub_i: int,
+        n_sub: int,
+        rcs_prop_kg: float,
+        in_landing_burn: bool = False,
+    ) -> tuple[float, float, float]:
+        """Advance solenoid valves and return realized body-frame RCS torque [N*m]."""
+        alpha_v = 1.0 - exp(-dt_s / max(self.valve_tau_s, 1e-4))
+        for i in range(3):
+            b_max = self.bank_max_xy_nm if i < 2 else self.bank_max_z_nm
+            db = self.deadband_xy_nm if i < 2 else self.deadband_z_nm
+            k_on = 0
+            if rcs_prop_kg <= 0.0:
+                v_cmd = 0.0
+            else:
+                u = _clamp(float(cmd_nm[i]), -b_max, b_max)
+                au = abs(u)
+                if au < db:
+                    v_cmd = 0.0
+                else:
+                    b_act = (
+                        b_max
+                        if (i < 2 or au > self.roll_low_bank_nm)
+                        else self.roll_low_bank_nm
+                    )
+                    duty = _clamp(au / b_act, 0.0, 1.0)
+                    k_on = int(floor(duty * 10.0 + 0.5))
+                    sgn = 1.0 if u >= 0.0 else -1.0
+                    if n_sub >= 4:
+                        slot = int(floor((float(sub_i) * 10.0) / float(n_sub)))
+                        v_cmd = (sgn * b_act) if (slot < k_on) else 0.0
+                    else:
+                        v_cmd = sgn * b_act * (float(k_on) / 10.0)
+            if sub_i == 0 and k_on > 0:
+                self.pulse_count += 1
+            self.valve_nm[i] += (v_cmd - self.valve_nm[i]) * alpha_v
+
+        tx, ty, tz = self.valve_nm[0], self.valve_nm[1], self.valve_nm[2]
+        xy_nrm = hypot(tx, ty)
+        if xy_nrm > self.peak_xy_nm:
+            self.peak_xy_nm = xy_nrm
+        if in_landing_burn and xy_nrm > self.peak_landing_xy_nm:
+            self.peak_landing_xy_nm = xy_nrm
+        az = abs(tz)
+        if az > self.peak_z_nm:
+            self.peak_z_nm = az
+        return (tx, ty, tz)
+
+
+def compute_leg_deploy_aero_3d(
+    vel_air_enu_m_s: tuple[float, float, float],
+    rot_wb: NDArray[np.float64],
+    rho_kg_m3: float,
+    gear_extension: float,
+    cg_station_m: float,
+    upper_attached: bool,
+) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
+    """3D aerodynamic drag force & pitching/yawing moment from 4 deploying A-frame legs.
+
+    Exact IEEE-754 float64 mirror of `dm100::v32::compute_leg_deploy_aero_3d`.
+    Returns `(force_world_n, torque_body_nm, drag_mag_n)`.
+    """
+    if upper_attached or gear_extension <= 0.005 or rho_kg_m3 <= 1e-6:
+        return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0)
+    g_ext = _clamp(gear_extension, 0.0, 1.0)
+    s_th = sin(0.5 * pi * g_ext)
+    vx, vy, vz = float(vel_air_enu_m_s[0]), float(vel_air_enu_m_s[1]), float(vel_air_enu_m_s[2])
+    r00, r01, r02 = float(rot_wb[0, 0]), float(rot_wb[0, 1]), float(rot_wb[0, 2])
+    r10, r11, r12 = float(rot_wb[1, 0]), float(rot_wb[1, 1]), float(rot_wb[1, 2])
+    r20, r21, r22 = float(rot_wb[2, 0]), float(rot_wb[2, 1]), float(rot_wb[2, 2])
+    vb_x = r00 * vx + r10 * vy + r20 * vz
+    vb_y = r01 * vx + r11 * vy + r21 * vz
+    vb_z = r02 * vx + r12 * vy + r22 * vz
+    spd = sqrt(vb_x * vb_x + vb_y * vb_y + vb_z * vb_z)
+    if spd <= 0.05:
+        return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0)
+    q_half_cd = 0.5 * rho_kg_m3 * 1.15 * spd
+    a_ax = 5.80 * (s_th * s_th)
+    a_lat = 3.19 * s_th
+    fb_x = -q_half_cd * a_lat * vb_x
+    fb_y = -q_half_cd * a_lat * vb_y
+    fb_z = -q_half_cd * a_ax * vb_z
+    arm_z = (1.4 - 1.1 * s_th) - cg_station_m
+    tau_x = -arm_z * fb_y
+    tau_y = arm_z * fb_x
+    fw_x = r00 * fb_x + r01 * fb_y + r02 * fb_z
+    fw_y = r10 * fb_x + r11 * fb_y + r12 * fb_z
+    fw_z = r20 * fb_x + r21 * fb_y + r22 * fb_z
+    drag_mag = sqrt(fb_x * fb_x + fb_y * fb_y + fb_z * fb_z)
+    return ((fw_x, fw_y, fw_z), (tau_x, tau_y, 0.0), drag_mag)

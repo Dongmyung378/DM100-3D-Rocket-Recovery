@@ -125,9 +125,11 @@ from dm100_3d.physics.turbulence_3d import (
 )
 from dm100_3d.physics.v32_realism import (
     PogoOscillator3D,
+    RcsPwmActuator3D,
     TpsThermalModel1D,
     UllageSettlingState3D,
     compute_ascent_iip_cross_track_m,
+    compute_leg_deploy_aero_3d,
     compute_tower_clearance_m,
     compute_transonic_buffet_torque_nm,
     compute_transonic_cp_shift_m,
@@ -181,6 +183,7 @@ __all__ = [
     "IgnitionSettings",
     "J2OrbitAudit",
     "PogoOscillator3D",
+    "RcsPwmActuator3D",
     "SensorSuiteV2",
     "SensorV2Settings",
     "Separation3DSettings",
@@ -205,6 +208,7 @@ __all__ = [
     "Wind3DLUT",
     "audit_j2_orbit_one_rev",
     "compute_ascent_iip_cross_track_m",
+    "compute_leg_deploy_aero_3d",
     "compute_base_slant_radar_range_m",
     "compute_body_aero_3d",
     "compute_coriolis_and_centrifugal_3d",

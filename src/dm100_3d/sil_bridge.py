@@ -140,6 +140,7 @@ _INIT_USE_DUAL_TANK = 1 << 14
 _INIT_USE_ONLINE_MPC = 1 << 15
 _INIT_USE_CATCH_TOWER = 1 << 16
 _INIT_USE_V43_HOVERSLAM_SEP = 1 << 17
+_INIT_USE_V50_FULL_THERMO_TVC = 1 << 18
 
 _ACT_DEPLOY_FINS = 1 << 0
 _ACT_DEPLOY_GEAR = 1 << 1
@@ -269,6 +270,8 @@ def encode_init_req(
         bf |= _INIT_USE_CATCH_TOWER
     if vehicle.use_v43_hoverslam_sep:
         bf |= _INIT_USE_V43_HOVERSLAM_SEP
+    if vehicle.use_v50_full_thermo_tvc:
+        bf |= _INIT_USE_V50_FULL_THERMO_TVC
 
     return INIT_REQ_STRUCT.pack(
         float(atmo.latitude_deg),
@@ -378,6 +381,7 @@ def decode_init_req(
             separation_min_speed_m_s=float(d[26]),
         ),
         use_v43_hoverslam_sep=bool(bf & _INIT_USE_V43_HOVERSLAM_SEP),
+        use_v50_full_thermo_tvc=bool(bf & _INIT_USE_V50_FULL_THERMO_TVC),
     )
     atmo = Atmosphere3DSettings(
         latitude_deg=float(d[0]),
