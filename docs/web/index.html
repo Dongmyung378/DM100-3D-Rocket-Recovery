@@ -7,14 +7,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4.2.1b" />
+  <link rel="stylesheet" href="styles.css?v=4.2.1c" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-badge">DM100-R · v4.2.1</div>
+      <div class="brand-badge"><span class="status-dot" aria-hidden="true"></span>DM100-R · v4.2.1</div>
       <div>
         <h1>100t Earth Reusable Launch Vehicle — 6DOF GNC &amp; V&amp;V Explorer</h1>
         <p>ABI 420 Native C++20 DM42 UDP FSW · 10k Full-Realism RTLS · 2k Wet ASDS+TPS · Polar SSO · Stage 2 PEG + Fairing + Deorbit</p>
@@ -34,7 +34,7 @@
     <section id="tab-replay" class="tab-panel active">
       <div class="mission-bar">
         <div class="pill-group" id="missionPills"></div>
-        <div style="font-size:0.78rem; color:var(--muted);">
+        <div class="hint-text">
           Drag to orbit · Scroll to zoom · Switch camera presets top-right
         </div>
       </div>
@@ -96,7 +96,7 @@
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div style="font-size:0.78rem; color:var(--muted);">
+        <div class="hint-text">
           Real Single-SHA (f388d56) DM100-R Earth Monte Carlo archives — 12,360 / 12,360 (100.00%) PASS (hover any dot for flight telemetry)
         </div>
       </div>
@@ -189,6 +189,6 @@ print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
     </section>
   </main>
 
-  <script src="app.js?v=4.2.1b"></script>
+  <script src="app.js?v=4.2.1c"></script>
 </body>
 </html>

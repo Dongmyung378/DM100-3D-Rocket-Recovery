@@ -24,12 +24,12 @@
   function plotLayoutBase(extra = {}) {
     return {
       paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "rgba(9,14,26,0.75)",
-      font: { family: "Space Grotesk, sans-serif", color: "#cfe0ff", size: 11 },
-      margin: { l: 48, r: 16, t: 18, b: 34 },
+      plot_bgcolor: "rgba(6,8,11,0.92)",
+      font: { family: "JetBrains Mono, Space Grotesk, monospace", color: "#cfd6e0", size: 10.5 },
+      margin: { l: 50, r: 16, t: 18, b: 36 },
       ...extra,
-      xaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66", ...(extra.xaxis || {}) },
-      yaxis: { gridcolor: "#1c2a46", zerolinecolor: "#293d66", ...(extra.yaxis || {}) },
+      xaxis: { gridcolor: "#181d26", zerolinecolor: "#2c3442", linecolor: "#222936", ...(extra.xaxis || {}) },
+      yaxis: { gridcolor: "#181d26", zerolinecolor: "#2c3442", linecolor: "#222936", ...(extra.yaxis || {}) },
     };
   }
 
@@ -536,21 +536,30 @@
 
     Plotly.newPlot(
       "plotAlt",
-      [{ x: ts, y: alts, type: "scatter", mode: "lines", line: { color: "#38bdf8", width: 2 }, name: "Altitude [km]" }],
+      [{
+        x: ts,
+        y: alts,
+        type: "scatter",
+        mode: "lines",
+        fill: "tozeroy",
+        fillcolor: "rgba(103,232,249,0.06)",
+        line: { color: "#67e8f9", width: 2 },
+        name: "Altitude [km]",
+      }],
       plotLayoutBase({ yaxis: { title: "Alt [km]" }, xaxis: { title: "Time [s]" } }),
       { displayModeBar: false, responsive: true }
     );
     Plotly.newPlot(
       "plotVelThr",
       [
-        { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#a78bfa", width: 2 }, name: "Speed [m/s]" },
-        { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#f97316", width: 1.6 }, name: "Throttle [%]" },
+        { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#f5f7fa", width: 2 }, name: "Speed [m/s]" },
+        { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#f59e0b", width: 1.6 }, name: "Throttle [%]" },
       ],
       plotLayoutBase({
-        margin: { l: 48, r: 44, t: 18, b: 34 },
+        margin: { l: 50, r: 46, t: 18, b: 36 },
         xaxis: { title: "Time [s]" },
         yaxis: { title: "Speed [m/s]" },
-        yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#f97316" },
+        yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#f59e0b" },
         legend: { orientation: "h", y: 1.15, x: 0 },
       }),
       { displayModeBar: false, responsive: true }
@@ -702,12 +711,12 @@
     const ringRadii = maxR <= 4 ? [0.5, 1.0, 2.0] : [2.0, 5.0, 15.0];
     const shapes = ringRadii.map((r) => ({
       type: "circle", x0: -r, y0: -r, x1: r, y1: r,
-      line: { color: "rgba(148,163,184,0.45)", width: 1, dash: "dot" },
+      line: { color: "rgba(255,255,255,0.20)", width: 1, dash: "dot" },
     }));
 
     Plotly.newPlot("plotMcBullseye", [
-      { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#38bdf8", opacity: 0.65 } },
-      { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#ef4444", symbol: "x" } },
+      { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#67e8f9", opacity: 0.72 } },
+      { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#f87171", symbol: "x" } },
     ], plotLayoutBase({
       shapes,
       xaxis: { title: "East Error [m]", range: [-maxR, maxR] },
@@ -723,8 +732,8 @@
         type: "scattergl",
         marker: {
           size: mc.total > 2000 ? 3.5 : 6,
-          color: mc.ok.map((o) => (o ? "#22c55e" : "#ef4444")),
-          opacity: 0.65,
+          color: mc.ok.map((o) => (o ? "#34d399" : "#f87171")),
+          opacity: 0.7,
         },
       },
     ], plotLayoutBase({
@@ -733,7 +742,7 @@
     }), { responsive: true });
 
     Plotly.newPlot("plotMcProp", [
-      { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "#818cf8", line: { color: "#1e1b4b", width: 1 } } },
+      { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "rgba(103,232,249,0.72)", line: { color: "#0b0d11", width: 1 } } },
     ], plotLayoutBase({
       xaxis: { title: "Remaining Main Propellant [kg]" },
       yaxis: { title: "Flight Count" },
@@ -750,11 +759,11 @@
       const mx = [w.cbf_qp_cpp.max_ms, w.udp_sil_loopback.max_ms, w.fsw_50hz_tick.max_ms, mpcTrk.max_ms, w.combined_peak_tick.max_ms];
       const fmtDur = (ms) => (ms < 0.1 ? `${(ms * 1000).toFixed(2)} us` : `${ms.toFixed(3)} ms`);
       Plotly.newPlot("plotWcet", [
-        { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#38bdf8" } },
-        { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#818cf8" } },
-        { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#f97316" } },
+        { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#67e8f9" } },
+        { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#e2e8f0" } },
+        { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#f59e0b" } },
       ], plotLayoutBase({
-        margin: { l: 62, r: 16, t: 22, b: 42 },
+        margin: { l: 64, r: 16, t: 22, b: 42 },
         barmode: "group",
         xaxis: { type: "category" },
         yaxis: {
@@ -772,7 +781,7 @@
             x1: 1,
             y0: 20,
             y1: 20,
-            line: { color: "rgba(239,68,68,0.7)", width: 1.5, dash: "dash" },
+            line: { color: "rgba(248,113,113,0.75)", width: 1.5, dash: "dash" },
           },
         ],
         annotations: [
