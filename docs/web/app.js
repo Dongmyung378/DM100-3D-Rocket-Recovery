@@ -19,7 +19,7 @@
   let finFoldPivots = [], finDeflectPivots = [], legPivots = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
-  let skyDomeMesh, skyUniforms, starPoints, oceanTex, impingementMesh, envFog;
+  let skyDomeMesh, skyUniforms, starPoints, oceanUniforms, impingementMesh, envFog;
   let orbitTheta = 0.78, orbitPhi = 1.12, orbitRadius = 74.0;
   let dragging = false, lastX = 0, lastY = 0;
 
@@ -143,36 +143,66 @@
     return new THREE.CanvasTexture(c);
   }
 
-  function makeOceanWaveTexture() {
-    const c = document.createElement("canvas");
-    c.width = 512;
-    c.height = 512;
-    const ctx = c.getContext("2d");
-    ctx.fillStyle = "#0b2540";
-    ctx.fillRect(0, 0, 512, 512);
-    // Layered subtle Atlantic swells & foam glints (tileable)
-    for (let i = 0; i < 420; i++) {
-      const x = (i * 137.5) % 512;
-      const y = (i * 293.3) % 512;
-      const w = 26 + (i % 44);
-      const h = 3 + (i % 5);
-      const shade = i % 3 === 0 ? "rgba(130, 175, 210, 0.11)" : "rgba(4, 18, 34, 0.24)";
-      ctx.fillStyle = shade;
-      ctx.beginPath();
-      ctx.ellipse(x, y, w, h, 0.12, 0, Math.PI * 2);
-      ctx.fill();
-      if (x + w > 512) {
-        ctx.beginPath();
-        ctx.ellipse(x - 512, y, w, h, 0.12, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(900, 900);
-    tex.anisotropy = 8;
-    return tex;
+  function buildOceanWaterMaterial() {
+    oceanUniforms = {
+      uTime: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.48, 0.62, 0.42).normalize() },
+      uCamPos: { value: new THREE.Vector3() },
+      uSpace: { value: 0.0 },
+    };
+    return new THREE.ShaderMaterial({
+      uniforms: oceanUniforms,
+      fog: false,
+      vertexShader: [
+        "varying vec3 vWorldPos;",
+        "void main() {",
+        "  vec4 wp = modelMatrix * vec4(position, 1.0);",
+        "  vWorldPos = wp.xyz;",
+        "  gl_Position = projectionMatrix * viewMatrix * wp;",
+        "}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec3 vWorldPos;",
+        "uniform float uTime;",
+        "uniform vec3 uSunDir;",
+        "uniform vec3 uCamPos;",
+        "uniform float uSpace;",
+        "float waveH(vec2 p, float t) {",
+        "  float h = 0.0;",
+        "  h += sin(dot(p, vec2(0.085, 0.052)) + t * 0.95) * 0.42;",
+        "  h += sin(dot(p, vec2(-0.043, 0.118)) + t * 1.25) * 0.30;",
+        "  h += sin(dot(p, vec2(0.21, -0.17)) + t * 1.75) * 0.14;",
+        "  h += sin(dot(p, vec2(-0.34, -0.26)) + t * 2.15) * 0.08;",
+        "  h += sin(dot(p, vec2(0.57, 0.41)) - t * 2.60) * 0.04;",
+        "  return h;",
+        "}",
+        "void main() {",
+        "  vec2 p = vWorldPos.xz;",
+        "  vec3 viewVec = uCamPos - vWorldPos;",
+        "  float dist = length(viewVec);",
+        "  vec3 V = viewVec / max(dist, 0.001);",
+        "  float eps = 0.45;",
+        "  float h0 = waveH(p, uTime);",
+        "  float hx = waveH(p + vec2(eps, 0.0), uTime);",
+        "  float hz = waveH(p + vec2(0.0, eps), uTime);",
+        "  float detailFade = 1.0 / (1.0 + dist * 0.0018);",
+        "  vec3 N = normalize(vec3((h0 - hx) * 0.24 * detailFade, 1.0, (h0 - hz) * 0.24 * detailFade));",
+        "  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6);",
+        "  vec3 deepWater = vec3(0.025, 0.095, 0.175);",
+        "  vec3 shallowCrest = vec3(0.055, 0.175, 0.285);",
+        "  vec3 waterBase = mix(deepWater, shallowCrest, clamp(h0 * 0.45 + 0.5, 0.0, 1.0));",
+        "  vec3 skyRefl = mix(vec3(0.28, 0.42, 0.56), vec3(0.03, 0.07, 0.14), uSpace);",
+        "  vec3 col = mix(waterBase, skyRefl, clamp(fresnel * 0.82 + 0.08, 0.0, 0.88));",
+        "  vec3 H = normalize(uSunDir + V);",
+        "  float spec = pow(max(dot(N, H), 0.0), 110.0) * 0.55 * detailFade;",
+        "  col += vec3(1.0, 0.93, 0.80) * spec;",
+        "  vec3 horizonCol = mix(vec3(0.36, 0.49, 0.62), vec3(0.045, 0.125, 0.24), uSpace);",
+        "  float fogAmt = 1.0 - exp(-dist * mix(0.00022, 0.000005, uSpace));",
+        "  col = mix(col, horizonCol, clamp(fogAmt, 0.0, 1.0));",
+        "  gl_FragColor = vec4(col, 1.0);",
+        "}",
+      ].join("\n"),
+    });
   }
 
   function makeBargeDeckTexture() {
@@ -840,7 +870,7 @@
     leftArmMesh = null;
     rightArmMesh = null;
     carriageMesh = null;
-    oceanTex = null;
+    oceanUniforms = null;
     impingementMesh = null;
 
     const env = mission.environment;
@@ -867,15 +897,9 @@
     } else if (env === "asds_ocean") {
       scene.background = new THREE.Color(0x162d47);
       if (envFog) envFog.color.setHex(0x4e6c88);
-      oceanTex = makeOceanWaveTexture();
       const ocean = new THREE.Mesh(
-        new THREE.PlaneGeometry(160000, 160000),
-        new THREE.MeshStandardMaterial({
-          map: oceanTex,
-          color: 0xffffff,
-          metalness: 0.12,
-          roughness: 0.58,
-        })
+        new THREE.PlaneGeometry(180000, 180000),
+        buildOceanWaterMaterial()
       );
       ocean.rotation.x = -Math.PI / 2;
       envGroup.add(ocean);
@@ -969,19 +993,34 @@
         envGroup.add(pole, head, lamp);
       });
 
-      // Distant strongback / umbilical service tower silhouette for realistic ground scale
+      // Distant launch umbilical / lightning-protection service tower with lattice collars & beacon
       if (env !== "chopstick_tower") {
-        const sTower = new THREE.Mesh(
-          new THREE.BoxGeometry(4.2, 36.0, 4.2),
-          new THREE.MeshStandardMaterial({ color: 0x2d3a4b, metalness: 0.5, roughness: 0.55 })
-        );
-        sTower.position.set(-54, 18.0, -38);
+        const towerGroup = new THREE.Group();
+        towerGroup.position.set(-54, 0, -38);
+        const steelMat = new THREE.MeshStandardMaterial({ color: 0x3b4858, metalness: 0.55, roughness: 0.50 });
         const sBase = new THREE.Mesh(
           new THREE.BoxGeometry(14, 3.2, 12),
-          new THREE.MeshStandardMaterial({ color: 0x3d4652, roughness: 0.88 })
+          new THREE.MeshStandardMaterial({ color: 0x434d59, roughness: 0.88 })
         );
-        sBase.position.set(-54, 1.6, -38);
-        envGroup.add(sTower, sBase);
+        sBase.position.y = 1.6;
+        towerGroup.add(sBase);
+        [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]].forEach(([cx, cz]) => {
+          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 36.0, 8), steelMat);
+          col.position.set(cx, 19.6, cz);
+          towerGroup.add(col);
+        });
+        for (let lv = 6; lv <= 36; lv += 6) {
+          const ring = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.35, 4.1), steelMat);
+          ring.position.y = lv;
+          towerGroup.add(ring);
+        }
+        const redBeacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.38, 10, 10),
+          new THREE.MeshBasicMaterial({ color: 0xef4444 })
+        );
+        redBeacon.position.y = 38.4;
+        towerGroup.add(redBeacon);
+        envGroup.add(towerGroup);
       }
 
       if (env === "chopstick_tower") {
@@ -1321,9 +1360,9 @@
       }
     }
 
-    // Gentle ocean wave shimmer
-    if (oceanTex) {
-      oceanTex.offset.set((nowMs * 0.000018) % 1, (nowMs * 0.000011) % 1);
+    // Update procedural ocean shader time & camera uniforms
+    if (oceanUniforms) {
+      oceanUniforms.uTime.value = nowMs * 0.001;
     }
 
     if (leftArmMesh && rightArmMesh) {
@@ -1373,6 +1412,10 @@
     if (skyDomeMesh) {
       skyDomeMesh.position.copy(camera.position);
       if (skyUniforms) skyUniforms.uSpace.value = spaceFrac;
+    }
+    if (oceanUniforms) {
+      oceanUniforms.uCamPos.value.copy(camera.position);
+      oceanUniforms.uSpace.value = spaceFrac;
     }
     if (starPoints) {
       starPoints.position.copy(camera.position);
