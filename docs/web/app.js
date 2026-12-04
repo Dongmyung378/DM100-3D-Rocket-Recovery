@@ -17,7 +17,7 @@
   let rocketGroup, plumeGroup, plumeOuterMesh, plumeLight, rcsGroup;
   let plumeOuterUniforms, plumeJetMeshes = [], plumeJetUniforms, s2PlumeUniforms, rcsUniforms, rcsMounts = [];
   let finGroup, legGroup, pinRingMesh, upperMesh;
-  let finFoldPivots = [], finDeflectPivots = [], legPivots = [], legPistonGroups = [], legPistonRods = [];
+  let finFoldPivots = [], finDeflectPivots = [], legPivots = [], footPivots = [], legPistonGroups = [], legPistonRods = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
   let skyDomeMesh, skyUniforms, starPoints, oceanMesh, oceanUniforms, impingementMesh, steamCloudGroup, strongbackArmPivot, envFog;
@@ -709,12 +709,15 @@
     }
     rocketGroup.add(finGroup);
 
-    // 4 Heavy-Duty Falcon-Style Carbon A-Frame Landing Legs + Dynamic Telescoping Hydraulic Pistons
+    // 4 Heavy-Duty Falcon-Style Carbon A-Frame Landing Legs + Telescoping Pistons + Self-Leveling Footpads
+    // At legAng=0.905 rad & legLen=3.12 m with horizontal self-leveling footPivot:
+    // footSole bottom = 1.15 - 3.12*cos(0.905) - 0.11 = -0.887 m -> rests 100% flat on pad/deck (0.89..0.92 m)!
     legGroup = new THREE.Group();
     legPivots = [];
+    footPivots = [];
     legPistonGroups = [];
     legPistonRods = [];
-    const legLen = Math.hypot(2.46, 2.11); // 3.24 m -> deployed foot radius 4.01 m, y = -0.96 m
+    const legLen = 3.12;
     const legDarkMat = new THREE.MeshStandardMaterial({ color: 0x151b24, metalness: 0.42, roughness: 0.44 });
     const legTrimMat = new THREE.MeshStandardMaterial({ color: 0x2b3544, metalness: 0.62, roughness: 0.36 });
     const soleMat = new THREE.MeshStandardMaterial({ color: 0x0f1319, roughness: 0.90 });
@@ -774,17 +777,21 @@
       clevis.position.set(0.0, -1.85, 0.0);
       pivot.add(clevis);
 
-      // Heavy articulated ankle joint + wide octagonal crush-core footpad (r = 0.60 m)
+      // Heavy articulated ankle joint + self-leveling horizontal octagonal crush-core footpad
       const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.28, 10), titanMat);
       ankle.position.y = -legLen + 0.14;
-      const footUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.60, 0.14, 8), legTrimMat);
-      footUpper.position.y = -legLen;
-      const footSole = new THREE.Mesh(new THREE.CylinderGeometry(0.61, 0.62, 0.08, 8), soleMat);
-      footSole.position.y = -legLen - 0.10;
-      pivot.add(ankle, footUpper, footSole);
+      const footPivot = new THREE.Group();
+      footPivot.position.y = -legLen;
+      const footUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 0.12, 8), legTrimMat);
+      footUpper.position.y = 0.0;
+      const footSole = new THREE.Mesh(new THREE.CylinderGeometry(0.60, 0.62, 0.06, 8), soleMat);
+      footSole.position.y = -0.08;
+      footPivot.add(footUpper, footSole);
+      pivot.add(ankle, footPivot);
 
       mount.add(pivot);
       legPivots.push(pivot);
+      footPivots.push(footPivot);
       legGroup.add(mount);
     }
     rocketGroup.add(legGroup);
@@ -965,28 +972,28 @@
     const lcGroup = new THREE.Group();
     lcGroup.position.set(centerPos3.x, 0, centerPos3.z);
 
-    // Coastal peninsula headland rising cleanly out of the Atlantic shoreline
+    // Coastal headland rising above Atlantic sea level (ocean at y=-0.85 m) while LC-01 top sits at EXACT y=0.00 m!
     const sandShore = new THREE.Mesh(
       new THREE.CylinderGeometry(245, 290, 0.9, 56),
       new THREE.MeshStandardMaterial({ color: 0x3f433d, roughness: 0.96, metalness: 0.02 })
     );
-    sandShore.position.y = -0.35;
+    sandShore.position.y = -0.82;
     const headland = new THREE.Mesh(
-      new THREE.CylinderGeometry(195, 232, 1.15, 56),
+      new THREE.CylinderGeometry(195, 232, 0.95, 56),
       new THREE.MeshStandardMaterial({ color: 0x1e2b26, roughness: 0.95, metalness: 0.02 })
     );
-    headland.position.y = -0.18;
+    headland.position.y = -0.60;
     lcGroup.add(sandShore, headland);
 
-    // Perimeter concrete spaceport apron + blast berm
+    // Concrete spaceport apron flush just beneath LC-01 pad (top at y = -0.05 m)
     const apron = new THREE.Mesh(
-      new THREE.CylinderGeometry(58, 64, 0.28, 56),
+      new THREE.CylinderGeometry(58, 64, 0.24, 56),
       new THREE.MeshStandardMaterial({ color: 0x37404b, roughness: 0.90 })
     );
-    apron.position.y = 0.44;
+    apron.position.y = -0.17;
     lcGroup.add(apron);
 
-    // Main Launch & Recovery Pad (LC-01) — clean weathered concrete circle with markings
+    // Main Launch & Recovery Pad (LC-01) — top face at EXACT physics ground y = 0.000 m (zero foot sinking!)
     const lcPadTex = makeLandingPadTexture(padLabel);
     const lcPad = new THREE.Mesh(
       new THREE.CylinderGeometry(21, 22.5, 0.22, 48),
@@ -996,7 +1003,7 @@
         new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.88 }),
       ]
     );
-    lcPad.position.y = 0.56;
+    lcPad.position.y = -0.11;
     lcGroup.add(lcPad);
 
     // Steel Lattice Strongback Launch & Umbilical Tower (21.4 m clear of pad center for safe RTLS landings!)
@@ -1004,21 +1011,21 @@
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0x67727e, roughness: 0.88 });
     const tx = -16.5, tz = -13.5;
     const towerBase = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.4, 7.2), concreteMat);
-    towerBase.position.set(tx, 1.0, tz);
+    towerBase.position.set(tx, 0.55, tz);
     lcGroup.add(towerBase);
     [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]].forEach(([cx, cz]) => {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.24, 38.0, 8), steelMat);
-      col.position.set(tx + cx, 20.6, tz + cz);
+      col.position.set(tx + cx, 20.0, tz + cz);
       lcGroup.add(col);
     });
     for (let lv = 6; lv <= 38; lv += 6.4) {
       const ring = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.36, 4.5), steelMat);
-      ring.position.set(tx, lv, tz);
+      ring.position.set(tx, lv - 0.5, tz);
       lcGroup.add(ring);
     }
-    // Retractable upper umbilical swing arm (retracts cleanly after liftoff t > 0.5 s!)
+    // Retractable upper umbilical swing arm (retracts cleanly after liftoff t > 0.3 s!)
     strongbackArmPivot = new THREE.Group();
-    strongbackArmPivot.position.set(tx + 1.8, 26.5, tz + 1.4);
+    strongbackArmPivot.position.set(tx + 1.8, 26.0, tz + 1.4);
     const armLen = Math.hypot(-tx - 3.6, -tz - 2.9);
     const armBeam = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.72, 1.15), steelMat);
     armBeam.position.set(armLen * 0.5, 0, 0);
@@ -1030,25 +1037,25 @@
       new THREE.SphereGeometry(0.42, 10, 10),
       new THREE.MeshBasicMaterial({ color: 0xef4444 })
     );
-    towerBeacon.position.set(tx, 40.4, tz);
+    towerBeacon.position.set(tx, 39.8, tz);
     lcGroup.add(towerBeacon);
 
-    // LOX & LCH4 Cryogenic Propellant Tank Farm (2 white spheres + horizontal tank + pipe rack)
+    // LOX & LCH4 Cryogenic Propellant Tank Farm
     const tankWhiteMat = new THREE.MeshStandardMaterial({ color: 0xe9eef4, metalness: 0.16, roughness: 0.42 });
     [[-46, 20], [-32, 34]].forEach(([sx, sz]) => {
       const sph = new THREE.Mesh(new THREE.SphereGeometry(5.2, 24, 16), tankWhiteMat);
-      sph.position.set(sx, 7.6, sz);
+      sph.position.set(sx, 7.0, sz);
       lcGroup.add(sph);
       for (let k = 0; k < 4; k++) {
         const a = (k * Math.PI) / 2 + Math.PI / 4;
         const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 6.2, 8), steelMat);
-        leg.position.set(sx + Math.cos(a) * 3.8, 3.2, sz + Math.sin(a) * 3.8);
+        leg.position.set(sx + Math.cos(a) * 3.8, 2.7, sz + Math.sin(a) * 3.8);
         lcGroup.add(leg);
       }
     });
     const hTank = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 14.0, 20), tankWhiteMat);
     hTank.rotation.z = Math.PI / 2;
-    hTank.position.set(-48, 3.2, -16);
+    hTank.position.set(-48, 2.6, -16);
     lcGroup.add(hTank);
 
     // 4 Coastal Lightning Protection Towers + Aviation Warning Beacons
@@ -1056,9 +1063,9 @@
     const bMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
     [[-42, -42], [42, -42], [-42, 42], [42, 42]].forEach(([mx, mz]) => {
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.34, 36.0, 8), lMat);
-      mast.position.set(mx, 18.4, mz);
+      mast.position.set(mx, 17.8, mz);
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 10), bMat);
-      lamp.position.set(mx, 36.8, mz);
+      lamp.position.set(mx, 36.2, mz);
       lcGroup.add(mast, lamp);
     });
 
@@ -1305,14 +1312,21 @@
     mesh.quaternion.setFromRotationMatrix(m);
   }
 
+  const MISSION_SHORT_TITLES = {
+    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit · Booster Return to Launch Site"],
+    dm100r_asds_ss4: ["Ocean ASDS (Sea State 4)", "358 km Downrange · Rolling Drone Ship + GPS Blackout"],
+    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit · Booster Return to Launch Site"],
+  };
+
   function selectMission(key) {
     activeMissionKey = key;
     const m = bundle.replays[key];
     document.querySelectorAll("#missionPills .pill").forEach((el) => {
       el.classList.toggle("active", el.dataset.key === key);
     });
-    document.getElementById("missionTitle").textContent = m.title;
-    document.getElementById("missionSubtitle").textContent = m.subtitle;
+    const shortMeta = MISSION_SHORT_TITLES[key];
+    document.getElementById("missionTitle").textContent = shortMeta ? shortMeta[0] : m.title;
+    document.getElementById("missionSubtitle").textContent = shortMeta ? shortMeta[1] : m.subtitle;
     document.getElementById("missionOutcome").textContent =
       (m.summary.passed ? "PASS · " : "FAIL · ") + String(m.summary.outcome).toUpperCase();
 
@@ -1321,16 +1335,16 @@
       { l: "Pos Error", v: s.pos_err_m.toFixed(3) + " m", cls: "ok" },
       { l: "Touchdown Vz", v: s.vz_m_s.toFixed(2) + " m/s", cls: "accent" },
       { l: "Tilt", v: s.tilt_deg.toFixed(2) + " deg", cls: "ok" },
-      { l: "Prop Remain", v: s.prop_rem_kg.toFixed(0) + " kg", cls: "" },
+      { l: "Fuel Left", v: s.prop_rem_kg.toFixed(0) + " kg", cls: "" },
     ];
     if (s.peak_tps_temp_k !== undefined && s.peak_tps_temp_k > 0) {
-      kpis.push({ l: "Peak TPS", v: s.peak_tps_temp_k.toFixed(0) + " K", cls: "accent" });
+      kpis.push({ l: "Peak Heat", v: s.peak_tps_temp_k.toFixed(0) + " K", cls: "accent" });
     }
     if (s.stage2_orbit_inserted !== undefined) {
       const s2Txt = s.stage2_orbit_inserted
-        ? `PASS (+${Number(s.stage2_rem_kg || 0).toFixed(0)} kg)`
+        ? `700 km PASS`
         : "N/A";
-      kpis.push({ l: "Stage 2 700km", v: s2Txt, cls: s.stage2_orbit_inserted ? "ok" : "" });
+      kpis.push({ l: "Stage 2", v: s2Txt, cls: s.stage2_orbit_inserted ? "ok" : "" });
     } else if (s.arm_stroke_m !== undefined) {
       kpis.push({ l: "Arm Stroke", v: s.arm_stroke_m.toFixed(3) + " m", cls: "accent" });
       kpis.push({ l: "Pin Load", v: s.pin_load_kn.toFixed(1) + " kN", cls: "ok" });
@@ -1351,7 +1365,7 @@
     const btnSep = document.getElementById("btnStageSep");
     const btnFins = document.getElementById("btnEntryFins");
     if (btnSep) btnSep.disabled = isMars;
-    if (btnFins) btnFins.textContent = isMars ? "Jump to SRP Ignition" : "Jump to Entry / Fins";
+    if (btnFins) btnFins.textContent = isMars ? "SRP Burn" : "Entry";
     const tMax = m.frames[m.frames.length - 1].t;
     simTime = Math.max(0, tMax - 24.0); // Start right at dramatic terminal burn/catch!
     document.getElementById("timeSlider").max = tMax;
@@ -1506,8 +1520,8 @@
     const gearExt = Math.max(0.0, Math.min(1.0, fr.gear || 0));
     legGroup.visible = m.environment !== "chopstick_tower";
     if (legGroup.visible) {
-      // Swing sturdy A-frame carbon legs + dynamically telescope chrome hydraulic actuator pistons!
-      const legAng = Math.PI * (1.0 - gearExt) + 0.86 * gearExt;
+      // Swing sturdy A-frame carbon legs (legAng=0.905 rad -> exact -0.888 m vertical drop, ZERO deck sinking!)
+      const legAng = Math.PI * (1.0 - gearExt) + 0.905 * gearExt;
       const xTop = 0.06, yTop = 5.35, dAtt = 1.85;
       const xLeg = dAtt * Math.sin(legAng);
       const yLeg = -dAtt * Math.cos(legAng);
@@ -1517,6 +1531,7 @@
       const pAng = Math.atan2(pdx, -pdy);
       for (let i = 0; i < 4; i++) {
         if (legPivots[i]) legPivots[i].rotation.z = legAng;
+        if (footPivots[i]) footPivots[i].rotation.z = -legAng * gearExt;
         if (legPistonGroups[i]) {
           legPistonGroups[i].rotation.z = pAng;
           legPistonGroups[i].visible = gearExt > 0.03;
@@ -1581,7 +1596,7 @@
     // Ground/deck exhaust impingement glow + billowing steam/exhaust cloud ring
     if (impingementMesh) {
       const nearBarge = bargeMesh && Math.hypot(pos3.x - bargeMesh.position.x, pos3.z - bargeMesh.position.z) < 75;
-      const deckY = nearBarge ? bargeMesh.position.y + 0.45 : 0.72;
+      const deckY = nearBarge ? bargeMesh.position.y + 0.14 : 0.08;
       const hAbove = pos3.y - deckY;
       if (s1On > 0 && thr > 0.015 && hAbove >= -1.0 && hAbove < 55.0) {
         const prox = Math.max(0, 1.0 - Math.max(0, hAbove) / 55.0);
@@ -1621,12 +1636,13 @@
     // Update unified HUD telemetry panel + circular 7-engine (1+6) & Stage 2 SVG cluster diagrams
     document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
     document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
-    document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s (M${fr.mach.toFixed(2)})` : `${fr.spd.toFixed(1)} m/s`;
-    document.getElementById("hudThr").textContent = `${(thr * 100).toFixed(0)}%`;
+    document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s` : `${fr.spd.toFixed(1)} m/s`;
+    const activeThrPct = s1On > 0 ? Math.min(100, Math.round(thr * (7.0 / s1On) * 100)) : 0;
+    document.getElementById("hudThr").textContent = `${activeThrPct}%`;
     document.getElementById("hudProp").textContent = `${Math.round(fr.prop).toLocaleString()} kg`;
     const hudFinsEl = document.getElementById("hudFins");
     if (hudFinsEl) hudFinsEl.textContent = isMars ? "N/A" : `${(finExt * 100).toFixed(0)}%`;
-    document.getElementById("hudPhase").textContent = fr.ph;
+    document.getElementById("hudPhase").textContent = fr.ph.replace(/_/g, " ");
 
     const s1ClusterEl = document.getElementById("hudS1Cluster");
     const s1TxtEl = document.getElementById("hudS1Text");
@@ -1644,7 +1660,7 @@
         if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.1" class="eng-core" />`;
       });
       s1ClusterEl.innerHTML = svg;
-      s1TxtEl.textContent = `${s1On} ON · ${7 - s1On} OFF`;
+      s1TxtEl.textContent = `${s1On} / 7 ON`;
       s1TxtEl.classList.toggle("lit", s1On > 0);
     }
     const s2ClusterEl = document.getElementById("hudS2Cluster");
@@ -1655,7 +1671,7 @@
       s2ClusterEl.innerHTML =
         `<circle cx="0" cy="0" r="8.2" class="${lit2 ? "eng-nozzle-s2" : "eng-nozzle-off"}" />` +
         (lit2 ? `<circle cx="0" cy="0" r="3.4" class="eng-core" />` : "");
-      s2TxtEl.textContent = isMars ? "N/A" : `${s2On} ON · ${1 - s2On} OFF`;
+      s2TxtEl.textContent = isMars ? "N/A" : (lit2 ? "1 / 1 ON" : "0 / 1 OFF");
       s2TxtEl.classList.toggle("lit", lit2);
       if (s2SubEl) s2SubEl.textContent = s2StateLbl;
     }
@@ -1688,8 +1704,8 @@
       if (skyUniforms) skyUniforms.uSpace.value = spaceFrac;
     }
     if (oceanMesh && oceanUniforms) {
-      oceanMesh.position.set(camera.position.x, 0.0, camera.position.z);
-      oceanUniforms.uCamY.value = Math.max(0.5, camera.position.y);
+      oceanMesh.position.set(camera.position.x, -0.85, camera.position.z);
+      oceanUniforms.uCamY.value = Math.max(0.5, camera.position.y + 0.85);
       oceanUniforms.uWaveOrigin.value.set(
         ((camera.position.x % 4096) + 4096) % 4096,
         ((camera.position.z % 4096) + 4096) % 4096
@@ -1900,24 +1916,33 @@
       return;
     }
 
-    // Build mission switcher pills (3 flagship missions: RTLS, Rough Sea State 4 Wet ASDS, Polar SSO)
+    // Build mission switcher pills (concise, clean names)
     const MISSION_PILL_LABELS = {
-      dm100r_rtls: "DM100-R Earth RTLS",
-      dm100r_asds_ss4: "DM100-R Wet ASDS (Sea State 4)",
-      dm100r_sso_rtls: "DM100-R Polar SSO RTLS",
+      dm100r_rtls: "Earth RTLS",
+      dm100r_asds_ss4: "Ocean ASDS (SS4)",
+      dm100r_sso_rtls: "Polar SSO",
     };
     const mPills = document.getElementById("missionPills");
     Object.entries(bundle.replays).forEach(([k, v]) => {
       const b = document.createElement("button");
       b.className = "pill";
       b.dataset.key = k;
-      b.textContent = MISSION_PILL_LABELS[k] || v.title.split("—")[0].replace("Track A: ", "").replace("Track B: ", "").trim();
+      b.textContent = MISSION_PILL_LABELS[k] || v.title.split("—")[0].trim();
       b.title = v.title;
       b.addEventListener("click", () => selectMission(k));
       mPills.appendChild(b);
     });
 
-    // Build MC switcher pills
+    // Build MC switcher pills (concise labels)
+    const MC_PILL_LABELS = {
+      dm100r_mc_10000: "RTLS 10k",
+      dm100r_asds_wet_2000: "Wet ASDS 2k",
+      dm100r_fault_160: "Faults 160",
+      dm100r_sensor_120: "Sensor / SSO 120",
+      dm100r_edge_48: "Edge RTLS 48",
+      dm100r_edge_asds_32: "Edge ASDS 32",
+      mc_10000: "v3.0 Baseline",
+    };
     const mcPills = document.getElementById("mcPills");
     const mcKeys = Object.keys(bundle.mc_clouds);
     if (mcKeys.length) activeMcKey = mcKeys[0];
@@ -1925,7 +1950,8 @@
       const b = document.createElement("button");
       b.className = "pill";
       b.dataset.key = k;
-      b.textContent = bundle.mc_clouds[k].label;
+      b.textContent = MC_PILL_LABELS[k] || bundle.mc_clouds[k].label;
+      b.title = bundle.mc_clouds[k].label;
       b.addEventListener("click", () => renderMcSuite(k));
       mcPills.appendChild(b);
     });

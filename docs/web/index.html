@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
-  <title>DM100-R (v4.2.1) — Orbital 6DOF Flight Replay &amp; 12,360-Flight V&amp;V Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=4.2.1j" />
+  <title>DM100-R — 6DOF Rocket Explorer</title>
+  <link rel="stylesheet" href="styles.css?v=4.2.1k" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -24,15 +24,15 @@
       <div>
         <div class="brand-title-row">
           <span class="brand-title">DM100-R</span>
-          <span class="brand-ver">v4.2.1 · ABI 420</span>
+          <span class="brand-ver">v4.2.1</span>
         </div>
-        <p class="brand-sub">100t EARTH REUSABLE LAUNCH VEHICLE · 6DOF GNC &amp; 12,360-FLIGHT V&amp;V EXPLORER</p>
+        <p class="brand-sub">6DOF REUSABLE LAUNCH VEHICLE EXPLORER</p>
       </div>
     </div>
     <nav class="tabs" role="tablist" aria-label="Explorer sections">
-      <button class="active" data-tab="replay" role="tab" aria-selected="true">3D Mission Replay</button>
-      <button data-tab="mc" role="tab" aria-selected="false">12k Earth Monte Carlo</button>
-      <button data-tab="fsw" role="tab" aria-selected="false">FSW WCET &amp; Certification</button>
+      <button class="active" data-tab="replay" role="tab" aria-selected="true">3D Replay</button>
+      <button data-tab="mc" role="tab" aria-selected="false">Monte Carlo</button>
+      <button data-tab="fsw" role="tab" aria-selected="false">WCET &amp; Cert</button>
     </nav>
   </header>
 
@@ -42,19 +42,17 @@
     <div class="cert-strip" role="status">
       <div class="cert-strip-left">
         <span class="cert-check" aria-hidden="true">✓</span>
-        <div>
-          <div class="cert-strip-title">Single-SHA (f388d56) Earth Reusability Certification — 12,360 / 12,360 (100.00%) Passed</div>
-          <div class="cert-strip-sub">10,000 Full-Realism RTLS · 2,000 Wet ASDS+TPS · 360 Fault &amp; Boundary · 0 Catastrophic · 0 FDIR FP · 100% Stage 2 700 km Orbit</div>
-        </div>
+        <span class="cert-strip-title">12,360 / 12,360 (100%) Certified</span>
+        <span class="cert-strip-sep">·</span>
+        <span class="cert-strip-sub">0 Catastrophic · 100% 700 km Orbit · SHA f388d56</span>
       </div>
-      <span class="record-tag">CERTIFIED RECORD</span>
     </div>
 
     <!-- TAB 1: 3D REPLAY -->
     <section id="tab-replay" class="tab-panel active">
       <div class="mission-bar">
         <div class="pill-group" id="missionPills"></div>
-        <div class="hint-text">Drag to orbit · Scroll to zoom · Switch camera presets top-right</div>
+        <div class="hint-text">Drag to orbit · Scroll to zoom</div>
       </div>
 
       <div class="replay-grid">
@@ -64,24 +62,23 @@
               <h2 id="missionTitle">Loading mission...</h2>
               <div class="sub" id="missionSubtitle"></div>
             </div>
-            <span class="badge-pass-dark" id="missionOutcome">CERTIFIED</span>
+            <span class="badge-pass-dark" id="missionOutcome">PASS</span>
           </div>
           <div id="viewport3d">
             <div class="hud-panel" aria-label="Live flight telemetry">
               <div class="hud-panel-head">
-                <span>FLIGHT TELEMETRY</span>
+                <span>TELEMETRY</span>
                 <strong id="hudPhase">PAD</strong>
               </div>
               <div class="hud-grid">
                 <div class="hud-kv"><span>Time</span><strong id="hudTime">T+0.0 s</strong></div>
-                <div class="hud-kv"><span>Altitude</span><strong id="hudAlt">0.0 m</strong></div>
+                <div class="hud-kv"><span>Alt</span><strong id="hudAlt">0.0 m</strong></div>
                 <div class="hud-kv"><span>Speed</span><strong id="hudSpd">0.0 m/s</strong></div>
-                <div class="hud-kv"><span>Throttle</span><strong id="hudThr">0%</strong></div>
-                <div class="hud-kv"><span>Propellant</span><strong id="hudProp">0 kg</strong></div>
-                <div class="hud-kv"><span>Grid Fins</span><strong id="hudFins">0%</strong></div>
+                <div class="hud-kv"><span>Thrust</span><strong id="hudThr">0%</strong></div>
+                <div class="hud-kv"><span>Fuel</span><strong id="hudProp">0 kg</strong></div>
+                <div class="hud-kv"><span>Fins</span><strong id="hudFins">0%</strong></div>
               </div>
               <div class="hud-engines">
-                <div class="hud-eng-title">PROPULSION CLUSTER (ON / OFF)</div>
                 <div class="hud-eng-clusters">
                   <div class="eng-cluster-card">
                     <svg class="eng-svg-s1" viewBox="-28 -28 56 56" aria-label="Stage 1 7-engine circular layout">
@@ -89,8 +86,8 @@
                       <g id="hudS1Cluster"></g>
                     </svg>
                     <div class="eng-meta">
-                      <span class="hud-eng-stage">STAGE 1 (7×)</span>
-                      <strong class="hud-eng-count" id="hudS1Text">0 ON · 7 OFF</strong>
+                      <span class="hud-eng-stage">S1 (7×)</span>
+                      <strong class="hud-eng-count" id="hudS1Text">0 / 7</strong>
                     </div>
                   </div>
                   <div class="eng-cluster-card">
@@ -99,8 +96,8 @@
                       <g id="hudS2Cluster"></g>
                     </svg>
                     <div class="eng-meta">
-                      <span class="hud-eng-stage">STAGE 2 (1×)</span>
-                      <strong class="hud-eng-count" id="hudS2Text">0 ON · 1 OFF</strong>
+                      <span class="hud-eng-stage">S2 (1×)</span>
+                      <strong class="hud-eng-count" id="hudS2Text">OFF</strong>
                       <span class="hud-eng-sub" id="hudS2Sub">Stowed</span>
                     </div>
                   </div>
@@ -108,17 +105,17 @@
               </div>
             </div>
             <div class="cam-bar">
-              <button class="cam-btn active" data-cam="follow">Follow Booster</button>
+              <button class="cam-btn active" data-cam="follow">Follow</button>
               <button class="cam-btn" data-cam="pad">Pad / Barge</button>
-              <button class="cam-btn" data-cam="overview">Full Arc</button>
+              <button class="cam-btn" data-cam="overview">Overview</button>
             </div>
           </div>
           <div class="controls-bar">
             <button id="btnPlay" class="btn primary">Pause</button>
-            <button id="btnReset" class="btn">Restart</button>
-            <button id="btnStageSep" class="btn">Jump to Stage Sep</button>
-            <button id="btnEntryFins" class="btn">Jump to Entry / Fins</button>
-            <button id="btnTerminal" class="btn">Jump to Terminal</button>
+            <button id="btnReset" class="btn">Liftoff</button>
+            <button id="btnStageSep" class="btn">Stage Sep</button>
+            <button id="btnEntryFins" class="btn">Entry</button>
+            <button id="btnTerminal" class="btn">Landing</button>
             <input id="timeSlider" type="range" min="0" max="100" value="0" aria-label="Flight timeline" />
             <select id="speedSelect" class="btn" aria-label="Playback speed">
               <option value="1">1x</option>
@@ -131,8 +128,8 @@
 
         <div class="card" style="display:flex; flex-direction:column;">
           <div class="card-head">
-            <h2>Flight Telemetry &amp; Certified Summary</h2>
-            <span class="sub">DM100-R · Float64 C++20 / MuJoCo</span>
+            <h2>Flight Summary</h2>
+            <span class="sub">Float64 C++20 / MuJoCo</span>
           </div>
           <div class="kpi-strip" id="missionKpis"></div>
           <div class="plot-divider"></div>
@@ -146,9 +143,7 @@
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div class="hint-text">
-          Real Single-SHA (f388d56) DM100-R Earth Monte Carlo archives — 12,360 / 12,360 (100.00%) PASS (hover any dot for flight telemetry)
-        </div>
+        <div class="hint-text">Single-SHA f388d56 · 12,360 / 12,360 (100%)</div>
       </div>
 
       <div class="card">
@@ -158,15 +153,15 @@
       <div class="mc-grid">
         <div class="card">
           <div class="card-head">
-            <h2>Touchdown Dispersion Bullseye (ENU XY)</h2>
-            <span class="sub">0.5 m / 1 m / 2 m / 5 m / 15 m reference rings</span>
+            <h2>Touchdown Dispersion (XY)</h2>
+            <span class="sub">0.5 m / 1 m / 2 m rings</span>
           </div>
           <div id="plotMcBullseye" class="plot-tall"></div>
         </div>
         <div class="card">
           <div class="card-head">
-            <h2>Touchdown Vertical Speed vs. Radial Error</h2>
-            <span class="sub">Soft landing envelope (RTLS &amp; 6DOF Wet ASDS)</span>
+            <h2>Vertical Speed vs. Radial Error</h2>
+            <span class="sub">Touchdown envelope</span>
           </div>
           <div id="plotMcVzPos" class="plot-tall"></div>
         </div>
@@ -174,8 +169,8 @@
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>Remaining Main Propellant Margin Distribution</h2>
-          <span class="sub">All flights in selected suite</span>
+          <h2>Remaining Propellant Margin</h2>
+          <span class="sub">Selected suite</span>
         </div>
         <div id="plotMcProp" style="width:100%; height:260px;"></div>
       </div>
@@ -186,39 +181,34 @@
       <div class="mc-grid" style="margin-top:0;">
         <div class="card">
           <div class="card-head">
-            <h2>DM100-R Real-Flight Dual-Rate WCET &amp; Native DM42 UDP SIL</h2>
-            <span class="sub">ABI 420 · Zero Python / Zero MuJoCo in FSW Daemon</span>
+            <h2>Real-Time FSW WCET &amp; UDP SIL</h2>
+            <span class="sub">C++20 ABI 420</span>
           </div>
           <div id="plotWcet" class="plot-tall"></div>
         </div>
         <div class="card">
           <div class="card-head">
-            <h2>Standard Gymnasium RL &amp; Pluggable Recovery Quickstart</h2>
-            <span class="sub">dm100_3d.gym_env · Earth RTLS &amp; Wet ASDS</span>
+            <h2>Gymnasium RL Quickstart</h2>
+            <span class="sub">dm100_3d.gym_env</span>
           </div>
           <pre class="code-block"><code>from dm100_3d.gym_env import DM100LandingEnv
 
-# Earth orbital recovery modes: "rtls", "asds" (+ pluggable recovery hooks)
-env = DM100LandingEnv(
-    mode="rtls",
-    cbf_shield=True,      # Pure C++20 5-barrier Dykstra CBF-QP (~1.6 us p99)
-    max_steps=400,
-)
+env = DM100LandingEnv(mode="rtls", cbf_shield=True, max_steps=400)
 obs, info = env.reset(seed=4001)
 for _ in range(400):
-    action = env.action_space.sample() * 0.0  # residual delta-accel [m/s^2]
+    action = env.action_space.sample() * 0.0
     obs, reward, terminated, truncated, info = env.step(action)
     if terminated or truncated:
         break
-print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
+print(info["outcome"], info["pos_err_m"])</code></pre>
           <div class="kpi-strip" id="wcetKpis"></div>
         </div>
       </div>
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>End-to-End Earth Reusability Certification Ledger (v2.2.0 → DM100-R v4.2.1)</h2>
-          <span class="sub">100% Single-SHA Kaggle CPU &amp; GitHub Actions ASan/UBSan/clang-tidy/MSVC</span>
+          <h2>Certification History (v2.2 → v4.2.1)</h2>
+          <span class="sub">Single-SHA V&amp;V</span>
         </div>
         <div style="overflow-x:auto;">
           <table class="cert-table">
@@ -226,10 +216,10 @@ print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
               <tr>
                 <th>Release</th>
                 <th>Milestone</th>
-                <th>Certified V&amp;V Suites</th>
+                <th>Suites</th>
                 <th>Pass Rate</th>
-                <th>Catastrophic</th>
-                <th>Key Engineering Proof</th>
+                <th>Cat.</th>
+                <th>Highlights</th>
               </tr>
             </thead>
             <tbody id="certBody"></tbody>
@@ -239,11 +229,11 @@ print("Outcome:", info["outcome"], "Pos err:", info["pos_err_m"])</code></pre>
     </section>
 
     <footer class="site-footer">
-      <span>DM100-R (v4.2.1) · 100 t Methalox Reusable Booster + Stage 2 700 km Circular Orbit (1,500 kg) · Single-SHA f388d56</span>
-      <span>ISO C++20 FSW (ABI 420) · IEEE-754 Float64 MuJoCo · Open-Source MIT</span>
+      <span>DM100-R (v4.2.1) · Single-SHA f388d56</span>
+      <span>C++20 FSW · MuJoCo · MIT License</span>
     </footer>
   </main>
 
-  <script src="app.js?v=4.2.1j"></script>
+  <script src="app.js?v=4.2.1k"></script>
 </body>
 </html>

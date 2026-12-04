@@ -145,36 +145,37 @@ main {
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 
-/* ===== CERTIFICATION BANNER (DM100 EDITORIAL STYLE) ===== */
+/* ===== CERTIFICATION BANNER (COMPACT 1-LINE STRIP) ===== */
 .cert-strip {
   background: var(--ok-bg);
   border: 1px solid var(--ok-border);
   border-left: 4px solid var(--ok);
   border-radius: 4px;
-  padding: 11px 16px;
-  margin-bottom: 16px;
+  padding: 8px 14px;
+  margin-bottom: 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .cert-strip-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 
 .cert-check {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #d8ebdf;
   color: var(--ok);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -182,16 +183,18 @@ main {
 }
 
 .cert-strip-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink);
-  letter-spacing: -0.15px;
+}
+
+.cert-strip-sep {
+  color: #8aa796;
 }
 
 .cert-strip-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #3d5e4c;
-  margin-top: 2px;
 }
 
 .record-tag {
@@ -326,8 +329,8 @@ main {
   position: absolute;
   top: 12px;
   left: 12px;
-  width: 274px;
-  background: rgba(6, 24, 48, 0.88);
+  width: 244px;
+  background: rgba(6, 24, 48, 0.86);
   border: 1px solid #264a74;
   border-top: 2px solid var(--brass-light);
   border-radius: 4px;
