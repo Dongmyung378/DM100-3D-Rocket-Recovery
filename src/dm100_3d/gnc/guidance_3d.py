@@ -266,6 +266,7 @@ class RtlsController3D:
         self._gear_deploy_latched: bool = False
         self._land_divert_w: float = 0.0
         self._last_ig_divert_w: float = 0.0
+        self._hc_started_s: float | None = None
         # v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
         self._pad_abort_latched: bool = False
         self._hold_down_anom_count: int = 0
@@ -1581,8 +1582,7 @@ class RtlsController3D:
                 min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), 3
             )
             t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
-            a_lo_tgt = 1.18 if self._asds_mode_active else 1.12
-            a_lo_fast = min(a_max_1 - 3.0, max(a_min_w + 0.45, a_lo_tgt))
+            a_lo_fast = a_lo_safe
             a_hi_fast = min(
                 a_max_1 - 1.55, max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
             )
@@ -2231,8 +2231,7 @@ class RtlsController3D:
                 if w_req_b > self._land_divert_w:
                     self._land_divert_w = w_req_b
             wd = self._land_divert_w
-            a_lo_tgt = 1.18 if self._asds_mode_active else 1.12
-            a_lo_fast = min(a_max_1_net - 3.0, max(a_min_1_eff + 0.16, a_lo_tgt))
+            a_lo_fast = a_lo_safe
             a_hi_fast = min(
                 a_max_1_net - 1.55,
                 max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk)),
@@ -2503,6 +2502,10 @@ class RtlsController3D:
                     )
                     az_net = (1.0 - w_hold) * az_net + w_hold * az_hold
                     in_hover_capture = w_hold > 0.20 and h_vref <= 65.0
+            if in_hover_capture and self._hc_started_s is None:
+                self._hc_started_s = est.time_s
+            elif not in_hover_capture:
+                self._hc_started_s = None
 
             a_t_sm = max(
                 t_min / mass,
@@ -3436,6 +3439,21 @@ class RtlsController3D:
         throttle = self.vehicle.propulsion.quantize_throttle(
             f_mag / max(full_t, 1.0), active_engines
         )
+        if (
+            self.vehicle.use_v43_hoverslam_sep
+            and self.landing_single_engine
+            and (not vertical_body)
+            and est.engine_throttle > 0.02
+            and active_engines == 1
+        ):
+            gim_mag_deg = degrees(hypot(est.gimbal_rad[0], est.gimbal_rad[1]))
+            w_gim = _smoothstep((gim_mag_deg - 0.35) / 0.75)
+            max_up_dthr = 0.0068 + (1.0 - w_gim) * 0.025
+            lo_1_cur = self.vehicle.propulsion.throttle_bounds(1)[0]
+            if throttle > est.engine_throttle + max_up_dthr:
+                throttle = self.vehicle.propulsion.quantize_throttle(
+                    max(lo_1_cur, est.engine_throttle + max_up_dthr), active_engines
+                )
 
         if self._asds_mode_active:
             vz_rel_td = est.vel_enu_m_s[2] - v_d[2]
@@ -3514,6 +3532,16 @@ class RtlsController3D:
             land_acc_lim = min(
                 land_acc_lim, 0.55 if self.gnc_v2.use_block2_margin_hardening else 0.65
             )
+        if (
+            self.vehicle.use_v43_hoverslam_sep
+            and in_hover_capture
+            and (not vertical_body)
+            and self._hc_started_s is not None
+        ):
+            dt_hc_lb = est.time_s - self._hc_started_s
+            if 0.0 <= dt_hc_lb < 0.30:
+                hc_acc_cap = 2.15 + 0.65 * _smoothstep(dt_hc_lb / 0.30)
+                land_acc_lim = min(land_acc_lim, hc_acc_cap)
         if (
             self.vehicle.use_v43_hoverslam_sep
             and (not vertical_body)
@@ -4666,7 +4694,7 @@ class RtlsController3D:
                         )
                         if sign_ok:
                             w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i]
-                            w_lead_k = -3.4 if self.vehicle.use_v43_hoverslam_sep else -4.5
+                            w_lead_k = -3.6 if self.vehicle.use_v43_hoverslam_sep else -4.5
                             glide_target_xy[ax_i] += max(
                                 -55.0, min(55.0, w_lead_k * w_low * dense_w)
                             )

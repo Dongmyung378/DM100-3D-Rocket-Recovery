@@ -731,7 +731,10 @@ private:
             const double s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl);
             const double tau_gl =
                 gnc_v2.use_block2_margin_hardening
-                    ? (gnc_v2.use_asds_landing ? (0.08 - 0.022 * s_q_gl) : (0.08 + 0.04 * s_q_gl))
+                    ? (gnc_v2.use_asds_landing
+                           ? (0.08 - 0.022 * s_q_gl)
+                           : (vehicle.use_v43_hoverslam_sep ? (0.08 + 0.22 * s_q_gl)
+                                                            : (0.08 + 0.04 * s_q_gl)))
                     : (0.08 + 0.10 * s_q_gl);
             tau_xy = asds_eb_idle_dob
                          ? 0.08
@@ -928,6 +931,17 @@ private:
                     }
 
                     if (allow_gps) {
+                        if (vehicle.use_v43_hoverslam_sep && gnc_v2.use_block2_margin_hardening &&
+                            (!pkt.upper_attached)) {
+                            for (std::size_t r_idx : {std::size_t{8}, std::size_t{14}}) {
+                                for (std::size_t c_idx = 0; c_idx < 15; ++c_idx) {
+                                    if (c_idx != 8 && c_idx != 14) {
+                                        P(r_idx, c_idx) = 0.0;
+                                        P(c_idx, r_idx) = 0.0;
+                                    }
+                                }
+                            }
+                        }
                         const double y_gps[6] = {
                             dp_inn[0], dp_inn[1], dp_inn[2], dv_inn[0], dv_inn[1], dv_inn[2]
                         };

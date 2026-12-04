@@ -283,6 +283,8 @@ public:
     bool gear_deploy_latched_{false};
     double land_divert_w_{0.0};
     mutable double last_ig_divert_w_{0.0};
+    bool has_hc_started_{false};
+    double hc_started_s_{0.0};
     bool has_fdir_status_{false};
     abi::FdirStatus3DCpp fdir_status_{};
     bool has_land_mask_7_{false};
@@ -1385,8 +1387,7 @@ public:
                                    w_gnd[ax_i] * w_hi[ax_i] > 0.0);
                         if (sign_ok) {
                             const double w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i];
-                            const double w_lead_k =
-                                vehicle.use_v43_hoverslam_sep ? -3.4 : -4.5;
+                            const double w_lead_k = vehicle.use_v43_hoverslam_sep ? -3.6 : -4.5;
                             glide_target_xy[ax_i] +=
                                 clamp_val(w_lead_k * w_low * dense_w, -55.0, 55.0);
                         }
@@ -2466,8 +2467,7 @@ private:
             );
             t_3 = engine_thrust_n(thr_3, p_pa);
             f_3 = engine_flow_kg_s(thr_3);
-            const double a_lo_tgt = asds_mode_active_ ? 1.18 : 1.12;
-            const double a_lo_fast = std::min(a_max_1 - 3.0, std::max(a_min_w + 0.45, a_lo_tgt));
+            const double a_lo_fast = a_lo_safe;
             const double a_hi_fast = std::min(
                 a_max_1 - 1.55, std::max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
             );
@@ -3149,8 +3149,7 @@ private:
                 }
             }
             wd = land_divert_w_;
-            const double a_lo_tgt = asds_mode_active_ ? 1.18 : 1.12;
-            const double a_lo_fast = std::min(a_max_1_net - 3.0, std::max(a_min_1_eff + 0.16, a_lo_tgt));
+            const double a_lo_fast = a_lo_safe;
             const double a_hi_fast = std::min(
                 a_max_1_net - 1.55,
                 std::max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk))
@@ -3423,6 +3422,12 @@ private:
                     az_net = (1.0 - w_hold) * az_net + w_hold * az_hold;
                     in_hover_capture = (w_hold > 0.20) && (h_vref <= 65.0);
                 }
+            }
+            if (in_hover_capture && (!has_hc_started_)) {
+                has_hc_started_ = true;
+                hc_started_s_ = est.time_s;
+            } else if (!in_hover_capture) {
+                has_hc_started_ = false;
             }
 
             a_t_sm = clamp_val(
@@ -4277,6 +4282,17 @@ private:
         const double f_mag =
             std::sqrt(f_xy_req[0] * f_xy_req[0] + f_xy_req[1] * f_xy_req[1] + fz_req * fz_req);
         double throttle = vehicle.quantize_throttle(f_mag / std::max(full_t, 1.0), active_engines);
+        if (vehicle.use_v43_hoverslam_sep && landing_single_engine && (!vertical_body) &&
+            est.engine_throttle > 0.02 && active_engines == 1) {
+            const double gim_mag_deg = rad2deg(std::hypot(est.gimbal_rad[0], est.gimbal_rad[1]));
+            const double w_gim = smoothstep((gim_mag_deg - 0.35) / 0.75);
+            const double max_up_dthr = 0.0068 + (1.0 - w_gim) * 0.025;
+            if (throttle > est.engine_throttle + max_up_dthr) {
+                throttle = vehicle.quantize_throttle(
+                    std::max(lo1, est.engine_throttle + max_up_dthr), active_engines
+                );
+            }
+        }
 
         bool meco3 =
             asds_mode_active_
@@ -4356,6 +4372,14 @@ private:
         if (pre_ign) {
             land_acc_lim =
                 std::min(land_acc_lim, gnc_v2.use_block2_margin_hardening ? 0.55 : 0.65);
+        }
+        if (vehicle.use_v43_hoverslam_sep && in_hover_capture && (!vertical_body) &&
+            has_hc_started_) {
+            const double dt_hc_lb = est.time_s - hc_started_s_;
+            if (dt_hc_lb >= 0.0 && dt_hc_lb < 0.30) {
+                const double hc_acc_cap = 2.15 + 0.65 * smoothstep(dt_hc_lb / 0.30);
+                land_acc_lim = std::min(land_acc_lim, hc_acc_cap);
+            }
         }
         if (vehicle.use_v43_hoverslam_sep && (!vertical_body) && fdir_enabled && fdir.has_eo_time) {
             const double dt_eo_lb = est.time_s - fdir.engine_out_detected_time_s;
