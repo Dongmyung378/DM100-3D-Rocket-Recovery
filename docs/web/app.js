@@ -14,12 +14,13 @@
 
   // Three.js scene objects
   let renderer, scene, camera;
-  let rocketGroup, plumeGroup, plumeOuterMesh, plumeCoreMesh, plumeLight, rcsGroup;
+  let rocketGroup, plumeGroup, plumeOuterMesh, plumeLight, rcsGroup;
+  let plumeOuterUniforms, plumeJetMeshes = [], plumeJetUniforms, s2PlumeUniforms, rcsUniforms, rcsMounts = [];
   let finGroup, legGroup, pinRingMesh, upperMesh;
-  let finFoldPivots = [], finDeflectPivots = [], legPivots = [];
+  let finFoldPivots = [], finDeflectPivots = [], legPivots = [], legPistonGroups = [], legPistonRods = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
-  let skyDomeMesh, skyUniforms, starPoints, oceanMesh, oceanUniforms, impingementMesh, envFog;
+  let skyDomeMesh, skyUniforms, starPoints, oceanMesh, oceanUniforms, impingementMesh, steamCloudGroup, strongbackArmPivot, envFog;
   let activeLaunchPos3 = null;
   let orbitTheta = 0.78, orbitPhi = 1.12, orbitRadius = 74.0;
   let dragging = false, lastX = 0, lastY = 0;
@@ -480,6 +481,69 @@
     return new THREE.LatheGeometry(pts, segs);
   }
 
+  function makeVolumetricPlumeMaterial(opts) {
+    const uniforms = {
+      uTime: { value: 0.0 },
+      uVac: { value: opts.vac || 0.0 },
+      uIntensity: { value: opts.intensity || 1.0 },
+      uEdgePow: { value: opts.edgePow || 1.65 },
+      uTailPow: { value: opts.tailPow || 1.6 },
+      uMachStrength: { value: opts.machStrength || 0.0 },
+      uColorHot: { value: new THREE.Color(opts.colorHot || 0xfff8eb) },
+      uColorMid: { value: new THREE.Color(opts.colorMid || 0xff9f45) },
+      uColorCool: { value: new THREE.Color(opts.colorCool || 0x9b82d6) },
+    };
+    const mat = new THREE.ShaderMaterial({
+      uniforms,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      vertexShader: [
+        "varying vec2 vUv;",
+        "varying vec3 vNormalV;",
+        "varying vec3 vViewDir;",
+        "void main() {",
+        "  vUv = uv;",
+        "  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);",
+        "  vNormalV = normalize(normalMatrix * normal);",
+        "  vViewDir = normalize(-mvPos.xyz);",
+        "  gl_Position = projectionMatrix * mvPos;",
+        "}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec2 vUv;",
+        "varying vec3 vNormalV;",
+        "varying vec3 vViewDir;",
+        "uniform float uTime;",
+        "uniform float uVac;",
+        "uniform float uIntensity;",
+        "uniform float uEdgePow;",
+        "uniform float uTailPow;",
+        "uniform float uMachStrength;",
+        "uniform vec3 uColorHot;",
+        "uniform vec3 uColorMid;",
+        "uniform vec3 uColorCool;",
+        "void main() {",
+        "  float t = clamp(vUv.y, 0.0, 1.0);", // 0 = nozzle exit, 1 = downstream tip
+        "  float fres = pow(abs(dot(normalize(vNormalV), normalize(vViewDir))), uEdgePow);",
+        "  float lipFade = smoothstep(0.0, 0.045, t);",
+        "  float tailFade = pow(max(0.0, 1.0 - t), uTailPow);",
+        "  float turb = 0.87 + 0.13 * sin(t * 28.0 - uTime * 42.0 + vUv.x * 12.56637);",
+        "  float mach = pow(max(0.0, sin(t * 25.0 - 0.55)), 7.0) * (1.0 - t) * uMachStrength * (1.0 - uVac * 0.85);",
+        "  vec3 col = mix(uColorHot, uColorMid, smoothstep(0.02, 0.42, t));",
+        "  col = mix(col, uColorCool, smoothstep(0.38, 0.92, t));",
+        "  col += vec3(0.85, 0.94, 1.0) * mach * 1.15;",
+        "  float alpha = fres * lipFade * tailFade * turb * uIntensity;",
+        "  alpha += mach * fres * 0.48;",
+        "  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));",
+        "}",
+      ].join("\n"),
+    });
+    return { mat, uniforms };
+  }
+
   function makeBellNozzleGeometry(rThroat, rExit, height, segs = 20) {
     // Runs from y=0 (throat) down to y=-height (bell exit)
     const pts = [];
@@ -523,34 +587,41 @@
     sepRing.position.y = 23.98;
     rocketGroup.add(interstage, interstageCap, sepRing);
 
-    // 4 Hot-gas RCS thruster pods on interstage + subtle flip-burn RCS puff jets
+    // 4 Hot-gas RCS thruster pods on interstage + realistic Fresnel-softened wispy space RCS vapor plumes
     rcsGroup = new THREE.Group();
-    const rcsJetMat = new THREE.MeshBasicMaterial({
-      color: 0xdbeafe,
-      transparent: true,
-      opacity: 0.52,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
+    rcsMounts = [];
+    const rcsBuilt = makeVolumetricPlumeMaterial({
+      vac: 1.0,
+      intensity: 0.34,
+      edgePow: 2.35,
+      tailPow: 1.95,
+      machStrength: 0.0,
+      colorHot: 0xf4f9ff,
+      colorMid: 0xcbe2fa,
+      colorCool: 0x7ca6d8,
     });
+    rcsUniforms = rcsBuilt.uniforms;
+    const rcsJetGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.04, 0.0),
+      new THREE.Vector2(0.28, 0.7),
+      new THREE.Vector2(0.75, 2.1),
+      new THREE.Vector2(1.38, 4.1),
+      new THREE.Vector2(1.95, 5.8),
+    ], 18);
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2 + Math.PI / 4;
-      const pod = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.55, 0.22), carbonMat);
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.58, 0.24), carbonMat);
       pod.position.set(Math.cos(a) * 1.62, 23.1, Math.sin(a) * 1.62);
       pod.rotation.y = -a;
       rocketGroup.add(pod);
 
-      const jetGeo = new THREE.LatheGeometry([
-        new THREE.Vector2(0.05, 0),
-        new THREE.Vector2(0.32, 1.4),
-        new THREE.Vector2(0.55, 2.8),
-      ], 12);
       const rcsMount = new THREE.Group();
-      rcsMount.position.set(Math.cos(a) * 1.70, 23.1, Math.sin(a) * 1.70);
+      rcsMount.position.set(Math.cos(a) * 1.72, 23.1, Math.sin(a) * 1.72);
       rcsMount.rotation.y = -a;
-      const jet = new THREE.Mesh(jetGeo, rcsJetMat);
+      const jet = new THREE.Mesh(rcsJetGeo, rcsBuilt.mat);
       jet.rotation.z = -Math.PI / 2;
       rcsMount.add(jet);
+      rcsMounts.push(rcsMount);
       rcsGroup.add(rcsMount);
     }
     rcsGroup.visible = false;
@@ -638,30 +709,80 @@
     }
     rocketGroup.add(finGroup);
 
-    // 4 Tapered Carbon Aero-Faired Landing Legs + Telescoping Pistons (anchor r=1.55 m, y=1.15 m)
+    // 4 Heavy-Duty Falcon-Style Carbon A-Frame Landing Legs + Dynamic Telescoping Hydraulic Pistons
     legGroup = new THREE.Group();
     legPivots = [];
-    const legLen = Math.hypot(2.42, 2.08); // 3.19 m -> foot kisses deck cleanly at y=-0.93 m
+    legPistonGroups = [];
+    legPistonRods = [];
+    const legLen = Math.hypot(2.46, 2.11); // 3.24 m -> deployed foot radius 4.01 m, y = -0.96 m
+    const legDarkMat = new THREE.MeshStandardMaterial({ color: 0x151b24, metalness: 0.42, roughness: 0.44 });
+    const legTrimMat = new THREE.MeshStandardMaterial({ color: 0x2b3544, metalness: 0.62, roughness: 0.36 });
+    const soleMat = new THREE.MeshStandardMaterial({ color: 0x0f1319, roughness: 0.90 });
+
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       const mount = new THREE.Group();
-      mount.position.set(Math.cos(a) * 1.55, 1.15, Math.sin(a) * 1.55);
+      mount.position.set(Math.cos(a) * 1.54, 1.15, Math.sin(a) * 1.54);
       mount.rotation.y = -a;
-      const pivot = new THREE.Group();
-      pivot.rotation.z = Math.PI; // stowed flush upward along booster hull
 
-      // Sleek tapered aero leg fairing
-      const fairingLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, legLen * 0.94, 8), carbonMat);
-      fairingLeg.scale.set(0.65, 1.0, 1.35);
-      fairingLeg.position.y = -legLen * 0.48;
-      // Telescoping chrome hydraulic damper rod inside leg
-      const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, legLen * 0.86, 10), chromeMat);
-      piston.position.set(-0.18, -legLen * 0.45, 0);
-      piston.rotation.z = 0.14;
-      // Articulated titanium footpad
-      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.44, 0.14, 8), titanMat);
-      foot.position.y = -legLen;
-      pivot.add(fairingLeg, piston, foot);
+      // Heavy forged lower hinge bracket on booster skirt
+      const lowerBracket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 1.12), legTrimMat);
+      lowerBracket.position.set(0.05, 0.0, 0.0);
+      mount.add(lowerBracket);
+
+      // Upper telescoping actuator anchor housing at station 6.50 m (y = +5.35 in mount-local)
+      const upperHousing = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.85, 0.52), legTrimMat);
+      upperHousing.position.set(0.06, 5.35, 0.0);
+      mount.add(upperHousing);
+
+      // Dynamic kinematic telescoping hydraulic strut anchored at (0.06, 5.35, 0)
+      const pistonGroup = new THREE.Group();
+      pistonGroup.position.set(0.06, 5.35, 0.0);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.145, 3.25, 12), legDarkMat);
+      barrel.position.y = -1.625;
+      const collarRing = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.18, 12), titanMat);
+      collarRing.position.y = -3.22;
+      // Unit-length (1.0 m) chrome inner piston rod dynamically scaled along -Y each frame
+      const rodGeo = new THREE.CylinderGeometry(0.095, 0.095, 1.0, 12);
+      rodGeo.translate(0, -0.5, 0);
+      const rod = new THREE.Mesh(rodGeo, chromeMat);
+      pistonGroup.add(barrel, collarRing, rod);
+      mount.add(pistonGroup);
+      legPistonGroups.push(pistonGroup);
+      legPistonRods.push(rod);
+
+      // Swinging A-frame carbon leg fairing + twin structural diagonal struts + wide crush-core footpad
+      const pivot = new THREE.Group();
+      pivot.rotation.z = Math.PI; // stowed flush upward along lower hull
+
+      // Broad sculpted tapered carbon-composite aerodynamic clamshell fairing
+      const mainFairing = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.21, legLen * 0.94, 6), legDarkMat);
+      mainFairing.scale.set(0.58, 1.0, 1.48);
+      mainFairing.position.set(0.10, -legLen * 0.47, 0);
+      pivot.add(mainFairing);
+
+      // Twin heavy A-frame carbon side struts forming structural triangle to ankle
+      [-1, 1].forEach((s) => {
+        const aStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, legLen * 0.92, 10), legTrimMat);
+        aStrut.position.set(0.0, -legLen * 0.45, s * 0.30);
+        aStrut.rotation.x = s * 0.12;
+        pivot.add(aStrut);
+      });
+
+      // Mid-leg actuator clevis knuckle where telescoping chrome piston attaches
+      const clevis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.42), titanMat);
+      clevis.position.set(0.0, -1.85, 0.0);
+      pivot.add(clevis);
+
+      // Heavy articulated ankle joint + wide octagonal crush-core footpad (r = 0.60 m)
+      const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.28, 10), titanMat);
+      ankle.position.y = -legLen + 0.14;
+      const footUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.60, 0.14, 8), legTrimMat);
+      footUpper.position.y = -legLen;
+      const footSole = new THREE.Mesh(new THREE.CylinderGeometry(0.61, 0.62, 0.08, 8), soleMat);
+      footSole.position.y = -legLen - 0.10;
+      pivot.add(ankle, footUpper, footSole);
+
       mount.add(pivot);
       legPivots.push(pivot);
       legGroup.add(mount);
@@ -681,80 +802,67 @@
     pinRingMesh.add(ring, pinL, pinR);
     rocketGroup.add(pinRingMesh);
 
-    // ===== STAGE 1 MULTI-LAYER METHALOX EXHAUST PLUME (STRICTLY POINTING DOWNWARD -Y!) =====
+    // ===== STAGE 1 MULTI-ENGINE VOLUMETRIC GLSL METHALOX PLUME (STRICTLY DOWNWARD -Y!) =====
     plumeGroup = new THREE.Group();
     plumeGroup.position.y = -0.58; // exact exit plane of the 7 Methalox engine bells
+    plumeJetMeshes = [];
 
     const outerPlumeGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.55, 0.0),
-      new THREE.Vector2(1.18, -2.2),
-      new THREE.Vector2(1.22, -6.2),
-      new THREE.Vector2(0.88, -11.4),
-      new THREE.Vector2(0.40, -16.2),
-      new THREE.Vector2(0.04, -19.5),
-    ], 24);
-    const outerPlumeTex = makePlumeGradientTexture([
-      [0.0, "rgba(255, 252, 240, 0.96)"],
-      [0.18, "rgba(255, 198, 108, 0.88)"],
-      [0.48, "rgba(255, 134, 48, 0.56)"],
-      [0.78, "rgba(190, 96, 145, 0.22)"],
-      [1.0, "rgba(80, 60, 140, 0.0)"],
-    ]);
-    plumeOuterMesh = new THREE.Mesh(
-      outerPlumeGeo,
-      new THREE.MeshBasicMaterial({
-        map: outerPlumeTex,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
+      new THREE.Vector2(0.48, 0.0),
+      new THREE.Vector2(1.22, -2.6),
+      new THREE.Vector2(1.38, -7.2),
+      new THREE.Vector2(1.05, -13.2),
+      new THREE.Vector2(0.54, -18.5),
+      new THREE.Vector2(0.08, -22.5),
+    ], 28);
+    const outerBuilt = makeVolumetricPlumeMaterial({
+      vac: 0.0,
+      intensity: 0.88,
+      edgePow: 1.75,
+      tailPow: 1.55,
+      machStrength: 0.55,
+      colorHot: 0xfff7e6,
+      colorMid: 0xffa64d,
+      colorCool: 0x9b7ed9,
+    });
+    plumeOuterUniforms = outerBuilt.uniforms;
+    plumeOuterMesh = new THREE.Mesh(outerPlumeGeo, outerBuilt.mat);
     plumeGroup.add(plumeOuterMesh);
 
-    const corePlumeGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.32, 0.0),
-      new THREE.Vector2(0.54, -1.8),
-      new THREE.Vector2(0.42, -5.0),
-      new THREE.Vector2(0.22, -8.8),
+    // 7 Individual Supersonic Methalox Core Jets matching exact 1+6 bell positions!
+    const singleJetGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.24, 0.0),
+      new THREE.Vector2(0.36, -1.6),
+      new THREE.Vector2(0.30, -4.6),
+      new THREE.Vector2(0.18, -8.4),
       new THREE.Vector2(0.02, -11.5),
-    ], 20);
-    const corePlumeTex = makePlumeGradientTexture([
-      [0.0, "rgba(255, 255, 255, 1.0)"],
-      [0.35, "rgba(220, 242, 255, 0.92)"],
-      [0.75, "rgba(255, 200, 120, 0.42)"],
-      [1.0, "rgba(255, 160, 70, 0.0)"],
-    ]);
-    plumeCoreMesh = new THREE.Mesh(
-      corePlumeGeo,
-      new THREE.MeshBasicMaterial({
-        map: corePlumeTex,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    plumeGroup.add(plumeCoreMesh);
-
-    // 3 Supersonic Methalox Mach shock diamonds along exhaust centerline (-Y)
-    const diamondMat = new THREE.MeshBasicMaterial({
-      color: 0xe8f6ff,
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
+    ], 16);
+    const jetBuilt = makeVolumetricPlumeMaterial({
+      vac: 0.0,
+      intensity: 1.0,
+      edgePow: 1.45,
+      tailPow: 1.45,
+      machStrength: 1.0,
+      colorHot: 0xffffff,
+      colorMid: 0xd8f0ff,
+      colorCool: 0xffb86c,
     });
-    [[-1.6, 0.44, 0.78], [-3.8, 0.36, 0.68], [-6.1, 0.26, 0.56]].forEach(([yy, rx, ry]) => {
-      const dm = new THREE.Mesh(new THREE.OctahedronGeometry(1.0, 1), diamondMat);
-      dm.scale.set(rx, ry, rx);
-      dm.position.y = yy;
-      plumeGroup.add(dm);
+    plumeJetUniforms = jetBuilt.uniforms;
+    const bellCoords = [[0, 0]];
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      bellCoords.push([Math.cos(a) * 0.86, Math.sin(a) * 0.86]);
+    }
+    bellCoords.forEach(([bx, bz]) => {
+      const jm = new THREE.Mesh(singleJetGeo, jetBuilt.mat);
+      jm.position.set(bx, 0.02, bz);
+      plumeGroup.add(jm);
+      plumeJetMeshes.push(jm);
     });
 
-    // Dynamic warm exhaust light illuminating pad/barge & legs during terminal burn
-    plumeLight = new THREE.PointLight(0xffaa55, 0.0, 150, 1.6);
-    plumeLight.position.y = -3.2;
+    // Dynamic warm exhaust light illuminating pad/barge & legs during liftoff/landing
+    plumeLight = new THREE.PointLight(0xffaa55, 0.0, 165, 1.5);
+    plumeLight.position.y = -3.6;
     plumeGroup.add(plumeLight);
 
     plumeGroup.visible = false;
@@ -762,8 +870,7 @@
 
     scene.add(rocketGroup);
 
-    // ===== INDEPENDENT FREE-FLYING STAGE 2 + VACUUM METHALOX ENGINE PLUME (-Y BACKWARD!) =====
-    // Origin = Stage 2 CoM at station 28.0 m (spans [-4.0, +5.2] m matching attached upperMesh)
+    // ===== INDEPENDENT FREE-FLYING STAGE 2 + VOLUMETRIC VACUUM METHALOX PLUME (-Y BACKWARD!) =====
     stage2Group = new THREE.Group();
     const s2Body = new THREE.Mesh(new THREE.CylinderGeometry(1.53, 1.55, 5.2, 32), upperMat);
     s2Body.position.y = -1.4;
@@ -775,7 +882,6 @@
     const s2Fairing = new THREE.Mesh(makeOgiveGeometry(1.54, 4.0, 32), upperMat);
     s2Fairing.position.y = 1.2;
 
-    // Radiatively-cooled vacuum engine bell extending downward from y = -4.0 to y = -5.55
     stage2NozzleMat = new THREE.MeshStandardMaterial({
       color: 0x3b424c,
       emissive: new THREE.Color(0x000000),
@@ -787,57 +893,48 @@
     const s2Nozzle = new THREE.Mesh(makeBellNozzleGeometry(0.32, 1.04, 1.55, 24), stage2NozzleMat);
     s2Nozzle.position.y = -4.0;
 
-    // Under-expanded vacuum exhaust bell STRICTLY extending backward (-Y: y=0 down to y=-26 m)
+    // Fresnel-softened expanding volumetric vacuum exhaust bell STRICTLY extending backward (-Y)
     stage2PlumeGroup = new THREE.Group();
-    stage2PlumeGroup.position.y = -5.45;
+    stage2PlumeGroup.position.y = -5.42;
     const s2OuterGeo = new THREE.LatheGeometry([
       new THREE.Vector2(0.95, 0.0),
-      new THREE.Vector2(2.05, -3.5),
-      new THREE.Vector2(3.35, -9.2),
-      new THREE.Vector2(4.45, -16.8),
-      new THREE.Vector2(5.10, -24.5),
-      new THREE.Vector2(5.30, -27.5),
+      new THREE.Vector2(2.15, -3.2),
+      new THREE.Vector2(3.55, -8.8),
+      new THREE.Vector2(4.75, -16.0),
+      new THREE.Vector2(5.40, -23.0),
+      new THREE.Vector2(5.65, -26.0),
     ], 28);
-    const s2OuterTex = makePlumeGradientTexture([
-      [0.0, "rgba(255, 224, 178, 0.85)"],
-      [0.14, "rgba(186, 222, 255, 0.52)"],
-      [0.45, "rgba(148, 184, 245, 0.22)"],
-      [0.80, "rgba(120, 148, 220, 0.06)"],
-      [1.0, "rgba(90, 110, 190, 0.0)"],
-    ]);
-    const s2Outer = new THREE.Mesh(
-      s2OuterGeo,
-      new THREE.MeshBasicMaterial({
-        map: s2OuterTex,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
+    const s2Built = makeVolumetricPlumeMaterial({
+      vac: 1.0,
+      intensity: 0.68,
+      edgePow: 2.05,
+      tailPow: 1.95,
+      machStrength: 0.0,
+      colorHot: 0xffe4c2,
+      colorMid: 0xaad4ff,
+      colorCool: 0x6f8de0,
+    });
+    s2PlumeUniforms = s2Built.uniforms;
+    const s2Outer = new THREE.Mesh(s2OuterGeo, s2Built.mat);
+
     const s2CoreGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.55, 0.0),
-      new THREE.Vector2(0.95, -2.5),
-      new THREE.Vector2(1.15, -6.5),
-      new THREE.Vector2(0.65, -11.5),
-      new THREE.Vector2(0.05, -15.0),
+      new THREE.Vector2(0.54, 0.0),
+      new THREE.Vector2(0.92, -2.4),
+      new THREE.Vector2(1.10, -6.2),
+      new THREE.Vector2(0.60, -10.8),
+      new THREE.Vector2(0.05, -14.2),
     ], 20);
-    const s2CoreTex = makePlumeGradientTexture([
-      [0.0, "rgba(255, 245, 228, 0.95)"],
-      [0.35, "rgba(215, 236, 255, 0.62)"],
-      [0.85, "rgba(160, 200, 255, 0.10)"],
-      [1.0, "rgba(140, 180, 255, 0.0)"],
-    ]);
-    const s2Core = new THREE.Mesh(
-      s2CoreGeo,
-      new THREE.MeshBasicMaterial({
-        map: s2CoreTex,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
+    const s2CoreBuilt = makeVolumetricPlumeMaterial({
+      vac: 1.0,
+      intensity: 0.92,
+      edgePow: 1.55,
+      tailPow: 1.75,
+      machStrength: 0.0,
+      colorHot: 0xfff8ee,
+      colorMid: 0xd8ecff,
+      colorCool: 0x99bfff,
+    });
+    const s2Core = new THREE.Mesh(s2CoreGeo, s2CoreBuilt.mat);
     stage2PlumeGroup.add(s2Outer, s2Core);
     stage2PlumeGroup.visible = false;
 
@@ -864,6 +961,115 @@
     });
   }
 
+  function buildCoastalLaunchComplex(centerPos3, padLabel = "LC-01") {
+    const lcGroup = new THREE.Group();
+    lcGroup.position.set(centerPos3.x, 0, centerPos3.z);
+
+    // Coastal peninsula headland rising cleanly out of the Atlantic shoreline
+    const sandShore = new THREE.Mesh(
+      new THREE.CylinderGeometry(245, 290, 0.9, 56),
+      new THREE.MeshStandardMaterial({ color: 0x3f433d, roughness: 0.96, metalness: 0.02 })
+    );
+    sandShore.position.y = -0.35;
+    const headland = new THREE.Mesh(
+      new THREE.CylinderGeometry(195, 232, 1.15, 56),
+      new THREE.MeshStandardMaterial({ color: 0x1e2b26, roughness: 0.95, metalness: 0.02 })
+    );
+    headland.position.y = -0.18;
+    lcGroup.add(sandShore, headland);
+
+    // Perimeter concrete spaceport apron + blast berm
+    const apron = new THREE.Mesh(
+      new THREE.CylinderGeometry(58, 64, 0.28, 56),
+      new THREE.MeshStandardMaterial({ color: 0x37404b, roughness: 0.90 })
+    );
+    apron.position.y = 0.44;
+    lcGroup.add(apron);
+
+    // Main Launch & Recovery Pad (LC-01) with flush flame-trench grate
+    const lcPadTex = makeLandingPadTexture(padLabel);
+    const lcPad = new THREE.Mesh(
+      new THREE.CylinderGeometry(21, 22.5, 0.22, 48),
+      [
+        new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.88 }),
+        new THREE.MeshStandardMaterial({ map: lcPadTex, roughness: 0.86, metalness: 0.05 }),
+        new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.88 }),
+      ]
+    );
+    lcPad.position.y = 0.56;
+    const flameTrench = new THREE.Mesh(
+      new THREE.BoxGeometry(15.0, 0.06, 4.6),
+      new THREE.MeshStandardMaterial({ color: 0x151a22, roughness: 0.92, metalness: 0.35 })
+    );
+    flameTrench.position.set(0, 0.65, 0);
+    lcGroup.add(lcPad, flameTrench);
+
+    // Steel Lattice Strongback Launch & Umbilical Tower (21.4 m clear of pad center for safe RTLS landings!)
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x485668, metalness: 0.58, roughness: 0.46 });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x454f5b, roughness: 0.88 });
+    const tx = -16.5, tz = -13.5;
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(9.6, 2.6, 9.6), concreteMat);
+    towerBase.position.set(tx, 1.5, tz);
+    lcGroup.add(towerBase);
+    [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.24, 38.0, 8), steelMat);
+      col.position.set(tx + cx, 20.6, tz + cz);
+      lcGroup.add(col);
+    });
+    for (let lv = 6; lv <= 38; lv += 6.4) {
+      const ring = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.36, 4.5), steelMat);
+      ring.position.set(tx, lv, tz);
+      lcGroup.add(ring);
+    }
+    // Retractable upper umbilical swing arm (retracts cleanly after liftoff t > 0.5 s!)
+    strongbackArmPivot = new THREE.Group();
+    strongbackArmPivot.position.set(tx + 1.8, 26.5, tz + 1.4);
+    const armLen = Math.hypot(-tx - 3.6, -tz - 2.9);
+    const armBeam = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.72, 1.15), steelMat);
+    armBeam.position.set(armLen * 0.5, 0, 0);
+    strongbackArmPivot.rotation.y = -Math.atan2(-tz - 1.4, -tx - 1.8);
+    strongbackArmPivot.add(armBeam);
+    lcGroup.add(strongbackArmPivot);
+
+    const towerBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.42, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0xef4444 })
+    );
+    towerBeacon.position.set(tx, 40.4, tz);
+    lcGroup.add(towerBeacon);
+
+    // LOX & LCH4 Cryogenic Propellant Tank Farm (2 white spheres + horizontal tank + pipe rack)
+    const tankWhiteMat = new THREE.MeshStandardMaterial({ color: 0xe9eef4, metalness: 0.16, roughness: 0.42 });
+    [[-46, 20], [-32, 34]].forEach(([sx, sz]) => {
+      const sph = new THREE.Mesh(new THREE.SphereGeometry(5.2, 24, 16), tankWhiteMat);
+      sph.position.set(sx, 7.6, sz);
+      lcGroup.add(sph);
+      for (let k = 0; k < 4; k++) {
+        const a = (k * Math.PI) / 2 + Math.PI / 4;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 6.2, 8), steelMat);
+        leg.position.set(sx + Math.cos(a) * 3.8, 3.2, sz + Math.sin(a) * 3.8);
+        lcGroup.add(leg);
+      }
+    });
+    const hTank = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 14.0, 20), tankWhiteMat);
+    hTank.rotation.z = Math.PI / 2;
+    hTank.position.set(-48, 3.2, -16);
+    lcGroup.add(hTank);
+
+    // 4 Coastal Lightning Protection Towers + Aviation Warning Beacons
+    const lMat = new THREE.MeshStandardMaterial({ color: 0x5d6a79, metalness: 0.55, roughness: 0.45 });
+    const bMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
+    [[-42, -42], [42, -42], [-42, 42], [42, 42]].forEach(([mx, mz]) => {
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.34, 36.0, 8), lMat);
+      mast.position.set(mx, 18.4, mz);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 10), bMat);
+      lamp.position.set(mx, 36.8, mz);
+      lcGroup.add(mast, lamp);
+    });
+
+    return lcGroup;
+  }
+
   function buildEnvironment(mission) {
     while (envGroup.children.length > 0) {
       const ch = envGroup.children[0];
@@ -877,6 +1083,8 @@
     oceanMesh = null;
     oceanUniforms = null;
     impingementMesh = null;
+    steamCloudGroup = null;
+    strongbackArmPivot = null;
 
     const env = mission.environment;
     const originXY = mission.target_xy || [0, 0];
@@ -901,7 +1109,8 @@
       pad.rotation.x = -Math.PI / 2;
       pad.position.y = 0.15;
       envGroup.add(pad);
-    } else if (env === "asds_ocean") {
+    } else {
+      // UNIFIED REALISTIC COASTAL SPACEPORT (LC-01) + INFINITE FRESNEL ATLANTIC OCEAN FOR ALL EARTH MISSIONS!
       scene.background = new THREE.Color(0x162d47);
       if (envFog) envFog.color.setHex(0x4e6c88);
       oceanMesh = new THREE.Mesh(
@@ -911,200 +1120,52 @@
       oceanMesh.rotation.x = -Math.PI / 2;
       envGroup.add(oceanMesh);
 
-      // Coastal Launch Complex (LC-01) at actual liftoff site (358 km west of ASDS barge!)
-      if (Math.hypot(activeLaunchPos3.x, activeLaunchPos3.z) > 120) {
-        const lcGroup = new THREE.Group();
-        lcGroup.position.set(activeLaunchPos3.x, 0, activeLaunchPos3.z);
+      // Every mission launches from the exact same coastal spaceport LC-01!
+      envGroup.add(buildCoastalLaunchComplex(activeLaunchPos3, "LC-01"));
 
-        // Coastal headland landmass rising cleanly above the Atlantic shoreline
-        const island = new THREE.Mesh(
-          new THREE.CylinderGeometry(165, 220, 1.4, 48),
-          new THREE.MeshStandardMaterial({ color: 0x1e2c26, roughness: 0.95, metalness: 0.02 })
-        );
-        island.position.y = -0.32;
-        lcGroup.add(island);
+      if (env === "asds_ocean") {
+        // Detailed 90 m x 52 m ASDS Autonomous Spaceport Drone Ship 358 km downrange
+        bargeMesh = new THREE.Group();
+        const hullMat = new THREE.MeshStandardMaterial({ color: 0x16202c, metalness: 0.35, roughness: 0.72 });
+        const deckTex = makeBargeDeckTexture();
+        const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, metalness: 0.18, roughness: 0.78 });
+        const equipMat = new THREE.MeshStandardMaterial({ color: 0xd8dce2, metalness: 0.25, roughness: 0.55 });
+        const wallMat = new THREE.MeshStandardMaterial({ color: 0x2a3647, metalness: 0.45, roughness: 0.60 });
+        const beaconMat = new THREE.MeshBasicMaterial({ color: 0xffc65c });
 
-        // Concrete launch apron & flame-trench pad (LC-01)
-        const apron = new THREE.Mesh(
-          new THREE.CylinderGeometry(52, 56, 0.24, 48),
-          new THREE.MeshStandardMaterial({ color: 0x39424d, roughness: 0.90 })
-        );
-        apron.position.y = 0.44;
-        lcGroup.add(apron);
+        const hull = new THREE.Mesh(new THREE.BoxGeometry(90, 4.4, 52), [
+          hullMat, hullMat, deckMat, hullMat, hullMat, hullMat,
+        ]);
+        hull.position.y = -2.2;
+        bargeMesh.add(hull);
 
-        const lcPadTex = makeLandingPadTexture("LC-01");
-        const lcPad = new THREE.Mesh(
-          new THREE.CylinderGeometry(20, 21.5, 0.22, 48),
-          [
-            new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
-            new THREE.MeshStandardMaterial({ map: lcPadTex, roughness: 0.86, metalness: 0.05 }),
-            new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
-          ]
+        const trim = new THREE.Mesh(
+          new THREE.BoxGeometry(90.3, 0.38, 52.3),
+          new THREE.MeshStandardMaterial({ color: 0xc8a452, roughness: 0.6 })
         );
-        lcPad.position.y = 0.56;
-        lcGroup.add(lcPad);
+        trim.position.y = -0.3;
+        bargeMesh.add(trim);
 
-        // Steel lattice umbilical launch tower right beside the rocket
-        const steelMat = new THREE.MeshStandardMaterial({ color: 0x475567, metalness: 0.58, roughness: 0.46 });
-        const towerBase = new THREE.Mesh(
-          new THREE.BoxGeometry(10, 2.4, 10),
-          new THREE.MeshStandardMaterial({ color: 0x454f5b, roughness: 0.88 })
-        );
-        towerBase.position.set(-14.5, 1.4, -10.5);
-        lcGroup.add(towerBase);
-        [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]].forEach(([cx, cz]) => {
-          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 37.0, 8), steelMat);
-          col.position.set(-14.5 + cx, 20.0, -10.5 + cz);
-          lcGroup.add(col);
-        });
-        for (let lv = 6; lv <= 36; lv += 6) {
-          const ring = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 4.2), steelMat);
-          ring.position.set(-14.5, lv, -10.5);
-          lcGroup.add(ring);
-        }
-        // Umbilical strongback swing arm pointing toward vehicle
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.75, 1.1), steelMat);
-        arm.position.set(-8.6, 26.0, -7.2);
-        arm.rotation.y = -0.45;
-        lcGroup.add(arm);
-        const towerBeacon = new THREE.Mesh(
-          new THREE.SphereGeometry(0.38, 10, 10),
-          new THREE.MeshBasicMaterial({ color: 0xef4444 })
-        );
-        towerBeacon.position.set(-14.5, 39.2, -10.5);
-        lcGroup.add(towerBeacon);
-
-        // 4 Coastal lightning protection masts around LC-01
-        const lMat = new THREE.MeshStandardMaterial({ color: 0x5d6a79, metalness: 0.55, roughness: 0.45 });
-        const bMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
-        [[-38, -38], [38, -38], [-38, 38], [38, 38]].forEach(([mx, mz]) => {
-          const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.32, 34.0, 8), lMat);
-          mast.position.set(mx, 17.4, mz);
-          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 10), bMat);
-          lamp.position.set(mx, 34.7, mz);
-          lcGroup.add(mast, lamp);
+        [[-41, -22], [-41, 22], [41, -22], [41, 22]].forEach(([bx, bz]) => {
+          const pod = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.2, 5.2), wallMat);
+          pod.position.set(bx, 1.1, bz);
+          const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 2.2, 8), wallMat);
+          mast.position.set(bx, 3.2, bz);
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 10), beaconMat);
+          lamp.position.set(bx, 4.35, bz);
+          bargeMesh.add(pod, mast, lamp);
         });
 
-        envGroup.add(lcGroup);
-      }
-
-      // Detailed 90 m x 52 m ASDS Autonomous Spaceport Drone Ship
-      bargeMesh = new THREE.Group();
-      const hullMat = new THREE.MeshStandardMaterial({ color: 0x16202c, metalness: 0.35, roughness: 0.72 });
-      const deckTex = makeBargeDeckTexture();
-      const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, metalness: 0.18, roughness: 0.78 });
-      const equipMat = new THREE.MeshStandardMaterial({ color: 0xd8dce2, metalness: 0.25, roughness: 0.55 });
-      const wallMat = new THREE.MeshStandardMaterial({ color: 0x2a3647, metalness: 0.45, roughness: 0.60 });
-      const beaconMat = new THREE.MeshBasicMaterial({ color: 0xffc65c });
-
-      // Main barge hull + textured top deck
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(90, 4.4, 52), [
-        hullMat, hullMat, deckMat, hullMat, hullMat, hullMat,
-      ]);
-      hull.position.y = -2.2;
-      bargeMesh.add(hull);
-
-      // Subtle white waterline & red lower boot-top stripe along barge perimeter
-      const trim = new THREE.Mesh(
-        new THREE.BoxGeometry(90.3, 0.38, 52.3),
-        new THREE.MeshStandardMaterial({ color: 0xc8a452, roughness: 0.6 })
-      );
-      trim.position.y = -0.3;
-      bargeMesh.add(trim);
-
-      // 4 corner azimuth thruster housing pods + amber deck beacons
-      [[-41, -22], [-41, 22], [41, -22], [41, 22]].forEach(([bx, bz]) => {
-        const pod = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.2, 5.2), wallMat);
-        pod.position.set(bx, 1.1, bz);
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 2.2, 8), wallMat);
-        mast.position.set(bx, 3.2, bz);
-        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 10), beaconMat);
-        lamp.position.set(bx, 4.35, bz);
-        bargeMesh.add(pod, mast, lamp);
-      });
-
-      // Bow & stern protective blast walls + generator equipment containers
-      [-37.5, 37.5].forEach((bx) => {
-        const wall = new THREE.Mesh(new THREE.BoxGeometry(1.2, 4.2, 20), wallMat);
-        wall.position.set(bx, 2.1, 0);
-        const box = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.8, 9.0), equipMat);
-        box.position.set(bx + (bx < 0 ? -3.2 : 3.2), 1.4, 0);
-        bargeMesh.add(wall, box);
-      });
-
-      bargeMesh.position.set(0, 4.0, 0);
-      envGroup.add(bargeMesh);
-    } else {
-      scene.background = new THREE.Color(0x162d47);
-      if (envFog) envFog.color.setHex(0x4e6c88);
-      const ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(160000, 160000),
-        new THREE.MeshStandardMaterial({ color: 0x1a2632, roughness: 0.94, metalness: 0.04 })
-      );
-      ground.rotation.x = -Math.PI / 2;
-      envGroup.add(ground);
-
-      // Coastal concrete apron around LZ-1
-      const apron = new THREE.Mesh(
-        new THREE.CylinderGeometry(46, 48, 0.16, 48),
-        new THREE.MeshStandardMaterial({ color: 0x333c46, roughness: 0.92 })
-      );
-      apron.position.y = 0.08;
-      envGroup.add(apron);
-
-      const padTex = makeLandingPadTexture();
-      const pad = new THREE.Mesh(
-        new THREE.CylinderGeometry(20, 21, 0.32, 48),
-        [
-          new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
-          new THREE.MeshStandardMaterial({ map: padTex, roughness: 0.86, metalness: 0.05 }),
-          new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.88 }),
-        ]
-      );
-      pad.position.y = 0.16;
-      envGroup.add(pad);
-
-      // 4 LZ-1 perimeter floodlight / telemetry masts + amber aviation beacons
-      const mastMat = new THREE.MeshStandardMaterial({ color: 0x54606e, metalness: 0.6, roughness: 0.45 });
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
-      [[-32, -32], [32, -32], [-32, 32], [32, 32]].forEach(([mx, mz]) => {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.30, 11.5, 10), mastMat);
-        pole.position.set(mx, 5.75, mz);
-        const head = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.6), mastMat);
-        head.position.set(mx, 11.6, mz);
-        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 10), lampMat);
-        lamp.position.set(mx, 12.1, mz);
-        envGroup.add(pole, head, lamp);
-      });
-
-      // Distant launch umbilical / lightning-protection service tower with lattice collars & beacon
-      if (env !== "chopstick_tower") {
-        const towerGroup = new THREE.Group();
-        towerGroup.position.set(-54, 0, -38);
-        const steelMat = new THREE.MeshStandardMaterial({ color: 0x3b4858, metalness: 0.55, roughness: 0.50 });
-        const sBase = new THREE.Mesh(
-          new THREE.BoxGeometry(14, 3.2, 12),
-          new THREE.MeshStandardMaterial({ color: 0x434d59, roughness: 0.88 })
-        );
-        sBase.position.y = 1.6;
-        towerGroup.add(sBase);
-        [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]].forEach(([cx, cz]) => {
-          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 36.0, 8), steelMat);
-          col.position.set(cx, 19.6, cz);
-          towerGroup.add(col);
+        [-37.5, 37.5].forEach((bx) => {
+          const wall = new THREE.Mesh(new THREE.BoxGeometry(1.2, 4.2, 20), wallMat);
+          wall.position.set(bx, 2.1, 0);
+          const box = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.8, 9.0), equipMat);
+          box.position.set(bx + (bx < 0 ? -3.2 : 3.2), 1.4, 0);
+          bargeMesh.add(wall, box);
         });
-        for (let lv = 6; lv <= 36; lv += 6) {
-          const ring = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.35, 4.1), steelMat);
-          ring.position.y = lv;
-          towerGroup.add(ring);
-        }
-        const redBeacon = new THREE.Mesh(
-          new THREE.SphereGeometry(0.38, 10, 10),
-          new THREE.MeshBasicMaterial({ color: 0xef4444 })
-        );
-        redBeacon.position.y = 38.4;
-        towerGroup.add(redBeacon);
-        envGroup.add(towerGroup);
+
+        bargeMesh.position.set(0, 4.0, 0);
+        envGroup.add(bargeMesh);
       }
 
       if (env === "chopstick_tower") {
@@ -1126,10 +1187,10 @@
       }
     }
 
-    // Subtle ground/deck exhaust impingement wash & glow ring
-    const impTex = makeRadialGlowTexture("rgba(255, 226, 168, 0.78)", "rgba(255, 152, 68, 0.28)");
+    // Ground/deck exhaust impingement glow + billowing exhaust steam/wash cloud ring
+    const impTex = makeRadialGlowTexture("rgba(255, 232, 180, 0.85)", "rgba(255, 152, 68, 0.30)");
     impingementMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(24, 24),
+      new THREE.PlaneGeometry(26, 26),
       new THREE.MeshBasicMaterial({
         map: impTex,
         transparent: true,
@@ -1139,8 +1200,26 @@
       })
     );
     impingementMesh.rotation.x = -Math.PI / 2;
-    impingementMesh.position.y = 0.42;
+    impingementMesh.position.y = 0.72;
     envGroup.add(impingementMesh);
+
+    const steamTex = makeRadialGlowTexture("rgba(235, 240, 246, 0.38)", "rgba(205, 215, 228, 0.14)");
+    steamCloudGroup = new THREE.Group();
+    const steamMat = new THREE.MeshBasicMaterial({
+      map: steamTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.0,
+    });
+    for (let i = 0; i < 6; i++) {
+      const puff = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), steamMat);
+      const a = (i * Math.PI) / 3;
+      puff.rotation.x = -Math.PI / 2;
+      puff.position.set(Math.cos(a) * 6.5, 0.05 * i, Math.sin(a) * 6.5);
+      steamCloudGroup.add(puff);
+    }
+    steamCloudGroup.userData.mat = steamMat;
+    envGroup.add(steamCloudGroup);
 
     // Translucent 3D booster trajectory path (never visually dominates the rocket)
     const pts = mission.frames.map((f) => enuToThree(f.p, originXY));
@@ -1396,12 +1475,27 @@
       }
     }
 
+    const secNow = nowMs * 0.001;
     if (rcsGroup) {
       rcsGroup.visible = !isMars && fr.up === 0 && phLow === "flip" && fr.p[2] > 20000;
       if (rcsGroup.visible) {
-        const pulse = 0.75 + 0.35 * Math.sin(nowMs * 0.025);
-        rcsGroup.scale.set(pulse, 1.0, pulse);
+        if (rcsUniforms) rcsUniforms.uTime.value = secNow;
+        // Directional pitch-flip RCS firing (primary pitch thrusters fire stronger + organic pulse)
+        const pitchPulse = 0.75 + 0.30 * Math.sin(secNow * 7.5);
+        const vernierPulse = 0.28 + 0.25 * Math.max(0, Math.sin(secNow * 11.0 + 1.4));
+        rcsMounts.forEach((rm, idx) => {
+          const isPrimary = idx === 0 || idx === 3;
+          const sc = isPrimary ? pitchPulse : vernierPulse;
+          rm.scale.set(sc, sc * 0.85, sc * 0.85);
+        });
       }
+    }
+
+    // Retract strongback umbilical swing arm cleanly right after liftoff
+    if (strongbackArmPivot) {
+      const baseYaw = -Math.atan2(12.1, 14.7);
+      const retractFrac = Math.max(0, Math.min(1, (fr.t - 0.3) / 2.2));
+      strongbackArmPivot.rotation.y = baseYaw + retractFrac * 1.15;
     }
 
     const finExt = isMars ? 0.0 : Math.max(0.0, Math.min(1.0, fr.fin || 0));
@@ -1417,31 +1511,68 @@
     const gearExt = Math.max(0.0, Math.min(1.0, fr.gear || 0));
     legGroup.visible = m.environment !== "chopstick_tower";
     if (legGroup.visible) {
-      // Smoothly swing legs from stowed flush along hull (PI) to deployed outward (+0.858 rad)
-      const legAng = Math.PI * (1.0 - gearExt) + 0.858 * gearExt;
+      // Swing sturdy A-frame carbon legs + dynamically telescope chrome hydraulic actuator pistons!
+      const legAng = Math.PI * (1.0 - gearExt) + 0.86 * gearExt;
+      const xTop = 0.06, yTop = 5.35, dAtt = 1.85;
+      const xLeg = dAtt * Math.sin(legAng);
+      const yLeg = -dAtt * Math.cos(legAng);
+      const pdx = xLeg - xTop;
+      const pdy = yLeg - yTop;
+      const pDist = Math.hypot(pdx, pdy);
+      const pAng = Math.atan2(pdx, -pdy);
       for (let i = 0; i < 4; i++) {
         if (legPivots[i]) legPivots[i].rotation.z = legAng;
+        if (legPistonGroups[i]) {
+          legPistonGroups[i].rotation.z = pAng;
+          legPistonGroups[i].visible = gearExt > 0.03;
+        }
+        if (legPistonRods[i]) {
+          legPistonRods[i].scale.set(1.0, Math.max(0.2, pDist), 1.0);
+        }
       }
     }
     pinRingMesh.visible = m.environment === "chopstick_tower";
 
-    // Phase & active-engine-count aware Stage 1 Methalox exhaust plume
+    // Multi-engine volumetric GLSL Stage 1 Methalox exhaust plume + altitude vacuum bloom
+    const vacFrac = Math.max(0, Math.min(1, (fr.p[2] - 14000) / 36000));
+    if (s2PlumeUniforms) s2PlumeUniforms.uTime.value = secNow;
     plumeGroup.visible = s1On > 0 && thr > 0.012;
     if (plumeGroup.visible) {
-      const flicker = 0.93 + 0.13 * Math.sin(nowMs * 0.055) + 0.05 * Math.cos(nowMs * 0.13);
-      const pNorm = Math.pow(Math.min(1.0, thr), 0.42);
-      let wScale = 0.62 + 0.68 * pNorm;
-      let lScale = 0.55 + 0.95 * pNorm;
+      if (plumeOuterUniforms) {
+        plumeOuterUniforms.uTime.value = secNow;
+        plumeOuterUniforms.uVac.value = vacFrac;
+        plumeOuterUniforms.uIntensity.value = s1On >= 5 ? 0.94 : (s1On >= 3 ? 0.84 : 0.80);
+      }
+      if (plumeJetUniforms) {
+        plumeJetUniforms.uTime.value = secNow;
+        plumeJetUniforms.uVac.value = vacFrac;
+      }
+      // Enable exact individual nozzle jets matching active engine symmetry (1: center, 3: center+0/3, 7: all)
+      plumeJetMeshes.forEach((jm, idx) => {
+        const lit = s1On >= 7 ? true : (s1On >= 3 ? (idx === 0 || idx === 1 || idx === 4) : (idx === 0));
+        jm.visible = lit;
+      });
+
+      const flicker = 0.95 + 0.09 * Math.sin(nowMs * 0.055) + 0.04 * Math.cos(nowMs * 0.13);
+      const pNorm = Math.pow(Math.min(1.0, thr), 0.40);
+      const vacWide = 1.0 + 1.45 * vacFrac;
+      let wScale = (0.78 + 0.56 * pNorm) * vacWide;
+      let lScale = (0.75 + 0.72 * pNorm) * (1.0 + 0.25 * vacFrac);
       if (s1On === 1) {
         const e1 = Math.min(1.0, thr / 0.15);
-        wScale = 0.46 + 0.24 * e1;
-        lScale = 0.52 + 0.46 * e1;
+        wScale = (0.48 + 0.20 * e1) * vacWide;
+        lScale = 0.58 + 0.44 * e1;
       } else if (s1On <= 3) {
-        wScale = 0.72 + 0.30 * pNorm;
-        lScale = 0.75 + 0.45 * pNorm;
+        wScale = (0.76 + 0.26 * pNorm) * vacWide;
+        lScale = 0.78 + 0.42 * pNorm;
       }
-      plumeGroup.scale.set(wScale, lScale * flicker, wScale);
-      if (plumeLight) plumeLight.intensity = 1.6 + 3.8 * pNorm;
+      plumeOuterMesh.scale.set(wScale, lScale * flicker, wScale);
+      const jetLen = (s1On === 1 ? 0.78 : (s1On <= 3 ? 0.92 : 1.18)) * (0.72 + 0.42 * pNorm) * flicker;
+      const jetRad = (1.0 + 0.45 * vacFrac) * (s1On >= 5 ? 1.12 : 0.95);
+      plumeJetMeshes.forEach((jm) => {
+        if (jm.visible) jm.scale.set(jetRad, jetLen, jetRad);
+      });
+      if (plumeLight) plumeLight.intensity = (s1On >= 5 ? 3.2 : 1.6) + 3.8 * pNorm;
     } else if (plumeLight) {
       plumeLight.intensity = 0.0;
     }
@@ -1452,25 +1583,33 @@
       if (fr.dq) setMeshQuaternionEnu(bargeMesh, fr.dq);
     }
 
-    // Ground/deck exhaust impingement glow on BOTH coastal launch pad (liftoff) AND ASDS/LZ-1 (landing)
+    // Ground/deck exhaust impingement glow + billowing steam/exhaust cloud ring
     if (impingementMesh) {
       const nearBarge = bargeMesh && Math.hypot(pos3.x - bargeMesh.position.x, pos3.z - bargeMesh.position.z) < 75;
       const deckY = nearBarge ? bargeMesh.position.y + 0.45 : 0.72;
       const hAbove = pos3.y - deckY;
       if (s1On > 0 && thr > 0.015 && hAbove >= -1.0 && hAbove < 55.0) {
         const prox = Math.max(0, 1.0 - Math.max(0, hAbove) / 55.0);
-        const s = (s1On >= 5 ? 1.35 : 0.72) + 1.45 * (1.0 - prox * 0.45);
+        const s = (s1On >= 5 ? 1.45 : 0.78) + 1.45 * (1.0 - prox * 0.45);
         impingementMesh.position.set(pos3.x, deckY, pos3.z);
         impingementMesh.scale.set(s, s, 1.0);
-        impingementMesh.material.opacity = Math.min(0.90, prox * (0.48 + 0.52 * Math.pow(thr, 0.35)));
+        impingementMesh.material.opacity = Math.min(0.92, prox * (0.50 + 0.50 * Math.pow(thr, 0.35)));
+        if (steamCloudGroup) {
+          steamCloudGroup.position.set(pos3.x, deckY + 0.15, pos3.z);
+          steamCloudGroup.rotation.y = secNow * 0.35;
+          const scSteam = (s1On >= 5 ? 1.55 : 0.85) * (0.75 + 0.65 * prox);
+          steamCloudGroup.scale.set(scSteam, 1.0, scSteam);
+          steamCloudGroup.userData.mat.opacity = Math.min(0.55, prox * (s1On >= 5 ? 0.58 : 0.32));
+        }
       } else {
         impingementMesh.material.opacity = 0.0;
+        if (steamCloudGroup) steamCloudGroup.userData.mat.opacity = 0.0;
       }
     }
 
     // Update procedural ocean shader time
     if (oceanUniforms) {
-      oceanUniforms.uTime.value = nowMs * 0.001;
+      oceanUniforms.uTime.value = secNow;
     }
 
     if (leftArmMesh && rightArmMesh) {
@@ -1484,7 +1623,7 @@
       if (carriageMesh) carriageMesh.position.y = railY;
     }
 
-    // Update unified HUD telemetry panel + real-time Stage 1 / Stage 2 engine status
+    // Update unified HUD telemetry panel + circular 7-engine (1+6) & Stage 2 SVG cluster diagrams
     document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
     document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
     document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s (M${fr.mach.toFixed(2)})` : `${fr.spd.toFixed(1)} m/s`;
@@ -1494,23 +1633,36 @@
     if (hudFinsEl) hudFinsEl.textContent = isMars ? "N/A" : `${(finExt * 100).toFixed(0)}%`;
     document.getElementById("hudPhase").textContent = fr.ph;
 
-    const s1DotsEl = document.getElementById("hudS1Dots");
+    const s1ClusterEl = document.getElementById("hudS1Cluster");
     const s1TxtEl = document.getElementById("hudS1Text");
-    if (s1DotsEl && s1TxtEl) {
-      let dHtml = "";
-      for (let i = 0; i < 7; i++) {
-        dHtml += `<span class="eng-dot${i < s1On ? " on-s1" : ""}"></span>`;
+    if (s1ClusterEl && s1TxtEl) {
+      // True circular 7-engine layout: 1 center (idx 0) + 6 outer ring (idx 1..6)
+      const coords = [[0, 0]];
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        coords.push([+(Math.cos(a) * 14.5).toFixed(2), +(Math.sin(a) * 14.5).toFixed(2)]);
       }
-      s1DotsEl.innerHTML = dHtml;
+      let svg = "";
+      coords.forEach(([cx, cy], idx) => {
+        const lit = s1On >= 7 ? true : (s1On >= 3 ? (idx === 0 || idx === 1 || idx === 4) : (s1On >= 1 && idx === 0));
+        svg += `<circle cx="${cx}" cy="${cy}" r="5.2" class="${lit ? "eng-nozzle-s1" : "eng-nozzle-off"}" />`;
+        if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.1" class="eng-core" />`;
+      });
+      s1ClusterEl.innerHTML = svg;
       s1TxtEl.textContent = `${s1On} ON · ${7 - s1On} OFF`;
       s1TxtEl.classList.toggle("lit", s1On > 0);
     }
-    const s2DotsEl = document.getElementById("hudS2Dots");
+    const s2ClusterEl = document.getElementById("hudS2Cluster");
     const s2TxtEl = document.getElementById("hudS2Text");
-    if (s2DotsEl && s2TxtEl) {
-      s2DotsEl.innerHTML = `<span class="eng-dot${s2On > 0 ? " on-s2" : ""}"></span>`;
-      s2TxtEl.textContent = isMars ? "N/A" : `${s2On} ON · ${1 - s2On} OFF (${s2StateLbl})`;
-      s2TxtEl.classList.toggle("lit", s2On > 0);
+    const s2SubEl = document.getElementById("hudS2Sub");
+    if (s2ClusterEl && s2TxtEl) {
+      const lit2 = !isMars && s2On > 0;
+      s2ClusterEl.innerHTML =
+        `<circle cx="0" cy="0" r="8.2" class="${lit2 ? "eng-nozzle-s2" : "eng-nozzle-off"}" />` +
+        (lit2 ? `<circle cx="0" cy="0" r="3.4" class="eng-core" />` : "");
+      s2TxtEl.textContent = isMars ? "N/A" : `${s2On} ON · ${1 - s2On} OFF`;
+      s2TxtEl.classList.toggle("lit", lit2);
+      if (s2SubEl) s2SubEl.textContent = s2StateLbl;
     }
 
     // Camera target (look along booster body midpoint +12 m along actual nose axis)
@@ -1753,11 +1905,10 @@
       return;
     }
 
-    // Build mission switcher pills
+    // Build mission switcher pills (3 flagship missions: RTLS, Rough Sea State 4 Wet ASDS, Polar SSO)
     const MISSION_PILL_LABELS = {
       dm100r_rtls: "DM100-R Earth RTLS",
-      dm100r_asds_ss3: "DM100-R Wet ASDS (SS3)",
-      dm100r_asds_ss4: "DM100-R Wet ASDS (SS4 · Blackout)",
+      dm100r_asds_ss4: "DM100-R Wet ASDS (Sea State 4)",
       dm100r_sso_rtls: "DM100-R Polar SSO RTLS",
     };
     const mPills = document.getElementById("missionPills");

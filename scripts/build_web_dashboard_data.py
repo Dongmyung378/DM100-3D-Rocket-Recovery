@@ -260,7 +260,7 @@ def main() -> None:
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
     veh = DM100VehicleConfig.dm100_r()
     print(
-        "[Web Data] Generating 4 live certified DM100-R Earth 6DOF mission replays...", flush=True
+        "[Web Data] Generating 3 live certified DM100-R Earth 6DOF mission replays...", flush=True
     )
 
     # 1. DM100-R Earth RTLS (Full Launch Realism, 37 deg LEO 700 km)
@@ -277,22 +277,7 @@ def main() -> None:
         ),
     )
 
-    # 2. DM100-R Wet ASDS Ocean Barge — Sea State 3 + Realistic TPS
-    asds_ss3_scen = get_validation_suite("mc-asds-wet")[0]
-    asds_ss3_phys = _enable_dm100r_tps(asds_ss3_scen.physics_v2 or PhysicsV2Config.asds_wet_v31())
-    asds_ss3_sum, asds_ss3_frames = run_flight_3d(
-        asds_ss3_scen,
-        vehicle=veh,
-        sim_config=SimConfig3D(
-            seed=asds_ss3_scen.seed,
-            sensor_seed=asds_ss3_scen.seed + 1000,
-            record_replay=True,
-            physics_v2=asds_ss3_phys,
-            gnc_v2=GncV2Config.asds_wet_v31(),
-        ),
-    )
-
-    # 3. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + TPS
+    # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + TPS
     asds_ss4_scen = get_validation_suite("edge-asds")[21]
     asds_ss4_phys = _enable_dm100r_tps(asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31())
     asds_ss4_sum, asds_ss4_frames = run_flight_3d(
@@ -307,7 +292,7 @@ def main() -> None:
         ),
     )
 
-    # 4. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
+    # 3. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
     sso_scen = get_validation_suite("fault-sensor-120")[110]
     sso_sum, sso_frames = run_flight_3d(
         sso_scen,
@@ -323,7 +308,6 @@ def main() -> None:
 
     for tag, res in (
         ("dm100r_rtls", rtls_sum),
-        ("dm100r_asds_ss3", asds_ss3_sum),
         ("dm100r_asds_ss4", asds_ss4_sum),
         ("dm100r_sso_rtls", sso_sum),
     ):
@@ -339,7 +323,7 @@ def main() -> None:
 
     replays = {
         "dm100r_rtls": {
-            "title": "DM100-R Earth RTLS — Full Launch Realism (LZ-1)",
+            "title": "DM100-R Earth RTLS — Full Launch Realism (LC-01)",
             "subtitle": (
                 "100t GLOW · 1,500 kg @ 700 km · Hold-Down + POGO + Turbulent TPS + "
                 "110 km Fairing + Stage 2 PEG + Deorbit Reserve"
@@ -349,24 +333,11 @@ def main() -> None:
             "summary": _mission_summary(rtls_sum),
             "frames": _downsample_replay_frames(rtls_frames),
         },
-        "dm100r_asds_ss3": {
-            "title": "DM100-R Wet ASDS — Sea State 3 (358 km Downrange)",
-            "subtitle": (
-                "6DOF Directional JONSWAP Waves + Wet Deck Contact + "
-                "Turbulent/Plume TPS + Wave-Sync GFOLD MPC"
-            ),
-            "environment": "asds_ocean",
-            "target_xy": list(
-                (asds_ss3_sum.get("asds_metrics") or {}).get("anchor_xy_m") or [358_000.0, -5_600.0]
-            ),
-            "summary": _mission_summary(asds_ss3_sum),
-            "frames": _downsample_replay_frames(asds_ss3_frames),
-        },
         "dm100r_asds_ss4": {
             "title": "DM100-R Wet ASDS — Rough Sea State 4 + 45 s Blackout",
             "subtitle": (
-                "Rough 6DOF Ocean Barge + 45 s Plasma GPS Blackout + "
-                "Causal MEKF Re-Acquisition + Hydraulic Lockout Legs"
+                "6DOF Directional JONSWAP Waves (~2 m Heave) + Wet Deck Contact + "
+                "45 s Plasma GPS Blackout + Wave-Sync GFOLD MPC"
             ),
             "environment": "asds_ocean",
             "target_xy": list(
