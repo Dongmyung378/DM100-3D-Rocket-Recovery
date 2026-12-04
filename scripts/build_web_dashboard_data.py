@@ -1,4 +1,4 @@
-"""Build compact certified JSON bundle for the DM100-R (v4.2.0) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v4.2.1) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
   1. Live certified 6DOF runs of 4 flagship DM100-R Earth orbital reusability missions:
@@ -6,7 +6,7 @@ Generates `docs/web/data/showcase_bundle.json` directly from:
        - Wet ASDS Ocean Barge — Sea State 3 (358 km downrange, JONSWAP + TPS)
        - Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout
        - Polar SSO RTLS — High-Azimuth Sun-Synchronous Orbit (700 km SSO + RTLS)
-  2. Archived Single-SHA (`2c4ea34`) Kaggle & Local DM100-R Monte Carlo datasets:
+  2. Archived Single-SHA (`f388d56`) Kaggle & Local DM100-R Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -431,7 +431,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "4.2.0-dm100r",
+        "version": "4.2.1-dm100r",
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,

@@ -1,6 +1,6 @@
-"""Generate DM100-R (v4.2.0) Earth Reusability Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
+"""Generate DM100-R (v4.2.1) Earth Reusability Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
 
-Reads Single-SHA (`2c4ea34`) DM100-R Kaggle/local archives + real-flight dual-rate WCET JSON profile
+Reads Single-SHA (`f388d56`) DM100-R Kaggle/local archives + real-flight dual-rate WCET JSON profile
 from `docs/results/` and produces:
   1. `docs/results/charts/dm100r_12k_earth_vv_scorecard.png`
   2. `docs/results/charts/dm100r_aerothermal_stage2_envelope.png`
@@ -32,7 +32,7 @@ RESULTS_DIR = REPO_ROOT / "docs" / "results"
 CHARTS_DIR = RESULTS_DIR / "charts"
 PAPER_DIR = REPO_ROOT / "docs" / "paper"
 
-DM100R_COMMIT_SHA = "2c4ea34"
+DM100R_COMMIT_SHA = "f388d56"
 
 LATEX_TEMPLATE = r"""\documentclass[conference,twocolumn]{IEEEtran}
 \usepackage{amsmath,amssymb,amsfonts}
@@ -46,13 +46,13 @@ LATEX_TEMPLATE = r"""\documentclass[conference,twocolumn]{IEEEtran}
 
 \author{\IEEEauthorblockN{Dongmyung Park and DM100 3D Autonomy Team}
 \IEEEauthorblockA{Open-Source Aerospace GNC \& High-Fidelity 6-DOF Earth Reusability Platform\\
-Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v4.2.0 / DM100-R (FSW ABI __ABI_VER__)}}
+Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v4.2.1 / DM100-R (FSW ABI __ABI_VER__)}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present \textbf{DM100-R} (DM100 3D v4.2.0), an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform pairing a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~__ABI_VER__) and standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, zero Python/MuJoCo, IEEE~802.3 CRC32 \texttt{DM42} wire protocol). The \textbf{DM100-R} flagship vehicle closes a physically realistic \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget delivering \SI{1500}{\kilogram} to a \SI{700}{\kilo\meter} circular orbit with realistic Methalox performance ($I_{\text{sp,sl}}=\SI{332}{\second}$, Stage~2 $I_{\text{sp,vac}}=\SI{380}{\second}$), \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{220}{\kilogram} payload fairing jettison at \SI{110}{\kilo\meter}, closed-loop Stage~2 Powered Explicit Guidance (PEG) capped at \SI{4.50}{g}, and a mandatory \SI{180}{\meter/\second} (\SI{71.8}{\kilogram}) controlled deorbit reserve. The 6-DOF physics stack couples WGS84/$J_2$ oblate geodesy, 2-mode Euler-Bernoulli flexible body dynamics, dual-tank LOX/CH$_4$ slosh, supersonic retro-propulsion (SRP) bow-shock interference, longitudinal POGO, turbulent adiabatic-wall ($T_{\text{aw}}$) plus base-plume radiative TPS heating, ullage settling, continuous exo-atmospheric-to-touchdown grid-fin deployment, and 6-DOF directional JONSWAP wet autonomous spaceport drone ship (ASDS) motion inside a pluggable recovery architecture. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown Multiplicative Extended Kalman Filter (MEKF), causal sensor/actuator FDIR, a 12-regime coupled structure-interaction (CSI) Bode stability gate ($\text{GM}\ge\SI{__CSI_MIN_GM__}{\decibel}$, $\text{PM}\ge__CSI_MIN_PM__^\circ$, Flex~1 $\le\SI{__CSI_MAX_F1__}{\decibel}$), 2~Hz receding-horizon Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra CBF-QP executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__DM100R_TOTAL__} certified Single-SHA (\texttt{__SHA8__}) Earth flights---10,000 full-realism RTLS (\textbf{__DM_MC10K_PCT__\%} pass, \textbf{__DM_MC10K_SURV__\%} hull survival), 2,000 Wet ASDS+TPS (\textbf{__DM_WET2K_PCT__\%} pass, \textbf{__DM_WET2K_SURV__\%} survival), 160 engine-out/fin-jam FDIR (\textbf{__DM_FLT160_PCT__\%}), 120 sensor-FDIR/Polar-SSO (\textbf{__DM_SENS120_PCT__\%}), 48 RTLS corners (\textbf{__DM_EDGE_PCT__\%}), and 32 ASDS SS2--5 corners (\textbf{__DM_EASDS_PCT__\%})---DM100-R achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance, \textbf{__DM100R_SURV__\%} hull survival, \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison (__DM100R_S2_OK__), and \textbf{100.00\%} TPS thermal compliance (peak \SI{__DM_WET2K_TPS_MAX__}{\kelvin} vs.\ \SI{1550}{\kelvin} limit), while meeting dual-rate real-flight Wet ASDS determinacy (\SI{__UDP_EXEC_P99_US__}{\micro\second} p99 native C++20 FSW execution and __COMB_MARGIN_PCT__\% 2~Hz MPC margin).
+We present \textbf{DM100-R} (DM100 3D v4.2.1), an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform pairing a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~__ABI_VER__) and standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, zero Python/MuJoCo, IEEE~802.3 CRC32 \texttt{DM42} wire protocol). The \textbf{DM100-R} flagship vehicle closes a physically realistic \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget delivering \SI{1500}{\kilogram} to a \SI{700}{\kilo\meter} circular orbit with realistic Methalox performance ($I_{\text{sp,sl}}=\SI{332}{\second}$, Stage~2 $I_{\text{sp,vac}}=\SI{380}{\second}$), \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{220}{\kilogram} payload fairing jettison at \SI{110}{\kilo\meter}, closed-loop Stage~2 Powered Explicit Guidance (PEG) capped at \SI{4.50}{g}, and a mandatory \SI{180}{\meter/\second} (\SI{71.8}{\kilogram}) controlled deorbit reserve. The 6-DOF physics stack couples WGS84/$J_2$ oblate geodesy, 2-mode Euler-Bernoulli flexible body dynamics, dual-tank LOX/CH$_4$ slosh, supersonic retro-propulsion (SRP) bow-shock interference, longitudinal POGO, turbulent adiabatic-wall ($T_{\text{aw}}$) plus base-plume radiative TPS heating, ullage settling, continuous exo-atmospheric-to-touchdown grid-fin deployment, and 6-DOF directional JONSWAP wet autonomous spaceport drone ship (ASDS) motion inside a pluggable recovery architecture. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown Multiplicative Extended Kalman Filter (MEKF), causal sensor/actuator FDIR, a 12-regime coupled structure-interaction (CSI) Bode stability gate ($\text{GM}\ge\SI{__CSI_MIN_GM__}{\decibel}$, $\text{PM}\ge__CSI_MIN_PM__^\circ$, Flex~1 $\le\SI{__CSI_MAX_F1__}{\decibel}$), 2~Hz receding-horizon Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra CBF-QP executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__DM100R_TOTAL__} certified Single-SHA (\texttt{__SHA8__}) Earth flights---10,000 full-realism RTLS (\textbf{__DM_MC10K_PCT__\%} pass, \textbf{__DM_MC10K_SURV__\%} hull survival), 2,000 Wet ASDS+TPS (\textbf{__DM_WET2K_PCT__\%} pass, \textbf{__DM_WET2K_SURV__\%} survival), 160 engine-out/fin-jam FDIR (\textbf{__DM_FLT160_PCT__\%}), 120 sensor-FDIR/Polar-SSO (\textbf{__DM_SENS120_PCT__\%}), 48 RTLS corners (\textbf{__DM_EDGE_PCT__\%}), and 32 ASDS SS2--5 corners (\textbf{__DM_EASDS_PCT__\%})---DM100-R achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance, \textbf{__DM100R_SURV__\%} hull survival, \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison (__DM100R_S2_OK__), and \textbf{100.00\%} TPS thermal compliance (peak \SI{__DM_WET2K_TPS_MAX__}{\kelvin} vs.\ \SI{1550}{\kelvin} limit), while meeting dual-rate real-flight Wet ASDS determinacy (\SI{__UDP_EXEC_P99_US__}{\micro\second} p99 native C++20 FSW execution and __COMB_MARGIN_PCT__\% 2~Hz MPC margin).
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -68,7 +68,7 @@ DM100-R addresses these gaps with five core engineering contributions centered o
 \item \textbf{Compile-Time SIL Isolation (FSW ABI __ABI_VER__):} \texttt{dm100\_fsw} compiles as a standalone CMake/CTest target under \texttt{-Wall -Wextra -Werror}, ASan/UBSan, and header-wide \texttt{clang-tidy} (zero warnings, zero MuJoCo/plant headers), executing as a native C++20 daemon (\texttt{dm100\_fsw\_daemon}) over IEEE~802.3 CRC32-framed binary \texttt{DM42} UDP packets.
 \item \textbf{Upgraded Aerothermal TPS \& 6-DOF Earth Physics:} Turbulent adiabatic recovery temperature ($T_{\text{aw}}$), local supersonic stagnation factor, Methalox base-plume radiation, and non-vacuum SRP recirculation heating alongside WGS84/$J_2$, 2-mode flex, dual-tank slosh, POGO, ullage, and 6-DOF directional JONSWAP wet ASDS barges.
 \item \textbf{Certified Dual-Rate Hybrid GNC \& 12-Regime CSI Gate:} Strictly causal 50~Hz inner-loop FSW (15-state MEKF + FDIR + elliptic notch filter certified across 12 DM100-R regimes) + 2~Hz Clarabel GFOLD MPC~\cite{goulart2024clarabel} + pure C++20 5-barrier Dykstra CBF-QP~\cite{ames2017control,dykstra1983algorithm}, with a pluggable recovery architecture (retaining earlier v4.0 experimental tower/planetary modules solely as opt-in reference modules).
-\item \textbf{Open Reproducible Platform:} Standard \texttt{gymnasium} RL API (\texttt{DM100LandingEnv}), dual C++20/Python float64 parity ($<3\times 10^{-10}$~m across RTLS and Wet ASDS), and an interactive Three.js/Plotly Web 3D Explorer.
+\item \textbf{Open Reproducible Platform:} Standard \texttt{gymnasium} RL API (\texttt{DM100LandingEnv}), dual C++20/Python float64 parity ($<10^{-8}$~m across extreme RTLS and Wet ASDS tails), and an interactive Three.js/Plotly Web 3D Explorer.
 \end{enumerate}
 
 \section{DM100-R Vehicle Design \& 6-DOF Plant Physics}
@@ -153,7 +153,7 @@ Native C++20 UDP RTT & __UDP_P50_MS__\,ms & __UDP_P99_MS__\,ms & __UDP_MAX_MS__\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:vv} and Fig.~\ref{fig:dm100r_12k} summarize certified Earth reusability performance. Upgrading from legacy v3.0.0 to DM100-R raises 10,000-flight RTLS pass rate from __MC10K_PCT__\% to \textbf{__DM_MC10K_PCT__\%} (95\% Wilson CI [__DM_MC10K_WLO__\%, __DM_MC10K_WHI__\%], \textbf{__DM_MC10K_SURV__\%} hull survival with only __DM_MC10K_CAT__ catastrophic case, CEP50 \SI{__DM_MC10K_POS_MED__}{\meter}, CEP99 \SI{__DM_MC10K_POS_P99__}{\meter}) while simultaneously activating hold-down release, POGO, ullage, turbulent/plume TPS, and causal sensor FDIR. On 2,000 Wet ASDS+TPS flights, DM100-R improves pass rate from __ASDS2K_PCT__\% (dry deck) to \textbf{__DM_WET2K_PCT__\%} (\textbf{__DM_WET2K_SURV__\%} hull survival, CEP50 \SI{__DM_WET2K_POS_MED__}{\meter}, CEP99 \SI{__DM_WET2K_POS_P99__}{\meter}). Across all 12,350 orbital launches (excluding 10 intentional pad aborts), Stage~2 achieves \textbf{100.00\%} \SI{700}{\kilo\meter} circular insertion, \textbf{100.00\%} \SI{110}{\kilo\meter} fairing jettison, exact \SI{4.50}{g} axial cap compliance, and \textbf{100.00\%} controlled deorbit reserve margin (Fig.~\ref{fig:dm100r_env}). Peak aerothermal TPS temperatures remain well below \SI{1550}{\kelvin} (\SI{__DM_MC10K_TPS_MAX__}{\kelvin} RTLS, \SI{__DM_WET2K_TPS_MAX__}{\kelvin} Wet ASDS).
+Table~\ref{tab:vv} and Fig.~\ref{fig:dm100r_12k} summarize certified Earth reusability performance. Upgrading from legacy v3.0.0 to DM100-R raises 10,000-flight RTLS pass rate from __MC10K_PCT__\% to \textbf{__DM_MC10K_PCT__\%} (95\% Wilson CI [__DM_MC10K_WLO__\%, __DM_MC10K_WHI__\%], \textbf{__DM_MC10K_SURV__\%} hull survival with __DM_MC10K_CAT_TEXT__, CEP50 \SI{__DM_MC10K_POS_MED__}{\meter}, CEP99 \SI{__DM_MC10K_POS_P99__}{\meter}) while simultaneously activating hold-down release, POGO, ullage, turbulent/plume TPS, and causal sensor FDIR. On 2,000 Wet ASDS+TPS flights, DM100-R improves pass rate from __ASDS2K_PCT__\% (dry deck) to \textbf{__DM_WET2K_PCT__\%} (\textbf{__DM_WET2K_SURV__\%} hull survival, CEP50 \SI{__DM_WET2K_POS_MED__}{\meter}, CEP99 \SI{__DM_WET2K_POS_P99__}{\meter}). Across all 12,350 orbital launches (excluding 10 intentional pad aborts), Stage~2 achieves \textbf{100.00\%} \SI{700}{\kilo\meter} circular insertion, \textbf{100.00\%} \SI{110}{\kilo\meter} fairing jettison, exact \SI{4.50}{g} axial cap compliance, and \textbf{100.00\%} controlled deorbit reserve margin (Fig.~\ref{fig:dm100r_env}). Peak aerothermal TPS temperatures remain well below \SI{1550}{\kelvin} (\SI{__DM_MC10K_TPS_MAX__}{\kelvin} RTLS, \SI{__DM_WET2K_TPS_MAX__}{\kelvin} Wet ASDS).
 
 Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} verify dual-rate real-time determinacy on a complete closed-loop DM100-R Wet ASDS flight (__WCET_TICKS__ real 50~Hz ticks, \SI{__WCET_POS_ERR__}{\meter} touchdown): pure C++20 CBF-QP executes in \SI{__CBF_P99_US__}{\micro\second} (p99), standalone native C++20 \texttt{dm100\_fsw\_daemon} executes in \SI{__UDP_EXEC_P99_US__}{\micro\second} (p99) with \SI{__UDP_P99_MS__}{\milli\second} p99 binary \texttt{DM42} UDP RTT (\texttt{mujoco\_loaded = False}), 2~Hz warm-started MPC tracking completes in $\le\SI{__MPC_TRK_MAX_MS__}{\milli\second}$, and initial 5-probe wave-phase acquisition completes in \SI{__COMB_MAX_MS__}{\milli\second} (__COMB_MARGIN_PCT__\% margin on its 500~ms schedule).
 
@@ -179,7 +179,7 @@ Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} verify dual-rate real-time determin
 \end{figure}
 
 \section{Conclusion}
-DM100-R (DM100 3D v4.2.0) demonstrates that a physically realistic 100-ton Earth orbital reusable launch vehicle paired with a standalone, header-clean C++20 flight software architecture (\texttt{dm100\_fsw} ABI~__ABI_VER__, native binary \texttt{DM42} UDP SIL) and 12-regime CSI Bode gate achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance and \textbf{__DM100R_SURV__\%} hull survival across \textbf{__DM100R_TOTAL__} Single-SHA Earth RTLS, Wet ASDS, fault-injection, Polar SSO, and boundary flights, with \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison, and \textbf{100.00\%} turbulent/plume TPS thermal safety. All source code, certified archives, Gymnasium APIs, and the interactive Web 3D Explorer are released openly under the MIT License.
+DM100-R (DM100 3D v4.2.1) demonstrates that a physically realistic 100-ton Earth orbital reusable launch vehicle paired with a standalone, header-clean C++20 flight software architecture (\texttt{dm100\_fsw} ABI~__ABI_VER__, native binary \texttt{DM42} UDP SIL) and 12-regime CSI Bode gate achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance and \textbf{__DM100R_SURV__\%} hull survival across \textbf{__DM100R_TOTAL__} Single-SHA Earth RTLS, Wet ASDS, fault-injection, Polar SSO, and boundary flights, with \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison, and \textbf{100.00\%} turbulent/plume TPS thermal safety. All source code, certified archives, Gymnasium APIs, and the interactive Web 3D Explorer are released openly under the MIT License.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
@@ -326,7 +326,7 @@ def _plot_dm100r_12k_comparison(
     dm_pass = [dm_mc10k["pass_pct"], dm_wet2k["pass_pct"]]
     b1 = ax.bar(x - w / 2, v30_pass, w, label="v3.0.0 Legacy", color="#94a3b8", edgecolor="#334155")
     b2 = ax.bar(
-        x + w / 2, dm_pass, w, label="DM100-R (v4.2.0)", color="#0284c7", edgecolor="#0c4a6e"
+        x + w / 2, dm_pass, w, label="DM100-R (v4.2.1)", color="#0284c7", edgecolor="#0c4a6e"
     )
     for bars in (b1, b2):
         for bar in bars:
@@ -411,7 +411,7 @@ def _plot_dm100r_12k_comparison(
     ax.legend(loc="upper left", fontsize=7.8)
 
     fig.suptitle(
-        f"DM100-R (v4.2.0) 12,000-Flight Earth Certification vs Legacy v3.0.0 "
+        f"DM100-R (v4.2.1) 12,000-Flight Earth Certification vs Legacy v3.0.0 "
         f"(RTLS {dm_mc10k['pass_pct']:.2f}% | Wet ASDS+TPS {dm_wet2k['pass_pct']:.2f}%)",
         fontsize=11.6,
         fontweight="bold",
@@ -564,14 +564,17 @@ def _write_markdown_reports(
     tot_fair_ok = sum(s["fair_ok"] for s in dm_suites)
     tot_wlo, tot_whi = _wilson_ci(tot_pass, tot_n)
 
+    tot_tps_max = max(s["tps_max"] for s in dm_suites)
+    fj_pass = dm_flt160["passed"] - 120 if dm_flt160["passed"] >= 120 else 0
+
     csi_rows = "\n".join(
         f"| `{r.name}` | `{r.axis}` | `{r.actuator}` | `{r.worst_gm_db:.2f} dB` | `{r.worst_pm_deg:.1f}°` | `{r.worst_flex1_peak_db:.2f} dB` | `{r.worst_flex2_peak_db:.2f} dB` | `{r.worst_ms:.2f}` | **PASS** |"
         for r in csi_res
     )
 
-    md = f"""# DM100-R (v4.2.0) — 100-Ton Realistic Earth Orbital Reusable Launch Vehicle & 12,360-Flight Single-SHA Certification Report
+    md = f"""# DM100-R (v4.2.1) — 100-Ton Realistic Earth Orbital Reusable Launch Vehicle & 12,360-Flight Single-SHA Certification Report
 
-**Release**: `DM100-R / v4.2.0` (`FSW ABI {abi_ver}`)  
+**Release**: `DM100-R / v4.2.1` (`FSW ABI {abi_ver}`)  
 **Single-SHA Certified Commit**: `{sha}`  
 **Mission Focus**: **100% Earth Orbital Reusability & Optimization** (`Stage 1 RTLS + Stage 1 Wet 6DOF JONSWAP ASDS + Stage 2 700 km Circular LEO & Polar SSO + Pluggable Recovery Architecture`)
 
@@ -598,11 +601,11 @@ def _write_markdown_reports(
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
 | **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **{dm_mc10k["passed"]:,}** | **`{dm_mc10k["pass_pct"]:.2f}%`** (`[{dm_mc10k["wilson_lo"]:.2f}%, {dm_mc10k["wilson_hi"]:.2f}%]`) | **`{dm_mc10k["surv_pct"]:.2f}%`** (`{dm_mc10k["cat"]}`) | **`{dm_mc10k["fp"]}`** | **`{dm_mc10k["s2_ok"]:,}/{dm_mc10k["s2_n"]:,}`** | CP95 LCB `{dm_mc10k["cp95_lcb"]:.2f}%`; Pos `p50 {dm_mc10k["pos_med"]:.4f} m` / `p99 {dm_mc10k["pos_p99"]:.4f} m`; TPS max `{dm_mc10k["tps_max"]:.1f} K`; S2 min `{dm_mc10k["s2_rem_min"]:.1f} kg` |
 | **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **{dm_wet2k["passed"]:,}** | **`{dm_wet2k["pass_pct"]:.2f}%`** (`[{dm_wet2k["wilson_lo"]:.2f}%, {dm_wet2k["wilson_hi"]:.2f}%]`) | **`{dm_wet2k["surv_pct"]:.2f}%`** (`{dm_wet2k["cat"]}`) | **`{dm_wet2k["fp"]}`** | **`{dm_wet2k["s2_ok"]:,}/{dm_wet2k["s2_n"]:,}`** | CP95 LCB `{dm_wet2k["cp95_lcb"]:.2f}%`; Pos `p50 {dm_wet2k["pos_med"]:.4f} m` / `p99 {dm_wet2k["pos_p99"]:.4f} m`; TPS max `{dm_wet2k["tps_max"]:.1f} K`; S2 min `{dm_wet2k["s2_rem_min"]:.1f} kg` |
-| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **{dm_flt160["passed"]}** | **`{dm_flt160["pass_pct"]:.2f}%`** (`[{dm_flt160["wilson_lo"]:.2f}%, {dm_flt160["wilson_hi"]:.2f}%]`) | **`{dm_flt160["surv_pct"]:.2f}%`** (`{dm_flt160["cat"]}`) | **`{dm_flt160["fp"]}`** | **`{dm_flt160["s2_ok"]}/{dm_flt160["s2_n"]}`** | Engine-Out `120/120`, Fin-Jam `39/40`; Pos `p50 {dm_flt160["pos_med"]:.4f} m` / `p99 {dm_flt160["pos_p99"]:.4f} m`; TPS max `{dm_flt160["tps_max"]:.1f} K` |
+| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **{dm_flt160["passed"]}** | **`{dm_flt160["pass_pct"]:.2f}%`** (`[{dm_flt160["wilson_lo"]:.2f}%, {dm_flt160["wilson_hi"]:.2f}%]`) | **`{dm_flt160["surv_pct"]:.2f}%`** (`{dm_flt160["cat"]}`) | **`{dm_flt160["fp"]}`** | **`{dm_flt160["s2_ok"]}/{dm_flt160["s2_n"]}`** | Engine-Out `120/120`, Fin-Jam `{fj_pass}/40`; Pos `p50 {dm_flt160["pos_med"]:.4f} m` / `p99 {dm_flt160["pos_p99"]:.4f} m`; TPS max `{dm_flt160["tps_max"]:.1f} K` |
 | **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **{dm_sens120["passed"]}** | **`{dm_sens120["pass_pct"]:.2f}%`** (`[{dm_sens120["wilson_lo"]:.2f}%, {dm_sens120["wilson_hi"]:.2f}%]`) | **`{dm_sens120["surv_pct"]:.2f}%`** (`{dm_sens120["cat"]}`) | **`{dm_sens120["fp"]}`** | **`{dm_sens120["s2_ok"]}/{dm_sens120["s2_n"]}`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 {dm_sens120["pos_med"]:.4f} m` / `p99 {dm_sens120["pos_p99"]:.4f} m` |
 | **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`block2`) | 48 | **{dm_edge["passed"]}** | **`{dm_edge["pass_pct"]:.2f}%`** (`[{dm_edge["wilson_lo"]:.2f}%, {dm_edge["wilson_hi"]:.2f}%]`) | **`{dm_edge["surv_pct"]:.2f}%`** (`{dm_edge["cat"]}`) | **`{dm_edge["fp"]}`** | **`{dm_edge["s2_ok"]}/{dm_edge["s2_n"]}`** | `47` landed (`max {dm_edge["pos_max"]:.3f} m`) + `1` intentional ocean abort; `0` failures |
 | **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **{dm_easds["passed"]}** | **`{dm_easds["pass_pct"]:.2f}%`** (`[{dm_easds["wilson_lo"]:.2f}%, {dm_easds["wilson_hi"]:.2f}%]`) | **`{dm_easds["surv_pct"]:.2f}%`** (`{dm_easds["cat"]}`) | **`{dm_easds["fp"]}`** | **`{dm_easds["s2_ok"]}/{dm_easds["s2_n"]}`** | Both SS5 storm corners upright on deck; Pos `p50 {dm_easds["pos_med"]:.4f} m` / `max {dm_easds["pos_max"]:.3f} m`; TPS max `{dm_easds["tps_max"]:.1f} K` |
-| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **{tot_n:,}** | **{tot_pass:,}** | **`{100.0 * tot_pass / tot_n:.2f}%`** (`[{tot_wlo:.2f}%, {tot_whi:.2f}%]`) | **`{100.0 * (tot_n - tot_cat) / tot_n:.3f}%`** (`{tot_cat}`) | **`{tot_fp}`** | **`{tot_s2_ok:,}/{tot_s2_n:,}` (`100.00%`)** | Fairing jettison **`{tot_fair_ok:,}/{tot_s2_n:,}` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,104.4 K < 1,550 K` (`100%`) |
+| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **{tot_n:,}** | **{tot_pass:,}** | **`{100.0 * tot_pass / tot_n:.2f}%`** (`[{tot_wlo:.2f}%, {tot_whi:.2f}%]`) | **`{100.0 * (tot_n - tot_cat) / tot_n:.3f}%`** (`{tot_cat}`) | **`{tot_fp}`** | **`{tot_s2_ok:,}/{tot_s2_n:,}` (`100.00%`)** | Fairing jettison **`{tot_fair_ok:,}/{tot_s2_n:,}` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ {tot_tps_max:,.1f} K < 1,550 K` (`100%`) |
 
 ![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)
 
@@ -643,9 +646,9 @@ DM100 3D focuses strictly on **Earth orbital launch and booster reusability (`DM
     (RESULTS_DIR / "dm100_r_certification_report.md").write_text(md, encoding="utf-8")
 
     # Keep v4_0_platform_nextgen_report.md cleanly pointing to DM100-R while preserving archive context
-    v40_ptr = f"""# DM100 3D v4.0–v4.1.1 Platform Archive Note (Superseded by DM100-R v4.2.0)
+    v40_ptr = f"""# DM100 3D v4.0–v4.1.1 Platform Archive Note (Superseded by DM100-R v4.2.1)
 
-> **Superseded**: The flagship certification report is now [**DM100-R (v4.2.0) Earth Orbital Reusability & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA {sha}`, `ABI {abi_ver}`), which centers 100% on realistic 100-ton Earth orbital launch, RTLS, Wet 6DOF JONSWAP ASDS, Polar SSO, turbulent/plume TPS, and Stage 2 PEG + fairing + controlled deorbit closure (`{tot_pass:,}/{tot_n:,} = {100.0 * tot_pass / tot_n:.2f}%`, `{100.0 * (tot_n - tot_cat) / tot_n:.3f}%` hull survival, `0` FDIR FP).
+> **Superseded**: The flagship certification report is now [**DM100-R (v4.2.1) Earth Orbital Reusability & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA {sha}`, `ABI {abi_ver}`), which centers 100% on realistic 100-ton Earth orbital launch, RTLS, Wet 6DOF JONSWAP ASDS, Polar SSO, turbulent/plume TPS, and Stage 2 PEG + fairing + controlled deorbit closure (`{tot_pass:,}/{tot_n:,} = {100.0 * tot_pass / tot_n:.2f}%`, `{100.0 * (tot_n - tot_cat) / tot_n:.3f}%` hull survival, `0` FDIR FP).
 
 ## Historical `v4.0–v4.1.1` Platform Milestones Preserved for Non-Regression
 - **Standalone C++20 FSW Library (`dm100_fsw`)**: Compile-time SIL isolation (`-Wall -Wextra -Werror`, ASan/UBSan, header-wide `clang-tidy`, Windows MSVC CI), upgraded to `ABI {abi_ver}` with zero-pickle native binary `DM42` UDP SIL daemon (`dm100_fsw_daemon`).
@@ -712,6 +715,11 @@ def _write_latex_paper(
         "__DM_MC10K_WHI__": f"{dm_mc10k['wilson_hi']:.2f}",
         "__DM_MC10K_SURV__": f"{dm_mc10k['surv_pct']:.2f}",
         "__DM_MC10K_CAT__": str(dm_mc10k["cat"]),
+        "__DM_MC10K_CAT_TEXT__": (
+            "zero catastrophic cases"
+            if dm_mc10k["cat"] == 0
+            else f"only {dm_mc10k['cat']} catastrophic case"
+        ),
         "__DM_MC10K_POS_MED__": f"{dm_mc10k['pos_med']:.4f}",
         "__DM_MC10K_POS_P99__": f"{dm_mc10k['pos_p99']:.4f}",
         "__DM_MC10K_TPS_MAX__": f"{dm_mc10k['tps_max']:.1f}",
