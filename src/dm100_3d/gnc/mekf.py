@@ -643,8 +643,11 @@ class CausalEstimator3D:
                         if (
                             self.vehicle.use_v43_hoverslam_sep
                             and self.gnc_v2.use_block2_margin_hardening
-                            and (not self.gnc_v2.use_asds_landing)
                             and (not pkt.upper_attached)
+                            and (
+                                (not self.gnc_v2.use_asds_landing)
+                                or (pkt.engine_throttle > 0.01 and float(self.p[2]) < 2_500.0)
+                            )
                         ):
                             for r_idx in (8, 14):
                                 for c_idx in range(15):

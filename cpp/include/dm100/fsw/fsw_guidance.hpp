@@ -4217,10 +4217,13 @@ private:
                     rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]));
                 const double v_rel_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                 const double w_vh_keep = smoothstep((v_rel_vb - 0.22) / 0.16);
+                const double om_lat_start = vehicle.use_v43_hoverslam_sep ? 0.12 : 0.20;
+                const double om_lat_span = vehicle.use_v43_hoverslam_sep ? 0.22 : 0.25;
+                const double om_lat_cut = vehicle.use_v43_hoverslam_sep ? 0.65 : 0.50;
                 lat_frac = 0.85 + 0.09 * w_vh_keep -
-                           0.50 * (1.0 - 0.85 * w_vh_keep) *
+                           om_lat_cut * (1.0 - 0.85 * w_vh_keep) *
                                (1.0 - smoothstep((h_vref - 0.8) / 2.7)) *
-                               smoothstep((om_err_deg - 0.20) / 0.25);
+                               smoothstep((om_err_deg - om_lat_start) / om_lat_span);
             }
             const double lat_lim = lat_frac * vb_lat_scale * vehicle.rcs_torque_limit_nm / lever;
             const Vec2 f_center{fz_req * std::sin(tilt_x), fz_req * std::sin(tilt_y)};

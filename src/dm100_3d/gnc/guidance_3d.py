@@ -3381,13 +3381,16 @@ class RtlsController3D:
                 om_err_deg = degrees(hypot(float(om_w[0] - om_d_w[0]), float(om_w[1] - om_d_w[1])))
                 v_rel_vb = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                 w_vh_keep = _smoothstep((v_rel_vb - 0.22) / 0.16)
+                om_lat_start = 0.12 if self.vehicle.use_v43_hoverslam_sep else 0.20
+                om_lat_span = 0.22 if self.vehicle.use_v43_hoverslam_sep else 0.25
+                om_lat_cut = 0.65 if self.vehicle.use_v43_hoverslam_sep else 0.50
                 lat_frac = (
                     0.85
                     + 0.09 * w_vh_keep
-                    - 0.50
+                    - om_lat_cut
                     * (1.0 - 0.85 * w_vh_keep)
                     * (1.0 - _smoothstep((h_vref - 0.8) / 2.7))
-                    * _smoothstep((om_err_deg - 0.20) / 0.25)
+                    * _smoothstep((om_err_deg - om_lat_start) / om_lat_span)
                 )
             lat_lim = lat_frac * vb_lat_scale * self.vehicle.propulsion.rcs_torque_limit_nm / lever
             f_center = fz_req * np.array([sin(tilt_x), sin(tilt_y)], dtype=np.float64)
