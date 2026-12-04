@@ -748,14 +748,46 @@
       const p50 = [w.cbf_qp_cpp.p50_ms, w.udp_sil_loopback.p50_ms, w.fsw_50hz_tick.p50_ms, mpcTrk.p50_ms, w.combined_peak_tick.p50_ms];
       const p99 = [w.cbf_qp_cpp.p99_ms, w.udp_sil_loopback.p99_ms, w.fsw_50hz_tick.p99_ms, mpcTrk.p99_ms, w.combined_peak_tick.p99_ms];
       const mx = [w.cbf_qp_cpp.max_ms, w.udp_sil_loopback.max_ms, w.fsw_50hz_tick.max_ms, mpcTrk.max_ms, w.combined_peak_tick.max_ms];
+      const fmtDur = (ms) => (ms < 0.1 ? `${(ms * 1000).toFixed(2)} us` : `${ms.toFixed(3)} ms`);
       Plotly.newPlot("plotWcet", [
-        { x: labels, y: p50, name: "p50 [ms]", type: "bar", marker: { color: "#38bdf8" } },
-        { x: labels, y: p99, name: "p99 [ms]", type: "bar", marker: { color: "#818cf8" } },
-        { x: labels, y: mx, name: "Max [ms]", type: "bar", marker: { color: "#f97316" } },
+        { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#38bdf8" } },
+        { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#818cf8" } },
+        { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#f97316" } },
       ], {
         ...PLOT_LAYOUT_BASE,
+        margin: { l: 62, r: 16, t: 22, b: 36 },
         barmode: "group",
-        yaxis: { ...PLOT_LAYOUT_BASE.yaxis, title: "Real Wet ASDS Execution Time [ms]" },
+        yaxis: {
+          ...PLOT_LAYOUT_BASE.yaxis,
+          type: "log",
+          range: [-3.1, 1.75],
+          tickvals: [0.001, 0.01, 0.1, 1, 10, 20],
+          ticktext: ["1 us", "10 us", "100 us", "1 ms", "10 ms", "20 ms"],
+          title: "Real Wet ASDS Execution Time (log scale)",
+        },
+        shapes: [
+          {
+            type: "line",
+            xref: "paper",
+            x0: 0,
+            x1: 1,
+            y0: 20,
+            y1: 20,
+            line: { color: "rgba(239,68,68,0.7)", width: 1.5, dash: "dash" },
+          },
+        ],
+        annotations: [
+          {
+            xref: "paper",
+            x: 0.01,
+            y: Math.log10(20),
+            yshift: 9,
+            text: "50 Hz Deadline (20 ms)",
+            showarrow: false,
+            font: { size: 10, color: "#fca5a5" },
+            xanchor: "left",
+          },
+        ],
         legend: { orientation: "h", y: 1.12, x: 0 },
       }, { responsive: true });
 
@@ -836,12 +868,19 @@
     }
 
     // Build mission switcher pills
+    const MISSION_PILL_LABELS = {
+      dm100r_rtls: "DM100-R Earth RTLS",
+      dm100r_asds_ss3: "DM100-R Wet ASDS (SS3)",
+      dm100r_asds_ss4: "DM100-R Wet ASDS (SS4 · Blackout)",
+      dm100r_sso_rtls: "DM100-R Polar SSO RTLS",
+    };
     const mPills = document.getElementById("missionPills");
     Object.entries(bundle.replays).forEach(([k, v]) => {
       const b = document.createElement("button");
       b.className = "pill";
       b.dataset.key = k;
-      b.textContent = v.title.split("—")[0].replace("Track A: ", "").replace("Track B: ", "").trim();
+      b.textContent = MISSION_PILL_LABELS[k] || v.title.split("—")[0].replace("Track A: ", "").replace("Track B: ", "").trim();
+      b.title = v.title;
       b.addEventListener("click", () => selectMission(k));
       mPills.appendChild(b);
     });

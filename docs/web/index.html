@@ -151,7 +151,7 @@
 # Earth orbital recovery modes: "rtls", "asds" (+ pluggable recovery hooks)
 env = DM100LandingEnv(
     mode="rtls",
-    cbf_shield=True,      # Pure C++20 5-barrier Dykstra CBF-QP (~2.4 us p99)
+    cbf_shield=True,      # Pure C++20 5-barrier Dykstra CBF-QP (~1.6 us p99)
     max_steps=400,
 )
 obs, info = env.reset(seed=4001)
