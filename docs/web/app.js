@@ -986,7 +986,7 @@
     apron.position.y = 0.44;
     lcGroup.add(apron);
 
-    // Main Launch & Recovery Pad (LC-01) with flush flame-trench grate
+    // Main Launch & Recovery Pad (LC-01) — clean weathered concrete circle with markings
     const lcPadTex = makeLandingPadTexture(padLabel);
     const lcPad = new THREE.Mesh(
       new THREE.CylinderGeometry(21, 22.5, 0.22, 48),
@@ -997,19 +997,14 @@
       ]
     );
     lcPad.position.y = 0.56;
-    const flameTrench = new THREE.Mesh(
-      new THREE.BoxGeometry(15.0, 0.06, 4.6),
-      new THREE.MeshStandardMaterial({ color: 0x151a22, roughness: 0.92, metalness: 0.35 })
-    );
-    flameTrench.position.set(0, 0.65, 0);
-    lcGroup.add(lcPad, flameTrench);
+    lcGroup.add(lcPad);
 
     // Steel Lattice Strongback Launch & Umbilical Tower (21.4 m clear of pad center for safe RTLS landings!)
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x485668, metalness: 0.58, roughness: 0.46 });
-    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x454f5b, roughness: 0.88 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x526275, metalness: 0.55, roughness: 0.45 });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x67727e, roughness: 0.88 });
     const tx = -16.5, tz = -13.5;
-    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(9.6, 2.6, 9.6), concreteMat);
-    towerBase.position.set(tx, 1.5, tz);
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.4, 7.2), concreteMat);
+    towerBase.position.set(tx, 1.0, tz);
     lcGroup.add(towerBase);
     [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]].forEach(([cx, cz]) => {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.24, 38.0, 8), steelMat);
