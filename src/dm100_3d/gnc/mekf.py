@@ -640,6 +640,20 @@ class CausalEstimator3D:
                             self._gps_reacq_start_s = None
 
                     if allow_gps_update:
+                        if (
+                            self.vehicle.use_v43_hoverslam_sep
+                            and self.gnc_v2.use_block2_margin_hardening
+                            and (not pkt.upper_attached)
+                            and (
+                                (not self.gnc_v2.use_asds_landing)
+                                or (pkt.engine_throttle > 0.01 and float(self.p[2]) < 2_500.0)
+                            )
+                        ):
+                            for r_idx in (8, 14):
+                                for c_idx in range(15):
+                                    if c_idx not in (8, 14):
+                                        self.P[r_idx, c_idx] = 0.0
+                                        self.P[c_idx, r_idx] = 0.0
                         y_gps = np.concatenate([dp_inn, dv_inn])
                         self._joseph_update(
                             self._H_gps, self._R_gps, y_gps, gain_scale=gain_scale, ba_clip=0.45
@@ -1207,7 +1221,15 @@ class CausalEstimator3D:
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
             tau_gl = (
-                (0.08 - 0.022 * s_q_gl if self.gnc_v2.use_asds_landing else 0.08 + 0.04 * s_q_gl)
+                (
+                    0.08 - 0.022 * s_q_gl
+                    if self.gnc_v2.use_asds_landing
+                    else (
+                        0.08 + 0.22 * s_q_gl
+                        if self.vehicle.use_v43_hoverslam_sep
+                        else 0.08 + 0.04 * s_q_gl
+                    )
+                )
                 if self.gnc_v2.use_block2_margin_hardening
                 else 0.08 + 0.10 * s_q_gl
             )

@@ -53,10 +53,13 @@ from dm100_3d.physics.feed_3d import (
     FeedState,
     IgnitionSettings,
     Separation3DSettings,
+    Stage2PlumeState3D,
     feed_rates,
     ignition_ready,
+    init_stage2_plume_state_3d,
     initial_feed_state,
     separation_event_3d,
+    step_stage2_plume_impingement_3d,
 )
 from dm100_3d.physics.flex_3d import (
     FlexBodySettings,
@@ -165,6 +168,9 @@ __all__ = [
     "default_engine_mask_for_count",
     "FeedRates",
     "FeedSettings",
+    "Stage2PlumeState3D",
+    "init_stage2_plume_state_3d",
+    "step_stage2_plume_impingement_3d",
     "FeedState",
     "FlexBodySettings",
     "FlexBodyState",

@@ -404,6 +404,10 @@ struct EpisodeResultCpp {
     double chopstick_contact_vz_m_s{0.0};
     double chopstick_contact_tilt_deg{0.0};
 
+    // v4.3.0 Stage-2 cold separation clearance & plume impingement telemetry
+    double sep_clearance_at_s2_ignition_m{0.0};
+    double peak_stage2_plume_force_n{0.0};
+
     // Records
     bool has_separation_time{false};
     double separation_time_s{0.0};
@@ -538,6 +542,7 @@ public:
     v32::PogoOscillatorCpp pogo_osc_{};
     v32::TpsThermalModelCpp tps_model_{};
     v32::UllageSettlingCpp ullage_state_{};
+    Stage2PlumeStateCpp stage2_plume_state_{};
     std::uint64_t v32_aux_rng_state_{0};
     bool radar_stuck_latched_{false};
     double radar_stuck_val_m_{0.0};
@@ -1164,12 +1169,21 @@ private:
             u_m,
             mp_b.cg_station_m,
             vehicle.upper_station_m,
-            mp_b.inertia_diag_kg_m2
+            mp_b.inertia_diag_kg_m2,
+            vehicle.upper_sep_rel_speed_m_s
         );
 
         upper_attached = false;
         res.has_separation_time = true;
         res.separation_time_s = time_s;
+        if (vehicle.upper_plume_impingement_enabled) {
+            init_stage2_plume_state_cpp(
+                stage2_plume_state_,
+                imp.upper_pos_enu_m,
+                imp.upper_vel_enu_m_s,
+                vehicle.upper_propellant_mass_kg
+            );
+        }
         if (flags.flex_body) {
             const auto& P = flex_settings.sep_proj_33_to_24;
             const Vec2 ex_n{P[0] * flex_eta_x[0] + P[1] * flex_eta_x[1], P[2] * flex_eta_x[0] + P[3] * flex_eta_x[1]};
@@ -1430,8 +1444,9 @@ private:
                 ? (flags.asds_deck_mean_z_m + 5.0)
                 : (flags.chopstick_catch_enabled ? (flags.chopstick_rail_height_m + 10.0) : 0.0);
         const bool in_contact_zone = (!upper_attached) && (p_c0[2] < 35.0 + z_zone_off);
+        const double gear_strut_thr = vehicle.use_v43_hoverslam_sep ? 0.999 : 0.85;
         const bool struts_on =
-            (!upper_attached) && (gear_extension >= 0.85) && (p_c0[2] < 45.0 + z_zone_off);
+            (!upper_attached) && (gear_extension >= gear_strut_thr) && (p_c0[2] < 45.0 + z_zone_off);
         const bool block2_gear_on =
             (flags.use_crush_core_gear || flags.use_hydraulic_lockout) && struts_on;
         const double sub_dt =
@@ -1709,6 +1724,36 @@ private:
             }
             if (ullage_thr_now > 0.0) {
                 f_w_ext = f_w_ext + mat3_vec(r_wb, {0.0, 0.0, ullage_thr_now});
+            }
+            if ((!upper_attached) && stage2_plume_state_.active) {
+                const auto s2p = step_stage2_plume_impingement_3d_cpp(
+                    stage2_plume_state_,
+                    dt,
+                    p_com,
+                    r_wb,
+                    mp.cg_station_m,
+                    vehicle.body_length_m,
+                    vehicle.body_radius_m,
+                    vehicle.upper_ignition_coast_s,
+                    vehicle.upper_vacuum_thrust_n,
+                    vehicle.upper_vacuum_isp_s,
+                    vehicle.upper_dry_mass_kg,
+                    vehicle.upper_payload_mass_kg,
+                    vehicle.upper_fairing_mass_kg,
+                    vehicle.upper_fairing_jettison_alt_m,
+                    timing.latitude_deg,
+                    flags.earth_wgs84_j2
+                );
+                if (s2p.force_world_n[0] != 0.0 || s2p.force_world_n[1] != 0.0 ||
+                    s2p.force_world_n[2] != 0.0) {
+                    f_w_ext = f_w_ext + s2p.force_world_n;
+                    tau_b = tau_b + s2p.torque_body_nm;
+                }
+                if (stage2_plume_state_.has_clearance_at_ign) {
+                    res.sep_clearance_at_s2_ignition_m =
+                        stage2_plume_state_.clearance_at_ignition_m;
+                }
+                res.peak_stage2_plume_force_n = stage2_plume_state_.peak_force_n;
             }
             if (flags.tps_thermal_enabled) {
                 const auto tps_out = tps_model_.step(

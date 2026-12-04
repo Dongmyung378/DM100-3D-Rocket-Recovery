@@ -7,14 +7,15 @@ inventory (`vehicle_systems.py`) and extends cold separation to full 6DOF moment
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite, pi, radians, sin, sqrt
+from math import atan2, cos, hypot, isfinite, pi, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from dm100_3d._backend import get_cpp_backend
-from dm100_3d.config import DualTankGeometry
+from dm100_3d.config import EARTH_MU_M3_S2, EARTH_RADIUS_M, G0, DualTankGeometry
 from dm100_3d.coords import quat_to_rotmat
+from dm100_3d.physics.earth_wgs84 import wgs84_normal_gravity, wgs84_radii_of_curvature
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,3 +313,191 @@ def separation_event_3d(
         "linear_momentum_residual_kg_m_s": lin_res,
         "pulse_accel_rad_s2": float(np.linalg.norm(d_om_b) / settings.effective_duration_s),
     }
+
+
+@dataclass(slots=True)
+class Stage2PlumeState3D:
+    """Mutable post-separation Stage 2 kinematic & vacuum plume impingement tracker."""
+
+    active: bool = False
+    elapsed_s: float = 0.0
+    pos_enu_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    vel_enu_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    prop_kg: float = 0.0
+    heading_rad: float = 0.0
+    has_clearance_at_ign: bool = False
+    clearance_at_ignition_m: float = 0.0
+    peak_force_n: float = 0.0
+
+
+def init_stage2_plume_state_3d(
+    pos_enu_m: ArrayLike,
+    vel_enu_m_s: ArrayLike,
+    prop_kg: float,
+) -> Stage2PlumeState3D:
+    """Initialize Stage 2 post-separation tracker from exact separation state."""
+    p = np.asarray(pos_enu_m, dtype=np.float64).reshape(3)
+    v = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
+    vh = hypot(float(v[0]), float(v[1]))
+    heading = atan2(float(v[1]), float(v[0])) if vh > 1e-3 else 0.0
+    return Stage2PlumeState3D(
+        active=True,
+        elapsed_s=0.0,
+        pos_enu_m=(float(p[0]), float(p[1]), float(p[2])),
+        vel_enu_m_s=(float(v[0]), float(v[1]), float(v[2])),
+        prop_kg=float(prop_kg),
+        heading_rad=heading,
+        has_clearance_at_ign=False,
+        clearance_at_ignition_m=0.0,
+        peak_force_n=0.0,
+    )
+
+
+def step_stage2_plume_impingement_3d(
+    state: Stage2PlumeState3D,
+    *,
+    dt_s: float,
+    booster_pos_com_enu_m: NDArray[np.float64],
+    booster_rot_wb: NDArray[np.float64],
+    booster_cg_station_m: float,
+    body_length_m: float,
+    body_radius_m: float,
+    ignition_coast_s: float,
+    vacuum_thrust_n: float,
+    vacuum_isp_s: float,
+    dry_mass_kg: float,
+    payload_mass_kg: float,
+    fairing_mass_kg: float,
+    fairing_jettison_alt_m: float,
+    latitude_deg: float,
+    use_wgs84_j2: bool,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Advance Stage 2 kinematics and compute Simons + Newtonian vacuum plume impingement on S1.
+
+    Returns `(force_world_n, torque_body_nm)` exerted on Stage 1 booster at the interstage top.
+    Exact IEEE-754 float64 mirror of `plant_physics_v2.hpp:step_stage2_plume_impingement_3d_cpp`.
+    """
+    if (not state.active) or state.elapsed_s > ignition_coast_s + 12.0:
+        state.active = False
+        return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+
+    t_rel = state.elapsed_s
+    lit = (t_rel >= ignition_coast_s) and (state.prop_kg > 0.0)
+    burn_t = max(0.0, t_rel - ignition_coast_s)
+    hx = cos(state.heading_rad)
+    hy = sin(state.heading_rad)
+    px, py, pz = state.pos_enu_m
+    vx, vy, vz = state.vel_enu_m_s
+
+    if not lit:
+        v_mag = sqrt(vx * vx + vy * vy + vz * vz)
+        if v_mag > 1.0:
+            ux, uy, uz = vx / v_mag, vy / v_mag, vz / v_mag
+        else:
+            ux, uy, uz = hx, hy, 0.0
+    else:
+        pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn_t))
+        cp = cos(pitch_rad)
+        sp = sin(pitch_rad)
+        ux, uy, uz = cp * hx, cp * hy, sp
+
+    fw_x = 0.0
+    fw_y = 0.0
+    fw_z = 0.0
+    tb_x = 0.0
+    tb_y = 0.0
+    tb_z = 0.0
+
+    if lit:
+        # Stage 2 nozzle sits 4.0 m aft of Stage 2 CoM (28.0 - 24.0 m)
+        pnx = px - 4.0 * ux
+        pny = py - 4.0 * uy
+        pnz = pz - 4.0 * uz
+        z_top_rel = body_length_m - booster_cg_station_m
+        zbx = float(booster_rot_wb[0, 2])
+        zby = float(booster_rot_wb[1, 2])
+        zbz = float(booster_rot_wb[2, 2])
+        dx = float(booster_pos_com_enu_m[0]) + z_top_rel * zbx - pnx
+        dy = float(booster_pos_com_enu_m[1]) + z_top_rel * zby - pny
+        dz = float(booster_pos_com_enu_m[2]) + z_top_rel * zbz - pnz
+        d = sqrt(dx * dx + dy * dy + dz * dz)
+        if not state.has_clearance_at_ign:
+            state.has_clearance_at_ign = True
+            state.clearance_at_ignition_m = d
+        d_safe = max(d, 0.5)
+        udx = dx / d_safe
+        udy = dy / d_safe
+        udz = dz / d_safe
+        # Exhaust jet points aft (-u_s2)
+        cos_phi = -(udx * ux + udy * uy + udz * uz)
+        if cos_phi > 0.15 and d < 120.0:
+            u_r = max(0.0, min(1.0, burn_t / 0.15))
+            ramp = u_r * u_r * (3.0 - 2.0 * u_r)
+            c2 = cos_phi * cos_phi
+            d_eff = max(d, 1.0)
+            p_plume = (3.0 * vacuum_thrust_n * ramp) / (pi * d_eff * d_eff) * (c2 * c2)
+            a_top = pi * body_radius_m * body_radius_m
+            u_dot_zb = udx * zbx + udy * zby + udz * zbz
+            cos_inc = max(0.0, -u_dot_zb)
+            if cos_inc > 1e-6:
+                f_ax = p_plume * a_top * (cos_inc * cos_inc)
+                f_sh = 0.25 * p_plume * a_top * cos_inc
+                tx = udx - u_dot_zb * zbx
+                ty = udy - u_dot_zb * zby
+                tz = udz - u_dot_zb * zbz
+                fw_x = -f_ax * zbx + f_sh * tx
+                fw_y = -f_ax * zby + f_sh * ty
+                fw_z = -f_ax * zbz + f_sh * tz
+                fb_x = (
+                    float(booster_rot_wb[0, 0]) * fw_x
+                    + float(booster_rot_wb[1, 0]) * fw_y
+                    + float(booster_rot_wb[2, 0]) * fw_z
+                )
+                fb_y = (
+                    float(booster_rot_wb[0, 1]) * fw_x
+                    + float(booster_rot_wb[1, 1]) * fw_y
+                    + float(booster_rot_wb[2, 1]) * fw_z
+                )
+                tb_x = -z_top_rel * fb_y
+                tb_y = z_top_rel * fb_x
+                tb_z = 0.0
+                f_mag = sqrt(fw_x * fw_x + fw_y * fw_y + fw_z * fw_z)
+                if f_mag > state.peak_force_n:
+                    state.peak_force_n = f_mag
+
+    # Advance Stage 2 state by dt_s (matches orbit_3d.py replay kinematics)
+    if use_wgs84_j2:
+        h_s2 = max(pz, 0.0)
+        g_loc = wgs84_normal_gravity(latitude_deg, h_s2)
+        r_m, r_n = wgs84_radii_of_curvature(latitude_deg)
+        a_cent = (vx * vx) / (r_n + h_s2) + (vy * vy) / (r_m + h_s2)
+    else:
+        r_loc = EARTH_RADIUS_M + max(pz, 0.0)
+        g_loc = EARTH_MU_M3_S2 / (r_loc * r_loc)
+        a_cent = (vx * vx + vy * vy) / r_loc
+
+    ax = 0.0
+    ay = 0.0
+    az = -g_loc + a_cent
+    if lit:
+        m_fair = fairing_mass_kg if (fairing_mass_kg > 0.0 and pz < fairing_jettison_alt_m) else 0.0
+        m_s2 = dry_mass_kg + payload_mass_kg + m_fair + state.prop_kg
+        a_thr = vacuum_thrust_n / max(m_s2, 1.0)
+        ax += a_thr * ux
+        ay += a_thr * uy
+        az += a_thr * uz
+        mdot = vacuum_thrust_n / (vacuum_isp_s * G0)
+        state.prop_kg = max(0.0, state.prop_kg - mdot * dt_s)
+
+    half_dt2 = 0.5 * dt_s * dt_s
+    state.pos_enu_m = (
+        px + vx * dt_s + ax * half_dt2,
+        py + vy * dt_s + ay * half_dt2,
+        pz + vz * dt_s + az * half_dt2,
+    )
+    state.vel_enu_m_s = (vx + ax * dt_s, vy + ay * dt_s, vz + az * dt_s)
+    state.elapsed_s += dt_s
+    if state.elapsed_s > ignition_coast_s + 12.0:
+        state.active = False
+
+    return (fw_x, fw_y, fw_z), (tb_x, tb_y, tb_z)

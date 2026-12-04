@@ -171,6 +171,8 @@ class UpperStageConfig:
     target_altitude_m: float = 700_000.0
     altitude_tolerance_m: float = 15_000.0
     ignition_coast_s: float = 4.0
+    separation_rel_speed_m_s: float = 0.5
+    stage2_plume_impingement_enabled: bool = False
     replay_post_sep_duration_s: float = 25.0
     use_peg_guidance: bool = False
     max_axial_g: float = 4.5
@@ -224,6 +226,7 @@ class DM100VehicleConfig:
     upper_stage: UpperStageConfig = field(default_factory=UpperStageConfig)
     safety: FlightSafetyLimits = field(default_factory=FlightSafetyLimits)
     ascent_gate: AscentGateConfig = field(default_factory=AscentGateConfig)
+    use_v43_hoverslam_sep: bool = False
 
     @property
     def booster_dry_mass_kg(self) -> float:
@@ -361,6 +364,9 @@ class DM100VehicleConfig:
                 propellant_mass_kg=20_830.0,
                 payload_mass_kg=1_500.0,
                 vacuum_isp_s=380.0,
+                ignition_coast_s=4.8,
+                separation_rel_speed_m_s=2.2,
+                stage2_plume_impingement_enabled=True,
                 use_peg_guidance=True,
                 max_axial_g=4.5,
                 deorbit_dv_m_s=180.0,
@@ -369,6 +375,7 @@ class DM100VehicleConfig:
                 separation_min_main_propellant_kg=15_000.0,
                 separation_min_speed_m_s=1_420.0,
             ),
+            use_v43_hoverslam_sep=True,
         )
 
 
