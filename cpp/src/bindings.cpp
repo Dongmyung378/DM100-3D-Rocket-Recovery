@@ -983,7 +983,8 @@ NB_MODULE(_dm100_cpp, m) {
            bool use_wgs84,
            bool on_pad_upper,
            bool gps_valid,
-           double gyro_noise_deg_s) {
+           double gyro_noise_deg_s,
+           bool decouple_roll_accel) {
             const auto out = gnc::mekf_strapdown_propagate(
                 read_vec<3>(p),
                 read_vec<3>(v),
@@ -1000,10 +1001,28 @@ NB_MODULE(_dm100_cpp, m) {
                 use_wgs84,
                 on_pad_upper,
                 gps_valid,
-                gyro_noise_deg_s
+                gyro_noise_deg_s,
+                decouple_roll_accel
             );
             return std::make_tuple(to_np3(out.p), to_np3(out.v), to_np4(out.q), to_np15x15(out.P));
-        }
+        },
+        nb::arg("p"),
+        nb::arg("v"),
+        nb::arg("q"),
+        nb::arg("b_a"),
+        nb::arg("b_g"),
+        nb::arg("P"),
+        nb::arg("om_meas"),
+        nb::arg("a_meas"),
+        nb::arg("dt"),
+        nb::arg("lat_deg"),
+        nb::arg("cor_en"),
+        nb::arg("planar_cor"),
+        nb::arg("use_wgs84"),
+        nb::arg("on_pad_upper"),
+        nb::arg("gps_valid"),
+        nb::arg("gyro_noise_deg_s"),
+        nb::arg("decouple_roll_accel") = false
     );
 
     m.def("mekf_v1_propagate_cov", [](nb::handle P, nb::handle om_corr, double dt) {

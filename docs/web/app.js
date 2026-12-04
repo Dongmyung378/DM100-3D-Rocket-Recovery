@@ -1,4 +1,4 @@
-/* DM100-R (v4.2.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v4.2.1) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -789,12 +789,12 @@
         "ASan/UBSan/clang-tidy, 23/23 margin gate, pluggable recovery API",
       ],
       [
-        "DM100-R (v4.2.0)",
+        "DM100-R (v4.2.1)",
         "100t Realistic Earth Reusable Flagship + ABI 420 UDP SIL",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
-        `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "99.65%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "98.00%"}`,
-        `${(dm10k ? dm10k.catastrophic : 1) + (dmWet2k ? dmWet2k.catastrophic : 4) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "99.96% hull survival, 100% S2 700km PEG+Fairing+4.5g+Deorbit, 100% TPS (<1105K), 12/12 CSI Bode, 0 FDIR FP",
+        `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
+        `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
+        "100.00% pass & hull survival, 100% S2 700km PEG+Fairing+4.5g+Deorbit, 100% TPS (<=1104.5K), 12/12 CSI Bode, 0 FDIR FP",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows

@@ -130,7 +130,8 @@ struct MekfStrapdownPropOut {
     bool use_wgs84,
     bool on_pad_upper,
     bool gps_valid,
-    double gyro_noise_deg_s
+    double gyro_noise_deg_s,
+    bool decouple_roll_accel = false
 ) {
     const Vec3 om_corr = v3_sub(om_meas, b_g);
     const Mat3 r_wb = coords::quat_to_rotmat(q_in);
@@ -177,8 +178,11 @@ struct MekfStrapdownPropOut {
         if (a_mag >= 1.5) {
             const Mat3 sk_a = skew3(a_b_corr);
             const Mat3 r_sk = m3_mul(r_wb, sk_a);
+            // Decouple body-Z roll (col 2) from lateral flex/slosh accel in axisymmetric launch
+            // vehicles so GPS velocity noise never injects spurious roll drift via P[3:6, 8].
+            const std::size_t n_att_cols = decouple_roll_accel ? 2 : 3;
             for (std::size_t r = 0; r < 3; ++r) {
-                for (std::size_t c = 0; c < 3; ++c) {
+                for (std::size_t c = 0; c < n_att_cols; ++c) {
                     F(3 + r, 6 + c) = -r_sk[r * 3 + c] * dt;
                 }
             }
