@@ -23,13 +23,13 @@
 
   function plotLayoutBase(extra = {}) {
     return {
-      paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "rgba(6,8,11,0.92)",
-      font: { family: "JetBrains Mono, Space Grotesk, monospace", color: "#cfd6e0", size: 10.5 },
+      paper_bgcolor: "#ffffff",
+      plot_bgcolor: "#faf9f6",
+      font: { family: "Segoe UI, Malgun Gothic, Arial, sans-serif", color: "#3d4d61", size: 11 },
       margin: { l: 50, r: 16, t: 18, b: 36 },
       ...extra,
-      xaxis: { gridcolor: "#181d26", zerolinecolor: "#2c3442", linecolor: "#222936", ...(extra.xaxis || {}) },
-      yaxis: { gridcolor: "#181d26", zerolinecolor: "#2c3442", linecolor: "#222936", ...(extra.yaxis || {}) },
+      xaxis: { gridcolor: "#e6e4dc", zerolinecolor: "#c8c5ba", linecolor: "#d9d7ce", ...(extra.xaxis || {}) },
+      yaxis: { gridcolor: "#e6e4dc", zerolinecolor: "#c8c5ba", linecolor: "#d9d7ce", ...(extra.yaxis || {}) },
     };
   }
 
@@ -57,7 +57,7 @@
   function initThree() {
     const container = document.getElementById("viewport3d");
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x060b16);
+    scene.background = new THREE.Color(0x040d1b);
 
     camera = new THREE.PerspectiveCamera(48, container.clientWidth / container.clientHeight, 0.2, 500000);
     renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -317,10 +317,10 @@
       pad.position.y = 0.15;
       envGroup.add(pad);
     } else if (env === "asds_ocean") {
-      scene.background = new THREE.Color(0x051225);
+      scene.background = new THREE.Color(0x041226);
       const ocean = new THREE.Mesh(
         new THREE.PlaneGeometry(120000, 120000),
-        new THREE.MeshStandardMaterial({ color: 0x0a2e52, metalness: 0.45, roughness: 0.35 })
+        new THREE.MeshStandardMaterial({ color: 0x092748, metalness: 0.4, roughness: 0.38 })
       );
       ocean.rotation.x = -Math.PI / 2;
       envGroup.add(ocean);
@@ -329,12 +329,12 @@
       bargeMesh = new THREE.Group();
       const deck = new THREE.Mesh(
         new THREE.BoxGeometry(90, 4.0, 52),
-        new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.7 })
+        new THREE.MeshStandardMaterial({ color: 0x263447, roughness: 0.72 })
       );
       deck.position.y = -2.0;
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(14, 15.6, 40),
-        new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: 0xd4af5a, side: THREE.DoubleSide })
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.08;
@@ -342,28 +342,28 @@
       bargeMesh.position.set(0, 4.0, 0);
       envGroup.add(bargeMesh);
     } else {
-      scene.background = new THREE.Color(0x071020);
+      scene.background = new THREE.Color(0x040e1f);
       const ground = new THREE.Mesh(
         new THREE.PlaneGeometry(120000, 120000),
-        new THREE.MeshStandardMaterial({ color: 0x101c2d, roughness: 0.92 })
+        new THREE.MeshStandardMaterial({ color: 0x0c1b2f, roughness: 0.92 })
       );
       ground.rotation.x = -Math.PI / 2;
       envGroup.add(ground);
 
-      const grid = new THREE.GridHelper(400, 40, 0x25406b, 0x162540);
+      const grid = new THREE.GridHelper(400, 40, 0x254873, 0x122642);
       grid.position.y = 0.05;
       envGroup.add(grid);
 
       const pad = new THREE.Mesh(
         new THREE.CylinderGeometry(18, 19, 0.3, 40),
-        new THREE.MeshStandardMaterial({ color: 0x2d3a4f, roughness: 0.85 })
+        new THREE.MeshStandardMaterial({ color: 0x2b3b52, roughness: 0.85 })
       );
       pad.position.y = 0.15;
       envGroup.add(pad);
 
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(6.0, 7.0, 36),
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: 0xc8a452, side: THREE.DoubleSide })
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.34;
@@ -394,15 +394,15 @@
     const originXY = mission.target_xy || [0, 0];
     const pts = mission.frames.map((f) => enuToThree(f.p, originXY));
     const trajGeo = new THREE.BufferGeometry().setFromPoints(pts);
-    const trajColor = env === "mars_crater" ? 0xf97316 : (env === "chopstick_tower" ? 0xf43f5e : 0x38bdf8);
+    const trajColor = env === "mars_crater" ? 0xf97316 : (env === "chopstick_tower" ? 0xf43f5e : 0x7eb8e8);
     trajLine = new THREE.Line(trajGeo, new THREE.LineBasicMaterial({ color: trajColor, linewidth: 2 }));
     envGroup.add(trajLine);
 
-    // Independent Stage 2 post-separation orbital insertion trajectory ribbon (amber/gold)
+    // Independent Stage 2 post-separation orbital insertion trajectory ribbon (aerospace brass)
     const s2Pts = mission.frames.filter((f) => f.up === 0 && f.up_p).map((f) => enuToThree(f.up_p, originXY));
     if (s2Pts.length >= 2) {
       const s2Geo = new THREE.BufferGeometry().setFromPoints(s2Pts);
-      const s2Line = new THREE.Line(s2Geo, new THREE.LineBasicMaterial({ color: 0xfbbf24, linewidth: 2 }));
+      const s2Line = new THREE.Line(s2Geo, new THREE.LineBasicMaterial({ color: 0xd4af5a, linewidth: 2 }));
       envGroup.add(s2Line);
     }
   }
@@ -542,8 +542,8 @@
         type: "scatter",
         mode: "lines",
         fill: "tozeroy",
-        fillcolor: "rgba(103,232,249,0.06)",
-        line: { color: "#67e8f9", width: 2 },
+        fillcolor: "rgba(0,33,71,0.08)",
+        line: { color: "#002147", width: 2.2 },
         name: "Altitude [km]",
       }],
       plotLayoutBase({ yaxis: { title: "Alt [km]" }, xaxis: { title: "Time [s]" } }),
@@ -552,14 +552,14 @@
     Plotly.newPlot(
       "plotVelThr",
       [
-        { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#f5f7fa", width: 2 }, name: "Speed [m/s]" },
-        { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#f59e0b", width: 1.6 }, name: "Throttle [%]" },
+        { x: ts, y: spds, type: "scatter", mode: "lines", line: { color: "#002147", width: 2.2 }, name: "Speed [m/s]" },
+        { x: ts, y: thrs, type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#9e7b2f", width: 1.8 }, name: "Throttle [%]" },
       ],
       plotLayoutBase({
         margin: { l: 50, r: 46, t: 18, b: 36 },
         xaxis: { title: "Time [s]" },
         yaxis: { title: "Speed [m/s]" },
-        yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#f59e0b" },
+        yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#9e7b2f" },
         legend: { orientation: "h", y: 1.15, x: 0 },
       }),
       { displayModeBar: false, responsive: true }
@@ -711,12 +711,12 @@
     const ringRadii = maxR <= 4 ? [0.5, 1.0, 2.0] : [2.0, 5.0, 15.0];
     const shapes = ringRadii.map((r) => ({
       type: "circle", x0: -r, y0: -r, x1: r, y1: r,
-      line: { color: "rgba(255,255,255,0.20)", width: 1, dash: "dot" },
+      line: { color: "rgba(0,33,71,0.28)", width: 1, dash: "dot" },
     }));
 
     Plotly.newPlot("plotMcBullseye", [
-      { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#67e8f9", opacity: 0.72 } },
-      { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#f87171", symbol: "x" } },
+      { x: passX, y: passY, mode: "markers", type: "scattergl", name: "PASS", marker: { size: mc.total > 2000 ? 3.5 : 6, color: "#1b4472", opacity: 0.72 } },
+      { x: failX, y: failY, mode: "markers", type: "scattergl", name: "OUT-OF-SPEC", marker: { size: 7, color: "#9b2c2c", symbol: "x" } },
     ], plotLayoutBase({
       shapes,
       xaxis: { title: "East Error [m]", range: [-maxR, maxR] },
@@ -732,8 +732,8 @@
         type: "scattergl",
         marker: {
           size: mc.total > 2000 ? 3.5 : 6,
-          color: mc.ok.map((o) => (o ? "#34d399" : "#f87171")),
-          opacity: 0.7,
+          color: mc.ok.map((o) => (o ? "#1b5e3a" : "#9b2c2c")),
+          opacity: 0.68,
         },
       },
     ], plotLayoutBase({
@@ -742,7 +742,7 @@
     }), { responsive: true });
 
     Plotly.newPlot("plotMcProp", [
-      { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "rgba(103,232,249,0.72)", line: { color: "#0b0d11", width: 1 } } },
+      { x: mc.prop_rem_kg, type: "histogram", nbinsx: 40, marker: { color: "#1b4472", line: { color: "#002147", width: 1 } } },
     ], plotLayoutBase({
       xaxis: { title: "Remaining Main Propellant [kg]" },
       yaxis: { title: "Flight Count" },
@@ -759,9 +759,9 @@
       const mx = [w.cbf_qp_cpp.max_ms, w.udp_sil_loopback.max_ms, w.fsw_50hz_tick.max_ms, mpcTrk.max_ms, w.combined_peak_tick.max_ms];
       const fmtDur = (ms) => (ms < 0.1 ? `${(ms * 1000).toFixed(2)} us` : `${ms.toFixed(3)} ms`);
       Plotly.newPlot("plotWcet", [
-        { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#67e8f9" } },
-        { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#e2e8f0" } },
-        { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#f59e0b" } },
+        { x: labels, y: p50, customdata: p50.map(fmtDur), hovertemplate: "%{x}<br>p50: %{customdata}<extra></extra>", name: "p50", type: "bar", marker: { color: "#002147" } },
+        { x: labels, y: p99, customdata: p99.map(fmtDur), hovertemplate: "%{x}<br>p99: %{customdata}<extra></extra>", name: "p99", type: "bar", marker: { color: "#4a77a5" } },
+        { x: labels, y: mx, customdata: mx.map(fmtDur), hovertemplate: "%{x}<br>Max: %{customdata}<extra></extra>", name: "Max", type: "bar", marker: { color: "#b48a34" } },
       ], plotLayoutBase({
         margin: { l: 64, r: 16, t: 22, b: 42 },
         barmode: "group",
@@ -781,7 +781,7 @@
             x1: 1,
             y0: 20,
             y1: 20,
-            line: { color: "rgba(248,113,113,0.75)", width: 1.5, dash: "dash" },
+            line: { color: "#9b2c2c", width: 1.5, dash: "dash" },
           },
         ],
         annotations: [
@@ -792,7 +792,7 @@
             yshift: 9,
             text: "50 Hz Deadline (20 ms)",
             showarrow: false,
-            font: { size: 10, color: "#fca5a5" },
+            font: { size: 10.5, color: "#9b2c2c" },
             xanchor: "left",
           },
         ],
