@@ -1547,12 +1547,17 @@ public:
                         gl_acc_lim += td_gain * w_trans_damp;
                         gl_acc_guard += td_gain * w_trans_damp;
                     }
+                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
+                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                        gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
+                        gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
+                    }
                 }
                 if (vehicle.use_v50_full_thermo_tvc && gnc_v2.use_block2_margin_hardening &&
-                    (!has_fj_gl) && q_pa > 13'500.0) {
-                    const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
-                    gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
-                    gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
+                    asds_mode_active_ && (!has_fj_gl) && q_pa > 17'000.0) {
+                    const double q_shave_a = 0.35 * smoothstep((q_pa - 17'000.0) / 1'500.0);
+                    gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave_a);
+                    gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave_a);
                 }
 
                 AttAllocOpts opts{};
@@ -2969,10 +2974,10 @@ private:
                         v3_dot(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
                     const double qa_est_kpa_deg = (q_pa * 1e-3) * rad2deg(std::acos(cos_a_est));
                     const double w_qa_lr =
-                        smoothstep((q_pa - 30'500.0) / 2'000.0) *
+                        smoothstep((q_pa - 27'500.0) / 2'000.0) *
                         std::max(
-                            smoothstep((qa_est_kpa_deg - 112.0) / 25.0),
-                            smoothstep((tb_xy_asc - 44'000.0) / 18'000.0));
+                            smoothstep((qa_est_kpa_deg - 95.0) / 25.0),
+                            smoothstep((tb_xy_asc - 30'000.0) / 12'000.0));
                     q_frac_asc = 0.84 - 0.14 * w_qa_lr;
                 }
                 const double rob_q = q_frac_asc * vehicle.safety_max_q_pa / 1.10;
@@ -4518,7 +4523,7 @@ private:
                         }
                         if (rel_tl_now > 2.75) {
                             land_fb_rate_lim +=
-                                1.20 * smoothstep((rel_tl_now - 2.75) / 0.75) *
+                                1.65 * smoothstep((rel_tl_now - 2.75) / 0.75) *
                                 smoothstep((h_vref - 1.15) / 1.15);
                         }
                     }

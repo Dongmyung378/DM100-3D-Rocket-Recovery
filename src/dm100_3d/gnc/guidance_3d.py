@@ -2080,9 +2080,9 @@ class RtlsController3D:
                     b_ax_z = quat_to_rotmat(est.quat_wxyz)[:, 2]
                     cos_a_est = max(-1.0, min(1.0, float(b_ax_z @ v_air) / max(speed, 1e-6)))
                     qa_est_kpa_deg = (q_pa * 1e-3) * degrees(acos(cos_a_est))
-                    w_qa_lr = _smoothstep((q_pa - 30_500.0) / 2_000.0) * max(
-                        _smoothstep((qa_est_kpa_deg - 112.0) / 25.0),
-                        _smoothstep((tb_xy_asc - 44_000.0) / 18_000.0),
+                    w_qa_lr = _smoothstep((q_pa - 27_500.0) / 2_000.0) * max(
+                        _smoothstep((qa_est_kpa_deg - 95.0) / 25.0),
+                        _smoothstep((tb_xy_asc - 30_000.0) / 12_000.0),
                     )
                     q_frac_asc = 0.84 - 0.14 * w_qa_lr
                 else:
@@ -3678,7 +3678,7 @@ class RtlsController3D:
                             )
                         if rel_tl_now > 2.75:
                             land_fb_rate_lim += (
-                                1.20
+                                1.65
                                 * _smoothstep((rel_tl_now - 2.75) / 0.75)
                                 * _smoothstep((h_vref - 1.15) / 1.15)
                             )
@@ -5076,15 +5076,20 @@ class RtlsController3D:
                         td_gain = 0.45 if self.vehicle.use_v50_full_thermo_tvc else 1.35
                         gl_acc_lim += td_gain * w_trans_damp
                         gl_acc_guard += td_gain * w_trans_damp
+                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
+                        q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
+                        gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
+                        gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and self.gnc_v2.use_block2_margin_hardening
+                    and self._asds_mode_active
                     and (not has_fj_gl)
-                    and q_pa > 13_500.0
+                    and q_pa > 17_000.0
                 ):
-                    q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
-                    gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
-                    gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
+                    q_shave_a = 0.35 * _smoothstep((q_pa - 17_000.0) / 1_500.0)
+                    gl_acc_lim = max(0.55, gl_acc_lim - q_shave_a)
+                    gl_acc_guard = max(0.85, gl_acc_guard - q_shave_a)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
