@@ -2962,7 +2962,7 @@ private:
                 if (vehicle.use_v50_full_thermo_tvc) {
                     const double tb_xy_asc =
                         std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
-                    const Mat3 r_wb_asc = quat_to_rotmat(est.quat_wxyz);
+                    const Mat3 r_wb_asc = coords::quat_to_rotmat(est.quat_wxyz);
                     const Vec3 b_ax_z{r_wb_asc[2], r_wb_asc[5], r_wb_asc[8]};
                     const double cos_a_est = clamp_val(
                         v3_dot(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
