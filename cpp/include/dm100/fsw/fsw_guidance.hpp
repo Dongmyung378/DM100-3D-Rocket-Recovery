@@ -1543,14 +1543,14 @@ public:
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
                     if (w_trans_damp > 1e-4) {
-                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.80 : 1.35;
+                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.45 : 1.35;
                         gl_acc_lim += td_gain * w_trans_damp;
                         gl_acc_guard += td_gain * w_trans_damp;
                     }
-                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 14'000.0) {
-                        const double q_shave = 0.15 * smoothstep((q_pa - 14'000.0) / 3'000.0);
-                        gl_acc_lim = std::max(0.65, gl_acc_lim - q_shave);
-                        gl_acc_guard = std::max(0.95, gl_acc_guard - q_shave);
+                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
+                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                        gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
+                        gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
                 }
 
@@ -3404,10 +3404,13 @@ private:
             double w_hold = 0.0;
             const double t_min_eff_ratio =
                 (t_min_1 + mass * std::max(0.0, land_bz_smooth_)) / std::max(mass * g_loc, 1.0);
+            const double vz_hc_lim =
+                vehicle.use_v50_full_thermo_tvc
+                    ? (has_hc_started_ ? (asds_mode_active_ ? 0.65 : 1.25) : 0.35)
+                    : 0.35;
             if (gnc_v2.use_block2_margin_hardening && (!is_abort) && (!in_vertical_body) &&
                 (t_min_eff_ratio < 0.935) && (est.main_propellant_kg > 1'850.0) &&
-                (est.vel_enu_m_s[2] < (vehicle.use_v50_full_thermo_tvc ? 1.25 : 0.35)) &&
-                (h_vref > 12.0 && h_vref < 100.0)) {
+                (est.vel_enu_m_s[2] < vz_hc_lim) && (h_vref > 12.0 && h_vref < 100.0)) {
                 const double r_xy_h = std::hypot(p_rel_xy[0], p_rel_xy[1]);
                 const double v_xy_h = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                 const double r_stop_h = std::hypot(
