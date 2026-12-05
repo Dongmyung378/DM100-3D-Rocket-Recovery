@@ -2777,7 +2777,7 @@ class RtlsController3D:
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.vehicle.use_v50_full_thermo_tvc:
                     h_vb_v5 = 22.0 if self._asds_mode_active else 18.0
-                    tl_vb_v5 = 2.75 if self._asds_mode_active else 2.1
+                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.0
                     v_vb_v5 = 0.85 if self._asds_mode_active else 0.75
                     r_vb_v5 = 1.05 if self._asds_mode_active else 0.95
                     rs_vb_v5 = 1.25 if self._asds_mode_active else 1.15
@@ -3651,11 +3651,17 @@ class RtlsController3D:
                     if self.vehicle.use_v50_full_thermo_tvc:
                         rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
                         if rel_tl_now > 2.25:
-                            land_fb_rate_lim += 0.32 * _smoothstep(
-                                (rel_tl_now - 2.25) / 0.45
-                            ) * _smoothstep((h_vref - 0.35) / 0.50) + 0.85 * _smoothstep(
-                                (rel_tl_now - 2.65) / 0.80
-                            ) * _smoothstep((h_vref - 1.00) / 1.00)
+                            land_fb_rate_lim += (
+                                0.32
+                                * _smoothstep((rel_tl_now - 2.25) / 0.45)
+                                * _smoothstep((h_vref - 0.35) / 0.50)
+                            )
+                        if rel_tl_now > 2.75:
+                            land_fb_rate_lim += (
+                                1.20
+                                * _smoothstep((rel_tl_now - 2.75) / 0.75)
+                                * _smoothstep((h_vref - 1.15) / 1.15)
+                            )
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)

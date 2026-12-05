@@ -3639,7 +3639,7 @@ private:
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (vehicle.use_v50_full_thermo_tvc) {
                     const double h_vb_v5 = asds_mode_active_ ? 22.0 : 18.0;
-                    const double tl_vb_v5 = asds_mode_active_ ? 2.75 : 2.1;
+                    const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.0;
                     const double v_vb_v5 = asds_mode_active_ ? 0.85 : 0.75;
                     const double r_vb_v5 = asds_mode_active_ ? 1.05 : 0.95;
                     const double rs_vb_v5 = asds_mode_active_ ? 1.25 : 1.15;
@@ -4495,9 +4495,12 @@ private:
                         if (rel_tl_now > 2.25) {
                             land_fb_rate_lim +=
                                 0.32 * smoothstep((rel_tl_now - 2.25) / 0.45) *
-                                    smoothstep((h_vref - 0.35) / 0.50) +
-                                0.85 * smoothstep((rel_tl_now - 2.65) / 0.80) *
-                                    smoothstep((h_vref - 1.00) / 1.00);
+                                smoothstep((h_vref - 0.35) / 0.50);
+                        }
+                        if (rel_tl_now > 2.75) {
+                            land_fb_rate_lim +=
+                                1.20 * smoothstep((rel_tl_now - 2.75) / 0.75) *
+                                smoothstep((h_vref - 1.15) / 1.15);
                         }
                     }
                 } else {
