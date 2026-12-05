@@ -1050,6 +1050,7 @@ class RtlsController3D:
         engine_mask_7: tuple[bool, ...] | None = None,
         target_omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
         ign_roll_guard: bool = False,
+        vb_gimbal_max_step_deg: float | None = None,
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1224,16 +1225,20 @@ class RtlsController3D:
             des_alpha[1] *= a_lim_xy / xy_norm
         alpha_norm = float(np.linalg.norm(des_alpha))
         max_vec_acc_deg = min(accel_guard_deg_s2, 3.6)
+        thr_hiq_min = 0.05 if self.vehicle.use_v50_full_thermo_tvc else 0.20
         if (
             self.gnc_v2.use_block2_margin_hardening
             and (not est.upper_attached)
-            and throttle_cmd > 0.20
+            and throttle_cmd > thr_hiq_min
             and q_pa >= 1_500.0
         ):
-            # Cap multi-engine atmospheric burn angular-accel demand (1-engine max throttle is
-            # 1/7 = 0.143 < 0.20, so terminal 1-engine landing & wave tracking stays untouched).
+            # Cap powered atmospheric burn angular-accel demand (v5.0 covers 1E step-down +
+            # Summerfield nozzle side-load + 5 Hz MPC across q >= 1.5 kPa).
             hi_q_pwr = _smoothstep((q_pa - 1_500.0) / 3_500.0)
-            max_vec_acc_deg = min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr)
+            if self.vehicle.use_v50_full_thermo_tvc:
+                max_vec_acc_deg = min(max_vec_acc_deg, 2.00 - 0.30 * hi_q_pwr)
+            else:
+                max_vec_acc_deg = min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr)
         max_vec_acc = radians(max_vec_acc_deg)
         if alpha_norm > max_vec_acc and alpha_norm > 1e-12:
             des_alpha *= max_vec_acc / alpha_norm
@@ -1465,7 +1470,11 @@ class RtlsController3D:
                     )
                     else None
                 ),
-                vb_gimbal_max_step_deg=(1.0 if self.gnc_v2.use_structural_filter else 1.6),
+                vb_gimbal_max_step_deg=(
+                    vb_gimbal_max_step_deg
+                    if vb_gimbal_max_step_deg is not None
+                    else (1.0 if self.gnc_v2.use_structural_filter else 1.6)
+                ),
             )
         )
         # Guard pre-separation RCS torque against lighter post-separation booster inertia
@@ -2058,12 +2067,12 @@ class RtlsController3D:
                 ascent_mask_7 = (False, False, False, False, False, False, False)
         else:
             min_m = mass - 0.01 * self.vehicle.launch_mass_kg
-            g_cap_asc = 3.95 if self.vehicle.use_v50_full_thermo_tvc else 3.55
+            g_cap_asc = 3.85 if self.vehicle.use_v50_full_thermo_tvc else 3.55
             thrust = min(full_t, g_cap_asc * G0 * min_m / 1.03)
             if q_pa > 0.55 * self.vehicle.safety.max_q_pa and speed > 10.0:
                 _, _, rho_hi = self.forecast_atmo.at(est.pos_enu_m[2] + 20.0)
                 grad = (log(max(rho_hi, 1e-30)) - log(max(rho, 1e-30))) / 20.0
-                q_frac_asc = 0.84 if self.vehicle.use_v50_full_thermo_tvc else 0.77
+                q_frac_asc = 0.80 if self.vehicle.use_v50_full_thermo_tvc else 0.77
                 rob_q = q_frac_asc * self.vehicle.safety.max_q_pa / 1.10
                 cap = sqrt(2.0 * rob_q / max(rho, 1e-9))
                 des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed)
@@ -2454,7 +2463,10 @@ class RtlsController3D:
                 and (not self.in_vertical_body)
                 and (t_min_eff_ratio < 0.935)
                 and (est.main_propellant_kg > 1_850.0)
-                and (float(est.vel_enu_m_s[2]) < 0.35)
+                and (
+                    float(est.vel_enu_m_s[2])
+                    < (1.25 if self.vehicle.use_v50_full_thermo_tvc else 0.35)
+                )
                 and (12.0 < h_vref < 100.0)
             ):
                 r_xy_h = hypot(p_rel_xy[0], p_rel_xy[1])
@@ -2475,7 +2487,7 @@ class RtlsController3D:
                         (2.20 - 1.35 * wd)
                         if self._asds_mode_active
                         else (
-                            (2.35 - 1.50 * wd)
+                            (1.85 - 1.00 * wd)
                             if self.vehicle.use_v50_full_thermo_tvc
                             else (3.20 - 2.35 * wd)
                         )
@@ -2765,7 +2777,7 @@ class RtlsController3D:
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.vehicle.use_v50_full_thermo_tvc:
                     h_vb_v5 = 22.0 if self._asds_mode_active else 18.0
-                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.0
+                    tl_vb_v5 = 2.75 if self._asds_mode_active else 2.1
                     v_vb_v5 = 0.85 if self._asds_mode_active else 0.75
                     r_vb_v5 = 1.05 if self._asds_mode_active else 0.95
                     rs_vb_v5 = 1.25 if self._asds_mode_active else 1.15
@@ -2780,7 +2792,13 @@ class RtlsController3D:
                             and r_stop_now < rs_vb_v5
                         )
                         or (h_vref <= 11.5)
-                        or ((not in_hover_capture) and h_vref <= h_fb_v5 and mpc_ref is None)
+                        or (
+                            (not in_hover_capture)
+                            and h_vref <= h_fb_v5
+                            and mpc_ref is None
+                            and tilt_now_deg < (3.8 if self._asds_mode_active else 4.2)
+                            and r_xy_now < (1.85 if self._asds_mode_active else 2.20)
+                        )
                     )
                 elif self.gnc_v2.use_block2_margin_hardening:
                     vb_trigger = (
@@ -3501,6 +3519,18 @@ class RtlsController3D:
                     * (1.0 - _smoothstep((h_vref - 0.8) / 2.7))
                     * _smoothstep((om_err_deg - om_lat_start) / om_lat_span)
                 )
+            elif self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active):
+                om_xy_vb_deg = degrees(
+                    hypot(float(est.omega_body_rad_s[0]), float(est.omega_body_rad_s[1]))
+                )
+                v_rel_vb = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
+                w_vh_keep_r = _smoothstep((v_rel_vb - 0.18) / 0.16)
+                w_om_cut_r = _smoothstep((om_xy_vb_deg - 0.14) / 0.18)
+                w_low_h_r = 1.0 - _smoothstep((h_vref - 0.8) / 2.2)
+                lat_frac *= max(
+                    0.22,
+                    1.0 - 0.72 * w_low_h_r * max(w_om_cut_r, 0.75 * (1.0 - w_vh_keep_r)),
+                )
             lat_lim = lat_frac * vb_lat_scale * eff_rcs_xy_lat / lever
             f_center = fz_req * np.array([sin(tilt_x), sin(tilt_y)], dtype=np.float64)
             df = f_xy_req - f_center
@@ -3621,11 +3651,11 @@ class RtlsController3D:
                     if self.vehicle.use_v50_full_thermo_tvc:
                         rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
                         if rel_tl_now > 2.25:
-                            land_fb_rate_lim += (
-                                0.32
-                                * _smoothstep((rel_tl_now - 2.25) / 0.45)
-                                * _smoothstep((h_vref - 0.35) / 0.50)
-                            )
+                            land_fb_rate_lim += 0.32 * _smoothstep(
+                                (rel_tl_now - 2.25) / 0.45
+                            ) * _smoothstep((h_vref - 0.35) / 0.50) + 0.85 * _smoothstep(
+                                (rel_tl_now - 2.65) / 0.80
+                            ) * _smoothstep((h_vref - 1.00) / 1.00)
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
@@ -3748,6 +3778,15 @@ class RtlsController3D:
             engine_mask_7=land_mask_7,
             target_omega_body_rad_s=om_ff_b,
             ign_roll_guard=ign_roll_guard,
+            vb_gimbal_max_step_deg=(
+                (0.18 + 0.82 * _smoothstep((h_vref - 0.9) / 2.1))
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and vertical_body
+                    and (not self._asds_mode_active)
+                )
+                else None
+            ),
         )
         if est.engine_throttle < lit_thr:
             gim = (0.0, 0.0)
@@ -5008,8 +5047,13 @@ class RtlsController3D:
                         * (1.0 - _smoothstep((roll_rate_gl - 0.80) / 0.80))
                     )
                     if w_trans_damp > 1e-4:
-                        gl_acc_lim += 1.35 * w_trans_damp
-                        gl_acc_guard += 1.35 * w_trans_damp
+                        td_gain = 0.80 if self.vehicle.use_v50_full_thermo_tvc else 1.35
+                        gl_acc_lim += td_gain * w_trans_damp
+                        gl_acc_guard += td_gain * w_trans_damp
+                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 14_000.0:
+                        q_shave = 0.15 * _smoothstep((q_pa - 14_000.0) / 3_000.0)
+                        gl_acc_lim = max(0.65, gl_acc_lim - q_shave)
+                        gl_acc_guard = max(0.95, gl_acc_guard - q_shave)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
