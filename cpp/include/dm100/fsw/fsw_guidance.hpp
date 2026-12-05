@@ -4609,7 +4609,9 @@ private:
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
         const bool block2_fin_handoff =
-            (!landing_single_engine) && (el_lb < 1.8) && (est.engine_throttle < 0.18);
+            (!landing_single_engine) && (el_lb < 1.8) &&
+            ((est.engine_throttle < 0.18) ||
+             (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)));
         const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&

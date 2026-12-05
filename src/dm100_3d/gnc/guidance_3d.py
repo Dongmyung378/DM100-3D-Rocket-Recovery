@@ -3767,7 +3767,12 @@ class RtlsController3D:
             )
         has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
         block2_fin_handoff = (
-            (not self.landing_single_engine) and (el_lb < 1.8) and (est.engine_throttle < 0.18)
+            (not self.landing_single_engine)
+            and (el_lb < 1.8)
+            and (
+                (est.engine_throttle < 0.18)
+                or (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+            )
         )
         block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
         ign_roll_guard = (
