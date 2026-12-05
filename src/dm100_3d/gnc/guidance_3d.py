@@ -3662,6 +3662,21 @@ class RtlsController3D:
         lit_thr = 0.5 * self.vehicle.propulsion.throttle_bounds(1)[0]
         d_ret_lb = self._retro_dir(self._air_vel(est))
         el_lb = est.time_s - (self.landing_started_s or est.time_s)
+        any_eo_lb = self.fdir is not None and any(self.fdir.engine_failed)
+        if (
+            self.vehicle.use_v50_full_thermo_tvc
+            and (not self._asds_mode_active)
+            and (not self.landing_single_engine)
+            and (not vertical_body)
+            and (not meco3)
+            and (not any_eo_lb)
+            and active_engines == 3
+            and el_lb < 0.45
+            and est.engine_throttle < 0.24
+        ):
+            throttle = max(
+                throttle, self.vehicle.propulsion.quantize_throttle(0.38, active_engines)
+            )
         if est.engine_throttle < lit_thr:
             q_des = pointing_dir_to_quat_wxyz(d_ret_lb)
         elif self.gnc_v2.use_structural_filter and el_lb < 0.75:
@@ -3767,12 +3782,7 @@ class RtlsController3D:
             )
         has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
         block2_fin_handoff = (
-            (not self.landing_single_engine)
-            and (el_lb < 1.8)
-            and (
-                (est.engine_throttle < 0.18)
-                or (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
-            )
+            (not self.landing_single_engine) and (el_lb < 1.8) and (est.engine_throttle < 0.18)
         )
         block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
         ign_roll_guard = (

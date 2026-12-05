@@ -4496,6 +4496,16 @@ private:
         const Vec3 d_ret_lb = retro_dir(air_vel(est), 20.0);
         const double el_lb =
             est.time_s - (has_landing_started ? landing_started_s : est.time_s);
+        const bool any_eo_lb =
+            fdir_enabled && (fdir.engine_failed[0] || fdir.engine_failed[1] ||
+                             fdir.engine_failed[2] || fdir.engine_failed[3] ||
+                             fdir.engine_failed[4] || fdir.engine_failed[5] ||
+                             fdir.engine_failed[6]);
+        if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (!landing_single_engine) &&
+            (!vertical_body) && (!meco3) && (!any_eo_lb) && active_engines == 3 &&
+            el_lb < 0.45 && est.engine_throttle < 0.24) {
+            throttle = std::max(throttle, vehicle.quantize_throttle(0.38, active_engines));
+        }
         Vec4 q_des{};
         if (est.engine_throttle < lit_thr) {
             q_des = coords::pointing_dir_to_quat_wxyz(d_ret_lb);
@@ -4609,9 +4619,7 @@ private:
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
         const bool block2_fin_handoff =
-            (!landing_single_engine) && (el_lb < 1.8) &&
-            ((est.engine_throttle < 0.18) ||
-             (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)));
+            (!landing_single_engine) && (el_lb < 1.8) && (est.engine_throttle < 0.18);
         const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
