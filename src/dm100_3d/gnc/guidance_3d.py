@@ -2080,11 +2080,11 @@ class RtlsController3D:
                     b_ax_z = quat_to_rotmat(est.quat_wxyz)[:, 2]
                     cos_a_est = max(-1.0, min(1.0, float(b_ax_z @ v_air) / max(speed, 1e-6)))
                     qa_est_kpa_deg = (q_pa * 1e-3) * degrees(acos(cos_a_est))
-                    w_qa_lr = max(
-                        _smoothstep((qa_est_kpa_deg - 95.0) / 30.0),
-                        _smoothstep((tb_xy_asc - 26_000.0) / 14_000.0),
+                    w_qa_lr = _smoothstep((q_pa - 30_500.0) / 2_000.0) * max(
+                        _smoothstep((qa_est_kpa_deg - 112.0) / 25.0),
+                        _smoothstep((tb_xy_asc - 44_000.0) / 18_000.0),
                     )
-                    q_frac_asc = 0.84 - 0.12 * w_qa_lr
+                    q_frac_asc = 0.84 - 0.14 * w_qa_lr
                 else:
                     q_frac_asc = 0.77
                 rob_q = q_frac_asc * self.vehicle.safety.max_q_pa / 1.10
@@ -3003,12 +3003,9 @@ class RtlsController3D:
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    w_vh_hi_v5 = (
-                        _smoothstep((v_vb_nrm - 0.36) / 0.24) if self._asds_mode_active else 0.0
-                    )
-                    k_v_brk_deg = (3.20 + 1.60 * w_vh_hi_v5) if self._asds_mode_active else 2.25
+                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
-                    vb_brk_base = (1.95 + 0.35 * w_vh_hi_v5) if self._asds_mode_active else 1.45
+                    vb_brk_base = 1.95 if self._asds_mode_active else 1.45
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -3673,10 +3670,10 @@ class RtlsController3D:
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
                     if self.vehicle.use_v50_full_thermo_tvc:
                         rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
-                        if rel_tl_now > 1.45:
+                        if rel_tl_now > 2.25:
                             land_fb_rate_lim += (
                                 0.32
-                                * _smoothstep((rel_tl_now - 1.45) / 0.55)
+                                * _smoothstep((rel_tl_now - 2.25) / 0.45)
                                 * _smoothstep((h_vref - 0.35) / 0.50)
                             )
                         if rel_tl_now > 2.75:
