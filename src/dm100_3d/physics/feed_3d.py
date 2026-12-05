@@ -114,8 +114,15 @@ def feed_rates(
     axial_proper_acceleration_m_s2: float,
     state: FeedState,
     settings: FeedSettings = FeedSettings(),
+    *,
+    gas_temperature_k_override: float | None = None,
 ) -> FeedRates:
     """Continuous feed & closed helium pressurization rates (exact DM100 2D parity)."""
+    eff_gas_temp_k = (
+        float(gas_temperature_k_override)
+        if gas_temperature_k_override is not None
+        else float(settings.gas_temperature_k)
+    )
     cpp = get_cpp_backend()
     if cpp is not None:
         r = cpp.feed_rates(
@@ -139,7 +146,7 @@ def feed_rates(
             float(settings.minimum_pressure_pa),
             float(settings.bottle_volume_m3),
             float(settings.helium_total_mass_kg),
-            float(settings.gas_temperature_k),
+            eff_gas_temp_k,
             float(settings.helium_specific_gas_constant_j_kg_k),
             float(settings.regulator_time_s),
             float(settings.regulator_maximum_flow_kg_s),
@@ -161,7 +168,7 @@ def feed_rates(
     buf = min(main, max(0.0, state.buffer_kg))
     acq = min(1.0, max(0.0, state.acquisition))
     ullage = max(1e-9, settings.main_tank_volume_m3 - main / settings.liquid_density_kg_m3)
-    gas_rt = settings.helium_specific_gas_constant_j_kg_k * settings.gas_temperature_k
+    gas_rt = settings.helium_specific_gas_constant_j_kg_k * eff_gas_temp_k
     tank_p = max(0.0, state.tank_gas_kg) * gas_rt / ullage
     bottle_p = max(0.0, state.bottle_gas_kg) * gas_rt / settings.bottle_volume_m3
 
@@ -328,6 +335,8 @@ class Stage2PlumeState3D:
     has_clearance_at_ign: bool = False
     clearance_at_ignition_m: float = 0.0
     peak_force_n: float = 0.0
+    last_heat_flux_w_m2: float = 0.0
+    peak_heat_flux_w_m2: float = 0.0
 
 
 def init_stage2_plume_state_3d(
@@ -350,6 +359,8 @@ def init_stage2_plume_state_3d(
         has_clearance_at_ign=False,
         clearance_at_ignition_m=0.0,
         peak_force_n=0.0,
+        last_heat_flux_w_m2=0.0,
+        peak_heat_flux_w_m2=0.0,
     )
 
 
@@ -371,12 +382,15 @@ def step_stage2_plume_impingement_3d(
     fairing_jettison_alt_m: float,
     latitude_deg: float,
     use_wgs84_j2: bool,
+    use_v50_peg: bool = False,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """Advance Stage 2 kinematics and compute Simons + Newtonian vacuum plume impingement on S1.
 
-    Returns `(force_world_n, torque_body_nm)` exerted on Stage 1 booster at the interstage top.
+    Returns `(force_world_n, torque_body_nm)` exerted on Stage 1 booster at the interstage top,
+    and updates `state.last_heat_flux_w_m2` / `peak_heat_flux_w_m2` (convective + CO2/H2O rad).
     Exact IEEE-754 float64 mirror of `plant_physics_v2.hpp:step_stage2_plume_impingement_3d_cpp`.
     """
+    state.last_heat_flux_w_m2 = 0.0
     if (not state.active) or state.elapsed_s > ignition_coast_s + 12.0:
         state.active = False
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
@@ -389,12 +403,37 @@ def step_stage2_plume_impingement_3d(
     px, py, pz = state.pos_enu_m
     vx, vy, vz = state.vel_enu_m_s
 
+    if use_wgs84_j2:
+        h_s2 = max(pz, 0.0)
+        g_loc = wgs84_normal_gravity(latitude_deg, h_s2)
+        r_m, r_n = wgs84_radii_of_curvature(latitude_deg)
+        a_cent = (vx * vx) / (r_n + h_s2) + (vy * vy) / (r_m + h_s2)
+    else:
+        r_loc = EARTH_RADIUS_M + max(pz, 0.0)
+        g_loc = EARTH_MU_M3_S2 / (r_loc * r_loc)
+        a_cent = (vx * vx + vy * vy) / r_loc
+
+    m_fair = fairing_mass_kg if (fairing_mass_kg > 0.0 and pz < fairing_jettison_alt_m) else 0.0
+    m_s2 = dry_mass_kg + payload_mass_kg + m_fair + state.prop_kg
+    thrust_s2 = min(vacuum_thrust_n, 4.5 * G0 * m_s2) if use_v50_peg else vacuum_thrust_n
+
     if not lit:
         v_mag = sqrt(vx * vx + vy * vy + vz * vz)
         if v_mag > 1.0:
             ux, uy, uz = vx / v_mag, vy / v_mag, vz / v_mag
         else:
             ux, uy, uz = hx, hy, 0.0
+    elif use_v50_peg:
+        # Live closed-loop Powered Explicit Guidance (PEG) pitch steering (matches orbit_3d.py)
+        v_t = hypot(vx, vy)
+        alt_m = max(0.0, pz)
+        a_thr_peg = thrust_s2 / max(m_s2, 1.0)
+        v_r_tgt = max(0.0, min(420.0, (185_000.0 - alt_m) * 0.0042))
+        t_hor = max(12.0, min(55.0, (7_850.0 - v_t) / max(a_thr_peg, 5.0)))
+        a_r_cmd = (g_loc - a_cent) + (v_r_tgt - vz) / t_hor
+        sin_p = max(-0.08, min(0.38, a_r_cmd / max(a_thr_peg, 1.0)))
+        cos_p = sqrt(max(0.0, 1.0 - sin_p * sin_p))
+        ux, uy, uz = cos_p * hx, cos_p * hy, sin_p
     else:
         pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn_t))
         cp = cos(pitch_rad)
@@ -435,7 +474,7 @@ def step_stage2_plume_impingement_3d(
             ramp = u_r * u_r * (3.0 - 2.0 * u_r)
             c2 = cos_phi * cos_phi
             d_eff = max(d, 1.0)
-            p_plume = (3.0 * vacuum_thrust_n * ramp) / (pi * d_eff * d_eff) * (c2 * c2)
+            p_plume = (3.0 * thrust_s2 * ramp) / (pi * d_eff * d_eff) * (c2 * c2)
             a_top = pi * body_radius_m * body_radius_m
             u_dot_zb = udx * zbx + udy * zby + udz * zbz
             cos_inc = max(0.0, -u_dot_zb)
@@ -464,29 +503,24 @@ def step_stage2_plume_impingement_3d(
                 f_mag = sqrt(fw_x * fw_x + fw_y * fw_y + fw_z * fw_z)
                 if f_mag > state.peak_force_n:
                     state.peak_force_n = f_mag
-
-    # Advance Stage 2 state by dt_s (matches orbit_3d.py replay kinematics)
-    if use_wgs84_j2:
-        h_s2 = max(pz, 0.0)
-        g_loc = wgs84_normal_gravity(latitude_deg, h_s2)
-        r_m, r_n = wgs84_radii_of_curvature(latitude_deg)
-        a_cent = (vx * vx) / (r_n + h_s2) + (vy * vy) / (r_m + h_s2)
-    else:
-        r_loc = EARTH_RADIUS_M + max(pz, 0.0)
-        g_loc = EARTH_MU_M3_S2 / (r_loc * r_loc)
-        a_cent = (vx * vx + vy * vy) / r_loc
+                # Convective + CO2/H2O radiative plume heat flux onto Stage 1 interstage rim
+                v_jet = vacuum_isp_s * G0
+                q_conv_s2 = 0.085 * p_plume * v_jet * cos_inc
+                q_rad_s2 = (0.06 * thrust_s2 * ramp * v_jet) / (4.0 * pi * d_eff * d_eff) * cos_inc
+                q_s2 = q_conv_s2 + q_rad_s2
+                state.last_heat_flux_w_m2 = q_s2
+                if q_s2 > state.peak_heat_flux_w_m2:
+                    state.peak_heat_flux_w_m2 = q_s2
 
     ax = 0.0
     ay = 0.0
     az = -g_loc + a_cent
     if lit:
-        m_fair = fairing_mass_kg if (fairing_mass_kg > 0.0 and pz < fairing_jettison_alt_m) else 0.0
-        m_s2 = dry_mass_kg + payload_mass_kg + m_fair + state.prop_kg
-        a_thr = vacuum_thrust_n / max(m_s2, 1.0)
+        a_thr = thrust_s2 / max(m_s2, 1.0)
         ax += a_thr * ux
         ay += a_thr * uy
         az += a_thr * uz
-        mdot = vacuum_thrust_n / (vacuum_isp_s * G0)
+        mdot = thrust_s2 / (vacuum_isp_s * G0)
         state.prop_kg = max(0.0, state.prop_kg - mdot * dt_s)
 
     half_dt2 = 0.5 * dt_s * dt_s

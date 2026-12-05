@@ -2936,12 +2936,14 @@ private:
             }
         } else {
             const double min_m = mass - 0.01 * vehicle.launch_mass_kg();
-            double thrust = std::min(full_t, 3.55 * kG0 * min_m / 1.03);
+            const double g_cap_asc = vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55;
+            double thrust = std::min(full_t, g_cap_asc * kG0 * min_m / 1.03);
             if (q_pa > 0.55 * vehicle.safety_max_q_pa && speed > 10.0) {
                 const double rho_hi = forecast_atmo->at(est.pos_enu_m[2] + 20.0)[2];
                 const double grad =
                     (std::log(std::max(rho_hi, 1e-30)) - std::log(std::max(rho, 1e-30))) / 20.0;
-                const double rob_q = 0.77 * vehicle.safety_max_q_pa / 1.10;
+                const double q_frac_asc = vehicle.use_v50_full_thermo_tvc ? 0.84 : 0.77;
+                const double rob_q = q_frac_asc * vehicle.safety_max_q_pa / 1.10;
                 const double cap = std::sqrt(2.0 * rob_q / std::max(rho, 1e-9));
                 const double des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed);
                 const double free_v =
@@ -3509,7 +3511,7 @@ private:
                     }
                 }
                 const double mpc_replan_dt =
-                    vehicle.use_v50_full_thermo_tvc ? ((h_vref > 40.0) ? 0.20 : 0.50)
+                    vehicle.use_v50_full_thermo_tvc ? ((h_vref > 120.0) ? 0.20 : 0.50)
                                                     : kMpcReplanPeriodS;
                 if (h_vref > mpc_min_h && (!mpc_terminal_latched_) &&
                     est.time_s >= mpc_last_solve_time_s + mpc_replan_dt - 1e-9) {
@@ -3887,10 +3889,11 @@ private:
                 }
                 if (asds_mode_active_) {
                     double w_n_align = smoothstep((26.0 - h_vref) / 14.0);
-                    Vec2 d_tilt{
+                    const Vec2 d_tilt_raw{
                         std::atan2(n_d[0], std::max(n_d[2], 0.5)),
                         std::atan2(n_d[1], std::max(n_d[2], 0.5)),
                     };
+                    Vec2 d_tilt = d_tilt_raw;
                     const double dt_nrm = std::hypot(d_tilt[0], d_tilt[1]);
                     if (dt_nrm > deg2rad(1.80) && dt_nrm > 1e-12) {
                         d_tilt[0] *= deg2rad(1.80) / dt_nrm;
@@ -3915,14 +3918,16 @@ private:
                             d_tilt[1] * w_n_align,
                     };
                     if (vehicle.use_v50_full_thermo_tvc) {
-                        const Vec2 rel_d{vb_dir_xy[0] - d_tilt[0], vb_dir_xy[1] - d_tilt[1]};
+                        const Vec2 rel_d{
+                            vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]
+                        };
                         const double rel_nrm = std::hypot(rel_d[0], rel_d[1]);
                         const double rel_cap =
-                            deg2rad(2.35 + 0.85 * smoothstep((h_vref - 2.5) / 4.0));
+                            deg2rad(1.65 + 0.85 * smoothstep((h_vref - 4.5) / 5.0));
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
                             vb_dir_xy = {
-                                d_tilt[0] + rel_d[0] * (rel_cap / rel_nrm),
-                                d_tilt[1] + rel_d[1] * (rel_cap / rel_nrm),
+                                d_tilt_raw[0] + rel_d[0] * (rel_cap / rel_nrm),
+                                d_tilt_raw[1] + rel_d[1] * (rel_cap / rel_nrm),
                             };
                         }
                     }
@@ -3942,7 +3947,7 @@ private:
 
                 const double eff_rcs_xy_vb =
                     vehicle.use_v50_full_thermo_tvc
-                        ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                        ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
                         : vehicle.rcs_torque_limit_nm;
                 const double ax_lim_rcs = 0.90 * eff_rcs_xy_vb / std::max(lever * mass, 1.0);
                 double closing = 0.0;
@@ -4312,7 +4317,7 @@ private:
                     : 1.0;
             const double eff_rcs_xy_lat =
                 vehicle.use_v50_full_thermo_tvc
-                    ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                    ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
                     : vehicle.rcs_torque_limit_nm;
             double lat_frac = vehicle.use_v50_full_thermo_tvc ? 0.80 : 0.85;
             if (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) {
@@ -4453,6 +4458,16 @@ private:
                     land_rate_lim = 2.8 + 3.2 * smoothstep((h_vref - 2.00) / 4.50);
                     has_land_fb_rate_lim = true;
                     land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
+                    if (vehicle.use_v50_full_thermo_tvc) {
+                        const double zdn_now =
+                            r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
+                        const double rel_tl_now = rad2deg(std::acos(clamp_val(zdn_now, -1.0, 1.0)));
+                        if (rel_tl_now > 2.25) {
+                            land_fb_rate_lim +=
+                                0.32 * smoothstep((rel_tl_now - 2.25) / 0.45) *
+                                smoothstep((h_vref - 0.35) / 0.50);
+                        }
+                    }
                 } else {
                     land_rate_lim = 2.2 + 3.8 * smoothstep((h_vref - 2.00) / 4.50);
                     has_land_fb_rate_lim = true;

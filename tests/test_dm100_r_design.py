@@ -4,11 +4,25 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from dm100_3d._backend import active_backend_name, backend_override, cpp_module_available
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config
 from dm100_3d.gnc.stability_analysis import verify_dm100_r_csi_gate
+from dm100_3d.physics import (
+    CryoTankThermo3D,
+    MultiZoneTpsModel3D,
+    RcsPwmActuator3D,
+    compute_ground_hotgas_density_ratio,
+    compute_leg_deploy_aero_3d,
+    compute_liftoff_iop_3d,
+    compute_real_gas_stagnation,
+    compute_saha_plasma_freq_hz,
+    compute_summerfield_sideload_3d,
+    init_stage2_plume_state_3d,
+    step_stage2_plume_impingement_3d,
+)
 from dm100_3d.physics.orbit_3d import evaluate_upper_stage_orbit_3d
 from dm100_3d.sil_bridge import UdpSilControllerClient, locate_native_fsw_daemon
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
@@ -43,6 +57,7 @@ def test_dm100_r_mass_budget_and_block2_non_regression() -> None:
     assert v.upper_stage.ignition_coast_s == pytest.approx(4.8)
     assert v.upper_stage.stage2_plume_impingement_enabled is True
     assert v.use_v43_hoverslam_sep is True
+    assert v.use_v50_full_thermo_tvc is True
 
     # Legacy Block 2 preset must remain strictly untouched for non-regression
     b2 = DM100VehicleConfig.block2()
@@ -56,6 +71,7 @@ def test_dm100_r_mass_budget_and_block2_non_regression() -> None:
     assert b2.upper_stage.ignition_coast_s == pytest.approx(4.0)
     assert b2.upper_stage.stage2_plume_impingement_enabled is False
     assert b2.use_v43_hoverslam_sep is False
+    assert b2.use_v50_full_thermo_tvc is False
 
 
 def test_dm100_r_12_regime_csi_bode_gate() -> None:
@@ -294,3 +310,139 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
         assert abs(float(u_cpp["sep_clearance_at_s2_ignition_m"]) - gap_m) < 1e-6
         assert abs(float(u_cpp["peak_stage2_plume_force_n"]) - plume_n) < 1e-3
         assert abs(float(s_cpp["position_error_m"]) - float(s_rec["position_error_m"])) < 1e-6
+
+
+def test_dm100_r_v50_full_thermo_pwm_rcs_and_leg_aero_units() -> None:
+    """Unit verification for all DM100-R v5.0.0 actuation, aero, and 5-zone thermo kernels."""
+    # 1. Dual-bank 1 kHz PWM solenoid RCS (55 kN*m main, 12 kN*m vernier, 280/80 N*m MIB)
+    pwm = RcsPwmActuator3D()
+    pwm.reset(55_000.0, 12_000.0)
+    # Below MIB deadband -> zero torque and zero pulse
+    t_dead = pwm.step(0.002, (120.0, -90.0, 40.0), 0, 10, 100.0, True)
+    assert t_dead == (0.0, 0.0, 0.0)
+    assert pwm.pulse_count == 0
+    # Sustained step command -> solenoid valve lags smoothly toward 55 kN*m cap
+    for k in range(200):
+        t_out = pwm.step(0.002, (80_000.0, 0.0, 20_000.0), k % 10, 10, 100.0, True)
+    assert 50_000.0 <= t_out[0] <= 55_000.1
+    assert 11_000.0 <= t_out[2] <= 12_000.1
+    assert pwm.pulse_count > 0
+
+    # 2. 4-leg deployment aerodynamics (drag opposes motion and scales with extension)
+    eye3 = np.eye(3, dtype=np.float64)
+    f_stowed, _, d_stowed = compute_leg_deploy_aero_3d(
+        (5.0, 0.0, -25.0), eye3, 1.225, 0.0, 7.5, False
+    )
+    assert d_stowed == 0.0 and f_stowed == (0.0, 0.0, 0.0)
+    f_dep, tau_dep, d_dep = compute_leg_deploy_aero_3d(
+        (5.0, 0.0, -25.0), eye3, 1.225, 1.0, 7.5, False
+    )
+    assert d_dep > 1_000.0
+    assert f_dep[2] > 0.0  # upward drag opposing downward descent
+    assert f_dep[0] < 0.0  # opposes +X crossflow
+    assert abs(tau_dep[1]) > 100.0
+
+    # 3. Real-gas stagnation gamma_eff(T0) & Saha plasma frequency
+    g_sub, t0_sub, p0_sub = compute_real_gas_stagnation(0.5, 288.15, 101_325.0)
+    assert g_sub == pytest.approx(1.40, abs=1e-6)
+    assert t0_sub > 288.15 and p0_sub > 101_325.0
+    g_hyp, t0_hyp, p0_hyp = compute_real_gas_stagnation(7.5, 240.0, 120.0)
+    assert 1.25 <= g_hyp < 1.38  # vibrational/dissociating real-gas softening
+    assert t0_hyp > 2_000.0 and p0_hyp > 120.0
+    f_p, n_e, _ = compute_saha_plasma_freq_hz(7.5, 240.0, 120.0)
+    assert f_p > 1e6 and n_e > 1e10
+
+    # 4. Ground hot-gas density drop, liftoff IOP pulse & Summerfield nozzle side-load
+    rho_far = compute_ground_hotgas_density_ratio(25.0, 0.14, 288.15, False)
+    rho_near = compute_ground_hotgas_density_ratio(2.0, 0.14, 288.15, False)
+    assert rho_far == 1.0
+    assert 0.55 <= rho_near <= 0.85
+
+    f_iop, tau_iop, mag_iop = compute_liftoff_iop_3d(0.08, 3.0, 1.0, 12.0, 0.0, eye3, True, False)
+    assert mag_iop > 1_000.0 and (abs(tau_iop[0]) + abs(tau_iop[1])) > 1_000.0
+    _, _, mag_iop_late = compute_liftoff_iop_3d(2.0, 60.0, 1.0, 12.0, 0.0, eye3, True, False)
+    assert mag_iop_late == 0.0
+
+    _, tau_sum, mag_sum = compute_summerfield_sideload_3d(
+        1.2, 101_325.0, 220_000.0, 0.05, 1, 7.5, 0.0, eye3
+    )
+    assert mag_sum > 500.0 and (abs(tau_sum[0]) + abs(tau_sum[1])) > 2_000.0
+
+    # 5. Non-isothermal cryo ullage expansion & boil-off + 5-zone TPS
+    cryo = CryoTankThermo3D()
+    cryo.reset(290.0)
+    for _ in range(200):
+        t_ull, dm_b = cryo.step(0.1, 40_000.0, 500.0, 0.2, 20.0, 340.0, 91.0, 822.0, False)
+    assert 215.0 <= t_ull < 290.0
+    assert cryo.total_boiloff_kg > 0.5 and dm_b > 0.0
+
+    tps5 = MultiZoneTpsModel3D()
+    tps5.reset(288.15)
+    for _ in range(100):
+        t_base, hl_mj, f_sc = tps5.step(
+            0.1, 120_000.0, 240.0, 1_500.0, 14_000.0, 3.2, 0.35, False, 1.0, 5.0, 60_000.0
+        )
+    assert t_base > 350.0 and hl_mj > 1.0 and 0.95 <= f_sc <= 1.0
+    assert tps5.peak_nozzle_k > 350.0
+    assert tps5.peak_fin_le_k > 350.0
+    assert tps5.peak_interstage_k > 310.0
+    assert tps5.peak_tank_wall_k > 290.0
+
+    # 6. Coupled Stage 2 PEG separation plume heating (co-moving Stage 1 & Stage 2)
+    st_s2 = init_stage2_plume_state_3d((0.0, 0.0, 62_015.0), (1_300.0, 0.0, 900.0), 20_830.0)
+    p_s1 = np.array([0.0, 0.0, 62_000.0], dtype=np.float64)
+    v_s1 = np.array([1_298.5, 0.0, 898.2], dtype=np.float64)
+    for _ in range(600):
+        v_s1[2] -= 9.61 * 0.01
+        p_s1 = p_s1 + v_s1 * 0.01
+        step_stage2_plume_impingement_3d(
+            st_s2,
+            dt_s=0.01,
+            booster_pos_com_enu_m=p_s1,
+            booster_rot_wb=eye3,
+            booster_cg_station_m=8.0,
+            body_length_m=24.0,
+            body_radius_m=1.45,
+            ignition_coast_s=4.8,
+            vacuum_thrust_n=320_000.0,
+            vacuum_isp_s=380.0,
+            dry_mass_kg=1_450.0,
+            payload_mass_kg=1_500.0,
+            fairing_mass_kg=220.0,
+            fairing_jettison_alt_m=110_000.0,
+            latitude_deg=37.0,
+            use_wgs84_j2=True,
+            use_v50_peg=True,
+        )
+    assert st_s2.has_clearance_at_ign
+    assert st_s2.peak_heat_flux_w_m2 > 5_000.0
+
+
+def test_dm100_r_v50_full_flight_thermo_telemetry_and_ascent_opt() -> None:
+    """DM100-R v5.0.0 full closed-loop flight produces complete 5-zone thermo & ascent margins."""
+    veh = DM100VehicleConfig.dm100_r()
+    scen = Scenario3D(name="test-dm100r-v50-thermo", seed=101)
+    p2 = PhysicsV2Config.full_v32()
+    g2 = GncV2Config.full_v32()
+    s, _ = run_flight_3d(
+        scen,
+        vehicle=veh,
+        sim_config=SimConfig3D(seed=101, sensor_seed=1101, physics_v2=p2, gnc_v2=g2),
+    )
+    _assert_dm100r_flight_margins("v50_thermo", s, veh)
+    v32 = s["v32_realism_metrics"]
+    assert 600.0 < float(v32["peak_tps_temp_k"]) < 1_550.0
+    assert 500.0 < float(v32["peak_tps_nozzle_k"]) < 1_450.0
+    assert 295.0 < float(v32["peak_tps_fin_le_k"]) < 1_200.0
+    assert 295.0 < float(v32["peak_tps_interstage_k"]) < 1_000.0
+    assert 295.0 < float(v32["peak_tps_tank_wall_k"]) < 900.0
+    assert 15.0 < float(v32["total_cryo_boiloff_kg"]) < 80.0
+    assert 215.0 <= float(v32["min_ullage_temp_k"]) < 260.0
+    assert float(v32["total_chilldown_bleed_kg"]) == pytest.approx(42.0)
+    assert float(v32["peak_iop_force_n"]) > 5_000.0
+    assert float(v32["peak_summerfield_sideload_n"]) > 500.0
+    assert float(v32["peak_s2_plume_heat_w_m2"]) > 5_000.0
+    assert 0.55 < float(v32["min_ground_rho_ratio"]) < 0.90
+    assert float(v32["peak_leg_aero_drag_n"]) > 20.0
+    assert int(v32["rcs_pwm_pulse_count"]) > 100
+    assert float(s["upper_stage_orbit"]["upper_propellant_remaining_kg"]) > 500.0

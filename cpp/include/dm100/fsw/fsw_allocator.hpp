@@ -422,7 +422,7 @@ public:
             if (inp.has_thrust_tilt_cmd) {
                 const double rcs_lim =
                     vehicle.use_v50_full_thermo_tvc
-                        ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                        ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
                         : vehicle.rcs_torque_limit_nm;
                 const double des_gy = inp.thrust_tilt_cmd_body_xy[0];
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
@@ -502,7 +502,7 @@ public:
             const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc);
             const double eff_rcs_xy =
                 vehicle.use_v50_full_thermo_tvc
-                    ? std::min(vehicle.rcs_torque_limit_nm, 45'000.0)
+                    ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
                     : vehicle.rcs_torque_limit_nm;
             const double eff_rcs_z =
                 vehicle.use_v50_full_thermo_tvc

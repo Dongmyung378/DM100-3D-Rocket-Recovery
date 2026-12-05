@@ -47,6 +47,7 @@ from dm100_3d.interfaces import (
 )
 from dm100_3d.mjcf.builder import LEG_UNIT_DIRS
 from dm100_3d.physics import (
+    GPS_L1_FREQ_HZ,
     AsdsDatalink3D,
     AsdsWaveConfig3D,
     AsdsWaveModel3D,
@@ -54,6 +55,7 @@ from dm100_3d.physics import (
     AtmosphereLUT,
     ChopstickCatchArms3D,
     ChopstickCatchConfig3D,
+    CryoTankThermo3D,
     DeckState3D,
     DrydenTurbulence3D,
     DrydenTurbulenceSettings,
@@ -67,6 +69,7 @@ from dm100_3d.physics import (
     FlexBodyState,
     GroundEffect3DSettings,
     IgnitionSettings,
+    MultiZoneTpsModel3D,
     PogoOscillator3D,
     RcsPwmActuator3D,
     SensorSuiteV2,
@@ -89,8 +92,12 @@ from dm100_3d.physics import (
     compute_forces_and_torques_3d,
     compute_ground_effect_3d,
     compute_ground_effect_asds_3d,
+    compute_ground_hotgas_density_ratio,
     compute_leg_deploy_aero_3d,
+    compute_liftoff_iop_3d,
+    compute_saha_plasma_freq_hz,
     compute_srp_effects,
+    compute_summerfield_sideload_3d,
     compute_tower_clearance_m,
     compute_transonic_buffet_torque_nm,
     compute_transonic_cp_shift_m,
@@ -485,13 +492,31 @@ class MuJoCoPlant3D:
         self._ullage_state.reset(pv2.ullage_min_dv_m_s)
         self._rcs_pwm = RcsPwmActuator3D()
         self._rcs_pwm.reset(
-            min(self.vehicle.propulsion.rcs_torque_limit_nm, 45_000.0),
+            min(self.vehicle.propulsion.rcs_torque_limit_nm, 55_000.0),
             min(self.vehicle.propulsion.rcs_roll_torque_limit_nm, 12_000.0),
         )
         self.peak_rcs_xy_nm: float = 0.0
         self.peak_landing_rcs_xy_nm: float = 0.0
         self.rcs_pwm_pulse_count: int = 0
         self.peak_leg_aero_drag_n: float = 0.0
+        self._cryo_thermo = CryoTankThermo3D()
+        self._cryo_thermo.reset(self.feed_settings.gas_temperature_k)
+        self._tps_5zone = MultiZoneTpsModel3D()
+        self._tps_5zone.reset(288.15)
+        self._plant_liftoff_time_s: float | None = None
+        self._last_saha_blackout: bool = False
+        self.peak_tps_nozzle_k: float = 288.15
+        self.peak_tps_fin_le_k: float = 288.15
+        self.peak_tps_interstage_k: float = 288.15
+        self.peak_tps_tank_wall_k: float = 288.15
+        self.total_cryo_boiloff_kg: float = 0.0
+        self.min_ullage_temp_k: float = self._cryo_thermo.ullage_temp_k
+        self.total_chilldown_bleed_kg: float = 0.0
+        self.peak_iop_force_n: float = 0.0
+        self.peak_summerfield_sideload_n: float = 0.0
+        self.peak_plasma_freq_ghz: float = 0.0
+        self.peak_s2_plume_heat_w_m2: float = 0.0
+        self.min_ground_rho_ratio: float = 1.0
         self._v32_aux_rng_state: int = (
             int(self.config.sensor_seed) ^ 0x56333200
         ) & 0xFFFFFFFFFFFFFFFF
@@ -809,6 +834,9 @@ class MuJoCoPlant3D:
             asds_rot_wb=deck_now.rot_wb if deck_now is not None else None,
             asds_half_x_m=self.physics_v2.asds_deck_half_x_m,
             asds_half_y_m=self.physics_v2.asds_deck_half_y_m,
+            saha_plasma_blackout=(
+                self._last_saha_blackout if self.vehicle.use_v50_full_thermo_tvc else False
+            ),
         )
         dl_pkt = (
             self.asds_datalink.sample(deck_now)
@@ -1349,7 +1377,16 @@ class MuJoCoPlant3D:
             elif self.active_engines == 0:
                 if not self._ignition_requested and self.restarts_used < prop.max_restarts:
                     fr_chk = feed_rates(
-                        self.main_prop_kg, 0.0, 0.0, self.feed_state, self.feed_settings
+                        self.main_prop_kg,
+                        0.0,
+                        0.0,
+                        self.feed_state,
+                        self.feed_settings,
+                        gas_temperature_k_override=(
+                            self._cryo_thermo.ullage_temp_k
+                            if self.vehicle.use_v50_full_thermo_tvc
+                            else None
+                        ),
                     )
                     if ignition_ready(
                         self.feed_state, fr_chk.tank_pressure_pa, self.ignition_settings
@@ -1358,6 +1395,17 @@ class MuJoCoPlant3D:
                         self._ignition_ready_s = self.time_s + self.ignition_settings.delay_s
                 if self._ignition_requested and self.time_s >= self._ignition_ready_s - 1e-9:
                     self.restarts_used += 1
+                    if self.vehicle.use_v50_full_thermo_tvc:
+                        bleed_kg = min(14.0, max(0.0, self.main_prop_kg - 10.0))
+                        self.main_prop_kg -= bleed_kg
+                        self.total_chilldown_bleed_kg += bleed_kg
+                        if self.feed_state.buffer_kg > self.main_prop_kg:
+                            self.feed_state = FeedState(
+                                buffer_kg=self.main_prop_kg,
+                                acquisition=self.feed_state.acquisition,
+                                tank_gas_kg=self.feed_state.tank_gas_kg,
+                                bottle_gas_kg=self.feed_state.bottle_gas_kg,
+                            )
                     self.active_engines = cmd_engines
                     self._ignition_requested = False
                     self._ignition_ready_s = float("inf")
@@ -1549,7 +1597,16 @@ class MuJoCoPlant3D:
             )
             ax_proper = float(self._last_accel_body[2])
             fr = feed_rates(
-                self.main_prop_kg, dem_flow, ax_proper, self.feed_state, self.feed_settings
+                self.main_prop_kg,
+                dem_flow,
+                ax_proper,
+                self.feed_state,
+                self.feed_settings,
+                gas_temperature_k_override=(
+                    self._cryo_thermo.ullage_temp_k
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else None
+                ),
             )
             if not fr.inventory_valid:
                 self.feed_inventory_ok = False
@@ -1742,6 +1799,70 @@ class MuJoCoPlant3D:
                 tau_b[2] += dist.roll_disturbance_torque_nm * env
 
             f_w_ext = np.asarray(ft.force_world_n, dtype=np.float64)
+            h_noz_cur = 100.0
+            rho_ratio_ge = 1.0
+            if self.vehicle.use_v50_full_thermo_tvc:
+                z_surf_ge = 0.0
+                if (
+                    pv2.asds_enabled
+                    and self.asds_wave is not None
+                    and (not self.upper_attached)
+                    and float(p_com[2]) < 40.0 + z_zone_off
+                ):
+                    z_surf_ge = float(self.asds_wave.evaluate(self.time_s).pos_enu_m[2])
+                h_noz_cur = max(
+                    0.0,
+                    float(p_com[2])
+                    - z_surf_ge
+                    - (mp.cg_station_m - self.vehicle.geometry.nozzle_station_m),
+                )
+                rho_ratio_ge = compute_ground_hotgas_density_ratio(
+                    h_noz_m=h_noz_cur,
+                    throttle=self.engine_throttle,
+                    t_amb_k=t_k_cur,
+                    upper_attached=self.upper_attached,
+                )
+                if rho_ratio_ge < self.min_ground_rho_ratio:
+                    self.min_ground_rho_ratio = rho_ratio_ge
+                if rho_ratio_ge < 1.0 - 1e-9:
+                    f_w_ext = f_w_ext + np.asarray(ft.aero_force_world_n, dtype=np.float64) * (
+                        rho_ratio_ge - 1.0
+                    )
+                if (
+                    self.upper_attached
+                    and (not self.hold_down_clamped)
+                    and (self._plant_liftoff_time_s is not None)
+                ):
+                    f_iop_w, tau_iop_b, iop_mag = compute_liftoff_iop_3d(
+                        t_since_liftoff_s=self.time_s - self._plant_liftoff_time_s,
+                        h_base_m=max(0.0, float(p_com[2]) - mp.cg_station_m),
+                        throttle=self.engine_throttle,
+                        cg_station_m=mp.cg_station_m,
+                        nozzle_station_m=self.vehicle.geometry.nozzle_station_m,
+                        rot_wb=r_wb,
+                        upper_attached=self.upper_attached,
+                        hold_down_clamped=self.hold_down_clamped,
+                    )
+                    if iop_mag > 0.0:
+                        f_w_ext = f_w_ext + np.asarray(f_iop_w, dtype=np.float64)
+                        tau_b = tau_b + np.asarray(tau_iop_b, dtype=np.float64)
+                        if iop_mag > self.peak_iop_force_n:
+                            self.peak_iop_force_n = iop_mag
+                f_sum_w, tau_sum_b, sum_mag = compute_summerfield_sideload_3d(
+                    time_s=self.time_s,
+                    p_amb_pa=p_pa,
+                    thrust_n=ft.thrust_n,
+                    throttle=self.engine_throttle,
+                    active_engines=self.active_engines,
+                    cg_station_m=mp.cg_station_m,
+                    nozzle_station_m=self.vehicle.geometry.nozzle_station_m,
+                    rot_wb=r_wb,
+                )
+                if sum_mag > 0.0:
+                    f_w_ext = f_w_ext + np.asarray(f_sum_w, dtype=np.float64)
+                    tau_b = tau_b + np.asarray(tau_sum_b, dtype=np.float64)
+                    if sum_mag > self.peak_summerfield_sideload_n:
+                        self.peak_summerfield_sideload_n = sum_mag
             if (
                 self.vehicle.use_v50_full_thermo_tvc
                 and (not self.upper_attached)
@@ -1756,7 +1877,7 @@ class MuJoCoPlant3D:
                 f_leg_w, tau_leg_b, leg_drag_n = compute_leg_deploy_aero_3d(
                     vel_air_enu_m_s=v_air_lg,
                     rot_wb=r_wb,
-                    rho_kg_m3=rho_cur,
+                    rho_kg_m3=rho_cur * rho_ratio_ge,
                     gear_extension=self.gear_extension,
                     cg_station_m=mp.cg_station_m,
                     upper_attached=self.upper_attached,
@@ -1770,6 +1891,7 @@ class MuJoCoPlant3D:
                 f_w_ext = f_w_ext + r_wb @ np.asarray(cluster_side_f_b, dtype=np.float64)
             if ullage_thr_now > 0.0:
                 f_w_ext = f_w_ext + r_wb @ np.array([0.0, 0.0, ullage_thr_now], dtype=np.float64)
+            s2_q_now = 0.0
             if (not self.upper_attached) and self._stage2_plume_state.active:
                 us = self.vehicle.upper_stage
                 f_s2_w, tau_s2_b = step_stage2_plume_impingement_3d(
@@ -1789,6 +1911,7 @@ class MuJoCoPlant3D:
                     fairing_jettison_alt_m=us.fairing_jettison_alt_m,
                     latitude_deg=self.scenario.atmosphere.latitude_deg,
                     use_wgs84_j2=pv2.earth_wgs84_j2,
+                    use_v50_peg=self.vehicle.use_v50_full_thermo_tvc,
                 )
                 if f_s2_w != (0.0, 0.0, 0.0):
                     f_w_ext = f_w_ext + np.asarray(f_s2_w, dtype=np.float64)
@@ -1798,22 +1921,53 @@ class MuJoCoPlant3D:
                         self._stage2_plume_state.clearance_at_ignition_m
                     )
                 self.peak_stage2_plume_force_n = self._stage2_plume_state.peak_force_n
+                s2_q_now = self._stage2_plume_state.last_heat_flux_w_m2
+                self.peak_s2_plume_heat_w_m2 = self._stage2_plume_state.peak_heat_flux_w_m2
             if pv2.tps_thermal_enabled:
-                _, hl_mj, fin_scale = self._tps_model.step(
-                    dt,
-                    ft.heat_flux_w_m2,
-                    t_k_cur,
-                    ft.dynamic_pressure_pa,
-                    ft.mach,
-                    self.engine_throttle,
-                    self.upper_attached,
-                )
-                self.peak_tps_temp_k = self._tps_model.peak_temp_k
+                if self.vehicle.use_v50_full_thermo_tvc:
+                    _, hl_mj, fin_scale = self._tps_5zone.step(
+                        dt,
+                        ft.heat_flux_w_m2,
+                        t_k_cur,
+                        p_pa,
+                        ft.dynamic_pressure_pa,
+                        ft.mach,
+                        self.engine_throttle,
+                        self.upper_attached,
+                        self.fin_extension,
+                        h_noz_cur,
+                        s2_q_now,
+                    )
+                    self.peak_tps_temp_k = self._tps_5zone.peak_base_k
+                    self.peak_tps_nozzle_k = self._tps_5zone.peak_nozzle_k
+                    self.peak_tps_fin_le_k = self._tps_5zone.peak_fin_le_k
+                    self.peak_tps_interstage_k = self._tps_5zone.peak_interstage_k
+                    self.peak_tps_tank_wall_k = self._tps_5zone.peak_tank_wall_k
+                else:
+                    _, hl_mj, fin_scale = self._tps_model.step(
+                        dt,
+                        ft.heat_flux_w_m2,
+                        t_k_cur,
+                        ft.dynamic_pressure_pa,
+                        ft.mach,
+                        self.engine_throttle,
+                        self.upper_attached,
+                    )
+                    self.peak_tps_temp_k = self._tps_model.peak_temp_k
                 self.total_heat_load_mj_m2 = hl_mj
                 fin_df = fin_scale - 1.0
                 if abs(fin_df) > 1e-12:
                     f_w_ext = f_w_ext + np.asarray(ft.fin_force_world_n, dtype=np.float64) * fin_df
                     tau_b = tau_b + np.asarray(ft.fin_torque_body_nm, dtype=np.float64) * fin_df
+            if self.vehicle.use_v50_full_thermo_tvc:
+                if (not self.upper_attached) and ft.mach > 2.0:
+                    f_plasma_hz, _, _ = compute_saha_plasma_freq_hz(ft.mach, t_k_cur, p_pa)
+                    f_plasma_ghz = f_plasma_hz * 1e-9
+                    if f_plasma_ghz > self.peak_plasma_freq_ghz:
+                        self.peak_plasma_freq_ghz = f_plasma_ghz
+                    self._last_saha_blackout = f_plasma_hz >= GPS_L1_FREQ_HZ
+                else:
+                    self._last_saha_blackout = False
             pogo_accel_axial = 0.0
             if pv2.pogo_enabled and (not self.on_pad or not self.hold_down_clamped):
                 dt_pogo, a_pogo, _ = self._pogo_osc.step(
@@ -2020,6 +2174,22 @@ class MuJoCoPlant3D:
                 )
 
             self.main_prop_kg = max(0.0, self.main_prop_kg - fr.delivered_flow_kg_s * dt)
+            if self.vehicle.use_v50_full_thermo_tvc:
+                _, dm_boil_kg = self._cryo_thermo.step(
+                    dt_s=dt,
+                    main_prop_kg=self.main_prop_kg,
+                    delivered_flow_kg_s=fr.delivered_flow_kg_s,
+                    reg_he_flow_kg_s=fr.tank_gas_derivative_kg_s,
+                    tank_gas_kg=self.feed_state.tank_gas_kg,
+                    tank_wall_temp_k=self._tps_5zone.temp_tank_wall_k,
+                    main_tank_volume_m3=self.feed_settings.main_tank_volume_m3,
+                    liquid_density_kg_m3=self.feed_settings.liquid_density_kg_m3,
+                    on_pad=self.on_pad,
+                )
+                if dm_boil_kg > 0.0:
+                    self.main_prop_kg = max(0.0, self.main_prop_kg - dm_boil_kg)
+                self.total_cryo_boiloff_kg = self._cryo_thermo.total_boiloff_kg
+                self.min_ullage_temp_k = self._cryo_thermo.min_ullage_temp_k
             self.rcs_prop_kg = max(
                 0.0, self.rcs_prop_kg - (ft.rcs_flow_kg_s + ullage_flow_kg_s) * dt
             )
@@ -2069,6 +2239,8 @@ class MuJoCoPlant3D:
                 g_pad = g_step if g_step is not None else fast_gravity(float(p_com[2]))
                 if (not self.hold_down_clamped) and (f_w_ext[2] > tot_m * g_pad):
                     self.on_pad = False
+                    if self._plant_liftoff_time_s is None:
+                        self._plant_liftoff_time_s = self.time_s
                 else:
                     if self.sensors_v2 is not None:
                         n_imu = max(1, int(round(dt / 0.002)))
@@ -2878,6 +3050,18 @@ class MuJoCoPlant3D:
                             "peak_landing_rcs_xy_nm": self.peak_landing_rcs_xy_nm,
                             "rcs_pwm_pulse_count": self.rcs_pwm_pulse_count,
                             "peak_leg_aero_drag_n": self.peak_leg_aero_drag_n,
+                            "peak_tps_nozzle_k": self.peak_tps_nozzle_k,
+                            "peak_tps_fin_le_k": self.peak_tps_fin_le_k,
+                            "peak_tps_interstage_k": self.peak_tps_interstage_k,
+                            "peak_tps_tank_wall_k": self.peak_tps_tank_wall_k,
+                            "total_cryo_boiloff_kg": self.total_cryo_boiloff_kg,
+                            "min_ullage_temp_k": self.min_ullage_temp_k,
+                            "total_chilldown_bleed_kg": self.total_chilldown_bleed_kg,
+                            "peak_iop_force_n": self.peak_iop_force_n,
+                            "peak_summerfield_sideload_n": self.peak_summerfield_sideload_n,
+                            "peak_plasma_freq_ghz": self.peak_plasma_freq_ghz,
+                            "peak_s2_plume_heat_w_m2": self.peak_s2_plume_heat_w_m2,
+                            "min_ground_rho_ratio": self.min_ground_rho_ratio,
                         }
                         if self.vehicle.use_v50_full_thermo_tvc
                         else {}

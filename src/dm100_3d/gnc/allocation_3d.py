@@ -463,7 +463,7 @@ class PriorityControlAllocator3D:
             if inp.thrust_tilt_cmd_body_xy is not None:
                 # In vertical-body terminal mode, steer thrust laterally within RCS counter-margin
                 rcs_lim = (
-                    min(prop.rcs_torque_limit_nm, 45_000.0)
+                    min(prop.rcs_torque_limit_nm, 55_000.0)
                     if self.vehicle.use_v50_full_thermo_tvc
                     else prop.rcs_torque_limit_nm
                 )
@@ -552,7 +552,7 @@ class PriorityControlAllocator3D:
 
             res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc)
             eff_rcs_xy = (
-                min(prop.rcs_torque_limit_nm, 45_000.0)
+                min(prop.rcs_torque_limit_nm, 55_000.0)
                 if self.vehicle.use_v50_full_thermo_tvc
                 else prop.rcs_torque_limit_nm
             )

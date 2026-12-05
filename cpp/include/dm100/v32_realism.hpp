@@ -374,8 +374,9 @@ public:
 // ---------------------------------------------------------------------------
 class RcsPwmActuatorCpp {
 public:
-    double bank_max_xy_nm{45'000.0};
+    double bank_max_xy_nm{55'000.0};
     double bank_max_z_nm{12'000.0};
+    double xy_low_bank_nm{12'000.0};
     double roll_low_bank_nm{1'500.0};
     double deadband_xy_nm{280.0};
     double deadband_z_nm{80.0};
@@ -386,7 +387,7 @@ public:
     double peak_landing_xy_nm{0.0};
     int pulse_count{0};
 
-    void reset(double max_xy_nm = 45'000.0, double max_z_nm = 12'000.0) noexcept {
+    void reset(double max_xy_nm = 55'000.0, double max_z_nm = 12'000.0) noexcept {
         bank_max_xy_nm = std::max(1'000.0, max_xy_nm);
         bank_max_z_nm = std::max(500.0, max_z_nm);
         valve_nm = {0.0, 0.0, 0.0};
@@ -407,6 +408,7 @@ public:
         const double alpha_v = 1.0 - std::exp(-dt_s / std::max(valve_tau_s, 1e-4));
         for (std::size_t i = 0; i < 3; ++i) {
             const double b_max = (i < 2) ? bank_max_xy_nm : bank_max_z_nm;
+            const double b_lo = (i < 2) ? xy_low_bank_nm : roll_low_bank_nm;
             const double db = (i < 2) ? deadband_xy_nm : deadband_z_nm;
             int k_on = 0;
             double v_cmd = 0.0;
@@ -414,19 +416,18 @@ public:
                 const double u = clamp_val(cmd_nm[i], -b_max, b_max);
                 const double au = std::abs(u);
                 if (au >= db) {
-                    const double b_act =
-                        (i < 2 || au > roll_low_bank_nm) ? b_max : roll_low_bank_nm;
+                    const double b_act = (au <= b_lo) ? b_lo : b_max;
                     const double duty = clamp_val(au / b_act, 0.0, 1.0);
-                    k_on = static_cast<int>(std::floor(duty * 10.0 + 0.5));
+                    k_on = static_cast<int>(std::floor(duty * 20.0 + 0.5));
                     const double sgn = (u >= 0.0) ? 1.0 : -1.0;
                     if (n_sub >= 4) {
-                        const int slot = static_cast<int>(
-                            std::floor((static_cast<double>(sub_i) * 10.0) /
-                                       static_cast<double>(n_sub))
-                        );
-                        v_cmd = (slot < k_on) ? (sgn * b_act) : 0.0;
+                        const double slot_w = 20.0 / static_cast<double>(n_sub);
+                        const double s0 = static_cast<double>(sub_i) * slot_w;
+                        const double on_frac =
+                            clamp_val((static_cast<double>(k_on) - s0) / slot_w, 0.0, 1.0);
+                        v_cmd = sgn * b_act * on_frac;
                     } else {
-                        v_cmd = sgn * b_act * (static_cast<double>(k_on) / 10.0);
+                        v_cmd = sgn * b_act * (static_cast<double>(k_on) / 20.0);
                     }
                 }
             }
@@ -497,5 +498,369 @@ struct LegAeroOut {
     const double drag_mag = std::sqrt(fb_x * fb_x + fb_y * fb_y + fb_z * fb_z);
     return {{fw_x, fw_y, fw_z}, {tau_x, tau_y, 0.0}, drag_mag};
 }
+
+// ---------------------------------------------------------------------------
+// 9. v5.0.0 Full-Flight Thermodynamics & Real-World Physics Stack
+// ---------------------------------------------------------------------------
+inline constexpr double kGpsL1FreqHz = 1.57542e9;
+inline constexpr double kBoltzmannK = 1.380649e-23;
+
+struct RealGasStagOut {
+    double gamma_eff{1.40};
+    double t0_k{288.15};
+    double p0_pa{101'325.0};
+};
+
+[[nodiscard]] inline RealGasStagOut compute_real_gas_stagnation(
+    double mach, double t_amb_k, double p_amb_pa
+) noexcept {
+    const auto sstep = [](double x) noexcept -> double {
+        const double u = clamp_val(x, 0.0, 1.0);
+        return u * u * (3.0 - 2.0 * u);
+    };
+    const double m = std::max(0.0, mach);
+    const double t_a = clamp_val(t_amb_k, 160.0, 350.0);
+    const double p_a = std::max(0.0, p_amb_pa);
+    double gamma = 1.40;
+    double t0 = t_a;
+    for (int it = 0; it < 2; ++it) {
+        t0 = clamp_val(t_a * (1.0 + 0.5 * (gamma - 1.0) * m * m), 160.0, 6'000.0);
+        gamma = 1.40 - 0.14 * sstep((t0 - 600.0) / 2'400.0);
+    }
+    t0 = clamp_val(t_a * (1.0 + 0.5 * (gamma - 1.0) * m * m), 160.0, 6'000.0);
+    if (p_a <= 1e-9 || m <= 1e-6) {
+        return {gamma, t0, p_a};
+    }
+    double p0 = p_a;
+    if (m <= 1.0) {
+        p0 = p_a * std::pow(1.0 + 0.5 * (gamma - 1.0) * m * m, gamma / (gamma - 1.0));
+    } else {
+        const double gp1 = gamma + 1.0;
+        const double gm1 = gamma - 1.0;
+        const double t1 = std::pow(0.5 * gp1 * m * m, gamma / gm1);
+        const double t2 = std::pow(gp1 / (2.0 * gamma * m * m - gm1), 1.0 / gm1);
+        p0 = p_a * t1 * t2;
+    }
+    return {gamma, t0, p0};
+}
+
+struct SahaPlasmaOut {
+    double f_plasma_hz{0.0};
+    double n_e_m3{0.0};
+    double t0_k{288.15};
+};
+
+[[nodiscard]] inline SahaPlasmaOut compute_saha_plasma_freq_hz(
+    double mach, double t_amb_k, double p_amb_pa
+) noexcept {
+    const auto st = compute_real_gas_stagnation(mach, t_amb_k, p_amb_pa);
+    if (st.t0_k < 1'100.0 || st.p0_pa <= 1e-6) {
+        return {0.0, 0.0, st.t0_k};
+    }
+    const double n_tot = st.p0_pa / (kBoltzmannK * st.t0_k);
+    const double n_no = 0.025 * n_tot;
+    const double expo = -107'460.0 / st.t0_k;
+    if (expo < -300.0) {
+        return {0.0, 0.0, st.t0_k};
+    }
+    const double k_saha = 2.4147e21 * (st.t0_k * std::sqrt(st.t0_k)) * std::exp(expo);
+    const double n_e = std::min(n_no, std::sqrt(std::max(0.0, n_no * k_saha)));
+    const double f_p = 8.97866 * std::sqrt(n_e);
+    return {f_p, n_e, st.t0_k};
+}
+
+[[nodiscard]] inline double compute_ground_hotgas_density_ratio(
+    double h_noz_m, double throttle, double t_amb_k, bool upper_attached
+) noexcept {
+    if (upper_attached || throttle <= 0.01 || h_noz_m >= 14.0) {
+        return 1.0;
+    }
+    const double t_a = clamp_val(t_amb_k, 180.0, 350.0);
+    const double dt_ge =
+        220.0 * std::min(1.0, throttle / 0.14) * std::exp(-std::max(0.0, h_noz_m) / 3.8);
+    return t_a / (t_a + dt_ge);
+}
+
+struct IopSideOut {
+    Vec3 force_world_n{0.0, 0.0, 0.0};
+    Vec3 torque_body_nm{0.0, 0.0, 0.0};
+    double mag_n{0.0};
+};
+
+[[nodiscard]] inline IopSideOut compute_liftoff_iop_3d(
+    double t_since_liftoff_s,
+    double h_base_m,
+    double throttle,
+    double cg_station_m,
+    double nozzle_station_m,
+    const Mat3& rot_wb,
+    bool upper_attached,
+    bool hold_down_clamped
+) noexcept {
+    if ((!upper_attached) || hold_down_clamped || t_since_liftoff_s < 0.0 ||
+        t_since_liftoff_s >= 1.4 || h_base_m >= 38.0 || throttle <= 0.2) {
+        return {};
+    }
+    const double env = std::sin(kPi * std::min(1.0, t_since_liftoff_s / 0.15)) *
+                       std::exp(-t_since_liftoff_s / 0.42) *
+                       std::exp(-std::max(0.0, h_base_m) / 14.0);
+    if (env <= 1e-6) {
+        return {};
+    }
+    const double thr = clamp_val(throttle, 0.0, 1.0);
+    const double fb_x = 4'800.0 * thr * env * std::sin(2.0 * kPi * 11.2 * t_since_liftoff_s + 0.4);
+    const double fb_y = 4'200.0 * thr * env * std::cos(2.0 * kPi * 13.7 * t_since_liftoff_s + 1.1);
+    const double fb_z = 22'000.0 * thr * env * std::sin(2.0 * kPi * 14.5 * t_since_liftoff_s);
+    const double arm_z = nozzle_station_m - cg_station_m;
+    const double tau_x = -arm_z * fb_y;
+    const double tau_y = arm_z * fb_x;
+    const double fw_x = rot_wb[0] * fb_x + rot_wb[1] * fb_y + rot_wb[2] * fb_z;
+    const double fw_y = rot_wb[3] * fb_x + rot_wb[4] * fb_y + rot_wb[5] * fb_z;
+    const double fw_z = rot_wb[6] * fb_x + rot_wb[7] * fb_y + rot_wb[8] * fb_z;
+    const double mag = std::sqrt(fb_x * fb_x + fb_y * fb_y + fb_z * fb_z);
+    return {{fw_x, fw_y, fw_z}, {tau_x, tau_y, 0.0}, mag};
+}
+
+[[nodiscard]] inline IopSideOut compute_summerfield_sideload_3d(
+    double time_s,
+    double p_amb_pa,
+    double thrust_n,
+    double throttle,
+    int active_engines,
+    double cg_station_m,
+    double nozzle_station_m,
+    const Mat3& rot_wb
+) noexcept {
+    if (throttle <= 0.02 || thrust_n <= 1.0 || active_engines <= 0 || p_amb_pa <= 15'000.0) {
+        return {};
+    }
+    const auto sstep = [](double x) noexcept -> double {
+        const double u = clamp_val(x, 0.0, 1.0);
+        return u * u * (3.0 - 2.0 * u);
+    };
+    const double per_eng_thr =
+        clamp_val(throttle * 7.0 / static_cast<double>(active_engines), 0.0, 1.0);
+    const double sep_ratio = (72'000.0 * per_eng_thr) / std::max(p_amb_pa, 100.0);
+    if (sep_ratio >= 0.38) {
+        return {};
+    }
+    const double w_sep = sstep((0.38 - sep_ratio) / 0.22) * sstep(per_eng_thr / 0.12);
+    const double f_mag = 0.0085 * thrust_n * w_sep;
+    if (f_mag <= 1e-6) {
+        return {};
+    }
+    const double fb_x = f_mag * std::sin(2.0 * kPi * 6.5 * time_s + 0.7);
+    const double fb_y = f_mag * std::cos(2.0 * kPi * 9.3 * time_s + 1.4);
+    const double arm_z = nozzle_station_m - cg_station_m;
+    const double tau_x = -arm_z * fb_y;
+    const double tau_y = arm_z * fb_x;
+    const double fw_x = rot_wb[0] * fb_x + rot_wb[1] * fb_y;
+    const double fw_y = rot_wb[3] * fb_x + rot_wb[4] * fb_y;
+    const double fw_z = rot_wb[6] * fb_x + rot_wb[7] * fb_y;
+    return {{fw_x, fw_y, fw_z}, {tau_x, tau_y, 0.0}, std::hypot(fb_x, fb_y)};
+}
+
+struct CryoStepOut {
+    double ullage_temp_k{290.0};
+    double dm_boil_kg{0.0};
+};
+
+class CryoTankThermoCpp {
+public:
+    double ullage_temp_k{290.0};
+    double min_ullage_temp_k{290.0};
+    double total_boiloff_kg{0.0};
+    double peak_boiloff_rate_kg_s{0.0};
+
+    void reset(double t_init_k = 290.0) noexcept {
+        ullage_temp_k = clamp_val(t_init_k, 215.0, 340.0);
+        min_ullage_temp_k = ullage_temp_k;
+        total_boiloff_kg = 0.0;
+        peak_boiloff_rate_kg_s = 0.0;
+    }
+
+    [[nodiscard]] CryoStepOut step(
+        double dt_s,
+        double main_prop_kg,
+        double delivered_flow_kg_s,
+        double reg_he_flow_kg_s,
+        double tank_gas_kg,
+        double tank_wall_temp_k,
+        double main_tank_volume_m3,
+        double liquid_density_kg_m3,
+        bool on_pad
+    ) noexcept {
+        if (on_pad) {
+            return {ullage_temp_k, 0.0};
+        }
+        const double v_ull = std::max(
+            1.0, main_tank_volume_m3 - std::max(0.0, main_prop_kg) / std::max(liquid_density_kg_m3, 1.0)
+        );
+        const double dv_dt = std::max(0.0, delivered_flow_kg_s) / std::max(liquid_density_kg_m3, 1.0);
+        const double t_g = ullage_temp_k;
+        const double dt_exp = -((0.66 * t_g) / v_ull) * dv_dt;
+        const double dt_reg =
+            (std::max(0.0, reg_he_flow_kg_s) / std::max(tank_gas_kg, 0.5)) * (1.66 * 290.0 - t_g);
+        const double t_eq = 0.35 * clamp_val(tank_wall_temp_k, 180.0, 900.0) + 0.65 * 102.0;
+        const double dt_wall = (t_eq - t_g) / 45.0;
+        const double dtemp = clamp_val(dt_exp + dt_reg + dt_wall, -35.0, 35.0);
+        ullage_temp_k = clamp_val(t_g + dtemp * dt_s, 215.0, 340.0);
+        if (ullage_temp_k < min_ullage_temp_k) {
+            min_ullage_temp_k = ullage_temp_k;
+        }
+        double dm_boil = 0.0;
+        if (main_prop_kg > 10.0) {
+            const double f_fill = clamp_val(main_prop_kg / 69'500.0, 0.0, 1.0);
+            const double a_wet = 191.8 * f_fill;
+            const double q_leak_w = 1.65 * a_wet * std::max(0.0, tank_wall_temp_k - 102.0);
+            const double boil_rate = q_leak_w / 285'000.0;
+            if (boil_rate > peak_boiloff_rate_kg_s) {
+                peak_boiloff_rate_kg_s = boil_rate;
+            }
+            dm_boil = std::min(main_prop_kg - 10.0, boil_rate * dt_s);
+            total_boiloff_kg += dm_boil;
+        }
+        return {ullage_temp_k, dm_boil};
+    }
+};
+
+class MultiZoneTpsModelCpp {
+public:
+    static constexpr double kStefanBoltzmann = 5.670374419e-8;
+    double temp_base_k{288.15};
+    double temp_nozzle_k{288.15};
+    double temp_fin_le_k{288.15};
+    double temp_interstage_k{288.15};
+    double temp_tank_wall_k{288.15};
+    double peak_base_k{288.15};
+    double peak_nozzle_k{288.15};
+    double peak_fin_le_k{288.15};
+    double peak_interstage_k{288.15};
+    double peak_tank_wall_k{288.15};
+    double total_heat_load_j_m2{0.0};
+    double meco_soak_timer_s{1e6};
+    bool engine_was_hot{false};
+
+    void reset(double t_init_k = 288.15) noexcept {
+        temp_base_k = t_init_k;
+        temp_nozzle_k = t_init_k;
+        temp_fin_le_k = t_init_k;
+        temp_interstage_k = t_init_k;
+        temp_tank_wall_k = t_init_k;
+        peak_base_k = t_init_k;
+        peak_nozzle_k = t_init_k;
+        peak_fin_le_k = t_init_k;
+        peak_interstage_k = t_init_k;
+        peak_tank_wall_k = t_init_k;
+        total_heat_load_j_m2 = 0.0;
+        meco_soak_timer_s = 1e6;
+        engine_was_hot = false;
+    }
+
+    [[nodiscard]] TpsStepOut step(
+        double dt_s,
+        double heat_flux_w_m2,
+        double t_amb_k,
+        double p_amb_pa,
+        double q_pa,
+        double mach,
+        double throttle_total,
+        bool upper_attached,
+        double fin_extension,
+        double h_noz_m,
+        double s2_plume_heat_w_m2
+    ) noexcept {
+        const auto sstep = [](double x) noexcept -> double {
+            const double u = clamp_val(x, 0.0, 1.0);
+            return u * u * (3.0 - 2.0 * u);
+        };
+        const double t_a = clamp_val(t_amb_k, 180.0, 330.0);
+        const double m = std::max(0.0, mach);
+        const double q_dyn = std::max(0.0, q_pa);
+        const double thr = clamp_val(throttle_total, 0.0, 1.0);
+        const auto rg = compute_real_gas_stagnation(m, t_a, p_amb_pa);
+        const double t_aw = clamp_val(t_a * (1.0 + 0.445 * (rg.gamma_eff - 1.0) * m * m), 180.0, 3'500.0);
+        const double ta4 = t_a * t_a * t_a * t_a;
+        const double h_conv = 0.11 * std::sqrt(q_dyn);
+
+        const double q_aero = std::max(0.0, heat_flux_w_m2) * (1.0 + 1.5 * sstep((m - 0.8) / 1.2));
+        const double q_plume_rad = 42'000.0 * thr;
+        double q_srp_recirc = 0.0;
+        if ((!upper_attached) && thr > 0.01 && m > 0.8 && q_dyn > 1.0) {
+            q_srp_recirc = 380'000.0 * std::min(1.0, thr / 0.42) * sstep((m - 0.8) / 1.5) *
+                           sstep(q_dyn / 2'800.0);
+        }
+        double q_ge_recirc = 0.0;
+        if ((!upper_attached) && thr > 0.01 && h_noz_m < 16.0) {
+            q_ge_recirc =
+                165'000.0 * std::min(1.0, thr / 0.14) * std::exp(-std::max(0.0, h_noz_m) / 4.2);
+        }
+
+        // Zone 1: Base Heat Shield
+        const double q_in_base = q_aero + q_plume_rad + q_srp_recirc + q_ge_recirc;
+        total_heat_load_j_m2 += q_in_base * dt_s;
+        const double t1 = temp_base_k;
+        const double q_rad1 = 0.85 * kStefanBoltzmann * (t1 * t1 * t1 * t1 - ta4);
+        const double q_conv1 = h_conv * (t1 - t_aw);
+        temp_base_k = clamp_val(t1 + ((q_in_base - q_rad1 - q_conv1) / 18'500.0) * dt_s, 180.0, 3'500.0);
+        if (temp_base_k > peak_base_k) peak_base_k = temp_base_k;
+
+        // Zone 2: Regenerative Nozzle Rim + Post-MECO Soakback
+        if (thr > 0.02) {
+            engine_was_hot = true;
+            meco_soak_timer_s = 0.0;
+        } else if (engine_was_hot) {
+            meco_soak_timer_s += dt_s;
+        }
+        const double q_soak =
+            (engine_was_hot && thr <= 0.02) ? (38'000.0 * std::exp(-meco_soak_timer_s / 18.0)) : 0.0;
+        const double q_regen_cool = (thr > 0.02) ? (95.0 * (temp_nozzle_k - 780.0)) : 0.0;
+        const double q_in_noz = 1.18 * q_aero + 0.65 * q_srp_recirc + 1.10 * q_ge_recirc + q_soak;
+        const double t2 = temp_nozzle_k;
+        const double q_rad2 = 0.82 * kStefanBoltzmann * (t2 * t2 * t2 * t2 - ta4);
+        const double q_conv2 = 0.90 * h_conv * (t2 - t_aw);
+        temp_nozzle_k = clamp_val(
+            t2 + ((q_in_noz - q_rad2 - q_conv2 - q_regen_cool) / 21'000.0) * dt_s, 180.0, 3'500.0
+        );
+        if (temp_nozzle_k > peak_nozzle_k) peak_nozzle_k = temp_nozzle_k;
+
+        // Zone 3: Forged Ti-6Al-4V Grid-Fin Leading Edge
+        const double f_dep = (!upper_attached) ? clamp_val(fin_extension, 0.0, 1.0) : 0.0;
+        const double q_in_fin =
+            (1.65 * std::max(0.0, heat_flux_w_m2) * (1.0 + 0.9 * sstep((m - 0.8) / 1.4))) * f_dep;
+        const double t3 = temp_fin_le_k;
+        const double q_rad3 = 0.78 * kStefanBoltzmann * (t3 * t3 * t3 * t3 - ta4);
+        const double q_conv3 = (0.14 * std::sqrt(q_dyn) * (0.25 + 0.75 * f_dep)) * (t3 - t_aw);
+        temp_fin_le_k =
+            clamp_val(t3 + ((q_in_fin - q_rad3 - q_conv3) / 22'000.0) * dt_s, 180.0, 3'500.0);
+        if (temp_fin_le_k > peak_fin_le_k) peak_fin_le_k = temp_fin_le_k;
+
+        // Zone 4: Stage 1 Upper Interstage Rim + Stage 2 Plume Heating
+        const double q_in_is =
+            ((!upper_attached) ? 0.32 : 0.25) * std::max(0.0, heat_flux_w_m2) +
+            std::max(0.0, s2_plume_heat_w_m2);
+        const double t4_n = temp_interstage_k;
+        const double q_rad4 = 0.85 * kStefanBoltzmann * (t4_n * t4_n * t4_n * t4_n - ta4);
+        const double q_conv4 = 0.65 * h_conv * (t4_n - t_aw);
+        temp_interstage_k =
+            clamp_val(t4_n + ((q_in_is - q_rad4 - q_conv4) / 14'000.0) * dt_s, 180.0, 3'500.0);
+        if (temp_interstage_k > peak_interstage_k) peak_interstage_k = temp_interstage_k;
+
+        // Zone 5: Forward Tank Wall / Ascent Fairing Skin
+        const double q_in_tw = (upper_attached ? 0.55 : 0.42) * std::max(0.0, heat_flux_w_m2);
+        const double t5 = temp_tank_wall_k;
+        const double q_rad5 = 0.80 * kStefanBoltzmann * (t5 * t5 * t5 * t5 - ta4);
+        const double q_conv5 = 0.80 * h_conv * (t5 - t_aw);
+        const double q_cryo5 = 1.65 * (t5 - 102.0);
+        temp_tank_wall_k = clamp_val(
+            t5 + ((q_in_tw - q_rad5 - q_conv5 - q_cryo5) / 16'000.0) * dt_s, 180.0, 3'500.0
+        );
+        if (temp_tank_wall_k > peak_tank_wall_k) peak_tank_wall_k = temp_tank_wall_k;
+
+        const double hot_frac_fin = clamp_val((temp_fin_le_k - 600.0) / 850.0, 0.0, 1.0);
+        const double fin_scale = 1.0 - 0.045 * hot_frac_fin;
+        return {temp_base_k, total_heat_load_j_m2 * 1e-6, fin_scale};
+    }
+};
 
 }  // namespace dm100::v32

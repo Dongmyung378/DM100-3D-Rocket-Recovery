@@ -2058,11 +2058,13 @@ class RtlsController3D:
                 ascent_mask_7 = (False, False, False, False, False, False, False)
         else:
             min_m = mass - 0.01 * self.vehicle.launch_mass_kg
-            thrust = min(full_t, 3.55 * G0 * min_m / 1.03)
+            g_cap_asc = 3.95 if self.vehicle.use_v50_full_thermo_tvc else 3.55
+            thrust = min(full_t, g_cap_asc * G0 * min_m / 1.03)
             if q_pa > 0.55 * self.vehicle.safety.max_q_pa and speed > 10.0:
                 _, _, rho_hi = self.forecast_atmo.at(est.pos_enu_m[2] + 20.0)
                 grad = (log(max(rho_hi, 1e-30)) - log(max(rho, 1e-30))) / 20.0
-                rob_q = 0.77 * self.vehicle.safety.max_q_pa / 1.10
+                q_frac_asc = 0.84 if self.vehicle.use_v50_full_thermo_tvc else 0.77
+                rob_q = q_frac_asc * self.vehicle.safety.max_q_pa / 1.10
                 cap = sqrt(2.0 * rob_q / max(rho, 1e-9))
                 des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed)
                 free_v = (
@@ -2597,14 +2599,11 @@ class RtlsController3D:
                     v_lat_v5 = 0.85 if self._asds_mode_active else 0.75
                     rs_lat_v5 = 1.25 if self._asds_mode_active else 1.15
                     if (
-                        (
-                            h_vref <= h_lat_v5
-                            and r_xy_pre < r_lat_v5
-                            and v_xy_pre < v_lat_v5
-                            and r_stop_pre < rs_lat_v5
-                        )
-                        or h_vref <= 11.5
-                    ):
+                        h_vref <= h_lat_v5
+                        and r_xy_pre < r_lat_v5
+                        and v_xy_pre < v_lat_v5
+                        and r_stop_pre < rs_lat_v5
+                    ) or h_vref <= 11.5:
                         self._mpc_terminal_latched = True
                     mpc_min_h = 11.5
                 elif self.gnc_v2.use_block2_margin_hardening:
@@ -2625,7 +2624,7 @@ class RtlsController3D:
                         self._mpc_terminal_latched = True
                     mpc_min_h = 22.0
                 mpc_replan_dt = (
-                    (0.20 if h_vref > 40.0 else 0.50)
+                    (0.20 if h_vref > 120.0 else 0.50)
                     if self.vehicle.use_v50_full_thermo_tvc
                     else self.online_mpc.cfg.replan_period_s
                 )
@@ -3033,13 +3032,14 @@ class RtlsController3D:
                     # simultaneously on a pitching/rolling barge deck (capped <= 1.8 deg so VB
                     # gimbal lateral authority never saturates in strong SS4 surface winds).
                     w_n_align = _smoothstep((26.0 - h_vref) / 14.0)
-                    d_tilt = np.array(
+                    d_tilt_raw = np.array(
                         [
                             atan2(float(n_d[0]), max(float(n_d[2]), 0.5)),
                             atan2(float(n_d[1]), max(float(n_d[2]), 0.5)),
                         ],
                         dtype=np.float64,
                     )
+                    d_tilt = d_tilt_raw.copy()
                     dt_nrm = float(np.linalg.norm(d_tilt))
                     if dt_nrm > radians(1.80) and dt_nrm > 1e-12:
                         d_tilt *= radians(1.80) / dt_nrm
@@ -3064,12 +3064,12 @@ class RtlsController3D:
                         + d_tilt * w_n_align
                     )
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        # Guarantee deck-relative touchdown tilt stays safely inside 2.35 deg (< 3.0 deg)
-                        rel_d = vb_dir_xy - d_tilt
+                        # Keep deck-relative touchdown tilt inside 1.65 deg (< 3.0 deg)
+                        rel_d = vb_dir_xy - d_tilt_raw
                         rel_nrm = float(np.linalg.norm(rel_d))
-                        rel_cap = radians(2.35 + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
+                        rel_cap = radians(1.65 + 0.85 * _smoothstep((h_vref - 4.5) / 5.0))
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
-                            vb_dir_xy = d_tilt + rel_d * (rel_cap / rel_nrm)
+                            vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)
                 vb_cap_deg = (2.65 if self._asds_mode_active else 2.55) + (
                     0.95
                     * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
@@ -3082,7 +3082,7 @@ class RtlsController3D:
                     vb_dir_xy *= radians(vb_cap_deg) / vb_nrm
 
                 eff_rcs_xy_vb = (
-                    min(self.vehicle.propulsion.rcs_torque_limit_nm, 45_000.0)
+                    min(self.vehicle.propulsion.rcs_torque_limit_nm, 55_000.0)
                     if self.vehicle.use_v50_full_thermo_tvc
                     else self.vehicle.propulsion.rcs_torque_limit_nm
                 )
@@ -3480,7 +3480,7 @@ class RtlsController3D:
                 else 1.0
             )
             eff_rcs_xy_lat = (
-                min(self.vehicle.propulsion.rcs_torque_limit_nm, 45_000.0)
+                min(self.vehicle.propulsion.rcs_torque_limit_nm, 55_000.0)
                 if self.vehicle.use_v50_full_thermo_tvc
                 else self.vehicle.propulsion.rcs_torque_limit_nm
             )
@@ -3618,6 +3618,14 @@ class RtlsController3D:
                 if self.gnc_v2.use_block2_margin_hardening:
                     land_rate_lim = 2.8 + 3.2 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
+                    if self.vehicle.use_v50_full_thermo_tvc:
+                        rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
+                        if rel_tl_now > 2.25:
+                            land_fb_rate_lim += (
+                                0.32
+                                * _smoothstep((rel_tl_now - 2.25) / 0.45)
+                                * _smoothstep((h_vref - 0.35) / 0.50)
+                            )
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
@@ -3990,7 +3998,9 @@ class RtlsController3D:
                 td_cap_xy = (
                     min(38_000.0, self.vehicle.propulsion.rcs_torque_limit_nm)
                     if self.vehicle.use_v50_full_thermo_tvc
-                    else min(45_000.0 + 50_000.0 * w_guard, self.vehicle.propulsion.rcs_torque_limit_nm)
+                    else min(
+                        45_000.0 + 50_000.0 * w_guard, self.vehicle.propulsion.rcs_torque_limit_nm
+                    )
                 )
                 td_lim = td_cap_xy * fade_end
                 td_rcs = (
