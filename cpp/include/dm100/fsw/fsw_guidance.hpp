@@ -1339,14 +1339,7 @@ public:
                     }
                     if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) {
                         q_cap -= 1.85 * smoothstep((q_pa - 10'500.0) / 4'000.0);
-                        if (vehicle.use_v50_full_thermo_tvc) {
-                            const double dm_v5 = (mach_gl - 1.08) / 0.34;
-                            const double w_tr_v5 =
-                                std::exp(-(dm_v5 * dm_v5)) * smoothstep((q_pa - 8'200.0) / 2'800.0);
-                            q_cap = std::max(0.0, q_cap * (1.0 - 0.99 * std::max(w_trans_gl, w_tr_v5)));
-                        } else {
-                            q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl));
-                        }
+                        q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl));
                         if (h < 5'500.0 && q_pa < 9'500.0) {
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 4.6));
                         }
@@ -1549,13 +1542,19 @@ public:
                         std::exp(-(dm_d * dm_d)) * smoothstep((q_pa - 12'500.0) / 2'500.0) *
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
+                    const double om_tb_xy =
+                        est.omega_body_rad_s[0] * est.torque_bias_body_nm[0] +
+                        est.omega_body_rad_s[1] * est.torque_bias_body_nm[1];
+                    const double w_push_xy = smoothstep(om_tb_xy / 80.0);
                     if (w_trans_damp > 1e-4) {
-                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.45 : 1.35;
+                        const double td_gain =
+                            vehicle.use_v50_full_thermo_tvc ? (0.35 + 1.30 * w_push_xy) : 1.35;
                         gl_acc_lim += td_gain * w_trans_damp;
                         gl_acc_guard += td_gain * w_trans_damp;
                     }
                     if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
-                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                        const double q_shave =
+                            0.45 * (1.0 - w_push_xy) * smoothstep((q_pa - 13'500.0) / 3'000.0);
                         gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
                         gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
