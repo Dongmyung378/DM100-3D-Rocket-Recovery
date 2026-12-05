@@ -2527,10 +2527,18 @@ class RtlsController3D:
                     1.0 - _smoothstep((t_min_eff_ratio - 0.895) / 0.040)
                 )
                 if self.vehicle.use_v43_hoverslam_sep:
-                    h_hc_top = (44.0 + 21.0 * wd) if self._asds_mode_active else (34.0 + 31.0 * wd)
-                    h_hc_span = (16.0 + 19.0 * wd) if self._asds_mode_active else (10.0 + 25.0 * wd)
+                    h_hc_top = (
+                        ((28.0 + 8.0 * wd) if self._asds_mode_active else (26.0 + 12.0 * wd))
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else ((44.0 + 21.0 * wd) if self._asds_mode_active else (34.0 + 31.0 * wd))
+                    )
+                    h_hc_span = (
+                        (8.0 + 6.0 * wd)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else ((16.0 + 19.0 * wd) if self._asds_mode_active else (10.0 + 25.0 * wd))
+                    )
                     err_hc_thr = (
-                        ((3.20 - 2.35 * wd) if self._asds_mode_active else (3.60 - 2.75 * wd))
+                        ((3.20 - 1.80 * wd) if self._asds_mode_active else (3.60 - 2.40 * wd))
                         if self.vehicle.use_v50_full_thermo_tvc
                         else ((2.20 - 1.35 * wd) if self._asds_mode_active else (3.20 - 2.35 * wd))
                     )
@@ -2554,7 +2562,7 @@ class RtlsController3D:
                 if w_hold > 1e-4:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        v_emg_min = 0.45 + 1.65 * (1.0 - wd) * _smoothstep((h_vref - 12.0) / 12.0)
+                        v_emg_min = 0.18 + 1.90 * (1.0 - wd) * _smoothstep((h_vref - 12.0) / 12.0)
                         v_mono_floor = min(v_stage_b_cap, v_emg_min + v_down_floor)
                         v_hold_down = min(v_stage_b_cap, max(v_mono_floor, 0.28 * (h_vref - 22.0)))
                     elif (
@@ -2699,9 +2707,7 @@ class RtlsController3D:
                         ],
                         dtype=np.float64,
                     )
-                    if self.vehicle.use_v50_full_thermo_tvc:
-                        z_tgt_mpc = 38.0 if h_vref > 50.0 else max(10.0, h_vref - 14.0)
-                    elif self.gnc_v2.use_block2_margin_hardening:
+                    if self.gnc_v2.use_block2_margin_hardening:
                         z_tgt_mpc = 24.0 if h_vref > 40.0 else max(8.0, h_vref - 14.0)
                     else:
                         z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
@@ -4949,7 +4955,7 @@ class RtlsController3D:
                         w_sub_asds = 0.0
                         if self.vehicle.use_v50_full_thermo_tvc:
                             abs_r_asds = abs(degrees(roll_angle_rad(est.quat_wxyz)))
-                            r_guard_asds = 1.0 - 0.75 * _smoothstep((abs_r_asds - 1.3) / 1.4)
+                            r_guard_asds = 1.0 - 0.85 * _smoothstep((abs_r_asds - 0.9) / 1.1)
                             w_sub_asds = (
                                 (1.0 - _smoothstep((mach_gl - 0.72) / 0.10))
                                 * (1.0 - _smoothstep((q_pa - 13_000.0) / 1_500.0))
@@ -4957,7 +4963,7 @@ class RtlsController3D:
                                 * r_guard_asds
                             )
                             if h < 9_500.0 and w_sub_asds > 1e-4:
-                                q_cap = max(q_cap, min(hi_z_cap, 6.6 * w_sub_asds))
+                                q_cap = max(q_cap, min(hi_z_cap, 6.0 * w_sub_asds))
                         elif h < 5_500.0 and q_pa < 9_500.0:
                             q_cap = max(q_cap, min(hi_z_cap, 5.4))
                         iip_err_gl = hypot(

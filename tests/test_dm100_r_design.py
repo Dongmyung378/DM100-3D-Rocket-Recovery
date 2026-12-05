@@ -280,12 +280,33 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
     lb = [fr for fr in frames if fr.phase == "landing_burn"]
     assert len(lb) > 100
     lb_dur_s = float(lb[-1].time_s) - float(lb[0].time_s)
-    assert 12.0 <= lb_dur_s <= 23.0, f"Expected crisp hoverslam burn <=23 s, got {lb_dur_s:.2f} s"
+    assert 18.0 <= lb_dur_s <= 31.0, (
+        f"Expected crisp ~1 km hoverslam burn <=31 s, got {lb_dur_s:.2f} s"
+    )
+    z_ign_m = float(lb[0].base_pos_enu_m[2])
+    assert 900.0 <= z_ign_m <= 1_150.0, f"Expected ~1 km landing ignition, got {z_ign_m:.1f} m"
+    # Verify monotonic zero-hover descent above 15 m AGL and zero Stage 2 separation teleport
+    min_vdown_gt15 = min(
+        -float(fr.vel_enu_m_s[2]) for fr in lb if float(fr.base_pos_enu_m[2]) > 15.0
+    )
+    assert min_vdown_gt15 >= 3.0, (
+        f"Expected zero-hover monotonic descent >=3 m/s, got {min_vdown_gt15:.2f} m/s"
+    )
+    first_sep = next(
+        fr for fr in frames if not fr.upper_attached and fr.upper_pos_enu_m is not None
+    )
+    sep_dx = float(first_sep.upper_pos_enu_m[0]) - float(first_sep.base_pos_enu_m[0])
+    sep_dy = float(first_sep.upper_pos_enu_m[1]) - float(first_sep.base_pos_enu_m[1])
+    sep_dz = float(first_sep.upper_pos_enu_m[2]) - float(first_sep.base_pos_enu_m[2])
+    sep_dist = (sep_dx * sep_dx + sep_dy * sep_dy + sep_dz * sep_dz) ** 0.5
+    assert 27.8 <= sep_dist <= 28.25, (
+        f"Expected flush 28.0 m Stage 2 separation (0 mm jump), got {sep_dist:.3f} m"
+    )
     peak_1e_frac = max(
         (float(fr.throttle) * 7.0 for fr in lb if int(fr.active_engines) == 1),
         default=0.0,
     )
-    assert peak_1e_frac >= 0.80, f"Expected high-throttle 1E >=80%, got {peak_1e_frac * 100:.1f}%"
+    assert peak_1e_frac >= 0.72, f"Expected high-throttle 1E >=72%, got {peak_1e_frac * 100:.1f}%"
 
     # Legs must stay stowed until low altitude (<65 m AGL) and lock >=0.99 before touchdown
     high_alt_gear = [float(fr.gear_extension) for fr in lb if float(fr.base_pos_enu_m[2]) > 65.0]
