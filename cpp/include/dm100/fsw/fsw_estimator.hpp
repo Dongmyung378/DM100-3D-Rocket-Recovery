@@ -733,8 +733,10 @@ private:
                 gnc_v2.use_block2_margin_hardening
                     ? (gnc_v2.use_asds_landing
                            ? (0.08 - 0.022 * s_q_gl)
-                           : (vehicle.use_v43_hoverslam_sep ? (0.08 + 0.22 * s_q_gl)
-                                                            : (0.08 + 0.04 * s_q_gl)))
+                           : (vehicle.use_v50_full_thermo_tvc
+                                  ? (0.08 - 0.015 * s_q_gl)
+                                  : (vehicle.use_v43_hoverslam_sep ? (0.08 + 0.22 * s_q_gl)
+                                                                   : (0.08 + 0.04 * s_q_gl))))
                     : (0.08 + 0.10 * s_q_gl);
             tau_xy = asds_eb_idle_dob
                          ? 0.08
