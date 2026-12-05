@@ -1547,11 +1547,12 @@ public:
                         gl_acc_lim += td_gain * w_trans_damp;
                         gl_acc_guard += td_gain * w_trans_damp;
                     }
-                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
-                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
-                        gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
-                        gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
-                    }
+                }
+                if (vehicle.use_v50_full_thermo_tvc && gnc_v2.use_block2_margin_hardening &&
+                    (!has_fj_gl) && q_pa > 13'500.0) {
+                    const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                    gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
+                    gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                 }
 
                 AttAllocOpts opts{};
@@ -2154,11 +2155,11 @@ private:
         if (gnc_v2.use_block2_margin_hardening && (!est.upper_attached) &&
             throttle_cmd > thr_hiq_min && q_pa >= 1'500.0) {
             const double hi_q_pwr = smoothstep((q_pa - 1'500.0) / 3'500.0);
-            double cap_hiq = 2.35 - 0.35 * hi_q_pwr;
-            if (vehicle.use_v50_full_thermo_tvc && q_pa > 6'000.0) {
-                cap_hiq -= 0.15 * smoothstep((q_pa - 6'000.0) / 2'000.0);
+            if (vehicle.use_v50_full_thermo_tvc) {
+                max_vec_acc_deg = std::min(max_vec_acc_deg, 2.00 - 0.30 * hi_q_pwr);
+            } else {
+                max_vec_acc_deg = std::min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr);
             }
-            max_vec_acc_deg = std::min(max_vec_acc_deg, cap_hiq);
         }
         const double max_vec_acc = deg2rad(max_vec_acc_deg);
         if (alpha_norm > max_vec_acc && alpha_norm > 1e-12) {
@@ -3665,8 +3666,8 @@ private:
                          v_xy_mag_now < v_vb_v5 && r_xy_now < r_vb_v5 && r_stop_now < rs_vb_v5) ||
                         (h_vref <= 11.5) ||
                         ((!in_hover_capture) && h_vref <= h_fb_v5 && (!mpc_ref.valid) &&
-                         tilt_now_deg < (asds_mode_active_ ? 5.0 : 4.2) &&
-                         r_xy_now < (asds_mode_active_ ? 2.35 : 2.20));
+                         tilt_now_deg < (asds_mode_active_ ? 3.8 : 4.2) &&
+                         r_xy_now < (asds_mode_active_ ? 1.85 : 2.20));
                 } else if (gnc_v2.use_block2_margin_hardening) {
                     vb_trigger =
                         ((!in_hover_capture) && h_vref <= 30.0 && tilt_now_deg < 2.2 &&
@@ -3848,12 +3849,16 @@ private:
                     const double v_vb_nrm = std::hypot(v_err_v5[0], v_err_v5[1]);
                     const double w_v_brk = smoothstep((v_vb_nrm - 0.12) / 0.22) *
                                            smoothstep((h_vref - 0.25) / 1.6);
-                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : 2.25;
+                    const double w_vh_hi_v5 =
+                        asds_mode_active_ ? smoothstep((v_vb_nrm - 0.36) / 0.24) : 0.0;
+                    const double k_v_brk_deg =
+                        asds_mode_active_ ? (3.20 + 1.60 * w_vh_hi_v5) : 2.25;
                     th_v_brake_v5 = {
                         -deg2rad(k_v_brk_deg) * v_err_v5[0] * w_v_brk,
                         -deg2rad(k_v_brk_deg) * v_err_v5[1] * w_v_brk,
                     };
-                    const double vb_brk_base = asds_mode_active_ ? 1.95 : 1.45;
+                    const double vb_brk_base =
+                        asds_mode_active_ ? (1.95 + 0.35 * w_vh_hi_v5) : 1.45;
                     const double vb_brk_lim =
                         deg2rad(vb_brk_base + 0.85 * smoothstep((h_vref - 2.5) / 4.0));
                     const double brk_nrm = std::hypot(th_v_brake_v5[0], th_v_brake_v5[1]);
@@ -4508,9 +4513,9 @@ private:
                         const double zdn_now =
                             r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
                         const double rel_tl_now = rad2deg(std::acos(clamp_val(zdn_now, -1.0, 1.0)));
-                        if (rel_tl_now > 2.25) {
+                        if (rel_tl_now > 1.45) {
                             land_fb_rate_lim +=
-                                0.32 * smoothstep((rel_tl_now - 2.25) / 0.45) *
+                                0.32 * smoothstep((rel_tl_now - 1.45) / 0.55) *
                                 smoothstep((h_vref - 0.35) / 0.50);
                         }
                         if (rel_tl_now > 2.75) {

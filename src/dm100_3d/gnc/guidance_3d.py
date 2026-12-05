@@ -1235,10 +1235,10 @@ class RtlsController3D:
             # Cap powered atmospheric burn angular-accel demand (v5.0 covers 1E step-down +
             # Summerfield nozzle side-load + 5 Hz MPC across q >= 1.5 kPa).
             hi_q_pwr = _smoothstep((q_pa - 1_500.0) / 3_500.0)
-            cap_hiq = 2.35 - 0.35 * hi_q_pwr
-            if self.vehicle.use_v50_full_thermo_tvc and q_pa > 6_000.0:
-                cap_hiq -= 0.15 * _smoothstep((q_pa - 6_000.0) / 2_000.0)
-            max_vec_acc_deg = min(max_vec_acc_deg, cap_hiq)
+            if self.vehicle.use_v50_full_thermo_tvc:
+                max_vec_acc_deg = min(max_vec_acc_deg, 2.00 - 0.30 * hi_q_pwr)
+            else:
+                max_vec_acc_deg = min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr)
         max_vec_acc = radians(max_vec_acc_deg)
         if alpha_norm > max_vec_acc and alpha_norm > 1e-12:
             des_alpha *= max_vec_acc / alpha_norm
@@ -2816,8 +2816,8 @@ class RtlsController3D:
                             (not in_hover_capture)
                             and h_vref <= h_fb_v5
                             and mpc_ref is None
-                            and tilt_now_deg < (5.0 if self._asds_mode_active else 4.2)
-                            and r_xy_now < (2.35 if self._asds_mode_active else 2.20)
+                            and tilt_now_deg < (3.8 if self._asds_mode_active else 4.2)
+                            and r_xy_now < (1.85 if self._asds_mode_active else 2.20)
                         )
                     )
                 elif self.gnc_v2.use_block2_margin_hardening:
@@ -3003,9 +3003,12 @@ class RtlsController3D:
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
+                    w_vh_hi_v5 = (
+                        _smoothstep((v_vb_nrm - 0.36) / 0.24) if self._asds_mode_active else 0.0
+                    )
+                    k_v_brk_deg = (3.20 + 1.60 * w_vh_hi_v5) if self._asds_mode_active else 2.25
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
-                    vb_brk_base = 1.95 if self._asds_mode_active else 1.45
+                    vb_brk_base = (1.95 + 0.35 * w_vh_hi_v5) if self._asds_mode_active else 1.45
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -3670,10 +3673,10 @@ class RtlsController3D:
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
                     if self.vehicle.use_v50_full_thermo_tvc:
                         rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
-                        if rel_tl_now > 2.25:
+                        if rel_tl_now > 1.45:
                             land_fb_rate_lim += (
                                 0.32
-                                * _smoothstep((rel_tl_now - 2.25) / 0.45)
+                                * _smoothstep((rel_tl_now - 1.45) / 0.55)
                                 * _smoothstep((h_vref - 0.35) / 0.50)
                             )
                         if rel_tl_now > 2.75:
@@ -5076,10 +5079,15 @@ class RtlsController3D:
                         td_gain = 0.45 if self.vehicle.use_v50_full_thermo_tvc else 1.35
                         gl_acc_lim += td_gain * w_trans_damp
                         gl_acc_guard += td_gain * w_trans_damp
-                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
-                        q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
-                        gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
-                        gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and self.gnc_v2.use_block2_margin_hardening
+                    and (not has_fj_gl)
+                    and q_pa > 13_500.0
+                ):
+                    q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
+                    gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
+                    gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
