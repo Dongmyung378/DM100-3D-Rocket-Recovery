@@ -4503,8 +4503,9 @@ private:
                              fdir.engine_failed[6]);
         if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (!landing_single_engine) &&
             (!vertical_body) && (!meco3) && (!any_eo_lb) && active_engines == 3 &&
-            el_lb < 0.45 && est.engine_throttle < 0.24) {
-            throttle = std::max(throttle, vehicle.quantize_throttle(0.38, active_engines));
+            el_lb < 0.45 && est.engine_throttle < 0.185) {
+            const double kick_thr = std::min(0.32, (3.90 * mass * 9.80665) / std::max(full_t, 1.0));
+            throttle = std::max(throttle, vehicle.quantize_throttle(kick_thr, active_engines));
         }
         Vec4 q_des{};
         if (est.engine_throttle < lit_thr) {
@@ -4619,7 +4620,9 @@ private:
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
         const bool block2_fin_handoff =
-            (!landing_single_engine) && (el_lb < 1.8) && (est.engine_throttle < 0.18);
+            (!landing_single_engine) && (el_lb < 1.8) &&
+            ((est.engine_throttle < 0.18) ||
+             (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
         const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
