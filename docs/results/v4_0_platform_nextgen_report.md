@@ -1,6 +1,6 @@
-# DM100 3D v4.0–v4.2.1 Platform Archive Note (Superseded by DM100-R v4.3.0)
+# DM100 3D v4.0–v4.3.0 Platform Archive Note (Superseded by DM100-R v5.0.0)
 
-> **Superseded**: The flagship certification report is now [**DM100-R (v4.3.0) Earth Orbital Reusability & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA c59934d`, `ABI 420`), which centers 100% on realistic 100-ton Earth orbital launch, high-throttle hoverslam RTLS, late leg deployment, 2.2 m/s / 4.8 s cold Stage 2 separation + vacuum plume impingement, Wet 6DOF JONSWAP ASDS, Polar SSO, turbulent/plume TPS, and Stage 2 PEG + fairing + controlled deorbit closure (`12,360/12,360 = 100.00%`, `100.000%` hull survival, `0` FDIR FP).
+> **Superseded**: The flagship certification report is now [**DM100-R (v5.0.0) Full-Flight Thermodynamics, Pure-TVC 1 kHz PWM & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA 3ba8432`, `ABI 420`), which upgrades the realistic 100-ton Earth orbital launcher with full-flight coupled 5-zone TPS, cryo tank boil-off, chill-down bleed, launch IOP + Summerfield nozzle separation side-loads, Saha plasma blackout, Stage 2 plume heating, Pure-TVC 55 kN·m 1 kHz PWM RCS, 4-leg aero, 5 Hz GFOLD MPC, closed-loop ascent load relief, and complete Stage 2 700 km orbital closure (`12,360/12,360 = 100.00%`, `100.000%` hull survival, `0` FDIR FP).
 
 ## Historical `v4.0–v4.1.1` Platform Milestones Preserved for Non-Regression
 - **Standalone C++20 FSW Library (`dm100_fsw`)**: Compile-time SIL isolation (`-Wall -Wextra -Werror`, ASan/UBSan, header-wide `clang-tidy`, Windows MSVC CI), upgraded to `ABI 420` with zero-pickle native binary `DM42` UDP SIL daemon (`dm100_fsw_daemon`).
