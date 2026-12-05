@@ -2952,13 +2952,26 @@ private:
             }
         } else {
             const double min_m = mass - 0.01 * vehicle.launch_mass_kg();
-            const double g_cap_asc = vehicle.use_v50_full_thermo_tvc ? 3.85 : 3.55;
+            const double g_cap_asc = vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55;
             double thrust = std::min(full_t, g_cap_asc * kG0 * min_m / 1.03);
             if (q_pa > 0.55 * vehicle.safety_max_q_pa && speed > 10.0) {
                 const double rho_hi = forecast_atmo->at(est.pos_enu_m[2] + 20.0)[2];
                 const double grad =
                     (std::log(std::max(rho_hi, 1e-30)) - std::log(std::max(rho, 1e-30))) / 20.0;
-                const double q_frac_asc = vehicle.use_v50_full_thermo_tvc ? 0.80 : 0.77;
+                double q_frac_asc = 0.77;
+                if (vehicle.use_v50_full_thermo_tvc) {
+                    const double tb_xy_asc =
+                        std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
+                    const Mat3 r_wb_asc = quat_to_rotmat(est.quat_wxyz);
+                    const Vec3 b_ax_z{r_wb_asc[2], r_wb_asc[5], r_wb_asc[8]};
+                    const double cos_a_est = std::clamp(
+                        dot3(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
+                    const double qa_est_kpa_deg = (q_pa * 1e-3) * rad2deg(std::acos(cos_a_est));
+                    const double w_qa_lr = std::max(
+                        smoothstep((qa_est_kpa_deg - 95.0) / 30.0),
+                        smoothstep((tb_xy_asc - 26'000.0) / 14'000.0));
+                    q_frac_asc = 0.84 - 0.12 * w_qa_lr;
+                }
                 const double rob_q = q_frac_asc * vehicle.safety_max_q_pa / 1.10;
                 const double cap = std::sqrt(2.0 * rob_q / std::max(rho, 1e-9));
                 const double des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed);

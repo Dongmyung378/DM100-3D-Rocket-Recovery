@@ -2067,12 +2067,26 @@ class RtlsController3D:
                 ascent_mask_7 = (False, False, False, False, False, False, False)
         else:
             min_m = mass - 0.01 * self.vehicle.launch_mass_kg
-            g_cap_asc = 3.85 if self.vehicle.use_v50_full_thermo_tvc else 3.55
+            g_cap_asc = 3.95 if self.vehicle.use_v50_full_thermo_tvc else 3.55
             thrust = min(full_t, g_cap_asc * G0 * min_m / 1.03)
             if q_pa > 0.55 * self.vehicle.safety.max_q_pa and speed > 10.0:
                 _, _, rho_hi = self.forecast_atmo.at(est.pos_enu_m[2] + 20.0)
                 grad = (log(max(rho_hi, 1e-30)) - log(max(rho, 1e-30))) / 20.0
-                q_frac_asc = 0.80 if self.vehicle.use_v50_full_thermo_tvc else 0.77
+                if self.vehicle.use_v50_full_thermo_tvc:
+                    tb_xy_asc = hypot(
+                        float(est.torque_bias_body_nm[0]),
+                        float(est.torque_bias_body_nm[1]),
+                    )
+                    b_ax_z = quat_to_rotmat(est.quat_wxyz)[:, 2]
+                    cos_a_est = max(-1.0, min(1.0, float(b_ax_z @ v_air) / max(speed, 1e-6)))
+                    qa_est_kpa_deg = (q_pa * 1e-3) * degrees(acos(cos_a_est))
+                    w_qa_lr = max(
+                        _smoothstep((qa_est_kpa_deg - 95.0) / 30.0),
+                        _smoothstep((tb_xy_asc - 26_000.0) / 14_000.0),
+                    )
+                    q_frac_asc = 0.84 - 0.12 * w_qa_lr
+                else:
+                    q_frac_asc = 0.77
                 rob_q = q_frac_asc * self.vehicle.safety.max_q_pa / 1.10
                 cap = sqrt(2.0 * rob_q / max(rho, 1e-9))
                 des = -0.5 * cap * grad * est.vel_enu_m_s[2] + 0.7 * (cap - speed)
