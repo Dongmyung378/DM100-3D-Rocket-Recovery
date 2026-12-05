@@ -657,7 +657,15 @@ class RtlsController3D:
         eff_q_cut = (
             min(self.settings.entry_q_cutoff_pa, 18_000.0)
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
-            else self.settings.entry_q_cutoff_pa
+            else (
+                min(self.settings.entry_q_cutoff_pa, 17_200.0)
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and (not self._asds_mode_active)
+                    and est.main_propellant_kg > 5_400.0
+                )
+                else self.settings.entry_q_cutoff_pa
+            )
         )
         eff_q_trig = (
             eff_q_cut
@@ -4593,7 +4601,15 @@ class RtlsController3D:
             eff_entry_q_cutoff = (
                 min(s.entry_q_cutoff_pa, 18_000.0)
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
-                else s.entry_q_cutoff_pa
+                else (
+                    min(s.entry_q_cutoff_pa, 17_200.0)
+                    if (
+                        self.vehicle.use_v50_full_thermo_tvc
+                        and (not self._asds_mode_active)
+                        and est.main_propellant_kg > 5_400.0
+                    )
+                    else s.entry_q_cutoff_pa
+                )
             )
             if (pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2) or est.pos_enu_m[
                 2
@@ -5078,24 +5094,9 @@ class RtlsController3D:
                         * _smoothstep((om_xy_gl - 0.35) / 0.45)
                         * (1.0 - _smoothstep((roll_rate_gl - 0.80) / 0.80))
                     )
-                    om_tb_xy = float(est.omega_body_rad_s[0]) * float(
-                        est.torque_bias_body_nm[0]
-                    ) + float(est.omega_body_rad_s[1]) * float(est.torque_bias_body_nm[1])
-                    w_push_xy = _smoothstep(om_tb_xy / 80.0)
                     if w_trans_damp > 1e-4:
-                        td_gain = (
-                            (0.35 + 1.30 * w_push_xy)
-                            if self.vehicle.use_v50_full_thermo_tvc
-                            else 1.35
-                        )
-                        gl_acc_lim += td_gain * w_trans_damp
-                        gl_acc_guard += td_gain * w_trans_damp
-                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
-                        q_shave = (
-                            0.45 * (1.0 - w_push_xy) * _smoothstep((q_pa - 13_500.0) / 3_000.0)
-                        )
-                        gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
-                        gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
+                        gl_acc_lim += 1.35 * w_trans_damp
+                        gl_acc_guard += 1.35 * w_trans_damp
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and self.gnc_v2.use_block2_margin_hardening
