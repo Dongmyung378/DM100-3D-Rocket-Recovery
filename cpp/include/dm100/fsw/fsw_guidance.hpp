@@ -2964,8 +2964,8 @@ private:
                         std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
                     const Mat3 r_wb_asc = quat_to_rotmat(est.quat_wxyz);
                     const Vec3 b_ax_z{r_wb_asc[2], r_wb_asc[5], r_wb_asc[8]};
-                    const double cos_a_est = std::clamp(
-                        dot3(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
+                    const double cos_a_est = clamp_val(
+                        v3_dot(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
                     const double qa_est_kpa_deg = (q_pa * 1e-3) * rad2deg(std::acos(cos_a_est));
                     const double w_qa_lr = std::max(
                         smoothstep((qa_est_kpa_deg - 95.0) / 30.0),
