@@ -1,11 +1,11 @@
-"""Build compact certified JSON bundle for the DM100-R (v4.3.0) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v5.0.0) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 3 flagship DM100-R Earth orbital reusability missions:
-       - Earth RTLS — Full Launch Realism (LC-01, 37 deg LEO, 700 km)
-       - Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + TPS
-       - Polar SSO RTLS — High-Azimuth Sun-Synchronous Orbit (700 km SSO + RTLS)
-  2. Archived Single-SHA (`c59934d`) Kaggle & Local DM100-R Monte Carlo datasets:
+  1. Live certified 6DOF runs of 3 flagship DM100-R v5.0.0 Earth orbital reusability missions:
+       - Earth RTLS — Full-Flight Thermo & Pure-TVC 1 kHz PWM (LC-01, 37 deg LEO, 700 km)
+       - Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + 5-Zone TPS + 5 Hz MPC
+       - Polar SSO RTLS — High-Azimuth Sun-Synchronous Orbit (700 km SSO + Closed-Loop Load Relief)
+  2. Archived Single-SHA (`3ba8432`) Kaggle DM100-R v5.0.0 Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -19,6 +19,7 @@ Generates `docs/web/data/showcase_bundle.json` directly from:
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import gzip
 import json
@@ -164,6 +165,7 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
 def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
     v32m = res.get("v32_realism_metrics") or {}
     s2 = res.get("upper_stage_orbit") or {}
+    lb = (res.get("phases") or {}).get("landing_burn") or {}
     return {
         "passed": bool(res["requirements_passed"]),
         "outcome": str(res["outcome"]),
@@ -173,6 +175,21 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
         "flight_time_s": round(float(res["flight_time_s"]), 1),
         "prop_rem_kg": round(float(res.get("main_remaining_kg") or 0.0), 1),
         "peak_tps_temp_k": round(float(v32m.get("peak_tps_temp_k") or 0.0), 1),
+        "peak_tps_nozzle_k": round(float(v32m.get("peak_tps_nozzle_k") or 0.0), 1),
+        "peak_tps_fin_le_k": round(float(v32m.get("peak_tps_fin_le_k") or 0.0), 1),
+        "peak_rcs_xy_knm": round(float(v32m.get("peak_rcs_xy_nm") or 0.0) / 1000.0, 2),
+        "rcs_pwm_pulses": int(v32m.get("rcs_pwm_pulse_count") or 0),
+        "cryo_boiloff_kg": round(float(v32m.get("total_cryo_boiloff_kg") or 0.0), 1),
+        "chilldown_bleed_kg": round(float(v32m.get("total_chilldown_bleed_kg") or 0.0), 1),
+        "peak_iop_kn": round(float(v32m.get("peak_iop_force_n") or 0.0) / 1000.0, 2),
+        "peak_summerfield_kn": round(
+            float(v32m.get("peak_summerfield_sideload_n") or 0.0) / 1000.0, 2
+        ),
+        "peak_s2_plume_heat_kw_m2": round(
+            float(v32m.get("peak_s2_plume_heat_w_m2") or 0.0) / 1000.0, 1
+        ),
+        "peak_leg_aero_n": round(float(v32m.get("peak_leg_aero_drag_n") or 0.0), 1),
+        "landing_burn_s": round(float(lb.get("end_s", 0.0)) - float(lb.get("start_s", 0.0)), 1),
         "stage2_orbit_inserted": bool(s2.get("orbit_inserted", False)),
         "stage2_inclination_deg": round(float(s2.get("inclination_deg") or 0.0), 2),
         "stage2_rem_kg": round(float(s2.get("upper_propellant_remaining_kg") or 0.0), 1),
@@ -261,107 +278,124 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build DM100-R v5.0.0 Web 3D Explorer bundle.")
+    parser.add_argument(
+        "--replays-json",
+        type=Path,
+        default=None,
+        help="Optional pre-generated certified replays JSON (e.g. from Kaggle Single-SHA worker).",
+    )
+    args = parser.parse_args()
+
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    veh = DM100VehicleConfig.dm100_r()
-    print(
-        "[Web Data] Generating 3 live certified DM100-R Earth 6DOF mission replays...", flush=True
-    )
-
-    # 1. DM100-R Earth RTLS (Full Launch Realism, 37 deg LEO 700 km)
-    rtls_scen = Scenario3D(name="dm100r-web-rtls", seed=4001)
-    rtls_sum, rtls_frames = run_flight_3d(
-        rtls_scen,
-        vehicle=veh,
-        sim_config=SimConfig3D(
-            seed=4001,
-            sensor_seed=5001,
-            record_replay=True,
-            physics_v2=PhysicsV2Config.full_v32(),
-            gnc_v2=GncV2Config.full_v32(),
-        ),
-    )
-
-    # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + TPS
-    asds_ss4_scen = get_validation_suite("edge-asds")[21]
-    asds_ss4_phys = _enable_dm100r_tps(asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31())
-    asds_ss4_sum, asds_ss4_frames = run_flight_3d(
-        asds_ss4_scen,
-        vehicle=veh,
-        sim_config=SimConfig3D(
-            seed=asds_ss4_scen.seed,
-            sensor_seed=asds_ss4_scen.seed + 1000,
-            record_replay=True,
-            physics_v2=asds_ss4_phys,
-            gnc_v2=GncV2Config.asds_wet_v31(),
-        ),
-    )
-
-    # 3. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
-    sso_scen = get_validation_suite("fault-sensor-120")[110]
-    sso_sum, sso_frames = run_flight_3d(
-        sso_scen,
-        vehicle=veh,
-        sim_config=SimConfig3D(
-            seed=sso_scen.seed,
-            sensor_seed=sso_scen.seed + 1000,
-            record_replay=True,
-            physics_v2=sso_scen.physics_v2 or PhysicsV2Config.full_v32(),
-            gnc_v2=GncV2Config.full_v32(),
-        ),
-    )
-
-    for tag, res in (
-        ("dm100r_rtls", rtls_sum),
-        ("dm100r_asds_ss4", asds_ss4_sum),
-        ("dm100r_sso_rtls", sso_sum),
-    ):
+    if args.replays_json is not None:
+        print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
+        replays = json.loads(args.replays_json.read_text(encoding="utf-8"))["replays"]
+    else:
+        veh = DM100VehicleConfig.dm100_r()
         print(
-            f"  [{tag}] passed={res['requirements_passed']} outcome={res['outcome']} "
-            f"pos={res.get('position_error_m'):.3f}m "
-            f"tps={(res.get('v32_realism_metrics') or {}).get('peak_tps_temp_k', 0.0):.1f}K "
-            f"s2_ok={(res.get('upper_stage_orbit') or {}).get('orbit_inserted')}",
+            "[Web Data] Generating 3 live certified DM100-R v5.0.0 Earth 6DOF mission replays...",
             flush=True,
         )
-        if not res["requirements_passed"]:
-            raise RuntimeError(f"Web replay {tag} did not pass certification: {res}")
 
-    replays = {
-        "dm100r_rtls": {
-            "title": "DM100-R Earth RTLS — Full Launch Realism (LC-01)",
-            "subtitle": (
-                "100t GLOW · 1,500 kg @ 700 km · Hold-Down + POGO + Turbulent TPS + "
-                "110 km Fairing + Stage 2 PEG + Deorbit Reserve"
+        # 1. DM100-R Earth RTLS (Full-Flight Thermo + Pure-TVC, 37 deg LEO 700 km)
+        rtls_scen = Scenario3D(name="dm100r-web-rtls", seed=4001)
+        rtls_sum, rtls_frames = run_flight_3d(
+            rtls_scen,
+            vehicle=veh,
+            sim_config=SimConfig3D(
+                seed=4001,
+                sensor_seed=5001,
+                record_replay=True,
+                physics_v2=PhysicsV2Config.full_v32(),
+                gnc_v2=GncV2Config.full_v32(),
             ),
-            "environment": "earth_pad",
-            "target_xy": [0.0, 0.0],
-            "summary": _mission_summary(rtls_sum),
-            "frames": _downsample_replay_frames(rtls_frames),
-        },
-        "dm100r_asds_ss4": {
-            "title": "DM100-R Wet ASDS — Rough Sea State 4 + 45 s Blackout",
-            "subtitle": (
-                "6DOF Directional JONSWAP Waves (~2 m Heave) + Wet Deck Contact + "
-                "45 s Plasma GPS Blackout + Wave-Sync GFOLD MPC"
+        )
+
+        # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + 5-Zone TPS
+        asds_ss4_scen = get_validation_suite("edge-asds")[21]
+        asds_ss4_phys = _enable_dm100r_tps(
+            asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31()
+        )
+        asds_ss4_sum, asds_ss4_frames = run_flight_3d(
+            asds_ss4_scen,
+            vehicle=veh,
+            sim_config=SimConfig3D(
+                seed=asds_ss4_scen.seed,
+                sensor_seed=asds_ss4_scen.seed + 1000,
+                record_replay=True,
+                physics_v2=asds_ss4_phys,
+                gnc_v2=GncV2Config.asds_wet_v31(),
             ),
-            "environment": "asds_ocean",
-            "target_xy": list(
-                (asds_ss4_sum.get("asds_metrics") or {}).get("anchor_xy_m") or [358_000.0, -5_600.0]
+        )
+
+        # 3. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
+        sso_scen = get_validation_suite("fault-sensor-120")[110]
+        sso_sum, sso_frames = run_flight_3d(
+            sso_scen,
+            vehicle=veh,
+            sim_config=SimConfig3D(
+                seed=sso_scen.seed,
+                sensor_seed=sso_scen.seed + 1000,
+                record_replay=True,
+                physics_v2=sso_scen.physics_v2 or PhysicsV2Config.full_v32(),
+                gnc_v2=GncV2Config.full_v32(),
             ),
-            "summary": _mission_summary(asds_ss4_sum),
-            "frames": _downsample_replay_frames(asds_ss4_frames),
-        },
-        "dm100r_sso_rtls": {
-            "title": "DM100-R Polar SSO RTLS — 97 deg Sun-Synchronous Orbit",
-            "subtitle": (
-                "High-Azimuth Polar Launch + Stage 2 700 km SSO PEG Insertion + "
-                "Full Realism Booster Return to Launch Site"
-            ),
-            "environment": "earth_pad",
-            "target_xy": [0.0, 0.0],
-            "summary": _mission_summary(sso_sum),
-            "frames": _downsample_replay_frames(sso_frames),
-        },
-    }
+        )
+
+        for tag, res in (
+            ("dm100r_rtls", rtls_sum),
+            ("dm100r_asds_ss4", asds_ss4_sum),
+            ("dm100r_sso_rtls", sso_sum),
+        ):
+            print(
+                f"  [{tag}] passed={res['requirements_passed']} outcome={res['outcome']} "
+                f"pos={res.get('position_error_m'):.3f}m "
+                f"tps={(res.get('v32_realism_metrics') or {}).get('peak_tps_temp_k', 0.0):.1f}K "
+                f"s2_ok={(res.get('upper_stage_orbit') or {}).get('orbit_inserted')}",
+                flush=True,
+            )
+            if not res["requirements_passed"]:
+                raise RuntimeError(f"Web replay {tag} did not pass certification: {res}")
+
+        replays = {
+            "dm100r_rtls": {
+                "title": "DM100-R v5.0 Earth RTLS — Full-Flight Thermo & Pure-TVC (LC-01)",
+                "subtitle": (
+                    "100t GLOW · 5-Zone TPS + Cryo Boil-Off + IOP/Summerfield + "
+                    "Pure-TVC 1 kHz PWM RCS + 4-Leg Aero + Stage 2 PEG"
+                ),
+                "environment": "earth_pad",
+                "target_xy": [0.0, 0.0],
+                "summary": _mission_summary(rtls_sum),
+                "frames": _downsample_replay_frames(rtls_frames),
+            },
+            "dm100r_asds_ss4": {
+                "title": "DM100-R v5.0 Wet ASDS — Rough Sea State 4 + 45 s Blackout",
+                "subtitle": (
+                    "6DOF Directional JONSWAP Waves + Wet Deck + 5 Hz Wave-Sync MPC + "
+                    "Pure-TVC 1 kHz PWM + 5-Zone TPS"
+                ),
+                "environment": "asds_ocean",
+                "target_xy": list(
+                    (asds_ss4_sum.get("asds_metrics") or {}).get("anchor_xy_m")
+                    or [358_000.0, -5_600.0]
+                ),
+                "summary": _mission_summary(asds_ss4_sum),
+                "frames": _downsample_replay_frames(asds_ss4_frames),
+            },
+            "dm100r_sso_rtls": {
+                "title": "DM100-R v5.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit",
+                "subtitle": (
+                    "High-Azimuth Polar Launch + Closed-Loop Ascent Load Relief + "
+                    "Stage 2 700 km SSO PEG + Pure-TVC RTLS"
+                ),
+                "environment": "earth_pad",
+                "target_xy": [0.0, 0.0],
+                "summary": _mission_summary(sso_sum),
+                "frames": _downsample_replay_frames(sso_frames),
+            },
+        }
 
     # Load certified DM100-R Earth MC dispersion clouds from docs/results
     mc_sources = [
@@ -410,7 +444,8 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "4.3.0-dm100r",
+        "version": "5.0.0-dm100r",
+        "repo_ref": "3ba8432",
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,

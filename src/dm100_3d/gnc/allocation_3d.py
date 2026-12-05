@@ -462,7 +462,11 @@ class PriorityControlAllocator3D:
             gx_raw = asin(max(-1.0, min(1.0, float(res_after_fin[0]) / t_lev)))
             if inp.thrust_tilt_cmd_body_xy is not None:
                 # In vertical-body terminal mode, steer thrust laterally within RCS counter-margin
-                rcs_lim = prop.rcs_torque_limit_nm
+                rcs_lim = (
+                    min(prop.rcs_torque_limit_nm, 55_000.0)
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else prop.rcs_torque_limit_nm
+                )
                 des_gy, des_gx = inp.thrust_tilt_cmd_body_xy
                 max_step = radians(inp.vb_gimbal_max_step_deg)
                 lo_gy = max(
@@ -547,11 +551,17 @@ class PriorityControlAllocator3D:
                 eff_tvc = tvc_tau
 
             res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc)
-            lims = (
-                prop.rcs_torque_limit_nm,
-                prop.rcs_torque_limit_nm,
-                prop.rcs_roll_torque_limit_nm,
+            eff_rcs_xy = (
+                min(prop.rcs_torque_limit_nm, 55_000.0)
+                if self.vehicle.use_v50_full_thermo_tvc
+                else prop.rcs_torque_limit_nm
             )
+            eff_rcs_z = (
+                min(prop.rcs_roll_torque_limit_nm, 12_000.0)
+                if self.vehicle.use_v50_full_thermo_tvc
+                else prop.rcs_roll_torque_limit_nm
+            )
+            lims = (eff_rcs_xy, eff_rcs_xy, eff_rcs_z)
             # Enforce 3D vector norm ||(bg + fin + eff_tvc + rcs) / I||_2 <= guard_rad_s2
             # Use inertia-scaled continuous soft-deadband so low-inertia roll (Izz << Ixx)
             # never experiences step discontinuities or zero-g bang-bang slosh pumping.

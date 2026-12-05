@@ -407,6 +407,22 @@ struct EpisodeResultCpp {
     // v4.3.0 Stage-2 cold separation clearance & plume impingement telemetry
     double sep_clearance_at_s2_ignition_m{0.0};
     double peak_stage2_plume_force_n{0.0};
+    double peak_rcs_xy_nm{0.0};
+    double peak_landing_rcs_xy_nm{0.0};
+    int rcs_pwm_pulse_count{0};
+    double peak_leg_aero_drag_n{0.0};
+    double peak_tps_nozzle_k{288.15};
+    double peak_tps_fin_le_k{288.15};
+    double peak_tps_interstage_k{288.15};
+    double peak_tps_tank_wall_k{288.15};
+    double total_cryo_boiloff_kg{0.0};
+    double min_ullage_temp_k{290.0};
+    double total_chilldown_bleed_kg{0.0};
+    double peak_iop_force_n{0.0};
+    double peak_summerfield_sideload_n{0.0};
+    double peak_plasma_freq_ghz{0.0};
+    double peak_s2_plume_heat_w_m2{0.0};
+    double min_ground_rho_ratio{1.0};
 
     // Records
     bool has_separation_time{false};
@@ -542,6 +558,12 @@ public:
     v32::PogoOscillatorCpp pogo_osc_{};
     v32::TpsThermalModelCpp tps_model_{};
     v32::UllageSettlingCpp ullage_state_{};
+    v32::RcsPwmActuatorCpp rcs_pwm_{};
+    v32::CryoTankThermoCpp cryo_thermo_{};
+    v32::MultiZoneTpsModelCpp tps_5zone_{};
+    bool has_plant_liftoff_time_{false};
+    double plant_liftoff_time_s_{0.0};
+    bool last_saha_blackout_{false};
     Stage2PlumeStateCpp stage2_plume_state_{};
     std::uint64_t v32_aux_rng_state_{0};
     bool radar_stuck_latched_{false};
@@ -564,6 +586,17 @@ public:
         pogo_osc_.reset(flags.pogo_freq_hz, flags.pogo_damping_zeta, flags.pogo_coupling_gain);
         tps_model_.reset(288.15);
         ullage_state_.reset(flags.ullage_min_dv_m_s);
+        rcs_pwm_.reset(
+            std::min(vehicle.rcs_torque_limit_nm, 55'000.0),
+            std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
+        );
+        cryo_thermo_.reset(feed_settings.gas_temperature_k);
+        tps_5zone_.reset(288.15);
+        has_plant_liftoff_time_ = false;
+        plant_liftoff_time_s_ = 0.0;
+        last_saha_blackout_ = false;
+        res.min_ullage_temp_k = cryo_thermo_.ullage_temp_k;
+        res.min_ground_rho_ratio = 1.0;
         v40::ChopstickCatchConfigCpp ch_cfg{};
         ch_cfg.enabled = flags.chopstick_catch_enabled;
         ch_cfg.rail_height_m = flags.chopstick_rail_height_m;
@@ -641,8 +674,22 @@ public:
         res.ullage_burns_completed = ullage_state_.ullage_burns_completed;
         res.ullage_vapor_ingestion_events = ullage_state_.vapor_ingestion_events;
         res.peak_pogo_g = pogo_osc_.peak_pogo_g;
-        res.peak_tps_temp_k = tps_model_.peak_temp_k;
-        res.total_heat_load_mj_m2 = tps_model_.total_heat_load_j_m2 * 1e-6;
+        if (vehicle.use_v50_full_thermo_tvc && flags.tps_thermal_enabled) {
+            res.peak_tps_temp_k = tps_5zone_.peak_base_k;
+            res.total_heat_load_mj_m2 = tps_5zone_.total_heat_load_j_m2 * 1e-6;
+            res.peak_tps_nozzle_k = tps_5zone_.peak_nozzle_k;
+            res.peak_tps_fin_le_k = tps_5zone_.peak_fin_le_k;
+            res.peak_tps_interstage_k = tps_5zone_.peak_interstage_k;
+            res.peak_tps_tank_wall_k = tps_5zone_.peak_tank_wall_k;
+        } else {
+            res.peak_tps_temp_k = tps_model_.peak_temp_k;
+            res.total_heat_load_mj_m2 = tps_model_.total_heat_load_j_m2 * 1e-6;
+        }
+        res.total_cryo_boiloff_kg = cryo_thermo_.total_boiloff_kg;
+        res.min_ullage_temp_k = cryo_thermo_.min_ullage_temp_k;
+        res.peak_rcs_xy_nm = rcs_pwm_.peak_xy_nm;
+        res.peak_landing_rcs_xy_nm = rcs_pwm_.peak_landing_xy_nm;
+        res.rcs_pwm_pulse_count = rcs_pwm_.pulse_count;
         res.sensor_fdir_radar_fault = ctrl->estimator.sensor_fdir_radar_fault;
         res.sensor_fdir_gyro_fault = ctrl->estimator.sensor_fdir_gyro_fault;
         res.sensor_fdir_pyro_isolated = ctrl->estimator.sensor_fdir_pyro_isolated;
@@ -826,7 +873,8 @@ private:
             deck_now.vel_enu_m_s,
             has_asds ? &deck_now.rot_wb : nullptr,
             flags.asds_deck_half_x_m,
-            flags.asds_deck_half_y_m
+            flags.asds_deck_half_y_m,
+            vehicle.use_v50_full_thermo_tvc ? last_saha_blackout_ : false
         );
         if (sensors_v2.gps_blackout_active) {
             res.gps_blackout_total_s += timing.control_dt_s;
@@ -1047,7 +1095,7 @@ private:
             fs.minimum_pressure_pa,
             fs.bottle_volume_m3,
             fs.helium_total_mass_kg,
-            fs.gas_temperature_k,
+            vehicle.use_v50_full_thermo_tvc ? cryo_thermo_.ullage_temp_k : fs.gas_temperature_k,
             fs.helium_specific_gas_constant_j_kg_k,
             fs.regulator_time_s,
             fs.regulator_maximum_flow_kg_s,
@@ -1420,6 +1468,12 @@ private:
                 }
                 if (ignition_requested_ && time_s >= ignition_ready_s_ - 1e-9) {
                     ++restarts_used;
+                    if (vehicle.use_v50_full_thermo_tvc) {
+                        const double bleed_kg = std::min(14.0, std::max(0.0, main_prop_kg - 10.0));
+                        main_prop_kg -= bleed_kg;
+                        res.total_chilldown_bleed_kg += bleed_kg;
+                        feed_state.buffer_kg = std::min(feed_state.buffer_kg, main_prop_kg);
+                    }
                     active_engines = cmd_engines;
                     ignition_requested_ = false;
                     ignition_ready_s_ = std::numeric_limits<double>::infinity();
@@ -1591,10 +1645,20 @@ private:
                 (has_asds && cmd.mission_mode == abi::MissionModeId::Asds) ? 4.75 : 3.5;
             const bool td_rcs_ok =
                 pv2_any && res.has_touchdown_time && ((time_s - res.touchdown_time_s) <= td_rcs_lim_s);
-            const Vec3 rcs_cmd =
+            Vec3 rcs_cmd =
                 (rcs_prop_kg > 0.0 && (!res.has_touchdown_time || td_rcs_ok))
                     ? cmd.rcs_torque_nm
                     : Vec3{0.0, 0.0, 0.0};
+            if (vehicle.use_v50_full_thermo_tvc) {
+                rcs_cmd = rcs_pwm_.step(
+                    dt,
+                    rcs_cmd,
+                    sub_i,
+                    n_sub,
+                    rcs_prop_kg,
+                    phase == abi::PhaseId::LandingBurn
+                );
+            }
             last_applied_rcs_nm_ = rcs_cmd;
 
             Vec3 extra_wind{0.0, 0.0, 0.0};
@@ -1719,12 +1783,82 @@ private:
             }
 
             Vec3 f_w_ext = ft.force_world_n;
+            double h_noz_cur = 100.0;
+            double rho_ratio_ge = 1.0;
+            if (vehicle.use_v50_full_thermo_tvc) {
+                double z_surf_ge = 0.0;
+                if (has_asds && (!upper_attached) && p_com[2] < 40.0 + z_zone_off) {
+                    z_surf_ge = asds_wave.evaluate(time_s).pos_enu_m[2];
+                }
+                h_noz_cur =
+                    std::max(0.0, p_com[2] - z_surf_ge - (mp.cg_station_m - vehicle.nozzle_station_m));
+                rho_ratio_ge = v32::compute_ground_hotgas_density_ratio(
+                    h_noz_cur, engine_throttle, t_k_cur, upper_attached
+                );
+                if (rho_ratio_ge < res.min_ground_rho_ratio) {
+                    res.min_ground_rho_ratio = rho_ratio_ge;
+                }
+                if (rho_ratio_ge < 1.0 - 1e-9) {
+                    f_w_ext = f_w_ext + ft.aero_force_world_n * (rho_ratio_ge - 1.0);
+                }
+                if (upper_attached && (!hold_down_clamped_) && has_plant_liftoff_time_) {
+                    const auto iop_o = v32::compute_liftoff_iop_3d(
+                        time_s - plant_liftoff_time_s_,
+                        std::max(0.0, p_com[2] - mp.cg_station_m),
+                        engine_throttle,
+                        mp.cg_station_m,
+                        vehicle.nozzle_station_m,
+                        r_wb,
+                        upper_attached,
+                        hold_down_clamped_
+                    );
+                    if (iop_o.mag_n > 0.0) {
+                        f_w_ext = f_w_ext + iop_o.force_world_n;
+                        tau_b = tau_b + iop_o.torque_body_nm;
+                        if (iop_o.mag_n > res.peak_iop_force_n) {
+                            res.peak_iop_force_n = iop_o.mag_n;
+                        }
+                    }
+                }
+                const auto sum_o = v32::compute_summerfield_sideload_3d(
+                    time_s,
+                    p_pa,
+                    ft.thrust_n,
+                    engine_throttle,
+                    active_engines,
+                    mp.cg_station_m,
+                    vehicle.nozzle_station_m,
+                    r_wb
+                );
+                if (sum_o.mag_n > 0.0) {
+                    f_w_ext = f_w_ext + sum_o.force_world_n;
+                    tau_b = tau_b + sum_o.torque_body_nm;
+                    if (sum_o.mag_n > res.peak_summerfield_sideload_n) {
+                        res.peak_summerfield_sideload_n = sum_o.mag_n;
+                    }
+                }
+            }
+            if (vehicle.use_v50_full_thermo_tvc && (!upper_attached) && gear_extension > 0.005) {
+                const Vec3 w_lg = plant_wind->at(p_com[2], time_s) + extra_wind;
+                const Vec3 v_air_lg = v_com - w_lg;
+                const auto leg_a = v32::compute_leg_deploy_aero_3d(
+                    v_air_lg, r_wb, rho_cur * rho_ratio_ge, gear_extension, mp.cg_station_m, upper_attached
+                );
+                if (leg_a.drag_mag_n > 0.0) {
+                    f_w_ext = f_w_ext + leg_a.force_world_n;
+                    tau_b = tau_b + leg_a.torque_body_nm;
+                    if (leg_a.drag_mag_n > res.peak_leg_aero_drag_n) {
+                        res.peak_leg_aero_drag_n = leg_a.drag_mag_n;
+                    }
+                }
+            }
             if (cluster_side_f_b[0] != 0.0 || cluster_side_f_b[1] != 0.0 || cluster_side_f_b[2] != 0.0) {
                 f_w_ext = f_w_ext + mat3_vec(r_wb, cluster_side_f_b);
             }
             if (ullage_thr_now > 0.0) {
                 f_w_ext = f_w_ext + mat3_vec(r_wb, {0.0, 0.0, ullage_thr_now});
             }
+            double s2_q_now = 0.0;
             if ((!upper_attached) && stage2_plume_state_.active) {
                 const auto s2p = step_stage2_plume_impingement_3d_cpp(
                     stage2_plume_state_,
@@ -1742,7 +1876,8 @@ private:
                     vehicle.upper_fairing_mass_kg,
                     vehicle.upper_fairing_jettison_alt_m,
                     timing.latitude_deg,
-                    flags.earth_wgs84_j2
+                    flags.earth_wgs84_j2,
+                    vehicle.use_v50_full_thermo_tvc
                 );
                 if (s2p.force_world_n[0] != 0.0 || s2p.force_world_n[1] != 0.0 ||
                     s2p.force_world_n[2] != 0.0) {
@@ -1754,21 +1889,50 @@ private:
                         stage2_plume_state_.clearance_at_ignition_m;
                 }
                 res.peak_stage2_plume_force_n = stage2_plume_state_.peak_force_n;
+                s2_q_now = stage2_plume_state_.last_heat_flux_w_m2;
+                res.peak_s2_plume_heat_w_m2 = stage2_plume_state_.peak_heat_flux_w_m2;
             }
             if (flags.tps_thermal_enabled) {
-                const auto tps_out = tps_model_.step(
-                    dt,
-                    ft.heat_flux_w_m2,
-                    t_k_cur,
-                    ft.dynamic_pressure_pa,
-                    ft.mach,
-                    engine_throttle,
-                    upper_attached
-                );
+                const auto tps_out =
+                    vehicle.use_v50_full_thermo_tvc
+                        ? tps_5zone_.step(
+                              dt,
+                              ft.heat_flux_w_m2,
+                              t_k_cur,
+                              p_pa,
+                              ft.dynamic_pressure_pa,
+                              ft.mach,
+                              engine_throttle,
+                              upper_attached,
+                              fin_extension,
+                              h_noz_cur,
+                              s2_q_now
+                          )
+                        : tps_model_.step(
+                              dt,
+                              ft.heat_flux_w_m2,
+                              t_k_cur,
+                              ft.dynamic_pressure_pa,
+                              ft.mach,
+                              engine_throttle,
+                              upper_attached
+                          );
                 const double fin_df = tps_out.fin_thermal_scale - 1.0;
                 if (std::abs(fin_df) > 1e-12) {
                     f_w_ext = f_w_ext + ft.fin_force_world_n * fin_df;
                     tau_b = tau_b + ft.fin_torque_body_nm * fin_df;
+                }
+            }
+            if (vehicle.use_v50_full_thermo_tvc) {
+                if ((!upper_attached) && ft.mach > 2.0) {
+                    const auto saha_o = v32::compute_saha_plasma_freq_hz(ft.mach, t_k_cur, p_pa);
+                    const double f_ghz = saha_o.f_plasma_hz * 1e-9;
+                    if (f_ghz > res.peak_plasma_freq_ghz) {
+                        res.peak_plasma_freq_ghz = f_ghz;
+                    }
+                    last_saha_blackout_ = (saha_o.f_plasma_hz >= v32::kGpsL1FreqHz);
+                } else {
+                    last_saha_blackout_ = false;
                 }
             }
             double pogo_accel_axial = 0.0;
@@ -1939,6 +2103,22 @@ private:
             }
 
             main_prop_kg = std::max(0.0, main_prop_kg - fr.delivered_flow_kg_s * dt);
+            if (vehicle.use_v50_full_thermo_tvc) {
+                const auto cryo_o = cryo_thermo_.step(
+                    dt,
+                    main_prop_kg,
+                    fr.delivered_flow_kg_s,
+                    fr.tank_gas_derivative_kg_s,
+                    feed_state.tank_gas_kg,
+                    tps_5zone_.temp_tank_wall_k,
+                    feed_settings.main_tank_volume_m3,
+                    feed_settings.liquid_density_kg_m3,
+                    on_pad
+                );
+                if (cryo_o.dm_boil_kg > 0.0) {
+                    main_prop_kg = std::max(0.0, main_prop_kg - cryo_o.dm_boil_kg);
+                }
+            }
             rcs_prop_kg = std::max(0.0, rcs_prop_kg - (ft.rcs_flow_kg_s + ullage_flow_kg_s) * dt);
             feed_state.buffer_kg = clamp_val(
                 feed_state.buffer_kg + fr.buffer_derivative_kg_s * dt, 0.0, main_prop_kg
@@ -1971,6 +2151,10 @@ private:
                 const double g_pad = has_g_step ? g_step : earth::fast_gravity(p_com[2]);
                 if ((!hold_down_clamped_) && (f_w_ext[2] > tot_m * g_pad)) {
                     on_pad = false;
+                    if (!has_plant_liftoff_time_) {
+                        has_plant_liftoff_time_ = true;
+                        plant_liftoff_time_s_ = time_s;
+                    }
                 } else {
                     if (has_sensors_v2) {
                         const int n_imu = std::max(1, static_cast<int>(std::llround(dt / 0.002)));

@@ -152,6 +152,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.upper_sep_rel_speed_m_s = nb::cast<double>(up.attr("separation_rel_speed_m_s"));
     v.upper_plume_impingement_enabled = nb::cast<bool>(up.attr("stage2_plume_impingement_enabled"));
     v.use_v43_hoverslam_sep = nb::cast<bool>(v_obj.attr("use_v43_hoverslam_sep"));
+    v.use_v50_full_thermo_tvc = nb::cast<bool>(v_obj.attr("use_v50_full_thermo_tvc"));
 
     nb::object eng = v_obj.attr("propulsion");
     v.total_engines = nb::cast<int>(eng.attr("engine_count"));
@@ -1267,6 +1268,22 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("chopstick_contact_tilt_deg") = r.chopstick_contact_tilt_deg;
     plant_obj.attr("sep_clearance_at_s2_ignition_m") = r.sep_clearance_at_s2_ignition_m;
     plant_obj.attr("peak_stage2_plume_force_n") = r.peak_stage2_plume_force_n;
+    plant_obj.attr("peak_rcs_xy_nm") = r.peak_rcs_xy_nm;
+    plant_obj.attr("peak_landing_rcs_xy_nm") = r.peak_landing_rcs_xy_nm;
+    plant_obj.attr("rcs_pwm_pulse_count") = r.rcs_pwm_pulse_count;
+    plant_obj.attr("peak_leg_aero_drag_n") = r.peak_leg_aero_drag_n;
+    plant_obj.attr("peak_tps_nozzle_k") = r.peak_tps_nozzle_k;
+    plant_obj.attr("peak_tps_fin_le_k") = r.peak_tps_fin_le_k;
+    plant_obj.attr("peak_tps_interstage_k") = r.peak_tps_interstage_k;
+    plant_obj.attr("peak_tps_tank_wall_k") = r.peak_tps_tank_wall_k;
+    plant_obj.attr("total_cryo_boiloff_kg") = r.total_cryo_boiloff_kg;
+    plant_obj.attr("min_ullage_temp_k") = r.min_ullage_temp_k;
+    plant_obj.attr("total_chilldown_bleed_kg") = r.total_chilldown_bleed_kg;
+    plant_obj.attr("peak_iop_force_n") = r.peak_iop_force_n;
+    plant_obj.attr("peak_summerfield_sideload_n") = r.peak_summerfield_sideload_n;
+    plant_obj.attr("peak_plasma_freq_ghz") = r.peak_plasma_freq_ghz;
+    plant_obj.attr("peak_s2_plume_heat_w_m2") = r.peak_s2_plume_heat_w_m2;
+    plant_obj.attr("min_ground_rho_ratio") = r.min_ground_rho_ratio;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;

@@ -370,15 +370,16 @@ int main() {
             }
         }
 
-        // 8. Exercise v4.3.0 DM100-R hoverslam, immediate flip & late leg deployment path
-        abi::VehicleConfigCpp veh_v43 = veh;
-        veh_v43.use_v43_hoverslam_sep = true;
-        veh_v43.upper_ignition_coast_s = 4.8;
-        veh_v43.upper_sep_rel_speed_m_s = 2.2;
-        veh_v43.upper_plume_impingement_enabled = true;
-        fsw::RtlsController3DCpp ctrl_v43{};
-        ctrl_v43.init(
-            veh_v43, &atmo_lut, &wind_lut, 37.0, true, false,
+        // 8. Exercise v4.3.0 / v5.0.0 DM100-R Pure-TVC, 5 Hz MPC, ascent opt & hoverslam path
+        abi::VehicleConfigCpp veh_v50 = veh;
+        veh_v50.use_v43_hoverslam_sep = true;
+        veh_v50.use_v50_full_thermo_tvc = true;
+        veh_v50.upper_ignition_coast_s = 4.8;
+        veh_v50.upper_sep_rel_speed_m_s = 2.2;
+        veh_v50.upper_plume_impingement_enabled = true;
+        fsw::RtlsController3DCpp ctrl_v50{};
+        ctrl_v50.init(
+            veh_v50, &atmo_lut, &wind_lut, 37.0, true, false,
             sc, gs, gv2, {}, {}, {}, {}, nullptr
         );
         for (const auto& pr : probes) {
@@ -416,7 +417,7 @@ int main() {
                 pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
                 pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
 
-                const auto cmd = ctrl_v43.step(pkt);
+                const auto cmd = ctrl_v50.step(pkt);
                 check_cmd_finite(cmd, pr.label);
                 ++total_ctrl_ticks;
             }

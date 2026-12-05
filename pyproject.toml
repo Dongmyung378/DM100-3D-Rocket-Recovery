@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "dm100-3d"
-version = "4.3.0"
+version = "5.0.0"
 description = "DM100 3D: Flight-qualifiable C++20 6DOF reusable launch vehicle recovery (RTLS, Wet ASDS, Mechazilla Catch, Mars 0.38g SRP), Gymnasium API, Three.js Web Explorer & UE 5.4 pipeline"
 readme = "README.md"
 license = { file = "LICENSE" }

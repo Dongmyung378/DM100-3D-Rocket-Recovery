@@ -416,14 +416,17 @@ class SensorSuiteV2:
         asds_rot_wb: NDArray[np.float64] | None = None,
         asds_half_x_m: float = 45.0,
         asds_half_y_m: float = 26.0,
+        saha_plasma_blackout: bool = False,
     ) -> dict[str, object]:
         """Produce all 50 Hz decimated v2 sensor channels (zero oracle leaks)."""
         s = self.settings
         alt_m = float(pos_com_enu_m[2])
         vz_m_s = float(vel_com_enu_m_s[2])
 
-        # 1. GPS Plasma / Reentry Blackout state machine
-        in_plasma = (not upper_attached) and (heat_flux_w_m2 >= s.gps_blackout_heat_flux_w_m2)
+        # 1. GPS Plasma / Reentry Blackout state machine (convective or Saha f_p >= 1.57542 GHz)
+        in_plasma = (not upper_attached) and (
+            (heat_flux_w_m2 >= s.gps_blackout_heat_flux_w_m2) or saha_plasma_blackout
+        )
         in_alt_window = (
             (not upper_attached)
             and vz_m_s < -50.0

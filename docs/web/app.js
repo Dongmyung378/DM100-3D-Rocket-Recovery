@@ -1,4 +1,4 @@
-/* DM100-R (v4.3.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v5.0.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -1882,9 +1882,17 @@
         "DM100-R (v4.3.0)",
         "High-Throttle Hoverslam + Late Legs + 2.2 m/s S2 Cold Sep",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
+        "100.00% / 100.00%",
+        "0 / 12,360",
+        "Crisp ~19s high-throttle hoverslam (-340 kg prop), late leg deploy, 4.8s/13+m S2 cold sep + vac plume, MEKF roll decoupling, 0 FDIR FP",
+      ],
+      [
+        "DM100-R (v5.0.0)",
+        "Full-Flight 5-Zone Thermo + Pure-TVC 1 kHz PWM RCS + 5 Hz MPC",
+        "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "Crisp ~19s high-throttle hoverslam (-340 kg prop), late leg deploy, 4.8s/13+m S2 cold sep + vac plume, MEKF roll decoupling, 0 FDIR FP",
+        "5-zone TPS (<=1,108.2K), cryo boil-off & 42 kg chill-down, IOP/Summerfield + rapid start-kick, Saha plasma, S2 plume heat, 55 kN·m 1 kHz PWM RCS, 4-leg aero, 65 ms RTLS DOB, 0 FDIR FP (SHA 3ba8432)",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
