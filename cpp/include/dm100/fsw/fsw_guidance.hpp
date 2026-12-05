@@ -197,7 +197,6 @@ struct AttAllocOpts {
     bool ign_roll_guard{false};
     bool has_vb_gimbal_step{false};
     double vb_gimbal_max_step_deg{1.0};
-    double xy_torque_bias_scale{1.0};
 };
 
 class RtlsController3DCpp {
@@ -1340,7 +1339,14 @@ public:
                     }
                     if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_)) {
                         q_cap -= 1.85 * smoothstep((q_pa - 10'500.0) / 4'000.0);
-                        q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl));
+                        if (vehicle.use_v50_full_thermo_tvc) {
+                            const double dm_v5 = (mach_gl - 1.08) / 0.34;
+                            const double w_tr_v5 =
+                                std::exp(-(dm_v5 * dm_v5)) * smoothstep((q_pa - 8'200.0) / 2'800.0);
+                            q_cap = std::max(0.0, q_cap * (1.0 - 0.99 * std::max(w_trans_gl, w_tr_v5)));
+                        } else {
+                            q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl));
+                        }
                         if (h < 5'500.0 && q_pa < 9'500.0) {
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 4.6));
                         }
@@ -1536,7 +1542,6 @@ public:
                 } else if (q_pa > 1'000.0 && est.fin_extension >= 0.4) {
                     rcs_db_gl = 5'000.0;
                 }
-                double gl_tb_scale = 1.0;
                 if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_) && (!has_fj_gl) &&
                     gnc_v2.use_structural_filter && q_pa > 12'500.0) {
                     const double dm_d = (mach_gl - 1.02) / 0.16;
@@ -1545,18 +1550,11 @@ public:
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
                     if (w_trans_damp > 1e-4) {
-                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.65 : 1.35;
-                        gl_acc_lim += td_gain * w_trans_damp;
-                        gl_acc_guard += td_gain * w_trans_damp;
+                        gl_acc_lim += 1.35 * w_trans_damp;
+                        gl_acc_guard += 1.35 * w_trans_damp;
                     }
-                    if (vehicle.use_v50_full_thermo_tvc) {
-                        const double dm_tb = (mach_gl - 1.02) / 0.18;
-                        gl_tb_scale =
-                            1.0 - 0.55 * std::exp(-(dm_tb * dm_tb)) *
-                                      smoothstep((q_pa - 12'500.0) / 2'500.0);
-                    }
-                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
-                        const double q_shave = 0.35 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 15'850.0) {
+                        const double q_shave = 0.55 * smoothstep((q_pa - 15'850.0) / 1'200.0);
                         gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
                         gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
@@ -1577,7 +1575,6 @@ public:
                 opts.rcs_deadband_nm = rcs_db_gl;
                 opts.accel_guard_deg_s2 = gl_acc_guard;
                 opts.use_xy_torque_bias = true;
-                opts.xy_torque_bias_scale = gl_tb_scale;
                 const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
 
                 abi::ActuatorCommand3DCpp cmd{};
@@ -2190,9 +2187,6 @@ private:
         if (!opts.use_xy_torque_bias) {
             tb[0] = 0.0;
             tb[1] = 0.0;
-        } else if (opts.xy_torque_bias_scale != 1.0) {
-            tb[0] *= opts.xy_torque_bias_scale;
-            tb[1] *= opts.xy_torque_bias_scale;
         }
         if ((fdir_enabled && any_fj && fdir.has_fj_time &&
              (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
