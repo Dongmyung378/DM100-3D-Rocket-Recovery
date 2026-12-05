@@ -3507,7 +3507,8 @@ private:
                                                                : (10.0 + 25.0 * wd));
                     const double r_ok_asds =
                         (vehicle.use_v50_full_thermo_tvc && asds_mode_active_)
-                            ? (1.0 - smoothstep((r_xy_h - 1.5) / 1.5))
+                            ? ((1.0 - smoothstep((r_xy_h - 1.5) / 1.5)) *
+                               (1.0 - smoothstep((v_xy_h - 1.65) / 0.55)))
                             : 0.0;
                     const double err_hc_thr =
                         vehicle.use_v50_full_thermo_tvc
@@ -3941,7 +3942,7 @@ private:
                     const double v_vb_nrm = std::hypot(v_err_v5[0], v_err_v5[1]);
                     const double w_v_brk = smoothstep((v_vb_nrm - 0.12) / 0.22) *
                                            smoothstep((h_vref - 0.25) / 1.6);
-                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : 2.25;
+                    const double k_v_brk_deg = asds_mode_active_ ? 3.45 : 2.25;
                     th_v_brake_v5 = {
                         -deg2rad(k_v_brk_deg) * v_err_v5[0] * w_v_brk,
                         -deg2rad(k_v_brk_deg) * v_err_v5[1] * w_v_brk,

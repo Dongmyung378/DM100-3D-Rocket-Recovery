@@ -2554,7 +2554,10 @@ class RtlsController3D:
                         )
                     )
                     r_ok_asds = (
-                        (1.0 - _smoothstep((r_xy_h - 1.5) / 1.5))
+                        (
+                            (1.0 - _smoothstep((r_xy_h - 1.5) / 1.5))
+                            * (1.0 - _smoothstep((v_xy_h - 1.65) / 0.55))
+                        )
                         if (self.vehicle.use_v50_full_thermo_tvc and self._asds_mode_active)
                         else 0.0
                     )
@@ -3070,7 +3073,7 @@ class RtlsController3D:
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
+                    k_v_brk_deg = 3.45 if self._asds_mode_active else 2.25
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = 1.95 if self._asds_mode_active else 1.45
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
