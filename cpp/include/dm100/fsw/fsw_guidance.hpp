@@ -1124,8 +1124,8 @@ public:
                 (asds_mode_active_ && est.main_propellant_kg > 3'800.0)
                     ? std::min(s.entry_q_cutoff_pa, 18'000.0)
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
-                        est.main_propellant_kg > 5'400.0)
-                           ? std::min(s.entry_q_cutoff_pa, 17'200.0)
+                        est.main_propellant_kg > 5'000.0)
+                           ? std::min(s.entry_q_cutoff_pa, 13'800.0)
                            : s.entry_q_cutoff_pa);
             if ((pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
                 est.pos_enu_m[2] <= 11'000.0) {
@@ -1546,8 +1546,14 @@ public:
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
                     if (w_trans_damp > 1e-4) {
-                        gl_acc_lim += 1.35 * w_trans_damp;
-                        gl_acc_guard += 1.35 * w_trans_damp;
+                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.45 : 1.35;
+                        gl_acc_lim += td_gain * w_trans_damp;
+                        gl_acc_guard += td_gain * w_trans_damp;
+                    }
+                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
+                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                        gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
+                        gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
                 }
                 if (vehicle.use_v50_full_thermo_tvc && gnc_v2.use_block2_margin_hardening &&
@@ -1765,8 +1771,8 @@ private:
         if (asds_mode_active_ && est.main_propellant_kg > 3'800.0) {
             tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 18'000.0);
         } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
-                   est.main_propellant_kg > 5'400.0) {
-            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 17'200.0);
+                   est.main_propellant_kg > 5'000.0) {
+            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 13'800.0);
         }
         if (asds_mode_active_ && phase == abi::PhaseId::EntryBurn) {
             tp_eff.entry_q_trigger_pa = tp_eff.entry_q_cutoff_pa;
