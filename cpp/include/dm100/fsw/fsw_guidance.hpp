@@ -2154,11 +2154,11 @@ private:
         if (gnc_v2.use_block2_margin_hardening && (!est.upper_attached) &&
             throttle_cmd > thr_hiq_min && q_pa >= 1'500.0) {
             const double hi_q_pwr = smoothstep((q_pa - 1'500.0) / 3'500.0);
-            if (vehicle.use_v50_full_thermo_tvc) {
-                max_vec_acc_deg = std::min(max_vec_acc_deg, 2.00 - 0.30 * hi_q_pwr);
-            } else {
-                max_vec_acc_deg = std::min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr);
+            double cap_hiq = 2.35 - 0.35 * hi_q_pwr;
+            if (vehicle.use_v50_full_thermo_tvc && q_pa > 6'000.0) {
+                cap_hiq -= 0.15 * smoothstep((q_pa - 6'000.0) / 2'000.0);
             }
+            max_vec_acc_deg = std::min(max_vec_acc_deg, cap_hiq);
         }
         const double max_vec_acc = deg2rad(max_vec_acc_deg);
         if (alpha_norm > max_vec_acc && alpha_norm > 1e-12) {

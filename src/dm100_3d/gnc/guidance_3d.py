@@ -1235,10 +1235,10 @@ class RtlsController3D:
             # Cap powered atmospheric burn angular-accel demand (v5.0 covers 1E step-down +
             # Summerfield nozzle side-load + 5 Hz MPC across q >= 1.5 kPa).
             hi_q_pwr = _smoothstep((q_pa - 1_500.0) / 3_500.0)
-            if self.vehicle.use_v50_full_thermo_tvc:
-                max_vec_acc_deg = min(max_vec_acc_deg, 2.00 - 0.30 * hi_q_pwr)
-            else:
-                max_vec_acc_deg = min(max_vec_acc_deg, 2.35 - 0.35 * hi_q_pwr)
+            cap_hiq = 2.35 - 0.35 * hi_q_pwr
+            if self.vehicle.use_v50_full_thermo_tvc and q_pa > 6_000.0:
+                cap_hiq -= 0.15 * _smoothstep((q_pa - 6_000.0) / 2_000.0)
+            max_vec_acc_deg = min(max_vec_acc_deg, cap_hiq)
         max_vec_acc = radians(max_vec_acc_deg)
         if alpha_norm > max_vec_acc and alpha_norm > 1e-12:
             des_alpha *= max_vec_acc / alpha_norm
