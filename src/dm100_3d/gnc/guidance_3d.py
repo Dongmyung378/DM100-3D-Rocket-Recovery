@@ -4868,7 +4868,11 @@ class RtlsController3D:
                 h_above = max(h - h_ignite, 150.0)
                 k_gl = max(0.07, min(0.28, 0.11 * (5_000.0 / max(h_above, 1_500.0))))
                 pre_taper = (
-                    _smoothstep((h - (h_ignite + 120.0)) / 280.0)
+                    (
+                        _smoothstep((h - (h_ignite + 280.0)) / 420.0)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else _smoothstep((h - (h_ignite + 120.0)) / 280.0)
+                    )
                     if self._asds_mode_active
                     else _smoothstep((h - (h_ignite + 280.0)) / 420.0)
                 )
@@ -4913,18 +4917,21 @@ class RtlsController3D:
                         if h < 5_500.0 and q_pa < 9_500.0:
                             q_cap = max(q_cap, min(hi_z_cap, 4.6))
                         if self.vehicle.use_v50_full_thermo_tvc and h < 8_500.0:
+                            abs_r_gl = abs(degrees(roll_angle_rad(est.quat_wxyz)))
+                            r_guard_gl = 1.0 - 0.75 * _smoothstep((abs_r_gl - 1.3) / 1.4)
                             w_sub_gl = (
                                 (1.0 - _smoothstep((mach_gl - 0.72) / 0.10))
                                 * (1.0 - _smoothstep((q_pa - 13_000.0) / 1_500.0))
                                 * (1.0 - 0.96 * w_trans_gl)
+                                * r_guard_gl
                             )
                             if w_sub_gl > 1e-4:
-                                q_cap = max(q_cap, min(hi_z_cap, 7.5 * w_sub_gl))
+                                q_cap = max(q_cap, min(hi_z_cap, 6.5 * w_sub_gl))
                                 iip_err_r = hypot(self.cached_iip_xy_m[0], self.cached_iip_xy_m[1])
                                 q_cap = min(
                                     hi_z_cap,
                                     q_cap
-                                    + 3.0 * _smoothstep((iip_err_r - 60.0) / 160.0) * w_sub_gl,
+                                    + 2.2 * _smoothstep((iip_err_r - 80.0) / 180.0) * w_sub_gl,
                                 )
                         if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0:
                             iip_err_gl = hypot(self.cached_iip_xy_m[0], self.cached_iip_xy_m[1])
@@ -4941,13 +4948,16 @@ class RtlsController3D:
                         q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_tr_asds))
                         w_sub_asds = 0.0
                         if self.vehicle.use_v50_full_thermo_tvc:
+                            abs_r_asds = abs(degrees(roll_angle_rad(est.quat_wxyz)))
+                            r_guard_asds = 1.0 - 0.75 * _smoothstep((abs_r_asds - 1.3) / 1.4)
                             w_sub_asds = (
                                 (1.0 - _smoothstep((mach_gl - 0.72) / 0.10))
                                 * (1.0 - _smoothstep((q_pa - 13_000.0) / 1_500.0))
                                 * (1.0 - 0.96 * w_tr_asds)
+                                * r_guard_asds
                             )
                             if h < 9_500.0 and w_sub_asds > 1e-4:
-                                q_cap = max(q_cap, min(hi_z_cap, 9.0 * w_sub_asds))
+                                q_cap = max(q_cap, min(hi_z_cap, 6.6 * w_sub_asds))
                         elif h < 5_500.0 and q_pa < 9_500.0:
                             q_cap = max(q_cap, min(hi_z_cap, 5.4))
                         iip_err_gl = hypot(
@@ -4956,8 +4966,8 @@ class RtlsController3D:
                         )
                         if self.vehicle.use_v50_full_thermo_tvc:
                             divert_boost = (
-                                3.2
-                                * _smoothstep((iip_err_gl - 60.0) / 180.0)
+                                2.0
+                                * _smoothstep((iip_err_gl - 80.0) / 220.0)
                                 * max(
                                     w_sub_asds,
                                     (1.0 - _smoothstep((q_pa - 10_000.0) / 3_500.0))

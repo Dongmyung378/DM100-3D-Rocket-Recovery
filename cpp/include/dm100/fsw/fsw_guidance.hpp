@@ -1315,7 +1315,9 @@ public:
                     clamp_val(0.11 * (5'000.0 / std::max(h_above, 1'500.0)), 0.07, 0.28);
                 const double pre_taper =
                     asds_mode_active_
-                        ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
+                        ? (vehicle.use_v50_full_thermo_tvc
+                               ? smoothstep((h - (h_ignite + 280.0)) / 420.0)
+                               : smoothstep((h - (h_ignite + 120.0)) / 280.0))
                         : smoothstep((h - (h_ignite + 280.0)) / 420.0);
                 const double hi_z_cap =
                     6.0 + (s.glide_max_alpha_deg - 6.0) *
@@ -1347,17 +1349,21 @@ public:
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 4.6));
                         }
                         if (vehicle.use_v50_full_thermo_tvc && h < 8'500.0) {
+                            const double abs_r_gl =
+                                std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+                            const double r_guard_gl =
+                                1.0 - 0.75 * smoothstep((abs_r_gl - 1.3) / 1.4);
                             const double w_sub_gl =
                                 (1.0 - smoothstep((mach_gl - 0.72) / 0.10)) *
                                 (1.0 - smoothstep((q_pa - 13'000.0) / 1'500.0)) *
-                                (1.0 - 0.96 * w_trans_gl);
+                                (1.0 - 0.96 * w_trans_gl) * r_guard_gl;
                             if (w_sub_gl > 1e-4) {
-                                q_cap = std::max(q_cap, std::min(hi_z_cap, 7.5 * w_sub_gl));
+                                q_cap = std::max(q_cap, std::min(hi_z_cap, 6.5 * w_sub_gl));
                                 const double iip_err_r =
                                     std::hypot(cached_iip_xy_m[0], cached_iip_xy_m[1]);
                                 q_cap = std::min(
                                     hi_z_cap,
-                                    q_cap + 3.0 * smoothstep((iip_err_r - 60.0) / 160.0) * w_sub_gl
+                                    q_cap + 2.2 * smoothstep((iip_err_r - 80.0) / 180.0) * w_sub_gl
                                 );
                             }
                         }
@@ -1377,11 +1383,15 @@ public:
                         q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_tr_asds));
                         double w_sub_asds = 0.0;
                         if (vehicle.use_v50_full_thermo_tvc) {
+                            const double abs_r_asds =
+                                std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+                            const double r_guard_asds =
+                                1.0 - 0.75 * smoothstep((abs_r_asds - 1.3) / 1.4);
                             w_sub_asds = (1.0 - smoothstep((mach_gl - 0.72) / 0.10)) *
                                          (1.0 - smoothstep((q_pa - 13'000.0) / 1'500.0)) *
-                                         (1.0 - 0.96 * w_tr_asds);
+                                         (1.0 - 0.96 * w_tr_asds) * r_guard_asds;
                             if (h < 9'500.0 && w_sub_asds > 1e-4) {
-                                q_cap = std::max(q_cap, std::min(hi_z_cap, 9.0 * w_sub_asds));
+                                q_cap = std::max(q_cap, std::min(hi_z_cap, 6.6 * w_sub_asds));
                             }
                         } else if (h < 5'500.0 && q_pa < 9'500.0) {
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 5.4));
@@ -1392,7 +1402,7 @@ public:
                         );
                         const double divert_boost =
                             vehicle.use_v50_full_thermo_tvc
-                                ? (3.2 * smoothstep((iip_err_gl - 60.0) / 180.0) *
+                                ? (2.0 * smoothstep((iip_err_gl - 80.0) / 220.0) *
                                    std::max(
                                        w_sub_asds,
                                        (1.0 - smoothstep((q_pa - 10'000.0) / 3'500.0)) *
