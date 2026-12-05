@@ -2816,8 +2816,8 @@ class RtlsController3D:
                             (not in_hover_capture)
                             and h_vref <= h_fb_v5
                             and mpc_ref is None
-                            and tilt_now_deg < (3.8 if self._asds_mode_active else 4.2)
-                            and r_xy_now < (1.85 if self._asds_mode_active else 2.20)
+                            and tilt_now_deg < (5.0 if self._asds_mode_active else 4.2)
+                            and r_xy_now < (2.35 if self._asds_mode_active else 2.20)
                         )
                     )
                 elif self.gnc_v2.use_block2_margin_hardening:

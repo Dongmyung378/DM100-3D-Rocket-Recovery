@@ -3665,8 +3665,8 @@ private:
                          v_xy_mag_now < v_vb_v5 && r_xy_now < r_vb_v5 && r_stop_now < rs_vb_v5) ||
                         (h_vref <= 11.5) ||
                         ((!in_hover_capture) && h_vref <= h_fb_v5 && (!mpc_ref.valid) &&
-                         tilt_now_deg < (asds_mode_active_ ? 3.8 : 4.2) &&
-                         r_xy_now < (asds_mode_active_ ? 1.85 : 2.20));
+                         tilt_now_deg < (asds_mode_active_ ? 5.0 : 4.2) &&
+                         r_xy_now < (asds_mode_active_ ? 2.35 : 2.20));
                 } else if (gnc_v2.use_block2_margin_hardening) {
                     vb_trigger =
                         ((!in_hover_capture) && h_vref <= 30.0 && tilt_now_deg < 2.2 &&
