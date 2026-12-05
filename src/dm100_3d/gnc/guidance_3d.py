@@ -5085,10 +5085,11 @@ class RtlsController3D:
                         * (1.0 - _smoothstep((roll_rate_gl - 0.80) / 0.80))
                     )
                     if w_trans_damp > 1e-4:
-                        gl_acc_lim += 1.35 * w_trans_damp
-                        gl_acc_guard += 1.35 * w_trans_damp
-                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 15_850.0:
-                        q_shave = 0.55 * _smoothstep((q_pa - 15_850.0) / 1_200.0)
+                        td_gain = 0.45 if self.vehicle.use_v50_full_thermo_tvc else 1.35
+                        gl_acc_lim += td_gain * w_trans_damp
+                        gl_acc_guard += td_gain * w_trans_damp
+                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
+                        q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
                         gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
                         gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
                 if (

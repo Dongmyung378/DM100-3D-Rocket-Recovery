@@ -1550,11 +1550,12 @@ public:
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
                     if (w_trans_damp > 1e-4) {
-                        gl_acc_lim += 1.35 * w_trans_damp;
-                        gl_acc_guard += 1.35 * w_trans_damp;
+                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.45 : 1.35;
+                        gl_acc_lim += td_gain * w_trans_damp;
+                        gl_acc_guard += td_gain * w_trans_damp;
                     }
-                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 15'850.0) {
-                        const double q_shave = 0.55 * smoothstep((q_pa - 15'850.0) / 1'200.0);
+                    if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
+                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
                         gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
                         gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
