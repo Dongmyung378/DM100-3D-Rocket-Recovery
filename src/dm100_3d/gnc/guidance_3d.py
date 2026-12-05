@@ -1051,6 +1051,7 @@ class RtlsController3D:
         target_omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
         ign_roll_guard: bool = False,
         vb_gimbal_max_step_deg: float | None = None,
+        xy_torque_bias_scale: float = 1.0,
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1259,6 +1260,9 @@ class RtlsController3D:
         if not use_xy_torque_bias:
             tb[0] = 0.0
             tb[1] = 0.0
+        elif xy_torque_bias_scale != 1.0:
+            tb[0] *= xy_torque_bias_scale
+            tb[1] *= xy_torque_bias_scale
         if (
             self.fdir is not None
             and any(self.fdir.fin_jammed)
@@ -2101,7 +2105,8 @@ class RtlsController3D:
                 d_vec /= float(np.linalg.norm(d_vec))
                 proj = float(d_vec @ v_air) / speed
                 if proj > 0.05:
-                    thrust = min(thrust, max(0.0, mass * (des - free_v) / proj))
+                    min_asc_thr = 1e-3 * full_t if self.vehicle.use_v50_full_thermo_tvc else 0.0
+                    thrust = min(thrust, max(min_asc_thr, mass * (des - free_v) / proj))
             if self.fdir is not None:
                 ascent_mask_7 = self.fdir.healthy_ascent_mask()
                 active_engines = sum(1 for v in ascent_mask_7 if v)
@@ -3545,11 +3550,16 @@ class RtlsController3D:
                 )
                 v_rel_vb = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                 w_vh_keep_r = _smoothstep((v_rel_vb - 0.18) / 0.16)
+                w_vh_hi_r = _smoothstep((v_rel_vb - 0.32) / 0.14)
                 w_om_cut_r = _smoothstep((om_xy_vb_deg - 0.14) / 0.18)
                 w_low_h_r = 1.0 - _smoothstep((h_vref - 0.8) / 2.2)
                 lat_frac *= max(
                     0.22,
-                    1.0 - 0.72 * w_low_h_r * max(w_om_cut_r, 0.75 * (1.0 - w_vh_keep_r)),
+                    1.0
+                    - 0.72
+                    * w_low_h_r
+                    * (1.0 - 0.82 * w_vh_hi_r)
+                    * max(w_om_cut_r, 0.75 * (1.0 - w_vh_keep_r)),
                 )
             lat_lim = lat_frac * vb_lat_scale * eff_rcs_xy_lat / lever
             f_center = fz_req * np.array([sin(tilt_x), sin(tilt_y)], dtype=np.float64)
@@ -5056,6 +5066,7 @@ class RtlsController3D:
                         _smoothstep((roll_rate_gl - 0.20) / 0.25),
                     )
                     rcs_db_gl *= 1.0 - db_relief
+                gl_tb_scale = 1.0
                 if (
                     self.gnc_v2.use_block2_margin_hardening
                     and (not self._asds_mode_active)
@@ -5073,11 +5084,15 @@ class RtlsController3D:
                         * (1.0 - _smoothstep((roll_rate_gl - 0.80) / 0.80))
                     )
                     if w_trans_damp > 1e-4:
-                        td_gain = 0.45 if self.vehicle.use_v50_full_thermo_tvc else 1.35
+                        td_gain = 0.65 if self.vehicle.use_v50_full_thermo_tvc else 1.35
                         gl_acc_lim += td_gain * w_trans_damp
                         gl_acc_guard += td_gain * w_trans_damp
+                    if self.vehicle.use_v50_full_thermo_tvc:
+                        gl_tb_scale = 1.0 - 0.55 * exp(
+                            -(((mach_gl - 1.02) / 0.18) ** 2)
+                        ) * _smoothstep((q_pa - 12_500.0) / 2_500.0)
                     if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
-                        q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
+                        q_shave = 0.35 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
                         gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
                         gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
                 if (
@@ -5100,6 +5115,7 @@ class RtlsController3D:
                     rcs_deadband_nm=rcs_db_gl,
                     accel_guard_deg_s2=gl_acc_guard,
                     use_xy_torque_bias=True,
+                    xy_torque_bias_scale=gl_tb_scale,
                 )
                 cmd = ActuatorCommand3D(
                     throttle_cmd=0.0,

@@ -197,6 +197,7 @@ struct AttAllocOpts {
     bool ign_roll_guard{false};
     bool has_vb_gimbal_step{false};
     double vb_gimbal_max_step_deg{1.0};
+    double xy_torque_bias_scale{1.0};
 };
 
 class RtlsController3DCpp {
@@ -1535,6 +1536,7 @@ public:
                 } else if (q_pa > 1'000.0 && est.fin_extension >= 0.4) {
                     rcs_db_gl = 5'000.0;
                 }
+                double gl_tb_scale = 1.0;
                 if (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_) && (!has_fj_gl) &&
                     gnc_v2.use_structural_filter && q_pa > 12'500.0) {
                     const double dm_d = (mach_gl - 1.02) / 0.16;
@@ -1543,12 +1545,18 @@ public:
                         smoothstep((om_xy_gl - 0.35) / 0.45) *
                         (1.0 - smoothstep((roll_rate_gl - 0.80) / 0.80));
                     if (w_trans_damp > 1e-4) {
-                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.45 : 1.35;
+                        const double td_gain = vehicle.use_v50_full_thermo_tvc ? 0.65 : 1.35;
                         gl_acc_lim += td_gain * w_trans_damp;
                         gl_acc_guard += td_gain * w_trans_damp;
                     }
+                    if (vehicle.use_v50_full_thermo_tvc) {
+                        const double dm_tb = (mach_gl - 1.02) / 0.18;
+                        gl_tb_scale =
+                            1.0 - 0.55 * std::exp(-(dm_tb * dm_tb)) *
+                                      smoothstep((q_pa - 12'500.0) / 2'500.0);
+                    }
                     if (vehicle.use_v50_full_thermo_tvc && q_pa > 13'500.0) {
-                        const double q_shave = 0.45 * smoothstep((q_pa - 13'500.0) / 3'000.0);
+                        const double q_shave = 0.35 * smoothstep((q_pa - 13'500.0) / 3'000.0);
                         gl_acc_lim = std::max(0.55, gl_acc_lim - q_shave);
                         gl_acc_guard = std::max(0.85, gl_acc_guard - q_shave);
                     }
@@ -1569,6 +1577,7 @@ public:
                 opts.rcs_deadband_nm = rcs_db_gl;
                 opts.accel_guard_deg_s2 = gl_acc_guard;
                 opts.use_xy_torque_bias = true;
+                opts.xy_torque_bias_scale = gl_tb_scale;
                 const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
 
                 abi::ActuatorCommand3DCpp cmd{};
@@ -2181,6 +2190,9 @@ private:
         if (!opts.use_xy_torque_bias) {
             tb[0] = 0.0;
             tb[1] = 0.0;
+        } else if (opts.xy_torque_bias_scale != 1.0) {
+            tb[0] *= opts.xy_torque_bias_scale;
+            tb[1] *= opts.xy_torque_bias_scale;
         }
         if ((fdir_enabled && any_fj && fdir.has_fj_time &&
              (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
@@ -2996,7 +3008,9 @@ private:
                 d_vec = {d_vec[0] / dn, d_vec[1] / dn, d_vec[2] / dn};
                 const double proj = v3_dot(d_vec, v_air) / speed;
                 if (proj > 0.05) {
-                    thrust = std::min(thrust, std::max(0.0, mass * (des - free_v) / proj));
+                    const double min_asc_thr =
+                        vehicle.use_v50_full_thermo_tvc ? (1e-3 * full_t) : 0.0;
+                    thrust = std::min(thrust, std::max(min_asc_thr, mass * (des - free_v) / proj));
                 }
             }
             if (fdir_enabled) {
@@ -4381,11 +4395,13 @@ private:
                     rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
                 const double v_rel_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                 const double w_vh_keep_r = smoothstep((v_rel_vb - 0.18) / 0.16);
+                const double w_vh_hi_r = smoothstep((v_rel_vb - 0.32) / 0.14);
                 const double w_om_cut_r = smoothstep((om_xy_vb_deg - 0.14) / 0.18);
                 const double w_low_h_r = 1.0 - smoothstep((h_vref - 0.8) / 2.2);
                 lat_frac *= std::max(
                     0.22,
-                    1.0 - 0.72 * w_low_h_r * std::max(w_om_cut_r, 0.75 * (1.0 - w_vh_keep_r))
+                    1.0 - 0.72 * w_low_h_r * (1.0 - 0.82 * w_vh_hi_r) *
+                              std::max(w_om_cut_r, 0.75 * (1.0 - w_vh_keep_r))
                 );
             }
             const double lat_lim = lat_frac * vb_lat_scale * eff_rcs_xy_lat / lever;
