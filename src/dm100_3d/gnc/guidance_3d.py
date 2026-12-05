@@ -2528,17 +2528,17 @@ class RtlsController3D:
                 )
                 if self.vehicle.use_v43_hoverslam_sep:
                     h_hc_top = (
-                        ((28.0 + 8.0 * wd) if self._asds_mode_active else (26.0 + 12.0 * wd))
+                        ((22.0 + 4.0 * wd) if self._asds_mode_active else (26.0 + 12.0 * wd))
                         if self.vehicle.use_v50_full_thermo_tvc
                         else ((44.0 + 21.0 * wd) if self._asds_mode_active else (34.0 + 31.0 * wd))
                     )
                     h_hc_span = (
-                        (8.0 + 6.0 * wd)
+                        ((5.0 + 3.0 * wd) if self._asds_mode_active else (8.0 + 6.0 * wd))
                         if self.vehicle.use_v50_full_thermo_tvc
                         else ((16.0 + 19.0 * wd) if self._asds_mode_active else (10.0 + 25.0 * wd))
                     )
                     err_hc_thr = (
-                        ((3.20 - 1.80 * wd) if self._asds_mode_active else (3.60 - 2.40 * wd))
+                        ((3.20 - 1.40 * wd) if self._asds_mode_active else (3.60 - 2.40 * wd))
                         if self.vehicle.use_v50_full_thermo_tvc
                         else ((2.20 - 1.35 * wd) if self._asds_mode_active else (3.20 - 2.35 * wd))
                     )
@@ -2562,7 +2562,7 @@ class RtlsController3D:
                 if w_hold > 1e-4:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        v_emg_min = 0.18 + 1.90 * (1.0 - wd) * _smoothstep((h_vref - 12.0) / 12.0)
+                        v_emg_min = 0.12 + 1.96 * (1.0 - wd) * _smoothstep((h_vref - 12.0) / 12.0)
                         v_mono_floor = min(v_stage_b_cap, v_emg_min + v_down_floor)
                         v_hold_down = min(v_stage_b_cap, max(v_mono_floor, 0.28 * (h_vref - 22.0)))
                     elif (
@@ -3026,18 +3026,19 @@ class RtlsController3D:
                 th_v_brake_v5 = np.zeros(2, dtype=np.float64)
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
-                    if r_xy > 0.35 and h_vref > 1.5:
+                    h_in_lo = 2.1 if self._asds_mode_active else 1.5
+                    if r_xy > 0.35 and h_vref > h_in_lo:
                         v_in_cap = min(
                             0.50 * r_xy,
                             0.35 + 0.25 * max(t_rem - 1.0, 0.0),
                             1.40,
-                        ) * _smoothstep((h_vref - 1.5) / 2.5)
+                        ) * _smoothstep((h_vref - h_in_lo) / 2.5)
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     v_vb_nrm = float(np.linalg.norm(v_err_v5))
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
+                    k_v_brk_deg = 3.70 if self._asds_mode_active else 2.25
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = 1.95 if self._asds_mode_active else 1.45
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
@@ -3142,7 +3143,16 @@ class RtlsController3D:
                         rel_cap = radians(1.65 + 0.85 * _smoothstep((h_vref - 4.5) / 5.0))
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
                             vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)
-                vb_cap_deg = (2.65 if self._asds_mode_active else 2.55) + (
+                vb_base_deg = (
+                    (
+                        2.35 + 0.30 * _smoothstep((h_vref - 1.5) / 3.5)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else 2.65
+                    )
+                    if self._asds_mode_active
+                    else 2.55
+                )
+                vb_cap_deg = vb_base_deg + (
                     0.95
                     * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
                     * _smoothstep((h_vref - 4.0) / 4.0)
