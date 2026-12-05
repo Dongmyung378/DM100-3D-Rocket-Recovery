@@ -52,6 +52,7 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
     if n == 0:
         return []
     keep_idx: set[int] = {0, n - 1}
+    must_keep_idx: set[int] = {0, n - 1}
     t_end = float(frames[-1].time_s)
     sep_t: float | None = None
     for fr in frames:
@@ -59,16 +60,28 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
             sep_t = float(fr.time_s)
             break
 
-    # 1. Guaranteed uniform full-flight backbone (~160 points) + exact phase boundaries
+    # 1. Guaranteed uniform full-flight backbone (~160 points) + exact phase/separation boundaries
     bg_stride = max(1, n // 160)
     for i in range(0, n, bg_stride):
         keep_idx.add(i)
     for i in range(1, n):
-        if str(frames[i].phase) != str(frames[i - 1].phase) or int(
-            getattr(frames[i], "active_engines", 0)
-        ) != int(getattr(frames[i - 1], "active_engines", 0)):
+        sep_changed = bool(frames[i].upper_attached) != bool(frames[i - 1].upper_attached)
+        if (
+            str(frames[i].phase) != str(frames[i - 1].phase)
+            or int(getattr(frames[i], "active_engines", 0))
+            != int(getattr(frames[i - 1], "active_engines", 0))
+            or sep_changed
+        ):
             keep_idx.add(i - 1)
             keep_idx.add(i)
+            must_keep_idx.add(i - 1)
+            must_keep_idx.add(i)
+            if sep_changed:
+                for off in (-2, 1, 2):
+                    j = i + off
+                    if 0 <= j < n:
+                        keep_idx.add(j)
+                        must_keep_idx.add(j)
 
     # 2. Dense keyframes at liftoff, stage separation, fin deploy / entry / glide, and terminal
     entry_indices: list[int] = []
@@ -97,7 +110,7 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
     ordered = sorted(keep_idx)
     if len(ordered) > max_points:
         step = len(ordered) / max_points
-        ordered = sorted({ordered[int(k * step)] for k in range(max_points)} | {0, n - 1})
+        ordered = sorted({ordered[int(k * step)] for k in range(max_points)} | must_keep_idx)
 
     out: list[dict[str, Any]] = []
     for i in ordered:

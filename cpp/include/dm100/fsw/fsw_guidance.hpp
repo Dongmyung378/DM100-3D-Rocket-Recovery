@@ -1360,7 +1360,13 @@ public:
                         const double w_tr_asds =
                             w_trans_gl * smoothstep((q_pa - 9'500.0) / 2'500.0);
                         q_cap = std::max(0.0, q_cap * (1.0 - 0.96 * w_tr_asds));
-                        if (h < 5'500.0 && q_pa < 9'500.0) {
+                        if (vehicle.use_v50_full_thermo_tvc) {
+                            if (h < 9'000.0 && q_pa < 9'500.0) {
+                                q_cap = std::max(
+                                    q_cap, std::min(hi_z_cap, 8.5 * (1.0 - 0.96 * w_tr_asds))
+                                );
+                            }
+                        } else if (h < 5'500.0 && q_pa < 9'500.0) {
                             q_cap = std::max(q_cap, std::min(hi_z_cap, 5.4));
                         }
                         const double iip_err_gl = std::hypot(
@@ -1368,7 +1374,9 @@ public:
                             cached_iip_xy_m[1] - asds_target_xy_[1]
                         );
                         const double divert_boost =
-                            2.6 * smoothstep((iip_err_gl - 350.0) / 550.0) *
+                            (vehicle.use_v50_full_thermo_tvc
+                                 ? (3.0 * smoothstep((iip_err_gl - 100.0) / 260.0))
+                                 : (2.6 * smoothstep((iip_err_gl - 350.0) / 550.0))) *
                             (1.0 - smoothstep((q_pa - 10'000.0) / 3'500.0)) *
                             (1.0 - 0.96 * w_tr_asds);
                         q_cap = std::min(hi_z_cap, q_cap + divert_boost);
@@ -2499,17 +2507,26 @@ private:
             t_3 = engine_thrust_n(thr_3, p_pa);
             f_3 = engine_flow_kg_s(thr_3);
             const double a_lo_fast = a_lo_safe;
+            const double a_hi_frac_ig = vehicle.use_v50_full_thermo_tvc ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
-                a_max_1 - 1.55, std::max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
+                a_max_1 - 1.55,
+                std::max(a_lo_fast + 3.0, a_min_1 + a_hi_frac_ig * (a_max_1 - a_min_1))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
-            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            const double h_shape_fast =
+                vehicle.use_v50_full_thermo_tvc
+                    ? (asds_mode_active_ ? 440.0 : 520.0)
+                    : (asds_mode_active_ ? 330.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
-            const double ign_margin_fast = asds_mode_active_ ? 55.0 : 40.0;
+            const double ign_margin_fast =
+                vehicle.use_v50_full_thermo_tvc ? 55.0 : (asds_mode_active_ ? 55.0 : 40.0);
             ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m;
             v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
-            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_fast = std::min(
+                s.landing_v_switch_m_s,
+                vehicle.use_v50_full_thermo_tvc ? (asds_mode_active_ ? 84.0 : 86.0) : 72.0
+            );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             );
@@ -3200,13 +3217,17 @@ private:
             }
             wd = land_divert_w_;
             const double a_lo_fast = a_lo_safe;
+            const double a_hi_frac_lb = vehicle.use_v50_full_thermo_tvc ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
                 a_max_1_net - 1.55,
-                std::max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk))
+                std::max(a_lo_fast + 3.0, a_min_1_chk + a_hi_frac_lb * (a_max_1_net - a_min_1_chk))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
-            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            const double h_shape_fast =
+                vehicle.use_v50_full_thermo_tvc
+                    ? (asds_mode_active_ ? 440.0 : 520.0)
+                    : (asds_mode_active_ ? 330.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
         }
         const double h_c = std::min(h_vref, h_shape);
@@ -3217,7 +3238,10 @@ private:
         const double v_top_b = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
         double v_sw_lim = s.landing_v_switch_m_s;
         if (vehicle.use_v43_hoverslam_sep) {
-            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_fast = std::min(
+                s.landing_v_switch_m_s,
+                vehicle.use_v50_full_thermo_tvc ? (asds_mode_active_ ? 84.0 : 86.0) : 72.0
+            );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             );
@@ -3420,10 +3444,7 @@ private:
             double w_hold = 0.0;
             const double t_min_eff_ratio =
                 (t_min_1 + mass * std::max(0.0, land_bz_smooth_)) / std::max(mass * g_loc, 1.0);
-            const double vz_hc_lim =
-                vehicle.use_v50_full_thermo_tvc
-                    ? (has_hc_started_ ? (asds_mode_active_ ? 0.65 : 1.25) : 0.35)
-                    : 0.35;
+            const double vz_hc_lim = 0.35;
             if (gnc_v2.use_block2_margin_hardening && (!is_abort) && (!in_vertical_body) &&
                 (t_min_eff_ratio < 0.935) && (est.main_propellant_kg > 1'850.0) &&
                 (est.vel_enu_m_s[2] < vz_hc_lim) && (h_vref > 12.0 && h_vref < 100.0)) {
@@ -3445,10 +3466,9 @@ private:
                     const double h_hc_span =
                         asds_mode_active_ ? (16.0 + 19.0 * wd) : (10.0 + 25.0 * wd);
                     const double err_hc_thr =
-                        asds_mode_active_
-                            ? (2.20 - 1.35 * wd)
-                            : (vehicle.use_v50_full_thermo_tvc ? (1.85 - 1.00 * wd)
-                                                               : (3.20 - 2.35 * wd));
+                        vehicle.use_v50_full_thermo_tvc
+                            ? (asds_mode_active_ ? (3.80 - 1.30 * wd) : (4.00 - 1.40 * wd))
+                            : (asds_mode_active_ ? (2.20 - 1.35 * wd) : (3.20 - 2.35 * wd));
                     const double tl_hc_thr =
                         asds_mode_active_ ? (3.20 - 1.40 * wd) : (4.20 - 2.40 * wd);
                     w_alt_h = smoothstep((h_vref - 12.0) / 6.0) *
@@ -3470,7 +3490,15 @@ private:
                     const double v_down_floor =
                         0.75 * smoothstep((t_min_eff_ratio - 0.880) / 0.045);
                     double v_hold_down = 0.0;
-                    if (vehicle.use_v43_hoverslam_sep && (!asds_mode_active_) && h_vref < 23.0) {
+                    if (vehicle.use_v50_full_thermo_tvc) {
+                        const double v_mono_floor = std::min(
+                            v_stage_b_cap, 0.85 + 2.20 * smoothstep((h_vref - 10.0) / 14.0)
+                        );
+                        v_hold_down = std::min(
+                            v_stage_b_cap, std::max(v_mono_floor, 0.28 * (h_vref - 20.0))
+                        );
+                    } else if (vehicle.use_v43_hoverslam_sep && (!asds_mode_active_) &&
+                               h_vref < 23.0) {
                         v_hold_down = std::max(
                             -0.8 + v_down_floor,
                             std::min(v_stage_b_cap, 0.28 * (h_vref - 23.0))
