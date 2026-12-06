@@ -1594,39 +1594,39 @@ class RtlsController3D:
             wd = 1.0 if has_fault_ig else _smoothstep((d_err_ig - d_err_ig_thr) / d_err_ig_span)
             self._last_ig_divert_w = wd
             thr_3_cap = (0.86 + 0.14 * wd) * hi3
-            g_3_cap = 3.30 + 0.45 * wd
+            g_3_base = (
+                3.80
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 3.30
+            )
+            g_3_cap = g_3_base + 0.45 * wd
             thr_3 = self.vehicle.propulsion.quantize_throttle(
                 min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), 3
             )
             t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
             a_lo_fast = a_lo_safe
-            a_hi_frac_ig = (
-                0.66
-                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
-                else 0.82
-            )
             a_hi_fast = min(
                 a_max_1 - 1.55,
-                max(a_lo_fast + 3.0, a_min_1 + a_hi_frac_ig * (a_max_1 - a_min_1)),
+                max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1)),
             )
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
             h_shape_fast = (
                 330.0
                 if self._asds_mode_active
-                else (520.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
+                else (310.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
             )
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
             ign_margin_fast = (
                 55.0
-                if self.vehicle.use_v50_full_thermo_tvc
-                else (55.0 if self._asds_mode_active else 40.0)
+                if self._asds_mode_active
+                else (45.0 if self.vehicle.use_v50_full_thermo_tvc else 40.0)
             )
             ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m
             v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
-                86.0
+                68.0
                 if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
                 else 72.0,
             )
@@ -2285,21 +2285,16 @@ class RtlsController3D:
                     self._land_divert_w = w_req_b
             wd = self._land_divert_w
             a_lo_fast = a_lo_safe
-            a_hi_frac_lb = (
-                0.66
-                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
-                else 0.82
-            )
             a_hi_fast = min(
                 a_max_1_net - 1.55,
-                max(a_lo_fast + 3.0, a_min_1_chk + a_hi_frac_lb * (a_max_1_net - a_min_1_chk)),
+                max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk)),
             )
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
             h_shape_fast = (
                 330.0
                 if self._asds_mode_active
-                else (520.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
+                else (310.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
             )
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
         else:
@@ -2318,7 +2313,7 @@ class RtlsController3D:
         if self.vehicle.use_v43_hoverslam_sep:
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
-                86.0
+                68.0
                 if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
                 else 72.0,
             )
@@ -2456,9 +2451,14 @@ class RtlsController3D:
             else:
                 h_sw = h_shape + (v_sw * v_sw - v_top_b * v_top_b) / (2.0 * max(a_hi, 1.0))
             dh = max(h - h_sw, 25.0)
+            az3_lim = (
+                3.05 * G0
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 2.85 * G0
+            )
             az_net = max(
                 t_min / mass - g_loc,
-                min(2.85 * G0, (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh)),
+                min(az3_lim, (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh)),
             )
             a_t_sm = max(t_min / mass, min(t_max / mass, az_net + g_loc))
             if is_abort:

@@ -1,11 +1,11 @@
-"""Build compact certified JSON bundle for the DM100-R (v5.0.1) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v5.0.2) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 3 flagship DM100-R v5.0.1 Earth orbital reusability missions:
-       - Earth RTLS — ~1 km Falcon 9 Hoverslam + Full-Flight Thermo & Pure-TVC (LC-01, 700 km)
+  1. Live certified 6DOF runs of 3 flagship DM100-R v5.0.2 Earth orbital reusability missions:
+       - Earth RTLS — ~655 m 3-to-1 Falcon 9 Hoverslam + Full-Flight Thermo & Pure-TVC (LC-01)
        - Wet ASDS Rough Sea — SS4 + 45 s Blackout + Zero-Hover Hoverslam + 5-Zone TPS + 5 Hz MPC
        - Polar SSO RTLS — High-Azimuth Sun-Synchronous Orbit (700 km SSO + Closed-Loop Load Relief)
-  2. Archived Single-SHA (`691d3e8`) Kaggle DM100-R v5.0.1 Monte Carlo datasets:
+  2. Archived Single-SHA (`05a5cbb`) Kaggle DM100-R v5.0.2 Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -293,7 +293,7 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build DM100-R v5.0.1 Web 3D Explorer bundle.")
+    parser = argparse.ArgumentParser(description="Build DM100-R v5.0.2 Web 3D Explorer bundle.")
     parser.add_argument(
         "--replays-json",
         type=Path,
@@ -309,7 +309,7 @@ def main() -> None:
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
-            "[Web Data] Generating 3 live certified DM100-R v5.0.1 Earth 6DOF mission replays...",
+            "[Web Data] Generating 3 live certified DM100-R v5.0.2 Earth 6DOF mission replays...",
             flush=True,
         )
 
@@ -382,9 +382,11 @@ def main() -> None:
 
         replays = {
             "dm100r_rtls": {
-                "title": "DM100-R v5.0.1 Earth RTLS — Clean Falcon 9 Hoverslam (LC-01)",
+                "title": (
+                    "DM100-R v5.0.2 Earth RTLS — Ground-Proximity 3-to-1 Falcon 9 Hoverslam (LC-01)"
+                ),
                 "subtitle": (
-                    "100t GLOW · ~1 km Zero-Hover Hoverslam + Flush S2 Separation + "
+                    "100t GLOW · ~655 m 3-to-1 Hoverslam + Flush S2 Separation + "
                     "5-Zone TPS + Pure-TVC 1 kHz PWM RCS + Stage 2 PEG"
                 ),
                 "environment": "earth_pad",
@@ -393,7 +395,7 @@ def main() -> None:
                 "frames": _downsample_replay_frames(rtls_frames),
             },
             "dm100r_asds_ss4": {
-                "title": "DM100-R v5.0.1 Wet ASDS — Rough Sea State 4 + Zero-Hover Hoverslam",
+                "title": "DM100-R v5.0.2 Wet ASDS — Rough Sea State 4 + Zero-Hover Hoverslam",
                 "subtitle": (
                     "6DOF Directional JONSWAP Waves + Wet Deck + ~1 km Monotonic Hoverslam + "
                     "5 Hz Wave-Sync MPC + Pure-TVC 1 kHz PWM + 5-Zone TPS"
@@ -407,9 +409,9 @@ def main() -> None:
                 "frames": _downsample_replay_frames(asds_ss4_frames),
             },
             "dm100r_sso_rtls": {
-                "title": "DM100-R v5.0.1 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit",
+                "title": "DM100-R v5.0.2 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit",
                 "subtitle": (
-                    "High-Azimuth Polar Launch + ~1 km Zero-Hover Hoverslam + Closed-Loop "
+                    "High-Azimuth Polar Launch + ~685 m 3-to-1 Hoverslam + Closed-Loop "
                     "Ascent Load Relief + Stage 2 700 km SSO PEG"
                 ),
                 "environment": "earth_pad",
@@ -466,8 +468,8 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "5.0.1-dm100r",
-        "repo_ref": "691d3e8",
+        "version": "5.0.2-dm100r",
+        "repo_ref": "05a5cbb",
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,

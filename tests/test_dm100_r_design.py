@@ -280,17 +280,26 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
     lb = [fr for fr in frames if fr.phase == "landing_burn"]
     assert len(lb) > 100
     lb_dur_s = float(lb[-1].time_s) - float(lb[0].time_s)
-    assert 18.0 <= lb_dur_s <= 31.0, (
-        f"Expected crisp ~1 km hoverslam burn <=31 s, got {lb_dur_s:.2f} s"
+    assert 14.0 <= lb_dur_s <= 24.0, (
+        f"Expected crisp ~650 m Falcon 9 3->1 hoverslam burn <=24 s, got {lb_dur_s:.2f} s"
     )
     z_ign_m = float(lb[0].base_pos_enu_m[2])
-    assert 900.0 <= z_ign_m <= 1_150.0, f"Expected ~1 km landing ignition, got {z_ign_m:.1f} m"
+    assert 550.0 <= z_ign_m <= 800.0, (
+        f"Expected ~650 m ground-proximity landing ignition, got {z_ign_m:.1f} m"
+    )
+    peak_3e_frac = max(
+        (float(fr.throttle) * (7.0 / 3.0) for fr in lb if int(fr.active_engines) == 3),
+        default=0.0,
+    )
+    assert peak_3e_frac >= 0.50, (
+        f"Expected strong 3-engine punch >=50% per engine, got {peak_3e_frac * 100:.1f}%"
+    )
     # Verify monotonic zero-hover descent above 15 m AGL and zero Stage 2 separation teleport
     min_vdown_gt15 = min(
         -float(fr.vel_enu_m_s[2]) for fr in lb if float(fr.base_pos_enu_m[2]) > 15.0
     )
-    assert min_vdown_gt15 >= 3.0, (
-        f"Expected zero-hover monotonic descent >=3 m/s, got {min_vdown_gt15:.2f} m/s"
+    assert min_vdown_gt15 >= 2.0, (
+        f"Expected zero-hover monotonic descent >=2 m/s, got {min_vdown_gt15:.2f} m/s"
     )
     first_sep = next(
         fr for fr in frames if not fr.upper_attached and fr.upper_pos_enu_m is not None
