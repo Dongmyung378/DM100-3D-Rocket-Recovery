@@ -2672,8 +2672,12 @@ class RtlsController3D:
                     r_lat_v5 = 1.05 if self._asds_mode_active else 0.95
                     v_lat_v5 = 0.85 if self._asds_mode_active else 0.75
                     rs_lat_v5 = 1.25 if self._asds_mode_active else 1.15
+                    tilt_ok_lat = self._asds_mode_active or (
+                        degrees(tilt_angle_rad(est.quat_wxyz)) < 2.0
+                    )
                     if (
                         h_vref <= h_lat_v5
+                        and tilt_ok_lat
                         and r_xy_pre < r_lat_v5
                         and v_xy_pre < v_lat_v5
                         and r_stop_pre < rs_lat_v5
@@ -4738,20 +4742,12 @@ class RtlsController3D:
                         else min(eb_lim, 6.0)
                     )
                     q_taper = (
-                        (
-                            _smoothstep((pq - (eff_entry_q_cutoff + 100.0)) / 3_000.0)
-                            if self.vehicle.use_v50_full_thermo_tvc
-                            else _smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5_500.0)
-                        )
+                        _smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5_500.0)
                         if self._asds_mode_active
                         else _smoothstep((pq - (s.entry_q_cutoff_pa + 1_500.0)) / 7_500.0)
                     )
                     err_lead = err_xy + 3.2 * self._eb_iip_vel_xy_m_s
-                    k_eb = (
-                        (-0.042 if self.vehicle.use_v50_full_thermo_tvc else -0.022)
-                        if self._asds_mode_active
-                        else -0.012
-                    )
+                    k_eb = -0.022 if self._asds_mode_active else -0.012
                     raw_st = k_eb * err_lead * q_taper * eb_ramp
                     st_nrm = float(np.linalg.norm(raw_st))
                     if st_nrm > eb_lim_v2 and st_nrm > 1e-9:

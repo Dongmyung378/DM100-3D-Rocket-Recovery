@@ -28,6 +28,8 @@ from math import hypot
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
 from dm100_3d.validation_suites import get_validation_suite
@@ -326,16 +328,23 @@ def main() -> None:
         )
 
         # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + 5-Zone TPS
-        asds_ss4_scen = get_validation_suite("edge-asds")[21]
+        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[21].
+        asds_ss4_idx = 21
+        asds_ss4_scen = get_validation_suite("edge-asds")[asds_ss4_idx]
         asds_ss4_phys = _enable_dm100r_tps(
             asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31()
+        )
+        asds_ss4_sseed = int(
+            np.random.SeedSequence([int(asds_ss4_scen.seed), asds_ss4_idx, 202601]).generate_state(
+                1, dtype=np.uint32
+            )[0]
         )
         asds_ss4_sum, asds_ss4_frames = run_flight_3d(
             asds_ss4_scen,
             vehicle=veh,
             sim_config=SimConfig3D(
                 seed=asds_ss4_scen.seed,
-                sensor_seed=asds_ss4_scen.seed + 1000,
+                sensor_seed=asds_ss4_sseed,
                 record_replay=True,
                 physics_v2=asds_ss4_phys,
                 gnc_v2=GncV2Config.asds_wet_v31(),

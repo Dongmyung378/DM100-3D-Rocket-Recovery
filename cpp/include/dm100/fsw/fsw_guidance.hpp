@@ -1181,14 +1181,9 @@ public:
                             : std::min(eb_lim, 6.0);
                     const double q_taper =
                         asds_mode_active_
-                            ? (vehicle.use_v50_full_thermo_tvc
-                                   ? smoothstep((pq - (eff_entry_q_cutoff + 100.0)) / 3'000.0)
-                                   : smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5'500.0))
+                            ? smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5'500.0)
                             : smoothstep((pq - (s.entry_q_cutoff_pa + 1'500.0)) / 7'500.0);
-                    const double k_eb =
-                        asds_mode_active_
-                            ? (vehicle.use_v50_full_thermo_tvc ? -0.042 : -0.022)
-                            : -0.012;
+                    const double k_eb = asds_mode_active_ ? -0.022 : -0.012;
                     raw_st = {
                         k_eb * (err_xy[0] + 3.2 * eb_iip_vel_xy_m_s_[0]) * q_taper * eb_ramp,
                         k_eb * (err_xy[1] + 3.2 * eb_iip_vel_xy_m_s_[1]) * q_taper * eb_ramp,
@@ -3565,8 +3560,11 @@ private:
                     const double r_lat_v5 = asds_mode_active_ ? 1.05 : 0.95;
                     const double v_lat_v5 = asds_mode_active_ ? 0.85 : 0.75;
                     const double rs_lat_v5 = asds_mode_active_ ? 1.25 : 1.15;
-                    if ((h_vref <= h_lat_v5 && r_xy_now < r_lat_v5 && v_xy_pre < v_lat_v5 &&
-                         r_stop_pre < rs_lat_v5) ||
+                    const bool tilt_ok_lat =
+                        asds_mode_active_ ||
+                        (rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < 2.0);
+                    if ((h_vref <= h_lat_v5 && tilt_ok_lat && r_xy_now < r_lat_v5 &&
+                         v_xy_pre < v_lat_v5 && r_stop_pre < rs_lat_v5) ||
                         h_vref <= 11.5) {
                         mpc_terminal_latched_ = true;
                     }
