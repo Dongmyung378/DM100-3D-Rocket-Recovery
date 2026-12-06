@@ -3049,9 +3049,14 @@ class RtlsController3D:
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
+                    w_v_hi = (
+                        _smoothstep((v_vb_nrm - 0.30) / 0.30)
+                        if (not self._asds_mode_active)
+                        else 0.0
+                    )
+                    k_v_brk_deg = 3.20 if self._asds_mode_active else (2.25 + 0.70 * w_v_hi)
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
-                    vb_brk_base = 1.95 if self._asds_mode_active else 1.45
+                    vb_brk_base = 1.95 if self._asds_mode_active else (1.45 + 0.45 * w_v_hi)
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -3070,7 +3075,11 @@ class RtlsController3D:
                         else _smoothstep((h_vref - 12.0) / 10.0)
                     )
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        wt_floor = 0.92 if self._asds_mode_active else 0.45
+                        wt_floor = (
+                            0.92
+                            if self._asds_mode_active
+                            else (0.45 + 0.40 * _smoothstep((v_xy_mag_now - 0.25) / 0.30))
+                        )
                         wt_taper = max(wt_floor, wt_taper)
                     gear = self.vehicle.landing_gear
                     arm_cp = (
@@ -3154,12 +3163,20 @@ class RtlsController3D:
                         rel_cap = radians(1.65 + 0.85 * _smoothstep((h_vref - 4.5) / 5.0))
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
                             vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)
-                vb_cap_deg = (2.65 if self._asds_mode_active else 2.55) + (
-                    0.95
-                    * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
-                    * _smoothstep((h_vref - 4.0) / 4.0)
-                    if self.gnc_v2.use_block2_margin_hardening
-                    else 0.0
+                vb_cap_deg = (
+                    (2.65 if self._asds_mode_active else 2.55)
+                    + (
+                        0.95
+                        * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
+                        * _smoothstep((h_vref - 4.0) / 4.0)
+                        if self.gnc_v2.use_block2_margin_hardening
+                        else 0.0
+                    )
+                    + (
+                        0.65 * _smoothstep((v_xy_mag_now - 0.30) / 0.35)
+                        if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                        else 0.0
+                    )
                 )
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
                 if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:
