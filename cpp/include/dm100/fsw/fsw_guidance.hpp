@@ -3891,13 +3891,13 @@ private:
                     const double w_v_brk = smoothstep((v_vb_nrm - 0.12) / 0.22) *
                                            smoothstep((h_vref - 0.25) / 1.6);
                     const double w_v_hi =
-                        (!asds_mode_active_) ? smoothstep((v_vb_nrm - 0.22) / 0.28) : 0.0;
-                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : (2.25 + 1.25 * w_v_hi);
+                        (!asds_mode_active_) ? smoothstep((v_vb_nrm - 0.18) / 0.25) : 0.0;
+                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : (2.25 + 1.75 * w_v_hi);
                     th_v_brake_v5 = {
                         -deg2rad(k_v_brk_deg) * v_err_v5[0] * w_v_brk,
                         -deg2rad(k_v_brk_deg) * v_err_v5[1] * w_v_brk,
                     };
-                    const double vb_brk_base = asds_mode_active_ ? 1.95 : (1.45 + 0.70 * w_v_hi);
+                    const double vb_brk_base = asds_mode_active_ ? 1.95 : (1.45 + 1.00 * w_v_hi);
                     const double vb_brk_lim =
                         deg2rad(vb_brk_base + 0.85 * smoothstep((h_vref - 2.5) / 4.0));
                     const double brk_nrm = std::hypot(th_v_brake_v5[0], th_v_brake_v5[1]);
@@ -4021,7 +4021,7 @@ private:
                             smoothstep((h_vref - 4.0) / 4.0))
                          : 0.0) +
                     ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_))
-                         ? (0.90 * smoothstep((v_xy_mag_now - 0.22) / 0.30))
+                         ? (1.20 * smoothstep((v_xy_mag_now - 0.18) / 0.28))
                          : 0.0);
                 const double vb_cap_rad = deg2rad(vb_cap_deg);
                 const double vb_nrm = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
