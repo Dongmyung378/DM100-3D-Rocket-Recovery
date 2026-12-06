@@ -3086,7 +3086,14 @@ class RtlsController3D:
                         wt_floor = (
                             0.92
                             if self._asds_mode_active
-                            else (0.45 + 0.45 * _smoothstep((v_xy_mag_now - 0.20) / 0.25))
+                            else (
+                                0.45
+                                + 0.45
+                                * max(
+                                    _smoothstep((v_xy_mag_now - 0.18) / 0.25),
+                                    _smoothstep((r_xy - 0.85) / 0.65),
+                                )
+                            )
                         )
                         wt_taper = max(wt_floor, wt_taper)
                     gear = self.vehicle.landing_gear

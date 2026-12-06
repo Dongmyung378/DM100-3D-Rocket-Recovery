@@ -3917,7 +3917,11 @@ private:
                         const double wt_floor =
                             asds_mode_active_
                                 ? 0.92
-                                : (0.45 + 0.45 * smoothstep((v_xy_mag_now - 0.20) / 0.25));
+                                : (0.45 +
+                                   0.45 * std::max(
+                                              smoothstep((v_xy_mag_now - 0.18) / 0.25),
+                                              smoothstep((r_xy - 0.85) / 0.65)
+                                          ));
                         wt_taper = std::max(wt_floor, wt_taper);
                     }
                     const double arm_cp = vehicle.pressure_center_descent_m - vehicle.gear_foot_station_m;
