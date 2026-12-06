@@ -2673,7 +2673,7 @@ class RtlsController3D:
                     v_lat_v5 = 0.85 if self._asds_mode_active else 0.75
                     rs_lat_v5 = 1.25 if self._asds_mode_active else 1.15
                     tilt_ok_lat = self._asds_mode_active or (
-                        degrees(tilt_angle_rad(est.quat_wxyz)) < 2.0
+                        degrees(tilt_angle_rad(est.quat_wxyz)) < 2.45
                     )
                     if (
                         h_vref <= h_lat_v5
@@ -2843,7 +2843,7 @@ class RtlsController3D:
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.vehicle.use_v50_full_thermo_tvc:
                     h_vb_v5 = 22.0 if self._asds_mode_active else 18.0
-                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.0
+                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.45
                     v_vb_v5 = 0.85 if self._asds_mode_active else 0.75
                     r_vb_v5 = 1.05 if self._asds_mode_active else 0.95
                     rs_vb_v5 = 1.25 if self._asds_mode_active else 1.15

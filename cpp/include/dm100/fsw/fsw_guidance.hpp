@@ -3562,7 +3562,7 @@ private:
                     const double rs_lat_v5 = asds_mode_active_ ? 1.25 : 1.15;
                     const bool tilt_ok_lat =
                         asds_mode_active_ ||
-                        (rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < 2.0);
+                        (rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < 2.45);
                     if ((h_vref <= h_lat_v5 && tilt_ok_lat && r_xy_now < r_lat_v5 &&
                          v_xy_pre < v_lat_v5 && r_stop_pre < rs_lat_v5) ||
                         h_vref <= 11.5) {
@@ -3692,7 +3692,7 @@ private:
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (vehicle.use_v50_full_thermo_tvc) {
                     const double h_vb_v5 = asds_mode_active_ ? 22.0 : 18.0;
-                    const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.0;
+                    const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.45;
                     const double v_vb_v5 = asds_mode_active_ ? 0.85 : 0.75;
                     const double r_vb_v5 = asds_mode_active_ ? 1.05 : 0.95;
                     const double rs_vb_v5 = asds_mode_active_ ? 1.25 : 1.15;
