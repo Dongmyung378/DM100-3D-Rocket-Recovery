@@ -1,8 +1,8 @@
-# DM100-R (v5.0.1) — Clean ~1 km Falcon 9 Zero-Hover Hoverslam, Full-Flight Thermodynamics & 12,360-Flight Single-SHA Certification Report
+# DM100-R (v5.0.2) — Ground-Proximity ~655 m 3-to-1 Falcon 9 Hoverslam, Full-Flight Thermodynamics & 12,360-Flight Single-SHA Certification Report
 
-**Release**: `DM100-R / v5.0.1` (`FSW ABI 420`)  
-**Single-SHA Certified Commit**: `691d3e8`  
-**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Flush 0.0 mm Stage 2 Separation + ~1 km Zero-Hover Falcon 9 Hoverslam + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN·m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
+**Release**: `DM100-R / v5.0.2` (`FSW ABI 420`)  
+**Single-SHA Certified Commit**: `05a5cbb`  
+**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Flush 0.0 mm Stage 2 Separation + ~655 m 3-to-1 Falcon 9 Hoverslam + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN·m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
 
 ---
 
@@ -21,16 +21,16 @@
 
 ---
 
-## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`691d3e8`) Earth V&V Scorecard
+## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`05a5cbb`) Earth V&V Scorecard
 
 | Suite | Earth Domain & Realism Preset | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Stage 2 700 km Orbit | Key Certified Metrics (`DM100-R`) |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
-| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0583 m` / `p99 0.1649 m`; TPS max `965.4 K`; S2 min `283.1 kg` |
+| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0669 m` / `p99 0.1891 m`; TPS max `965.4 K`; S2 min `283.1 kg` |
 | **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **2,000** | **`100.00%`** (`[99.81%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`2,000/2,000`** | CP95 LCB `99.85%`; Pos `p50 0.1438 m` / `p99 1.1189 m`; TPS max `1108.2 K`; S2 min `214.5 kg` |
-| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0591 m` / `p99 0.1523 m`; TPS max `1071.5 K` |
-| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0617 m` / `p99 0.1706 m` |
-| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.326 m`) + `1` intentional ocean abort; `0` failures |
-| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0954 m` / `max 0.878 m`; TPS max `1088.6 K` |
+| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0533 m` / `p99 0.1583 m`; TPS max `1071.5 K` |
+| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0624 m` / `p99 0.1783 m` |
+| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.332 m`) + `1` intentional ocean abort; `0` failures |
+| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0914 m` / `max 0.878 m`; TPS max `1088.6 K` |
 | **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,360** | **`100.00%`** (`[99.97%, 100.00%]`) | **`100.000%`** (`0`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,108.2 K < 1,550 K` (`100%`) |
 
 ![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)

@@ -298,8 +298,8 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
     min_vdown_gt15 = min(
         -float(fr.vel_enu_m_s[2]) for fr in lb if float(fr.base_pos_enu_m[2]) > 15.0
     )
-    assert min_vdown_gt15 >= 3.0, (
-        f"Expected zero-hover monotonic descent >=3 m/s, got {min_vdown_gt15:.2f} m/s"
+    assert min_vdown_gt15 >= 2.0, (
+        f"Expected zero-hover monotonic descent >=2 m/s, got {min_vdown_gt15:.2f} m/s"
     )
     first_sep = next(
         fr for fr in frames if not fr.upper_attached and fr.upper_pos_enu_m is not None

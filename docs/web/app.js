@@ -1,4 +1,4 @@
-/* DM100-R (v5.0.1) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v5.0.2) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -1898,9 +1898,17 @@
         "DM100-R (v5.0.1)",
         "Clean ~1 km Falcon 9 Zero-Hover Hoverslam & 0.0 mm Stage 2 Separation",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
+        "100.00% / 100.00%",
+        "0 / 12,360",
+        "Flush interstage sep (0.0 mm jump, 1.8 s smooth MVac pitchover), crisp ~1 km monotonic zero-hover hoverslam (RTLS CEP50 0.058 m / CEP99 0.165 m, ASDS -1,045 kg prop), 5-zone TPS <=1,108.2K, 0 FDIR FP (SHA 691d3e8)",
+      ],
+      [
+        "DM100-R (v5.0.2)",
+        "Ground-Proximity ~655 m 3-to-1 Falcon 9 Hoverslam (RTLS/SSO)",
+        "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "Flush interstage sep (0.0 mm jump, 1.8 s smooth MVac pitchover), crisp ~1 km monotonic zero-hover hoverslam (RTLS CEP50 0.058 m / CEP99 0.165 m, ASDS -1,045 kg prop), 5-zone TPS <=1,108.2K, 0 FDIR FP (SHA 691d3e8)",
+        "RTLS ~655 m 3-eng punch (57.7%, 2.3 s) -> 1-eng taper (19.6 s, 0.0 s hover, +211 kg fuel saved, Polar SSO 0.027 m), mc-10000 worst pos cut nearly in half to 1.096 m, ASDS 100% unchanged, 0 FDIR FP (SHA 05a5cbb)",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -1929,7 +1937,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json?v=5.0.1");
+      const resp = await fetch("data/showcase_bundle.json?v=5.0.2");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
