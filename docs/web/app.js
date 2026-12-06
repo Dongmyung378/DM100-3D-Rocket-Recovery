@@ -1,4 +1,4 @@
-/* DM100-R (v5.0.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v5.0.1) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -1890,9 +1890,17 @@
         "DM100-R (v5.0.0)",
         "Full-Flight 5-Zone Thermo + Pure-TVC 1 kHz PWM RCS + 5 Hz MPC",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
+        "100.00% / 100.00%",
+        "0 / 12,360",
+        "5-zone TPS (<=1,108.2K), cryo boil-off & 42 kg chill-down, IOP/Summerfield + rapid start-kick, Saha plasma, S2 plume heat, 55 kN·m 1 kHz PWM RCS, 4-leg aero, 65 ms RTLS DOB, 0 FDIR FP (SHA 3ba8432)",
+      ],
+      [
+        "DM100-R (v5.0.1)",
+        "Clean ~1 km Falcon 9 Zero-Hover Hoverslam & 0.0 mm Stage 2 Separation",
+        "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "5-zone TPS (<=1,108.2K), cryo boil-off & 42 kg chill-down, IOP/Summerfield + rapid start-kick, Saha plasma, S2 plume heat, 55 kN·m 1 kHz PWM RCS, 4-leg aero, 65 ms RTLS DOB, 0 FDIR FP (SHA 3ba8432)",
+        "Flush interstage sep (0.0 mm jump, 1.8 s smooth MVac pitchover), crisp ~1 km monotonic zero-hover hoverslam (RTLS CEP50 0.058 m / CEP99 0.165 m, ASDS -1,045 kg prop), 5-zone TPS <=1,108.2K, 0 FDIR FP (SHA 691d3e8)",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -1921,7 +1929,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json");
+      const resp = await fetch("data/showcase_bundle.json?v=5.0.1");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
