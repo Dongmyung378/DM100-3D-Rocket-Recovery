@@ -3058,13 +3058,13 @@ class RtlsController3D:
                         (h_vref - 0.25) / 1.6
                     )
                     w_v_hi = (
-                        _smoothstep((v_vb_nrm - 0.30) / 0.30)
+                        _smoothstep((v_vb_nrm - 0.22) / 0.28)
                         if (not self._asds_mode_active)
                         else 0.0
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else (2.25 + 0.70 * w_v_hi)
+                    k_v_brk_deg = 3.20 if self._asds_mode_active else (2.25 + 1.25 * w_v_hi)
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
-                    vb_brk_base = 1.95 if self._asds_mode_active else (1.45 + 0.45 * w_v_hi)
+                    vb_brk_base = 1.95 if self._asds_mode_active else (1.45 + 0.70 * w_v_hi)
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -3086,7 +3086,7 @@ class RtlsController3D:
                         wt_floor = (
                             0.92
                             if self._asds_mode_active
-                            else (0.45 + 0.40 * _smoothstep((v_xy_mag_now - 0.25) / 0.30))
+                            else (0.45 + 0.45 * _smoothstep((v_xy_mag_now - 0.20) / 0.25))
                         )
                         wt_taper = max(wt_floor, wt_taper)
                     gear = self.vehicle.landing_gear
@@ -3181,7 +3181,7 @@ class RtlsController3D:
                         else 0.0
                     )
                     + (
-                        0.65 * _smoothstep((v_xy_mag_now - 0.30) / 0.35)
+                        0.90 * _smoothstep((v_xy_mag_now - 0.22) / 0.30)
                         if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
                         else 0.0
                     )
