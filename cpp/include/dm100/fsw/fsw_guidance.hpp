@@ -2492,33 +2492,35 @@ private:
                 has_fault_ig ? 1.0 : smoothstep((d_err_ig - d_err_ig_thr) / d_err_ig_span);
             last_ig_divert_w_ = wd;
             const double thr_3_cap = (0.86 + 0.14 * wd) * hi3;
-            const double g_3_cap = 3.30 + 0.45 * wd;
+            const double g_3_base =
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 3.80 : 3.30;
+            const double g_3_cap = g_3_base + 0.45 * wd;
             thr_3 = vehicle.quantize_throttle(
                 std::min(thr_3_cap, g_3_cap * kG0 * m / std::max(full_t, 1.0)), 3
             );
             t_3 = engine_thrust_n(thr_3, p_pa);
             f_3 = engine_flow_kg_s(thr_3);
             const double a_lo_fast = a_lo_safe;
-            const double a_hi_frac_ig =
-                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
                 a_max_1 - 1.55,
-                std::max(a_lo_fast + 3.0, a_min_1 + a_hi_frac_ig * (a_max_1 - a_min_1))
+                std::max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
             const double h_shape_fast =
                 asds_mode_active_
                     ? 330.0
-                    : (vehicle.use_v50_full_thermo_tvc ? 520.0 : 260.0);
+                    : (vehicle.use_v50_full_thermo_tvc ? 310.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
             const double ign_margin_fast =
-                vehicle.use_v50_full_thermo_tvc ? 55.0 : (asds_mode_active_ ? 55.0 : 40.0);
+                asds_mode_active_
+                    ? 55.0
+                    : (vehicle.use_v50_full_thermo_tvc ? 45.0 : 40.0);
             ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m;
             v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
             const double v_sw_fast = std::min(
                 s.landing_v_switch_m_s,
-                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 86.0 : 72.0
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 68.0 : 72.0
             );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
@@ -3210,18 +3212,16 @@ private:
             }
             wd = land_divert_w_;
             const double a_lo_fast = a_lo_safe;
-            const double a_hi_frac_lb =
-                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
                 a_max_1_net - 1.55,
-                std::max(a_lo_fast + 3.0, a_min_1_chk + a_hi_frac_lb * (a_max_1_net - a_min_1_chk))
+                std::max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
             const double h_shape_fast =
                 asds_mode_active_
                     ? 330.0
-                    : (vehicle.use_v50_full_thermo_tvc ? 520.0 : 260.0);
+                    : (vehicle.use_v50_full_thermo_tvc ? 310.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
         }
         const double h_c = std::min(h_vref, h_shape);
@@ -3234,7 +3234,7 @@ private:
         if (vehicle.use_v43_hoverslam_sep) {
             const double v_sw_fast = std::min(
                 s.landing_v_switch_m_s,
-                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 86.0 : 72.0
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 68.0 : 72.0
             );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
@@ -3393,8 +3393,11 @@ private:
                 h_sw = h_shape + (v_sw * v_sw - v_top_b * v_top_b) / (2.0 * std::max(a_hi, 1.0));
             }
             const double dh = std::max(h - h_sw, 25.0);
+            const double az3_lim =
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? (3.05 * kG0)
+                                                                          : (2.85 * kG0);
             az_net = clamp_val(
-                (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh), t_min / mass - g_loc, 2.85 * kG0
+                (vz_down * vz_down - v_sw * v_sw) / (2.0 * dh), t_min / mass - g_loc, az3_lim
             );
             a_t_sm = clamp_val(az_net + g_loc, t_min / mass, t_max / mass);
             if (is_abort) {
@@ -3465,7 +3468,7 @@ private:
                     const double err_hc_thr =
                         asds_mode_active_
                             ? (2.20 - 1.35 * wd)
-                            : (vehicle.use_v50_full_thermo_tvc ? (1.85 - 1.00 * wd)
+                            : (vehicle.use_v50_full_thermo_tvc ? (2.55 - 1.70 * wd)
                                                                : (3.20 - 2.35 * wd));
                     const double tl_hc_thr =
                         asds_mode_active_ ? (3.20 - 1.40 * wd) : (4.20 - 2.40 * wd);
