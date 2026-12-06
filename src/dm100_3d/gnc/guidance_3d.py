@@ -1600,17 +1600,36 @@ class RtlsController3D:
             )
             t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
             a_lo_fast = a_lo_safe
+            a_hi_frac_ig = (
+                0.66
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 0.82
+            )
             a_hi_fast = min(
-                a_max_1 - 1.55, max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
+                a_max_1 - 1.55,
+                max(a_lo_fast + 3.0, a_min_1 + a_hi_frac_ig * (a_max_1 - a_min_1)),
             )
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
-            h_shape_fast = 330.0 if self._asds_mode_active else 260.0
+            h_shape_fast = (
+                330.0
+                if self._asds_mode_active
+                else (520.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
+            )
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
-            ign_margin_fast = 55.0 if self._asds_mode_active else 40.0
+            ign_margin_fast = (
+                55.0
+                if self.vehicle.use_v50_full_thermo_tvc
+                else (55.0 if self._asds_mode_active else 40.0)
+            )
             ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m
             v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
-            v_sw_fast = min(s.landing_v_switch_m_s, 72.0)
+            v_sw_fast = min(
+                s.landing_v_switch_m_s,
+                86.0
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 72.0,
+            )
             v_sw_safe = min(
                 s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             )
@@ -2266,13 +2285,22 @@ class RtlsController3D:
                     self._land_divert_w = w_req_b
             wd = self._land_divert_w
             a_lo_fast = a_lo_safe
+            a_hi_frac_lb = (
+                0.66
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 0.82
+            )
             a_hi_fast = min(
                 a_max_1_net - 1.55,
-                max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk)),
+                max(a_lo_fast + 3.0, a_min_1_chk + a_hi_frac_lb * (a_max_1_net - a_min_1_chk)),
             )
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
-            h_shape_fast = 330.0 if self._asds_mode_active else 260.0
+            h_shape_fast = (
+                330.0
+                if self._asds_mode_active
+                else (520.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
+            )
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
         else:
             wd = 1.0
@@ -2288,7 +2316,12 @@ class RtlsController3D:
         )
         v_top_b = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
         if self.vehicle.use_v43_hoverslam_sep:
-            v_sw_fast = min(s.landing_v_switch_m_s, 72.0)
+            v_sw_fast = min(
+                s.landing_v_switch_m_s,
+                86.0
+                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                else 72.0,
+            )
             v_sw_safe = min(
                 s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             )
@@ -2639,8 +2672,12 @@ class RtlsController3D:
                     r_lat_v5 = 1.05 if self._asds_mode_active else 0.95
                     v_lat_v5 = 0.85 if self._asds_mode_active else 0.75
                     rs_lat_v5 = 1.25 if self._asds_mode_active else 1.15
+                    tilt_ok_lat = self._asds_mode_active or (
+                        degrees(tilt_angle_rad(est.quat_wxyz)) < 2.45
+                    )
                     if (
                         h_vref <= h_lat_v5
+                        and tilt_ok_lat
                         and r_xy_pre < r_lat_v5
                         and v_xy_pre < v_lat_v5
                         and r_stop_pre < rs_lat_v5
@@ -2806,7 +2843,7 @@ class RtlsController3D:
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.vehicle.use_v50_full_thermo_tvc:
                     h_vb_v5 = 22.0 if self._asds_mode_active else 18.0
-                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.0
+                    tl_vb_v5 = 2.1 if self._asds_mode_active else 2.45
                     v_vb_v5 = 0.85 if self._asds_mode_active else 0.75
                     r_vb_v5 = 1.05 if self._asds_mode_active else 0.95
                     rs_vb_v5 = 1.25 if self._asds_mode_active else 1.15
@@ -2897,9 +2934,17 @@ class RtlsController3D:
                 a_wind_xy = (bf0_w[0:2] + fa0_f_w[0:2]) / mass + self._land_bxy_smooth + a_cor[0:2]
                 raw_wt_cap = radians(2.15 if self.vehicle.use_v50_full_thermo_tvc else 1.8)
                 raw_wt = np.clip(-a_wind_xy / max(a_t_sm, 5.0), -raw_wt_cap, raw_wt_cap)
-                self._vb_wind_trim_xy += (1.0 - exp(-s.control_dt_s / 0.85)) * (
-                    raw_wt - self._vb_wind_trim_xy
-                )
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and (not self._asds_mode_active)
+                    and (self._vb_started_s is not None)
+                    and (est.time_s - self._vb_started_s) < 1e-6
+                ):
+                    self._vb_wind_trim_xy = raw_wt.copy()
+                else:
+                    self._vb_wind_trim_xy += (1.0 - exp(-s.control_dt_s / 0.85)) * (
+                        raw_wt - self._vb_wind_trim_xy
+                    )
 
                 p_xy = np.array([p_rel_xy[0], p_rel_xy[1]], dtype=np.float64)
                 v_xy = np.array([v_rel_xy[0], v_rel_xy[1]], dtype=np.float64)
@@ -3012,9 +3057,14 @@ class RtlsController3D:
                     w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
                         (h_vref - 0.25) / 1.6
                     )
-                    k_v_brk_deg = 3.20 if self._asds_mode_active else 2.25
+                    w_v_hi = (
+                        _smoothstep((v_vb_nrm - 0.18) / 0.25)
+                        if (not self._asds_mode_active)
+                        else 0.0
+                    )
+                    k_v_brk_deg = 3.20 if self._asds_mode_active else (2.25 + 1.75 * w_v_hi)
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
-                    vb_brk_base = 1.95 if self._asds_mode_active else 1.45
+                    vb_brk_base = 1.95 if self._asds_mode_active else (1.45 + 1.00 * w_v_hi)
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -3033,7 +3083,18 @@ class RtlsController3D:
                         else _smoothstep((h_vref - 12.0) / 10.0)
                     )
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        wt_floor = 0.92 if self._asds_mode_active else 0.45
+                        wt_floor = (
+                            0.92
+                            if self._asds_mode_active
+                            else (
+                                0.45
+                                + 0.45
+                                * max(
+                                    _smoothstep((v_xy_mag_now - 0.18) / 0.25),
+                                    _smoothstep((r_xy - 0.85) / 0.65),
+                                )
+                            )
+                        )
                         wt_taper = max(wt_floor, wt_taper)
                     gear = self.vehicle.landing_gear
                     arm_cp = (
@@ -3117,12 +3178,20 @@ class RtlsController3D:
                         rel_cap = radians(1.65 + 0.85 * _smoothstep((h_vref - 4.5) / 5.0))
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
                             vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)
-                vb_cap_deg = (2.65 if self._asds_mode_active else 2.55) + (
-                    0.95
-                    * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
-                    * _smoothstep((h_vref - 4.0) / 4.0)
-                    if self.gnc_v2.use_block2_margin_hardening
-                    else 0.0
+                vb_cap_deg = (
+                    (2.65 if self._asds_mode_active else 2.55)
+                    + (
+                        0.95
+                        * _smoothstep((max(r_xy, r_stop) - 2.5) / 4.0)
+                        * _smoothstep((h_vref - 4.0) / 4.0)
+                        if self.gnc_v2.use_block2_margin_hardening
+                        else 0.0
+                    )
+                    + (
+                        1.20 * _smoothstep((v_xy_mag_now - 0.18) / 0.28)
+                        if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                        else 0.0
+                    )
                 )
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
                 if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:

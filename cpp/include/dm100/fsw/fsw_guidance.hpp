@@ -2499,17 +2499,27 @@ private:
             t_3 = engine_thrust_n(thr_3, p_pa);
             f_3 = engine_flow_kg_s(thr_3);
             const double a_lo_fast = a_lo_safe;
+            const double a_hi_frac_ig =
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
-                a_max_1 - 1.55, std::max(a_lo_fast + 3.0, a_min_1 + 0.82 * (a_max_1 - a_min_1))
+                a_max_1 - 1.55,
+                std::max(a_lo_fast + 3.0, a_min_1 + a_hi_frac_ig * (a_max_1 - a_min_1))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
-            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            const double h_shape_fast =
+                asds_mode_active_
+                    ? 330.0
+                    : (vehicle.use_v50_full_thermo_tvc ? 520.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
-            const double ign_margin_fast = asds_mode_active_ ? 55.0 : 40.0;
+            const double ign_margin_fast =
+                vehicle.use_v50_full_thermo_tvc ? 55.0 : (asds_mode_active_ ? 55.0 : 40.0);
             ign_margin = (1.0 - wd) * ign_margin_fast + wd * s.ignition_height_margin_m;
             v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
-            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_fast = std::min(
+                s.landing_v_switch_m_s,
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 86.0 : 72.0
+            );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             );
@@ -3200,13 +3210,18 @@ private:
             }
             wd = land_divert_w_;
             const double a_lo_fast = a_lo_safe;
+            const double a_hi_frac_lb =
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 0.66 : 0.82;
             const double a_hi_fast = std::min(
                 a_max_1_net - 1.55,
-                std::max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk))
+                std::max(a_lo_fast + 3.0, a_min_1_chk + a_hi_frac_lb * (a_max_1_net - a_min_1_chk))
             );
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe;
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
-            const double h_shape_fast = asds_mode_active_ ? 330.0 : 260.0;
+            const double h_shape_fast =
+                asds_mode_active_
+                    ? 330.0
+                    : (vehicle.use_v50_full_thermo_tvc ? 520.0 : 260.0);
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0;
         }
         const double h_c = std::min(h_vref, h_shape);
@@ -3217,7 +3232,10 @@ private:
         const double v_top_b = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
         double v_sw_lim = s.landing_v_switch_m_s;
         if (vehicle.use_v43_hoverslam_sep) {
-            const double v_sw_fast = std::min(s.landing_v_switch_m_s, 72.0);
+            const double v_sw_fast = std::min(
+                s.landing_v_switch_m_s,
+                (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 86.0 : 72.0
+            );
             const double v_sw_safe = std::min(
                 s.landing_v_switch_m_s, std::sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
             );
@@ -3542,8 +3560,11 @@ private:
                     const double r_lat_v5 = asds_mode_active_ ? 1.05 : 0.95;
                     const double v_lat_v5 = asds_mode_active_ ? 0.85 : 0.75;
                     const double rs_lat_v5 = asds_mode_active_ ? 1.25 : 1.15;
-                    if ((h_vref <= h_lat_v5 && r_xy_now < r_lat_v5 && v_xy_pre < v_lat_v5 &&
-                         r_stop_pre < rs_lat_v5) ||
+                    const bool tilt_ok_lat =
+                        asds_mode_active_ ||
+                        (rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) < 2.45);
+                    if ((h_vref <= h_lat_v5 && tilt_ok_lat && r_xy_now < r_lat_v5 &&
+                         v_xy_pre < v_lat_v5 && r_stop_pre < rs_lat_v5) ||
                         h_vref <= 11.5) {
                         mpc_terminal_latched_ = true;
                     }
@@ -3671,7 +3692,7 @@ private:
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (vehicle.use_v50_full_thermo_tvc) {
                     const double h_vb_v5 = asds_mode_active_ ? 22.0 : 18.0;
-                    const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.0;
+                    const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.45;
                     const double v_vb_v5 = asds_mode_active_ ? 0.85 : 0.75;
                     const double r_vb_v5 = asds_mode_active_ ? 1.05 : 0.95;
                     const double rs_vb_v5 = asds_mode_active_ ? 1.25 : 1.15;
@@ -3762,8 +3783,13 @@ private:
                     clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
                 };
                 const double a_wt = 1.0 - std::exp(-s.control_dt_s / 0.85);
-                vb_wind_trim_xy_[0] += a_wt * (raw_wt[0] - vb_wind_trim_xy_[0]);
-                vb_wind_trim_xy_[1] += a_wt * (raw_wt[1] - vb_wind_trim_xy_[1]);
+                if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && has_vb_started &&
+                    (est.time_s - vb_started_s) < 1e-6) {
+                    vb_wind_trim_xy_ = raw_wt;
+                } else {
+                    vb_wind_trim_xy_[0] += a_wt * (raw_wt[0] - vb_wind_trim_xy_[0]);
+                    vb_wind_trim_xy_[1] += a_wt * (raw_wt[1] - vb_wind_trim_xy_[1]);
+                }
 
                 const Vec2 p_xy{p_rel_xy[0], p_rel_xy[1]};
                 const Vec2 v_xy{v_rel_xy[0], v_rel_xy[1]};
@@ -3864,12 +3890,14 @@ private:
                     const double v_vb_nrm = std::hypot(v_err_v5[0], v_err_v5[1]);
                     const double w_v_brk = smoothstep((v_vb_nrm - 0.12) / 0.22) *
                                            smoothstep((h_vref - 0.25) / 1.6);
-                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : 2.25;
+                    const double w_v_hi =
+                        (!asds_mode_active_) ? smoothstep((v_vb_nrm - 0.18) / 0.25) : 0.0;
+                    const double k_v_brk_deg = asds_mode_active_ ? 3.20 : (2.25 + 1.75 * w_v_hi);
                     th_v_brake_v5 = {
                         -deg2rad(k_v_brk_deg) * v_err_v5[0] * w_v_brk,
                         -deg2rad(k_v_brk_deg) * v_err_v5[1] * w_v_brk,
                     };
-                    const double vb_brk_base = asds_mode_active_ ? 1.95 : 1.45;
+                    const double vb_brk_base = asds_mode_active_ ? 1.95 : (1.45 + 1.00 * w_v_hi);
                     const double vb_brk_lim =
                         deg2rad(vb_brk_base + 0.85 * smoothstep((h_vref - 2.5) / 4.0));
                     const double brk_nrm = std::hypot(th_v_brake_v5[0], th_v_brake_v5[1]);
@@ -3886,7 +3914,14 @@ private:
                             ? smoothstep((h_vref - 6.8) / 8.5)
                             : smoothstep((h_vref - 12.0) / 10.0);
                     if (vehicle.use_v50_full_thermo_tvc) {
-                        const double wt_floor = asds_mode_active_ ? 0.92 : 0.45;
+                        const double wt_floor =
+                            asds_mode_active_
+                                ? 0.92
+                                : (0.45 +
+                                   0.45 * std::max(
+                                              smoothstep((v_xy_mag_now - 0.18) / 0.25),
+                                              smoothstep((r_xy - 0.85) / 0.65)
+                                          ));
                         wt_taper = std::max(wt_floor, wt_taper);
                     }
                     const double arm_cp = vehicle.pressure_center_descent_m - vehicle.gear_foot_station_m;
@@ -3988,6 +4023,9 @@ private:
                     (gnc_v2.use_block2_margin_hardening
                          ? (0.95 * smoothstep((std::max(r_xy, r_stop) - 2.5) / 4.0) *
                             smoothstep((h_vref - 4.0) / 4.0))
+                         : 0.0) +
+                    ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_))
+                         ? (1.20 * smoothstep((v_xy_mag_now - 0.18) / 0.28))
                          : 0.0);
                 const double vb_cap_rad = deg2rad(vb_cap_deg);
                 const double vb_nrm = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);

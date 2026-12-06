@@ -335,11 +335,15 @@ def evaluate_upper_stage_orbit_3d(
         lit = t_rel >= s.ignition_coast_s and m_prop_rec > 0.0
         burn_t = max(0.0, t_rel - s.ignition_coast_s)
         pitch_rad = radians(max(0.0, 14.0 - 0.06 * burn_t))
+        v_h = hypot(float(v_rec[0]), float(v_rec[1]))
+        gamma_rad = atan2(float(v_rec[2]), max(v_h, 1.0))
         if not lit:
-            v_h = hypot(float(v_rec[0]), float(v_rec[1]))
-            q_now = _heading_pitch_to_quat_wxyz(heading_rad, atan2(float(v_rec[2]), max(v_h, 1.0)))
+            q_now = _heading_pitch_to_quat_wxyz(heading_rad, gamma_rad)
         else:
-            q_now = _heading_pitch_to_quat_wxyz(heading_rad, pitch_rad)
+            u_b = min(1.0, burn_t / 1.8)
+            w_b = u_b * u_b * (3.0 - 2.0 * u_b)
+            pitch_vis = gamma_rad + w_b * (pitch_rad - gamma_rad)
+            q_now = _heading_pitch_to_quat_wxyz(heading_rad, pitch_vis)
 
         samples.append(
             UpperStageTrajectorySample(

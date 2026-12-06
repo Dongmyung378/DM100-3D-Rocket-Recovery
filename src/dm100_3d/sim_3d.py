@@ -1075,10 +1075,38 @@ class MuJoCoPlant3D:
             return None, None
         dt_sep = time_s - self.separation_time_s
         samples = self.upper_orbit_result.replay_samples
-        if dt_sep < 0.0 or not samples or dt_sep > samples[-1].time_since_sep_s + 1e-6:
+        if dt_sep < -1e-6 or not samples or dt_sep > samples[-1].time_since_sep_s + 1e-6:
             return None, None
-        idx = min(len(samples) - 1, int(round(dt_sep * self.config.replay_hz)))
-        return samples[idx].pos_enu_m, samples[idx].quat_wxyz
+        dt_c = max(0.0, min(dt_sep, samples[-1].time_since_sep_s))
+        n = len(samples)
+        if n == 1:
+            return samples[0].pos_enu_m, samples[0].quat_wxyz
+        f_idx = dt_c * self.config.replay_hz
+        i0 = min(n - 2, max(0, int(f_idx)))
+        while i0 + 1 < n - 1 and samples[i0 + 1].time_since_sep_s < dt_c:
+            i0 += 1
+        while i0 > 0 and samples[i0].time_since_sep_s > dt_c:
+            i0 -= 1
+        s0 = samples[i0]
+        s1 = samples[i0 + 1]
+        span = s1.time_since_sep_s - s0.time_since_sep_s
+        u = max(0.0, min(1.0, (dt_c - s0.time_since_sep_s) / span)) if span > 1e-12 else 0.0
+        p0, p1 = s0.pos_enu_m, s1.pos_enu_m
+        pos = (
+            p0[0] + u * (p1[0] - p0[0]),
+            p0[1] + u * (p1[1] - p0[1]),
+            p0[2] + u * (p1[2] - p0[2]),
+        )
+        q0, q1 = s0.quat_wxyz, s1.quat_wxyz
+        dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]
+        sgn = -1.0 if dot < 0.0 else 1.0
+        qw = q0[0] + u * (sgn * q1[0] - q0[0])
+        qx = q0[1] + u * (sgn * q1[1] - q0[1])
+        qy = q0[2] + u * (sgn * q1[2] - q0[2])
+        qz = q0[3] + u * (sgn * q1[3] - q0[3])
+        qn = sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+        quat = (qw / qn, qx / qn, qy / qn, qz / qn) if qn > 1e-12 else q0
+        return pos, quat
 
     def _check_separation(self, q_pa: float, alpha_deg: float) -> None:
         if not self.upper_attached:
