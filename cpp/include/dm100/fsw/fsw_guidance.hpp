@@ -3468,7 +3468,7 @@ private:
                     const double err_hc_thr =
                         asds_mode_active_
                             ? (2.20 - 1.35 * wd)
-                            : (vehicle.use_v50_full_thermo_tvc ? (2.55 - 1.70 * wd)
+                            : (vehicle.use_v50_full_thermo_tvc ? (1.85 - 1.00 * wd)
                                                                : (3.20 - 2.35 * wd));
                     const double tl_hc_thr =
                         asds_mode_active_ ? (3.20 - 1.40 * wd) : (4.20 - 2.40 * wd);

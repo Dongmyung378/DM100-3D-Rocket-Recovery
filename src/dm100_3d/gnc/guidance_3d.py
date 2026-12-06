@@ -2549,7 +2549,7 @@ class RtlsController3D:
                         (2.20 - 1.35 * wd)
                         if self._asds_mode_active
                         else (
-                            (2.55 - 1.70 * wd)
+                            (1.85 - 1.00 * wd)
                             if self.vehicle.use_v50_full_thermo_tvc
                             else (3.20 - 2.35 * wd)
                         )
