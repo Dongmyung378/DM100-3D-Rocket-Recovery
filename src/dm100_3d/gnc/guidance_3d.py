@@ -2934,9 +2934,17 @@ class RtlsController3D:
                 a_wind_xy = (bf0_w[0:2] + fa0_f_w[0:2]) / mass + self._land_bxy_smooth + a_cor[0:2]
                 raw_wt_cap = radians(2.15 if self.vehicle.use_v50_full_thermo_tvc else 1.8)
                 raw_wt = np.clip(-a_wind_xy / max(a_t_sm, 5.0), -raw_wt_cap, raw_wt_cap)
-                self._vb_wind_trim_xy += (1.0 - exp(-s.control_dt_s / 0.85)) * (
-                    raw_wt - self._vb_wind_trim_xy
-                )
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and (not self._asds_mode_active)
+                    and (self._vb_started_s is not None)
+                    and (est.time_s - self._vb_started_s) < 1e-6
+                ):
+                    self._vb_wind_trim_xy = raw_wt.copy()
+                else:
+                    self._vb_wind_trim_xy += (1.0 - exp(-s.control_dt_s / 0.85)) * (
+                        raw_wt - self._vb_wind_trim_xy
+                    )
 
                 p_xy = np.array([p_rel_xy[0], p_rel_xy[1]], dtype=np.float64)
                 v_xy = np.array([v_rel_xy[0], v_rel_xy[1]], dtype=np.float64)

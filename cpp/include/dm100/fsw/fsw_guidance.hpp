@@ -3783,8 +3783,13 @@ private:
                     clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
                 };
                 const double a_wt = 1.0 - std::exp(-s.control_dt_s / 0.85);
-                vb_wind_trim_xy_[0] += a_wt * (raw_wt[0] - vb_wind_trim_xy_[0]);
-                vb_wind_trim_xy_[1] += a_wt * (raw_wt[1] - vb_wind_trim_xy_[1]);
+                if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && has_vb_started &&
+                    (est.time_s - vb_started_s) < 1e-6) {
+                    vb_wind_trim_xy_ = raw_wt;
+                } else {
+                    vb_wind_trim_xy_[0] += a_wt * (raw_wt[0] - vb_wind_trim_xy_[0]);
+                    vb_wind_trim_xy_[1] += a_wt * (raw_wt[1] - vb_wind_trim_xy_[1]);
+                }
 
                 const Vec2 p_xy{p_rel_xy[0], p_rel_xy[1]};
                 const Vec2 v_xy{v_rel_xy[0], v_rel_xy[1]};
