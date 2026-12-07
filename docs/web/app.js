@@ -1,4 +1,4 @@
-/* DM100-R (v5.0.2) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v5.0.3) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -1906,9 +1906,17 @@
         "DM100-R (v5.0.2)",
         "Ground-Proximity ~655 m 3-to-1 Falcon 9 Hoverslam (RTLS/SSO)",
         "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
+        "100.00% / 100.00%",
+        "0 / 12,360",
+        "RTLS ~655 m 3-eng punch (57.7%, 2.3 s) -> 1-eng taper (19.6 s, 0.0 s hover, +211 kg fuel saved, Polar SSO 0.027 m), mc-10000 worst pos cut nearly in half to 1.096 m, ASDS 100% unchanged, 0 FDIR FP (SHA 05a5cbb)",
+      ],
+      [
+        "DM100-R (v5.0.3)",
+        "Zero-Hover Continuous-Descent Hoverslam Across All 3 Flagship Missions (RTLS, ASDS SS4 & Polar SSO)",
+        "10k Full-Realism RTLS + 2k Wet ASDS+TPS + 360 Fault/Edge (12,360)",
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${(dm10k ? dm10k.catastrophic : 0) + (dmWet2k ? dmWet2k.catastrophic : 0) + (dmFlt160 ? dmFlt160.catastrophic : 0) + (dmSens120 ? dmSens120.catastrophic : 0)} / 12,360`,
-        "RTLS ~655 m 3-eng punch (57.7%, 2.3 s) -> 1-eng taper (19.6 s, 0.0 s hover, +211 kg fuel saved, Polar SSO 0.027 m), mc-10000 worst pos cut nearly in half to 1.096 m, ASDS 100% unchanged, 0 FDIR FP (SHA 05a5cbb)",
+        "Eliminated 25–32 m hover & re-drop on Polar SSO (0.0 s hover, 0.02 m/s redrop, 0.082 m) & Wet ASDS SS4 (0.0 s hover, 0.01 m/s redrop, 0.055 m) via monotonic terminal envelope + latched off-nominal rescue; Earth RTLS 654 m / 19.6 s / 0.004 m; mc-10000 CEP50 0.0607 m; ASDS p99 1.029 m; 0 FDIR FP (SHA d9e322f)",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -1937,7 +1945,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json?v=5.0.2");
+      const resp = await fetch("data/showcase_bundle.json?v=5.0.3");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
