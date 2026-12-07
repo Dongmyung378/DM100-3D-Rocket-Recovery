@@ -294,12 +294,25 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
     assert peak_3e_frac >= 0.50, (
         f"Expected strong 3-engine punch >=50% per engine, got {peak_3e_frac * 100:.1f}%"
     )
-    # Verify monotonic zero-hover descent above 15 m AGL and zero Stage 2 separation teleport
+    # Verify monotonic zero-hover, zero-redrop descent above 15 m AGL & flush Stage 2 sep
     min_vdown_gt15 = min(
         -float(fr.vel_enu_m_s[2]) for fr in lb if float(fr.base_pos_enu_m[2]) > 15.0
     )
     assert min_vdown_gt15 >= 2.0, (
         f"Expected zero-hover monotonic descent >=2 m/s, got {min_vdown_gt15:.2f} m/s"
+    )
+    min_vd_so_far = 1e9
+    max_redrop = 0.0
+    for fr in lb:
+        z_fr = float(fr.base_pos_enu_m[2])
+        if 8.0 < z_fr < 60.0:
+            vd_fr = -float(fr.vel_enu_m_s[2])
+            if vd_fr < min_vd_so_far:
+                min_vd_so_far = vd_fr
+            if vd_fr - min_vd_so_far > max_redrop:
+                max_redrop = vd_fr - min_vd_so_far
+    assert max_redrop <= 0.5, (
+        f"Expected zero-redrop monotonic descent <=0.5 m/s, got {max_redrop:.2f}"
     )
     first_sep = next(
         fr for fr in frames if not fr.upper_attached and fr.upper_pos_enu_m is not None

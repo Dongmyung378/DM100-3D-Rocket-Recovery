@@ -267,6 +267,9 @@ class RtlsController3D:
         self._land_divert_w: float = 0.0
         self._last_ig_divert_w: float = 0.0
         self._hc_started_s: float | None = None
+        self._lb_v_mono_cap: float = 1e9
+        self._lb_h_mono_ref: float = 0.0
+        self._hc_rescue_latched: bool = False
         # v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
         self._pad_abort_latched: bool = False
         self._hold_down_anom_count: int = 0
@@ -2493,16 +2496,40 @@ class RtlsController3D:
                 a_xy_cmd *= 7.5 / a_xy_mag
             max_tilt = radians(s.landing_divert_max_tilt_deg)
         else:
+            if h_vref > 70.0:
+                self._lb_v_mono_cap = 1e9
+                self._lb_h_mono_ref = 0.0
+                self._hc_rescue_latched = False
             a_ff = a_lo + (a_hi - a_lo) * (h_c / h_shape)
+            v_ref_b = v_stage_b_cap
+            a_ff_b = a_ff
+            if (
+                self.vehicle.use_v50_full_thermo_tvc
+                and (not is_abort)
+                and (not self._hc_rescue_latched)
+                and h_vref <= 52.0
+                and h_vref > 1.0
+                and self._lb_v_mono_cap < 1e8
+                and self._lb_h_mono_ref > 1.0
+            ):
+                a_mono = max(
+                    0.22,
+                    (self._lb_v_mono_cap * self._lb_v_mono_cap - v_td * v_td)
+                    / max(2.0 * self._lb_h_mono_ref, 1.0),
+                )
+                v_mono_now = sqrt(v_td * v_td + 2.0 * a_mono * max(h_vref, 0.0))
+                if v_mono_now < v_ref_b:
+                    v_ref_b = v_mono_now
+                    a_ff_b = a_mono
             if vz_down <= 0.78 * v_td:
                 az_net = -3.5
             else:
                 k_v = (
                     (2.7 if h <= 15.0 else 2.1)
-                    if vz_down > v_stage_b_cap
+                    if vz_down > v_ref_b
                     else (1.8 if h > 15.0 else 1.45)
                 )
-                az_net = a_ff + k_v * (vz_down - v_stage_b_cap)
+                az_net = a_ff_b + k_v * (vz_down - v_ref_b)
             az_net = max(-3.5, min(a_max_1_net, az_net))
 
             # Hover-Translate Terminal Capture Gate (for TWR_min < 1 deep-throttle boosters):
@@ -2578,15 +2605,46 @@ class RtlsController3D:
                         and (not self._asds_mode_active)
                         and h_vref < 23.0
                     ):
-                        v_hold_down = max(
+                        v_hold_legacy = max(
                             -0.8 + v_down_floor,
                             min(v_stage_b_cap, 0.28 * (h_vref - 23.0)),
                         )
                     else:
-                        v_hold_down = max(
+                        v_hold_legacy = max(
                             -0.8 + v_down_floor,
                             min(v_stage_b_cap, max(v_down_floor, 0.28 * (h_vref - 25.0))),
                         )
+                    if self.vehicle.use_v50_full_thermo_tvc:
+                        r_cap_h = max(r_xy_h, r_stop_h)
+                        v_hc_base = 3.3 if self._asds_mode_active else 3.8
+                        v_hold_cont = min(
+                            v_ref_b,
+                            max(v_down_floor, v_hc_base + 0.14 * max(0.0, h_vref - 18.0)),
+                        )
+                        h_latch_top = 43.0 if self._asds_mode_active else 35.0
+                        if (
+                            w_hold > 0.20
+                            and h_vref <= h_latch_top
+                            and (r_cap_h > 4.3 or tilt_h_deg > 4.7)
+                        ):
+                            self._hc_rescue_latched = True
+                        h_low_c = 22.5 if self._asds_mode_active else 21.0
+                        err_low_c = 2.4 if self._asds_mode_active else 2.6
+                        w_r_h = _smoothstep((r_cap_h - 4.2) / 2.2)
+                        w_low_h = _smoothstep((h_low_c - h_vref) / 4.0) * _smoothstep(
+                            (align_err_h - err_low_c) / 1.5
+                        )
+                        w_tl_h = _smoothstep((tilt_h_deg - 4.6) / 2.0)
+                        w_rescue = 1.0 if self._hc_rescue_latched else max(w_r_h, w_low_h, w_tl_h)
+                        v_hold_down = (1.0 - w_rescue) * v_hold_cont + w_rescue * v_hold_legacy
+                        if self._hc_rescue_latched or w_rescue > 0.60:
+                            self._lb_v_mono_cap = 1e9
+                            self._lb_h_mono_ref = 0.0
+                        elif w_hold > 0.12 and w_rescue < 0.45 and vz_down >= 2.2:
+                            self._lb_v_mono_cap = max(2.2, min(v_hold_down, vz_down))
+                            self._lb_h_mono_ref = max(h_vref, 6.0)
+                    else:
+                        v_hold_down = v_hold_legacy
                     vz_hold_des = -v_hold_down
                     az_hold = max(
                         -2.5,
@@ -2603,7 +2661,7 @@ class RtlsController3D:
                 t_min / mass,
                 min(
                     t_max / mass,
-                    (az_net if in_hover_capture else a_ff) + g_loc - float(aero_f[2]) / mass,
+                    (az_net if in_hover_capture else a_ff_b) + g_loc - float(aero_f[2]) / mass,
                 ),
             )
 

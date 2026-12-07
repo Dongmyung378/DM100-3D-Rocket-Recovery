@@ -287,6 +287,9 @@ public:
     mutable double last_ig_divert_w_{0.0};
     bool has_hc_started_{false};
     double hc_started_s_{0.0};
+    double lb_v_mono_cap_{1e9};
+    double lb_h_mono_ref_{0.0};
+    bool hc_rescue_latched_{false};
     bool has_fdir_status_{false};
     abi::FdirStatus3DCpp fdir_status_{};
     bool has_land_mask_7_{false};
@@ -3427,14 +3430,35 @@ private:
             }
             max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
         } else {
+            if (h_vref > 70.0) {
+                lb_v_mono_cap_ = 1e9;
+                lb_h_mono_ref_ = 0.0;
+                hc_rescue_latched_ = false;
+            }
             const double a_ff = a_lo + (a_hi - a_lo) * (h_c / h_shape);
+            double v_ref_b = v_stage_b_cap;
+            double a_ff_b = a_ff;
+            if (vehicle.use_v50_full_thermo_tvc && (!is_abort) && (!hc_rescue_latched_) &&
+                h_vref <= 52.0 && h_vref > 1.0 && lb_v_mono_cap_ < 1e8 && lb_h_mono_ref_ > 1.0) {
+                const double a_mono = std::max(
+                    0.22,
+                    (lb_v_mono_cap_ * lb_v_mono_cap_ - v_td * v_td) /
+                        std::max(2.0 * lb_h_mono_ref_, 1.0)
+                );
+                const double v_mono_now =
+                    std::sqrt(v_td * v_td + 2.0 * a_mono * std::max(h_vref, 0.0));
+                if (v_mono_now < v_ref_b) {
+                    v_ref_b = v_mono_now;
+                    a_ff_b = a_mono;
+                }
+            }
             if (vz_down <= 0.78 * v_td) {
                 az_net = -3.5;
             } else {
-                const double k_v = (vz_down > v_stage_b_cap)
+                const double k_v = (vz_down > v_ref_b)
                                        ? (h <= 15.0 ? 2.7 : 2.1)
                                        : (h > 15.0 ? 1.8 : 1.45);
-                az_net = a_ff + k_v * (vz_down - v_stage_b_cap);
+                az_net = a_ff_b + k_v * (vz_down - v_ref_b);
             }
             az_net = clamp_val(az_net, -3.5, a_max_1_net);
 
@@ -3491,16 +3515,49 @@ private:
                     const double v_down_floor =
                         0.75 * smoothstep((t_min_eff_ratio - 0.880) / 0.045);
                     double v_hold_down = 0.0;
+                    double v_hold_legacy = 0.0;
                     if (vehicle.use_v43_hoverslam_sep && (!asds_mode_active_) && h_vref < 23.0) {
-                        v_hold_down = std::max(
+                        v_hold_legacy = std::max(
                             -0.8 + v_down_floor,
                             std::min(v_stage_b_cap, 0.28 * (h_vref - 23.0))
                         );
                     } else {
-                        v_hold_down = std::max(
+                        v_hold_legacy = std::max(
                             -0.8 + v_down_floor,
                             std::min(v_stage_b_cap, std::max(v_down_floor, 0.28 * (h_vref - 25.0)))
                         );
+                    }
+                    if (vehicle.use_v50_full_thermo_tvc) {
+                        const double r_cap_h = std::max(r_xy_h, r_stop_h);
+                        const double v_hc_base = asds_mode_active_ ? 3.3 : 3.8;
+                        const double v_hold_cont = std::min(
+                            v_ref_b,
+                            std::max(v_down_floor, v_hc_base + 0.14 * std::max(0.0, h_vref - 18.0))
+                        );
+                        const double h_latch_top = asds_mode_active_ ? 43.0 : 35.0;
+                        if (w_hold > 0.20 && h_vref <= h_latch_top &&
+                            (r_cap_h > 4.3 || tilt_h_deg > 4.7)) {
+                            hc_rescue_latched_ = true;
+                        }
+                        const double h_low_c = asds_mode_active_ ? 22.5 : 21.0;
+                        const double err_low_c = asds_mode_active_ ? 2.4 : 2.6;
+                        const double w_r_h = smoothstep((r_cap_h - 4.2) / 2.2);
+                        const double w_low_h =
+                            smoothstep((h_low_c - h_vref) / 4.0) *
+                            smoothstep((align_err_h - err_low_c) / 1.5);
+                        const double w_tl_h = smoothstep((tilt_h_deg - 4.6) / 2.0);
+                        const double w_rescue =
+                            hc_rescue_latched_ ? 1.0 : std::max({w_r_h, w_low_h, w_tl_h});
+                        v_hold_down = (1.0 - w_rescue) * v_hold_cont + w_rescue * v_hold_legacy;
+                        if (hc_rescue_latched_ || w_rescue > 0.60) {
+                            lb_v_mono_cap_ = 1e9;
+                            lb_h_mono_ref_ = 0.0;
+                        } else if (w_hold > 0.12 && w_rescue < 0.45 && vz_down >= 2.2) {
+                            lb_v_mono_cap_ = std::max(2.2, std::min(v_hold_down, vz_down));
+                            lb_h_mono_ref_ = std::max(h_vref, 6.0);
+                        }
+                    } else {
+                        v_hold_down = v_hold_legacy;
                     }
                     const double vz_hold_des = -v_hold_down;
                     const double az_hold =
@@ -3517,7 +3574,7 @@ private:
             }
 
             a_t_sm = clamp_val(
-                (in_hover_capture ? az_net : a_ff) + g_loc - aero_f[2] / mass,
+                (in_hover_capture ? az_net : a_ff_b) + g_loc - aero_f[2] / mass,
                 t_min / mass,
                 t_max / mass
             );
