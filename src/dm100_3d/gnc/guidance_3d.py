@@ -4788,7 +4788,7 @@ class RtlsController3D:
                 )
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else (
-                    19_500.0
+                    19_000.0
                     if (
                         self.vehicle.use_v50_full_thermo_tvc
                         and (not self._asds_mode_active)
@@ -4872,7 +4872,7 @@ class RtlsController3D:
                     )
                     err_lead = err_xy + 3.2 * self._eb_iip_vel_xy_m_s
                     k_eb = (
-                        (-0.023 if self._asds_mode_active else -0.018)
+                        (-0.023 if self._asds_mode_active else -0.017)
                         if self.vehicle.use_v50_full_thermo_tvc
                         else (-0.022 if self._asds_mode_active else -0.012)
                     )
@@ -5005,7 +5005,7 @@ class RtlsController3D:
                 d_ret = self._retro_dir(v_air, 20.0)
                 h_above = max(h - h_ignite, 150.0)
                 k_gl_base = (
-                    (0.120 if self._asds_mode_active else 0.150)
+                    (0.120 if self._asds_mode_active else 0.145)
                     if self.vehicle.use_v50_full_thermo_tvc
                     else 0.11
                 )
@@ -5026,7 +5026,7 @@ class RtlsController3D:
                     )
                 )
                 gl_max_a_eff = (
-                    18.0 if self.vehicle.use_v50_full_thermo_tvc else s.glide_max_alpha_deg
+                    17.5 if self.vehicle.use_v50_full_thermo_tvc else s.glide_max_alpha_deg
                 )
                 hi_z_cap = 6.0 + (gl_max_a_eff - 6.0) * (
                     1.0
@@ -5063,7 +5063,7 @@ class RtlsController3D:
                         10.5 * (1.0 - _smoothstep((q_pa - 6_000.0) / 3_000.0)) * r_safe_asds
                     )
                     qcap_rtls_lift = (
-                        15.0 - 5.0 * _smoothstep((q_pa - 6_000.0) / 6_500.0)
+                        14.5 - 4.5 * _smoothstep((q_pa - 6_000.0) / 6_500.0)
                     ) * r_safe_rtls
                     q_cap = min(
                         hi_z_cap,
@@ -5094,7 +5094,7 @@ class RtlsController3D:
                             q_cap -= 1.1 * _smoothstep((q_pa - 11_500.0) / 4_500.0)
                             q_cap = max(0.0, q_cap * (1.0 - 0.94 * w_trans_gl))
                             if h < 8_500.0 and q_pa < 11_500.0:
-                                q_cap = max(q_cap, min(hi_z_cap, 4.6 + (13.0 - 4.6) * r_safe_rtls))
+                                q_cap = max(q_cap, min(hi_z_cap, 4.6 + (12.0 - 4.6) * r_safe_rtls))
                         else:
                             q_cap -= 1.85 * _smoothstep((q_pa - 10_500.0) / 4_000.0)
                             q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl))

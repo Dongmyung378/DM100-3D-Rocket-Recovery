@@ -1129,7 +1129,7 @@ public:
                                                        : std::min(s.entry_q_cutoff_pa, 18'000.0))
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
                         est.main_propellant_kg > 5'000.0)
-                           ? 19'500.0
+                           ? 19'000.0
                            : s.entry_q_cutoff_pa);
             if ((pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
                 est.pos_enu_m[2] <= 11'000.0) {
@@ -1189,7 +1189,7 @@ public:
                             : smoothstep((pq - (s.entry_q_cutoff_pa + 1'500.0)) / 7'500.0);
                     const double k_eb =
                         vehicle.use_v50_full_thermo_tvc
-                            ? (asds_mode_active_ ? -0.023 : -0.018)
+                            ? (asds_mode_active_ ? -0.023 : -0.017)
                             : (asds_mode_active_ ? -0.022 : -0.012);
                     raw_st = {
                         k_eb * (err_xy[0] + 3.2 * eb_iip_vel_xy_m_s_[0]) * q_taper * eb_ramp,
@@ -1319,7 +1319,7 @@ public:
                 const Vec3 d_ret = retro_dir(v_air, 20.0);
                 const double h_above = std::max(h - h_ignite, 150.0);
                 const double k_gl_base =
-                    vehicle.use_v50_full_thermo_tvc ? (asds_mode_active_ ? 0.120 : 0.150) : 0.11;
+                    vehicle.use_v50_full_thermo_tvc ? (asds_mode_active_ ? 0.120 : 0.145) : 0.11;
                 const double k_gl = clamp_val(
                     k_gl_base * (5'000.0 / std::max(h_above, 1'500.0)),
                     0.07,
@@ -1332,7 +1332,7 @@ public:
                                ? smoothstep((h - (h_ignite + 460.0)) / 520.0)
                                : smoothstep((h - (h_ignite + 280.0)) / 420.0));
                 const double gl_max_a_eff =
-                    vehicle.use_v50_full_thermo_tvc ? 18.0 : s.glide_max_alpha_deg;
+                    vehicle.use_v50_full_thermo_tvc ? 17.5 : s.glide_max_alpha_deg;
                 const double hi_z_cap =
                     6.0 + (gl_max_a_eff - 6.0) *
                               (1.0 - smoothstep((est.pos_enu_m[2] -
@@ -1359,7 +1359,7 @@ public:
                     const double qcap_asds_lift =
                         10.5 * (1.0 - smoothstep((q_pa - 6'000.0) / 3'000.0)) * r_safe_asds;
                     const double qcap_rtls_lift =
-                        (15.0 - 5.0 * smoothstep((q_pa - 6'000.0) / 6'500.0)) * r_safe_rtls;
+                        (14.5 - 4.5 * smoothstep((q_pa - 6'000.0) / 6'500.0)) * r_safe_rtls;
                     q_cap = std::min(
                         hi_z_cap,
                         asds_mode_active_
@@ -1384,7 +1384,7 @@ public:
                             q_cap = std::max(0.0, q_cap * (1.0 - 0.94 * w_trans_gl));
                             if (h < 8'500.0 && q_pa < 11'500.0) {
                                 q_cap = std::max(
-                                    q_cap, std::min(hi_z_cap, 4.6 + (13.0 - 4.6) * r_safe_rtls)
+                                    q_cap, std::min(hi_z_cap, 4.6 + (12.0 - 4.6) * r_safe_rtls)
                                 );
                             }
                         } else {
