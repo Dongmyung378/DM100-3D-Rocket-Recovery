@@ -2512,12 +2512,14 @@ class RtlsController3D:
                 and self._lb_v_mono_cap < 1e8
                 and self._lb_h_mono_ref > 1.0
             ):
+                v_td_m = max(v_td, 0.80) if self._asds_mode_active else v_td
+                a_mono_min = 0.35 if self._asds_mode_active else 0.22
                 a_mono = max(
-                    0.22,
-                    (self._lb_v_mono_cap * self._lb_v_mono_cap - v_td * v_td)
+                    a_mono_min,
+                    (self._lb_v_mono_cap * self._lb_v_mono_cap - v_td_m * v_td_m)
                     / max(2.0 * self._lb_h_mono_ref, 1.0),
                 )
-                v_mono_now = sqrt(v_td * v_td + 2.0 * a_mono * max(h_vref, 0.0))
+                v_mono_now = sqrt(v_td_m * v_td_m + 2.0 * a_mono * max(h_vref, 0.0))
                 if v_mono_now < v_ref_b:
                     v_ref_b = v_mono_now
                     a_ff_b = a_mono
@@ -2616,16 +2618,18 @@ class RtlsController3D:
                         )
                     if self.vehicle.use_v50_full_thermo_tvc:
                         r_cap_h = max(r_xy_h, r_stop_h)
-                        v_hc_base = 3.3 if self._asds_mode_active else 3.8
+                        v_hc_base = 3.5 if self._asds_mode_active else 3.8
                         v_hold_cont = min(
                             v_ref_b,
                             max(v_down_floor, v_hc_base + 0.14 * max(0.0, h_vref - 18.0)),
                         )
                         h_latch_top = 43.0 if self._asds_mode_active else 35.0
+                        r_latch_c = 3.9 if self._asds_mode_active else 4.3
+                        tl_latch_c = 4.4 if self._asds_mode_active else 4.7
                         if (
                             w_hold > 0.20
                             and h_vref <= h_latch_top
-                            and (r_cap_h > 4.3 or tilt_h_deg > 4.7)
+                            and (r_cap_h > r_latch_c or tilt_h_deg > tl_latch_c)
                         ):
                             self._hc_rescue_latched = True
                         h_low_c = 22.5 if self._asds_mode_active else 21.0
@@ -2640,7 +2644,11 @@ class RtlsController3D:
                         if self._hc_rescue_latched or w_rescue > 0.60:
                             self._lb_v_mono_cap = 1e9
                             self._lb_h_mono_ref = 0.0
-                        elif w_hold > 0.12 and w_rescue < 0.45 and vz_down >= 2.2:
+                        elif (
+                            w_hold > (0.16 if self._asds_mode_active else 0.12)
+                            and w_rescue < 0.45
+                            and vz_down >= 2.2
+                        ):
                             self._lb_v_mono_cap = max(2.2, min(v_hold_down, vz_down))
                             self._lb_h_mono_ref = max(h_vref, 6.0)
                     else:

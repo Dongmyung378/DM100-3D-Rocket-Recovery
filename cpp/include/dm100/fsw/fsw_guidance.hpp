@@ -3440,13 +3440,15 @@ private:
             double a_ff_b = a_ff;
             if (vehicle.use_v50_full_thermo_tvc && (!is_abort) && (!hc_rescue_latched_) &&
                 h_vref <= 52.0 && h_vref > 1.0 && lb_v_mono_cap_ < 1e8 && lb_h_mono_ref_ > 1.0) {
+                const double v_td_m = asds_mode_active_ ? std::max(v_td, 0.80) : v_td;
+                const double a_mono_min = asds_mode_active_ ? 0.35 : 0.22;
                 const double a_mono = std::max(
-                    0.22,
-                    (lb_v_mono_cap_ * lb_v_mono_cap_ - v_td * v_td) /
+                    a_mono_min,
+                    (lb_v_mono_cap_ * lb_v_mono_cap_ - v_td_m * v_td_m) /
                         std::max(2.0 * lb_h_mono_ref_, 1.0)
                 );
                 const double v_mono_now =
-                    std::sqrt(v_td * v_td + 2.0 * a_mono * std::max(h_vref, 0.0));
+                    std::sqrt(v_td_m * v_td_m + 2.0 * a_mono * std::max(h_vref, 0.0));
                 if (v_mono_now < v_ref_b) {
                     v_ref_b = v_mono_now;
                     a_ff_b = a_mono;
@@ -3529,14 +3531,16 @@ private:
                     }
                     if (vehicle.use_v50_full_thermo_tvc) {
                         const double r_cap_h = std::max(r_xy_h, r_stop_h);
-                        const double v_hc_base = asds_mode_active_ ? 3.3 : 3.8;
+                        const double v_hc_base = asds_mode_active_ ? 3.5 : 3.8;
                         const double v_hold_cont = std::min(
                             v_ref_b,
                             std::max(v_down_floor, v_hc_base + 0.14 * std::max(0.0, h_vref - 18.0))
                         );
                         const double h_latch_top = asds_mode_active_ ? 43.0 : 35.0;
+                        const double r_latch_c = asds_mode_active_ ? 3.9 : 4.3;
+                        const double tl_latch_c = asds_mode_active_ ? 4.4 : 4.7;
                         if (w_hold > 0.20 && h_vref <= h_latch_top &&
-                            (r_cap_h > 4.3 || tilt_h_deg > 4.7)) {
+                            (r_cap_h > r_latch_c || tilt_h_deg > tl_latch_c)) {
                             hc_rescue_latched_ = true;
                         }
                         const double h_low_c = asds_mode_active_ ? 22.5 : 21.0;
@@ -3552,7 +3556,8 @@ private:
                         if (hc_rescue_latched_ || w_rescue > 0.60) {
                             lb_v_mono_cap_ = 1e9;
                             lb_h_mono_ref_ = 0.0;
-                        } else if (w_hold > 0.12 && w_rescue < 0.45 && vz_down >= 2.2) {
+                        } else if (w_hold > (asds_mode_active_ ? 0.16 : 0.12) &&
+                                   w_rescue < 0.45 && vz_down >= 2.2) {
                             lb_v_mono_cap_ = std::max(2.2, std::min(v_hold_down, vz_down));
                             lb_h_mono_ref_ = std::max(h_vref, 6.0);
                         }
