@@ -1250,6 +1250,9 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("asds_touchdown_heave_m") = r.asds_touchdown_heave_m;
     plant_obj.attr("asds_touchdown_heave_vel_m_s") = r.asds_touchdown_heave_vel_m_s;
     plant_obj.attr("asds_ocean_contact") = r.asds_ocean_contact;
+    plant_obj.attr("octagrabber_engaged") = r.octagrabber_engaged;
+    plant_obj.attr("octagrabber_engage_time_s") =
+        r.octagrabber_engaged ? nb::cast(r.octagrabber_engage_time_s) : nb::none();
     plant_obj.attr("hold_down_clamped") = r.hold_down_clamped;
     plant_obj.attr("pad_abort_triggered") = r.pad_abort_triggered;
     plant_obj.attr("min_tower_clearance_m") = r.min_tower_clearance_m;
@@ -1474,7 +1477,20 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
                               rf.deck_omega_enu_rad_s[1],
                               rf.deck_omega_enu_rad_s[2]
                           ))
-                        : nb::none()
+                        : nb::none(),
+                nb::arg("leg_plastic_crush_m") =
+                    rf.has_leg_plastic_crush
+                        ? nb::cast(std::make_tuple(
+                              rf.leg_plastic_crush_m[0],
+                              rf.leg_plastic_crush_m[1],
+                              rf.leg_plastic_crush_m[2],
+                              rf.leg_plastic_crush_m[3]
+                          ))
+                        : nb::none(),
+                nb::arg("tps_temp_k") =
+                    rf.has_tps_temp ? nb::cast(rf.tps_temp_k) : nb::none(),
+                nb::arg("octagrabber_engaged") =
+                    rf.has_octagrabber ? nb::cast(rf.octagrabber_engaged) : nb::none()
             ));
         }
         plant_obj.attr("replay_frames") = frames;

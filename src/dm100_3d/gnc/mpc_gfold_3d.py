@@ -824,9 +824,16 @@ class OnlineGfoldMpc3D:
                 scored_probes.append((rank, wave_pen, tf_cl, p_p, v_p, n_p))
             scored_probes.sort(key=lambda item: item[0])
 
-            for idx_p, (_, wave_pen, tf_cl, p_p, v_p, n_p) in enumerate(scored_probes[:3]):
+            max_det_probes = 2 if self.cfg.deterministic_asds_probes else 3
+            for idx_p, (_, wave_pen, tf_cl, p_p, v_p, n_p) in enumerate(
+                scored_probes[:max_det_probes]
+            ):
                 el_ms = (perf_counter() - t_all) * 1000.0
                 if self.cfg.deterministic_asds_probes:
+                    # 100% deterministic early-accept: if top-ranked wave-calm probe is already
+                    # lossless-optimal with low wave penalty (zero wall-clock branching!), accept.
+                    if idx_p > 0 and best is not None and best_score < (best.fuel_burned_kg + 12.0):
+                        break
                     if idx_p > 0 and el_ms > 45.0:
                         break
                 elif idx_p > 0 and ((best is not None and el_ms > 5.0) or el_ms > 7.5):

@@ -153,14 +153,8 @@ def _profile_real_wet_asds_flight() -> dict[str, Any]:
     """Run a real closed-loop 6DOF DM100-R Wet ASDS flight and time every 50 Hz FSW tick."""
     veh = DM100VehicleConfig.dm100_r()
     scen = Scenario3D(name="dm100r-wcet-wet-asds-ss3", seed=4201)
-    pv2_base = PhysicsV2Config.asds_wet_v31(sea_state=3, wave_seed=4201)
-    pv2 = PhysicsV2Config(
-        **{
-            **{f: getattr(pv2_base, f) for f in pv2_base.__dataclass_fields__},
-            "tps_thermal_enabled": True,
-        }
-    )
-    gv2 = GncV2Config.asds_wet_v31()
+    pv2 = PhysicsV2Config.dm100r_asds_wet_v51(sea_state=3, wave_seed=4201)
+    gv2 = GncV2Config.dm100r_asds_wet_v51()
     scfg = SimConfig3D(
         seed=4201,
         sensor_seed=5201,
@@ -381,7 +375,7 @@ def main() -> None:
             color="#9467bd",
             linestyle=":",
             linewidth=1.6,
-            label=f"Init 5-Probe Lock ({mpc_tick_ms[0]:.1f} ms / 500 ms)",
+            label=f"Init 2-Probe Lock ({mpc_tick_ms[0]:.1f} ms / 500 ms)",
         )
     ax.axvline(20.0, color="#d62728", linestyle="--", linewidth=1.8, label="50 Hz Frame (20.0 ms)")
     s_trk = payload["mpc_tracking_tick"]
@@ -399,7 +393,7 @@ def main() -> None:
         0.54,
         0.72,
         f"Track p50: {s_trk['p50_ms']:.2f} ms\nTrack Max: {s_trk['max_ms']:.2f} ms\n"
-        f"5-Probe Init: {s_c['max_ms']:.2f} ms\n"
+        f"Init Lock: {s_c['max_ms']:.2f} ms\n"
         f"2 Hz (500ms) Margin: {s_c['deadline_margin_pct']:.1f}%",
         transform=ax.transAxes,
         ha="center",
@@ -410,7 +404,7 @@ def main() -> None:
     ax.legend(loc="upper center", fontsize=7.6)
 
     fig.suptitle(
-        f"DM100 3D v4.2.0 Real-Flight Wet ASDS FSW (ABI {abi_ver})"
+        f"DM100-R v5.1.0 Real-Flight Wet ASDS FSW (ABI {abi_ver})"
         " — 50 Hz WCET & Native Binary UDP SIL",
         fontsize=11.8,
         fontweight="bold",

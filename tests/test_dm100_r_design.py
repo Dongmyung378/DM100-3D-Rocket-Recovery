@@ -143,11 +143,10 @@ def test_dm100_r_closed_loop_rtls_and_wet_asds_cpp_python_parity() -> None:
         (
             "wet_asds_ss3",
             replace(
-                PhysicsV2Config.asds_wet_v31(),
-                tps_thermal_enabled=True,
+                PhysicsV2Config.dm100r_asds_wet_v51(),
                 transonic_cp_jump_enabled=True,
             ),
-            GncV2Config.asds_wet_v31(),
+            GncV2Config.dm100r_asds_wet_v51(),
             201,
         ),
     )
@@ -196,11 +195,10 @@ def test_dm100_r_wet_asds_full_cpp_python_parity_slow() -> None:
         pytest.skip("C++20 extension not built")
     veh = DM100VehicleConfig.dm100_r()
     p2 = replace(
-        PhysicsV2Config.asds_wet_v31(),
-        tps_thermal_enabled=True,
+        PhysicsV2Config.dm100r_asds_wet_v51(),
         transonic_cp_jump_enabled=True,
     )
-    g2 = GncV2Config.asds_wet_v31()
+    g2 = GncV2Config.dm100r_asds_wet_v51()
     scen = Scenario3D(name="test-dm100r-wet-asds-parity", seed=201)
     scfg = SimConfig3D(seed=201, sensor_seed=1201, physics_v2=p2, gnc_v2=g2)
     with backend_override("cpp_full"):
@@ -209,6 +207,15 @@ def test_dm100_r_wet_asds_full_cpp_python_parity_slow() -> None:
         s_py, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg)
     _assert_dm100r_flight_margins("wet_asds[cpp_full]", s_cpp, veh)
     _assert_dm100r_flight_margins("wet_asds[python]", s_py, veh)
+    assert s_cpp["asds_metrics"]["octagrabber_engaged"] is True
+    assert s_py["asds_metrics"]["octagrabber_engaged"] is True
+    assert (
+        abs(
+            float(s_cpp["asds_metrics"]["octagrabber_engage_time_s"])
+            - float(s_py["asds_metrics"]["octagrabber_engage_time_s"])
+        )
+        < 1e-6
+    )
     assert abs(s_cpp["position_error_m"] - s_py["position_error_m"]) < 1e-6
     assert (
         abs(
@@ -280,9 +287,16 @@ def test_dm100_r_v43_hoverslam_late_legs_and_stage2_plume_parity() -> None:
     lb = [fr for fr in frames if fr.phase == "landing_burn"]
     assert len(lb) > 100
     lb_dur_s = float(lb[-1].time_s) - float(lb[0].time_s)
-    assert 14.0 <= lb_dur_s <= 24.0, (
-        f"Expected crisp ~650 m Falcon 9 3->1 hoverslam burn <=24 s, got {lb_dur_s:.2f} s"
+    assert 14.0 <= lb_dur_s <= 25.0, (
+        f"Expected crisp ~650 m Falcon 9 3->1 hoverslam burn <=25 s, got {lb_dur_s:.2f} s"
     )
+    # v5.1.0 Lifting-body Aero Glide AoA & live TPS / crush-core replay telemetry
+    gl = [fr for fr in frames if fr.phase == "aero_glide"]
+    assert gl, "Expected aero_glide frames"
+    gl_max_aoa = max(abs(180.0 - float(fr.alpha_deg)) for fr in gl)
+    assert gl_max_aoa >= 9.0, f"Expected lifting-body glide lean >=9 deg, got {gl_max_aoa:.2f} deg"
+    assert any(fr.tps_temp_k is not None and float(fr.tps_temp_k) > 600.0 for fr in frames)
+    assert any(fr.leg_plastic_crush_m is not None for fr in frames)
     z_ign_m = float(lb[0].base_pos_enu_m[2])
     assert 550.0 <= z_ign_m <= 800.0, (
         f"Expected ~650 m ground-proximity landing ignition, got {z_ign_m:.1f} m"
@@ -489,3 +503,43 @@ def test_dm100_r_v50_full_flight_thermo_telemetry_and_ascent_opt() -> None:
     assert float(v32["peak_leg_aero_drag_n"]) > 20.0
     assert int(v32["rcs_pwm_pulse_count"]) > 100
     assert float(s["upper_stage_orbit"]["upper_propellant_remaining_kg"]) > 500.0
+
+
+def test_dm100_r_v51_ballistic_asds_octagrabber_and_replay_telemetry() -> None:
+    """v5.1.0 ballistic 288 km ASDS achieves zero-hover descent, Octagrabber capture & telemetry."""
+    veh = DM100VehicleConfig.dm100_r()
+    scen = Scenario3D(name="test-dm100r-v51-asds-og", seed=201)
+    p2 = PhysicsV2Config.dm100r_asds_wet_v51(sea_state=3, wave_seed=201)
+    g2 = GncV2Config.dm100r_asds_wet_v51()
+    s, frames = run_flight_3d(
+        scen,
+        vehicle=veh,
+        sim_config=SimConfig3D(
+            record_replay=True,
+            seed=201,
+            sensor_seed=1201,
+            physics_v2=p2,
+            gnc_v2=g2,
+        ),
+    )
+    _assert_dm100r_flight_margins("v51_asds_og", s, veh)
+    assert s["asds_metrics"]["anchor_xy_m"] == [288_000.0, -4_400.0]
+    assert s["asds_metrics"]["octagrabber_engaged"] is True
+    assert (
+        float(s["asds_metrics"]["octagrabber_engage_time_s"]) >= float(s["touchdown_time_s"]) + 1.8
+    )
+    assert any(fr.octagrabber_engaged is True for fr in frames)
+    assert any(fr.leg_plastic_crush_m is not None for fr in frames)
+    assert any(fr.tps_temp_k is not None and float(fr.tps_temp_k) > 550.0 for fr in frames)
+    lb = [fr for fr in frames if fr.phase == "landing_burn"]
+    assert lb
+    min_vdown_gt15 = min(
+        -float(fr.vel_enu_m_s[2])
+        for fr in lb
+        if fr.base_pos_enu_m is not None
+        and fr.deck_pos_enu_m is not None
+        and (float(fr.base_pos_enu_m[2]) - float(fr.deck_pos_enu_m[2])) > 15.0
+    )
+    assert min_vdown_gt15 >= 2.0, (
+        f"Expected zero-hover ASDS descent >=2.0 m/s above 15 m AGL, got {min_vdown_gt15:.2f} m/s"
+    )

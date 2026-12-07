@@ -193,7 +193,11 @@ def validate_replay_payload(payload: dict[str, Any], *, quat_tol: float = 1e-4) 
                 raise ValueError(f"Frame {idx} upper_quat_wxyz norm {uq_norm} deviates from 1.0")
 
         # Optional v2 per-frame field validation
-        for opt_key, expected_len in (("engine_throttles_7", 7), ("flex_tip_deflection_m", 2)):
+        for opt_key, expected_len in (
+            ("engine_throttles_7", 7),
+            ("flex_tip_deflection_m", 2),
+            ("leg_plastic_crush_m", 4),
+        ):
             opt_vec = frame.get(opt_key)
             if opt_vec is not None:
                 if not isinstance(opt_vec, list) or len(opt_vec) != expected_len:
@@ -203,7 +207,7 @@ def validate_replay_payload(payload: dict[str, Any], *, quat_tol: float = 1e-4) 
                 if not all(isfinite(float(v)) for v in opt_vec):
                     raise ValueError(f"Frame {idx} field {opt_key!r} contains non-finite value")
 
-        for scalar_key in ("mpc_solve_ms", "ground_effect_force_n"):
+        for scalar_key in ("mpc_solve_ms", "ground_effect_force_n", "tps_temp_k"):
             s_val = frame.get(scalar_key)
             if s_val is not None:
                 fv = float(s_val)
@@ -212,9 +216,10 @@ def validate_replay_payload(payload: dict[str, Any], *, quat_tol: float = 1e-4) 
                         f"Frame {idx} field {scalar_key!r} must be finite and >= 0 (got {fv})"
                     )
 
-        gb_val = frame.get("gps_blackout")
-        if gb_val is not None and not isinstance(gb_val, bool):
-            raise ValueError(f"Frame {idx} field 'gps_blackout' must be a bool")
+        for bool_key in ("gps_blackout", "octagrabber_engaged"):
+            b_val = frame.get(bool_key)
+            if b_val is not None and not isinstance(b_val, bool):
+                raise ValueError(f"Frame {idx} field {bool_key!r} must be a bool")
 
         fdir_val = frame.get("fdir_state")
         if fdir_val is not None and not isinstance(fdir_val, str):
