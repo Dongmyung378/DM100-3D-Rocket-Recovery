@@ -13,6 +13,7 @@ Writes `docs/results/v40_fsw_wcet_profile.json` and `docs/results/charts/v40_fsw
 
 from __future__ import annotations
 
+import gc
 import json
 from math import radians
 from pathlib import Path
@@ -174,7 +175,12 @@ def _profile_real_wet_asds_flight() -> dict[str, Any]:
         gnc_v2=gv2,
     )
     proxy = _RealFlightWcEtControllerProxy(inner)
-    summary, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg, controller=proxy)
+    gc.collect()
+    gc.disable()
+    try:
+        summary, _ = run_flight_3d(scen, vehicle=veh, sim_config=scfg, controller=proxy)
+    finally:
+        gc.enable()
     return {
         "scenario": scen.name,
         "outcome": summary.get("outcome"),

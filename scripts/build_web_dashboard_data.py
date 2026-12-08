@@ -337,9 +337,13 @@ def main() -> None:
     args = parser.parse_args()
 
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    replays_repo_ref = "95c7c8b"
     if args.replays_json is not None:
         print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
-        replays = json.loads(args.replays_json.read_text(encoding="utf-8"))["replays"]
+        raw_rep = json.loads(args.replays_json.read_text(encoding="utf-8"))
+        replays = raw_rep["replays"]
+        if raw_rep.get("repo_ref"):
+            replays_repo_ref = str(raw_rep["repo_ref"])[:7]
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
@@ -361,10 +365,10 @@ def main() -> None:
             ),
         )
 
-        # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + 5-Zone TPS
-        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[21]
-        # at DM100-R's natural 288 km ballistic barge station.
-        asds_ss4_idx = 21
+        # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 Terminal Deck Gust + 5-Zone TPS + Octagrabber
+        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[19]
+        # (asds-20-ss4-gust-terminal-deck) at DM100-R's natural 288 km ballistic barge station.
+        asds_ss4_idx = 19
         asds_ss4_scen = get_validation_suite("edge-asds")[asds_ss4_idx]
         asds_ss4_phys_raw = _enable_dm100r_tps(
             asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31()
@@ -434,7 +438,7 @@ def main() -> None:
             "dm100r_asds_ss4": {
                 "title": ("DM100-R v5.1.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
                 "subtitle": (
-                    "288 km Natural Ballistic Barge (4.4 s Trim BB, +814 kg Margin) + "
+                    "288 km Natural Ballistic Barge (2.9 s Trim BB, 92.2% Prop) + "
                     "6DOF JONSWAP SS4 + Zero-Hover Descent + Octagrabber Capture + 5-Zone TPS"
                 ),
                 "environment": "asds_ocean",
@@ -508,7 +512,7 @@ def main() -> None:
 
     bundle = {
         "version": "5.1.0-dm100r",
-        "repo_ref": "v5.1.0",
+        "repo_ref": replays_repo_ref,
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,
