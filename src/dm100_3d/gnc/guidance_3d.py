@@ -2279,7 +2279,11 @@ class RtlsController3D:
             max(a_lo_safe + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk)),
         )
         if self._asds_mode_active:
-            v_td = 0.28 if self.gnc_v2.use_block2_margin_hardening else 0.35
+            v_td = (
+                (0.32 + 0.46 * _smoothstep((-float(v_d[2]) - 0.04) / 0.52))
+                if self.vehicle.use_v50_full_thermo_tvc
+                else (0.28 if self.gnc_v2.use_block2_margin_hardening else 0.35)
+            )
         else:
             v_td = (
                 0.38
@@ -2592,7 +2596,11 @@ class RtlsController3D:
                     h_hc_top = (44.0 + 21.0 * wd) if self._asds_mode_active else (34.0 + 31.0 * wd)
                     h_hc_span = (16.0 + 19.0 * wd) if self._asds_mode_active else (10.0 + 25.0 * wd)
                     err_hc_thr = (
-                        (2.20 - 1.35 * wd)
+                        (
+                            (1.55 - 0.70 * wd)
+                            if self.vehicle.use_v50_full_thermo_tvc
+                            else (2.20 - 1.35 * wd)
+                        )
                         if self._asds_mode_active
                         else (
                             (1.40 - 0.55 * wd)
@@ -2621,7 +2629,7 @@ class RtlsController3D:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
                     if (
                         self.vehicle.use_v43_hoverslam_sep
-                        and (not self._asds_mode_active)
+                        and (self.vehicle.use_v50_full_thermo_tvc or (not self._asds_mode_active))
                         and h_vref < 23.0
                     ):
                         v_hold_legacy = max(
@@ -2641,7 +2649,7 @@ class RtlsController3D:
                             max(v_down_floor, v_hc_base + 0.14 * max(0.0, h_vref - 18.0)),
                         )
                         h_latch_top = 43.0 if self._asds_mode_active else 35.0
-                        r_latch_c = 3.9 if self._asds_mode_active else 4.3
+                        r_latch_c = 3.4 if self._asds_mode_active else 4.3
                         tl_latch_c = 4.4 if self._asds_mode_active else 4.7
                         if (
                             w_hold > 0.20
@@ -2650,7 +2658,7 @@ class RtlsController3D:
                         ):
                             self._hc_rescue_latched = True
                         h_low_c = 22.5 if self._asds_mode_active else 21.0
-                        err_low_c = 2.4 if self._asds_mode_active else 1.80
+                        err_low_c = 1.75 if self._asds_mode_active else 1.80
                         w_r_h = _smoothstep((r_cap_h - 4.2) / 2.2)
                         w_low_h = _smoothstep((h_low_c - h_vref) / 4.0) * _smoothstep(
                             (align_err_h - err_low_c) / 1.5
@@ -3019,7 +3027,6 @@ class RtlsController3D:
                 raw_wt = np.clip(-a_wind_xy / max(a_t_sm, 5.0), -raw_wt_cap, raw_wt_cap)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
-                    and (not self._asds_mode_active)
                     and (self._vb_started_s is not None)
                     and (est.time_s - self._vb_started_s) < 1e-6
                 ):
@@ -3137,8 +3144,11 @@ class RtlsController3D:
                         ) * _smoothstep((h_vref - 1.5) / 2.5)
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     v_vb_nrm = float(np.linalg.norm(v_err_v5))
-                    w_v_brk = _smoothstep((v_vb_nrm - 0.12) / 0.22) * _smoothstep(
-                        (h_vref - 0.25) / 1.6
+                    w_v_brk = (
+                        _smoothstep((v_vb_nrm - 0.10) / 0.18) * _smoothstep((h_vref - 0.10) / 1.0)
+                        if self._asds_mode_active
+                        else _smoothstep((v_vb_nrm - 0.12) / 0.22)
+                        * _smoothstep((h_vref - 0.25) / 1.6)
                     )
                     w_v_hi = (
                         _smoothstep((v_vb_nrm - 0.20) / 0.24)
@@ -3223,10 +3233,13 @@ class RtlsController3D:
                     wt_taper = 1.0
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper + th_vb_mid + th_v_brake_v5
                 if self._asds_mode_active:
-                    # Smoothly match causal deck normal below 26 m so all 4 legs touch down nearly
-                    # simultaneously on a pitching/rolling barge deck (capped <= 1.8 deg so VB
-                    # gimbal lateral authority never saturates in strong SS4 surface winds).
-                    w_n_align = _smoothstep((26.0 - h_vref) / 14.0)
+                    # Smoothly match causal deck normal below 14 m (v5.1.0) / 26 m (legacy) so all
+                    # 4 legs touch down nearly simultaneously without accumulating wave-roll drift.
+                    w_n_align = (
+                        _smoothstep((14.0 - h_vref) / 8.0)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else _smoothstep((26.0 - h_vref) / 14.0)
+                    )
                     d_tilt_raw = np.array(
                         [
                             atan2(float(n_d[0]), max(float(n_d[2]), 0.5)),
@@ -3235,12 +3248,17 @@ class RtlsController3D:
                         dtype=np.float64,
                     )
                     d_tilt = d_tilt_raw.copy()
+                    v_dn_spd = float(np.linalg.norm(v_xy))
+                    dt_lim_rad = radians(
+                        (1.75 - 0.70 * _smoothstep((v_dn_spd - 0.16) / 0.14))
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else 1.80
+                    )
                     dt_nrm = float(np.linalg.norm(d_tilt))
-                    if dt_nrm > radians(1.80) and dt_nrm > 1e-12:
-                        d_tilt *= radians(1.80) / dt_nrm
+                    if dt_nrm > dt_lim_rad and dt_nrm > 1e-12:
+                        d_tilt *= dt_lim_rad / dt_nrm
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        v_dn_spd = float(np.linalg.norm(v_xy))
-                        w_n_align *= 1.0 - 0.55 * _smoothstep((v_dn_spd - 0.22) / 0.28)
+                        w_n_align *= 1.0 - 0.85 * _smoothstep((v_dn_spd - 0.12) / 0.20)
                         wt_nrm_al = float(np.linalg.norm(self._vb_wind_trim_xy))
                         if wt_nrm_al > radians(0.6) and (
                             float(
@@ -3259,10 +3277,14 @@ class RtlsController3D:
                         + d_tilt * w_n_align
                     )
                     if self.vehicle.use_v50_full_thermo_tvc:
-                        # Keep deck-relative touchdown tilt inside 1.65 deg (< 3.0 deg)
+                        # Bound deck-relative tilt while keeping velocity brake headroom
                         rel_d = vb_dir_xy - d_tilt_raw
                         rel_nrm = float(np.linalg.norm(rel_d))
-                        rel_cap = radians(1.65 + 0.85 * _smoothstep((h_vref - 4.5) / 5.0))
+                        rel_cap = radians(
+                            1.95
+                            + 0.85 * _smoothstep((h_vref - 4.5) / 5.0)
+                            + 0.80 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
+                        )
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
                             vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)
                 vb_cap_deg = (
@@ -3275,8 +3297,12 @@ class RtlsController3D:
                         else 0.0
                     )
                     + (
-                        1.20 * _smoothstep((v_xy_mag_now - 0.18) / 0.28)
-                        if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                        (
+                            1.20 * _smoothstep((v_xy_mag_now - 0.18) / 0.28)
+                            if (not self._asds_mode_active)
+                            else 0.70 * _smoothstep((v_xy_mag_now - 0.18) / 0.25)
+                        )
+                        if self.vehicle.use_v50_full_thermo_tvc
                         else 0.0
                     )
                 )
@@ -3853,7 +3879,17 @@ class RtlsController3D:
             if self._asds_mode_active:
                 if self.gnc_v2.use_block2_margin_hardening:
                     land_rate_lim = 2.8 + 3.2 * _smoothstep((h_vref - 2.00) / 4.50)
-                    land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
+                    land_fb_rate_lim = (
+                        (
+                            0.05
+                            + 3.95 * _smoothstep((h_vref - 1.35) / 3.80)
+                            + 0.32
+                            * _smoothstep((hypot(v_rel_xy[0], v_rel_xy[1]) - 0.16) / 0.18)
+                            * _smoothstep((h_vref - 0.10) / 0.45)
+                        )
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else (0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50))
+                    )
                     if self.vehicle.use_v50_full_thermo_tvc:
                         rel_tl_now = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
                         if rel_tl_now > 2.25:
@@ -3927,7 +3963,11 @@ class RtlsController3D:
 
         om_ff_b = (0.0, 0.0, 0.0)
         if self._asds_mode_active and vertical_body:
-            w_om_ff = _smoothstep((26.0 - h_vref) / 14.0)
+            w_om_ff = (
+                _smoothstep((10.0 - h_vref) / 6.0)
+                if self.vehicle.use_v50_full_thermo_tvc
+                else _smoothstep((26.0 - h_vref) / 14.0)
+            )
             om_dk_b = r_wb.T @ np.asarray(om_d_w, dtype=np.float64)
             om_ff_lim = radians(2.35 if self.gnc_v2.use_block2_margin_hardening else 1.18)
             om_ff_b = (
