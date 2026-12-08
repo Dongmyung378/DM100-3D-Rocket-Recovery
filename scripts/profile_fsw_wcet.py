@@ -344,27 +344,28 @@ def main() -> None:
         alpha=0.78,
         label="Native C++20 DM42 UDP SIL RTT",
     )
-    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.38)
+    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.28)
     ax.set_xlabel("Tick / Round-Trip Latency [ms]", fontsize=9.5, fontweight="bold")
     ax.set_ylabel("Tick Count", fontsize=9.5, fontweight="bold")
-    ax.set_title("B. Real-Flight FSW & Binary DM42 UDP SIL", fontsize=10.5, fontweight="bold")
+    ax.set_title("B. Harness FSW & Binary DM42 UDP SIL", fontsize=10.5, fontweight="bold", pad=28)
     ax.grid(axis="y", alpha=0.28, linestyle=":")
     s_fsw = payload["fsw_50hz_tick"]
     s_udp = payload["udp_sil_loopback"]
+    exec_us = float(s_udp.get("fsw_exec_p99_ms") or 0.018) * 1000.0
     ax.text(
         0.96,
-        0.70,
-        f"FSW p99: {s_fsw['p99_ms']:.3f} ms\n"
+        0.94,
+        f"Flight C++ FSW p99: {exec_us:.1f} us\n"
         f"UDP RTT p99: {s_udp['p99_ms']:.3f} ms\n"
-        f"Native C++20: {s_udp['native_cpp_daemon']}\n"
+        f"Python Ref p99: {s_fsw['p99_ms']:.3f} ms\n"
         f"MuJoCo Loaded: {s_udp['fsw_mujoco_loaded']}",
         transform=ax.transAxes,
         ha="right",
         va="top",
-        fontsize=8.1,
+        fontsize=8.0,
         bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "#bbbbbb"},
     )
-    ax.legend(loc="upper right", fontsize=7.8)
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2, fontsize=7.4, frameon=False)
 
     ax = axes[2]
     ax.hist(
@@ -373,7 +374,7 @@ def main() -> None:
         color="#ff7f0e",
         edgecolor="#8c3b00",
         alpha=0.88,
-        label="2 Hz Tracking Solves",
+        label="2 Hz Track Solves",
     )
     if mpc_tick_ms:
         ax.axvline(
@@ -381,38 +382,40 @@ def main() -> None:
             color="#9467bd",
             linestyle=":",
             linewidth=1.6,
-            label=f"Init 2-Probe Lock ({mpc_tick_ms[0]:.1f} ms / 500 ms)",
+            label=f"Init Lock ({mpc_tick_ms[0]:.1f} ms)",
         )
-    ax.axvline(20.0, color="#d62728", linestyle="--", linewidth=1.8, label="50 Hz Frame (20.0 ms)")
+    ax.axvline(20.0, color="#d62728", linestyle="--", linewidth=1.8, label="50 Hz Frame (20 ms)")
     s_trk = payload["mpc_tracking_tick"]
     s_c = payload["combined_peak_tick"]
     x_max = max(21.8, float(s_c["max_ms"]) * 1.15)
     if s_trk["max_ms"] < 20.0:
         ax.axvspan(float(s_trk["max_ms"]), 20.0, color="#2ca02c", alpha=0.07)
     ax.set_xlim(0.0, x_max)
-    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.42)
+    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.28)
     ax.set_xlabel("Real Wet ASDS Moving-Deck MPC Solve [ms]", fontsize=9.5, fontweight="bold")
     ax.set_ylabel("Solve Count", fontsize=9.5, fontweight="bold")
-    ax.set_title("C. Real-Flight 2 Hz Wet ASDS MPC WCET", fontsize=10.5, fontweight="bold")
+    ax.set_title(
+        "C. Async 2 Hz Wet ASDS MPC (500 ms Budget)", fontsize=10.5, fontweight="bold", pad=28
+    )
     ax.grid(axis="y", alpha=0.28, linestyle=":")
     ax.text(
-        0.54,
-        0.72,
+        0.56,
+        0.92,
         f"Track p50: {s_trk['p50_ms']:.2f} ms\nTrack Max: {s_trk['max_ms']:.2f} ms\n"
         f"Init Lock: {s_c['max_ms']:.2f} ms\n"
         f"2 Hz (500ms) Margin: {s_c['deadline_margin_pct']:.1f}%",
         transform=ax.transAxes,
         ha="center",
         va="top",
-        fontsize=8.1,
+        fontsize=8.0,
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "edgecolor": "#d62728"},
     )
-    ax.legend(loc="upper center", fontsize=7.6)
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2, fontsize=7.2, frameon=False)
 
     fig.suptitle(
-        f"DM100-R v5.1.0 Real-Flight Wet ASDS FSW (ABI {abi_ver})"
-        " — 50 Hz WCET & Native Binary UDP SIL",
-        fontsize=11.8,
+        f"DM100-R v5.2.0 Real-Flight Wet ASDS FSW (ABI {abi_ver})"
+        " — On-Board C++20 WCET & Native Binary UDP SIL",
+        fontsize=11.6,
         fontweight="bold",
         y=0.98,
     )

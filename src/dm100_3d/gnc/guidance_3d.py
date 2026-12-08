@@ -270,6 +270,7 @@ class RtlsController3D:
         self._lb_v_mono_cap: float = 1e9
         self._lb_h_mono_ref: float = 0.0
         self._hc_rescue_latched: bool = False
+        self._crisp_no_radar_ticks: int = 0
         # v3.2.0 Hold-Down Sequencer, Pad Abort & Ullage Settling state (opt-in)
         self._pad_abort_latched: bool = False
         self._hold_down_anom_count: int = 0
@@ -2313,27 +2314,92 @@ class RtlsController3D:
                 a_max_1_net - 1.55,
                 max(a_lo_fast + 3.0, a_min_1_chk + 0.82 * (a_max_1_net - a_min_1_chk)),
             )
-            a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
-            a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
+            a_lo_v51 = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
+            a_hi_v51 = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
             h_shape_fast = (
                 330.0
                 if self._asds_mode_active
                 else (310.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
             )
-            h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
+            h_shape_v51 = (1.0 - wd) * h_shape_fast + wd * 680.0
+
+            # v5.2.0 decoupled terminal convergence gate: crisp Falcon 9 2-zone hoverslam
+            # on centered nominal approaches; sensor/FDIR/off-axis flights stay 100% v5.1.0.
+            if h_vref > 190.0:
+                self._crisp_no_radar_ticks = 0
+            elif h_vref > 16.0:
+                if est.radar_foot_height_m is not None:
+                    self._crisp_no_radar_ticks = 0
+                elif self._crisp_no_radar_ticks < 100:
+                    self._crisp_no_radar_ticks += 1
+            radar_lost_crisp = self._crisp_no_radar_ticks >= 8
+            tilt_b_deg = degrees(tilt_angle_rad(est.quat_wxyz))
+            gb_deg_s = degrees(float(np.linalg.norm(est.gyro_bias_body_rad_s)))
+            h_crisp_top = 240.0 if self._asds_mode_active else 320.0
+            r_crisp_thr = 2.0 if self._asds_mode_active else 1.5
+            v_crisp_thr = 1.2 if self._asds_mode_active else 0.85
+            tl_crisp_thr = 3.2 if self._asds_mode_active else 2.6
+            w_crisp = (
+                (1.0 - _smoothstep((h_vref - h_crisp_top) / 80.0))
+                * (1.0 - _smoothstep((r_div_b - r_crisp_thr) / 2.2))
+                * (1.0 - _smoothstep((v_div_b - v_crisp_thr) / 1.4))
+                * (1.0 - _smoothstep((tilt_b_deg - tl_crisp_thr) / 2.4))
+                * (1.0 - _smoothstep((gb_deg_s - 0.12) / 0.20))
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and (not has_fault_b)
+                    and (not self._hc_rescue_latched)
+                    and (not est.gps_blackout)
+                    and (not radar_lost_crisp)
+                    and self.landing_single_engine
+                )
+                else 0.0
+            )
+            if (not self._asds_mode_active) and w_crisp > 0.0:
+                v_td = v_td + (0.58 - v_td) * w_crisp
+            a_lo_raw = 2.0 if self._asds_mode_active else 2.4
+            a_lo_crisp = max(a_lo_safe, min(max(a_lo_safe, a_max_1_net - 3.5), a_lo_raw))
+            a_hi_crisp = min(
+                a_max_1_net - 1.45,
+                max(a_lo_crisp + 3.0, a_min_1_chk + 0.84 * (a_max_1_net - a_min_1_chk)),
+            )
+            a_mid_raw = 4.2 if self._asds_mode_active else 5.6
+            a_mid_crisp = max(a_lo_crisp, min(max(a_lo_crisp, a_hi_crisp - 0.8), a_mid_raw))
+            h_fl_crisp = 8.5 if self._asds_mode_active else 6.5
+            h_shape_crisp = 200.0 if self._asds_mode_active else 170.0
+
+            a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp
+            a_mid = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_mid_crisp
+            a_hi = (1.0 - w_crisp) * a_hi_v51 + w_crisp * a_hi_crisp
+            h_flare = (1.0 - w_crisp) * 1.0 + w_crisp * h_fl_crisp
+            h_shape = max(
+                h_flare + 20.0,
+                (1.0 - w_crisp) * h_shape_v51 + w_crisp * h_shape_crisp,
+            )
         else:
             wd = 1.0
+            w_crisp = 0.0
             a_lo = a_lo_safe
+            a_mid = a_lo_safe
             a_hi = a_hi_safe
+            h_flare = 1.0
             h_shape = 680.0
-        h_c = min(h_vref, h_shape)
-        v_stage_b_cap = sqrt(
-            v_td * v_td
-            + 2.0 * a_lo * h_vref
-            + ((a_hi - a_lo) / h_shape) * h_c * h_c
-            + 2.0 * a_hi * max(0.0, h_vref - h_shape)
-        )
-        v_top_b = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
+        v_fl_sq_b = v_td * v_td + (a_lo + a_mid) * h_flare
+        v_top_sq_b = v_fl_sq_b + (a_mid + a_hi) * (h_shape - h_flare)
+        v_top_b = sqrt(max(v_td * v_td, v_top_sq_b))
+        if h_vref <= h_flare:
+            k1_b = (a_mid - a_lo) / max(h_flare, 1e-6)
+            v_b_sq = v_td * v_td + 2.0 * a_lo * h_vref + k1_b * h_vref * h_vref
+            a_ff_2z = a_lo + k1_b * h_vref
+        elif h_vref <= h_shape:
+            dh_b = h_vref - h_flare
+            k2_b = (a_hi - a_mid) / max(h_shape - h_flare, 1e-6)
+            v_b_sq = v_fl_sq_b + 2.0 * a_mid * dh_b + k2_b * dh_b * dh_b
+            a_ff_2z = a_mid + k2_b * dh_b
+        else:
+            v_b_sq = v_top_sq_b + 2.0 * a_hi * (h_vref - h_shape)
+            a_ff_2z = a_hi
+        v_stage_b_cap = sqrt(max(v_td * v_td, v_b_sq))
         if self.vehicle.use_v43_hoverslam_sep:
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
@@ -2521,7 +2587,7 @@ class RtlsController3D:
                 self._lb_v_mono_cap = 1e9
                 self._lb_h_mono_ref = 0.0
                 self._hc_rescue_latched = False
-            a_ff = a_lo + (a_hi - a_lo) * (h_c / h_shape)
+            a_ff = a_ff_2z
             v_ref_b = v_stage_b_cap
             a_ff_b = a_ff
             if (
@@ -2542,8 +2608,9 @@ class RtlsController3D:
                 )
                 v_mono_now = sqrt(v_td_m * v_td_m + 2.0 * a_mono * max(h_vref, 0.0))
                 if v_mono_now < v_ref_b:
-                    v_ref_b = v_mono_now
-                    a_ff_b = a_mono
+                    w_mc_rel = _smoothstep((w_crisp - 0.35) / 0.45)
+                    v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_ref_b
+                    a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b
             if vz_down <= 0.78 * v_td:
                 az_net = -3.5
             else:
@@ -2554,6 +2621,8 @@ class RtlsController3D:
                 )
                 az_net = a_ff_b + k_v * (vz_down - v_ref_b)
             az_net = max(-3.5, min(a_max_1_net, az_net))
+            if w_crisp > 0.05 and h_vref > 6.0 and vz_down < v_ref_b:
+                az_net = max(az_net, 0.45)
 
             # Hover-Translate Terminal Capture Gate (for TWR_min < 1 deep-throttle boosters):
             # When horizontal offset/speed or tilt has not converged by h ~ 26..65 m, smoothly
@@ -2643,10 +2712,10 @@ class RtlsController3D:
                         )
                     if self.vehicle.use_v50_full_thermo_tvc:
                         r_cap_h = max(r_xy_h, r_stop_h)
-                        v_hc_base = 3.5 if self._asds_mode_active else 3.8
+                        v_hc_base = 6.2 if self._asds_mode_active else 7.2
                         v_hold_cont = min(
                             v_ref_b,
-                            max(v_down_floor, v_hc_base + 0.14 * max(0.0, h_vref - 18.0)),
+                            max(v_down_floor, v_hc_base + 0.22 * max(0.0, h_vref - 16.0)),
                         )
                         h_latch_top = 43.0 if self._asds_mode_active else 35.0
                         r_latch_c = 3.4 if self._asds_mode_active else 4.3
@@ -2814,12 +2883,19 @@ class RtlsController3D:
                         z_tgt_mpc = 24.0 if h_vref > 40.0 else max(8.0, h_vref - 14.0)
                     else:
                         z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
+                    if z_tgt_mpc <= h_flare:
+                        k1_m = (a_mid - a_lo) / max(h_flare, 1e-6)
+                        v_tgt_sq_m = (
+                            v_td * v_td + 2.0 * a_lo * z_tgt_mpc + k1_m * z_tgt_mpc * z_tgt_mpc
+                        )
+                    elif z_tgt_mpc <= h_shape:
+                        dh_m = z_tgt_mpc - h_flare
+                        k2_m = (a_hi - a_mid) / max(h_shape - h_flare, 1e-6)
+                        v_tgt_sq_m = v_fl_sq_b + 2.0 * a_mid * dh_m + k2_m * dh_m * dh_m
+                    else:
+                        v_tgt_sq_m = v_top_sq_b + 2.0 * a_hi * (z_tgt_mpc - h_shape)
                     v_tgt_mpc = min(
-                        sqrt(
-                            v_td * v_td
-                            + 2.0 * a_lo * z_tgt_mpc
-                            + ((a_hi - a_lo) / h_shape) * z_tgt_mpc * z_tgt_mpc
-                        ),
+                        sqrt(max(v_td * v_td, v_tgt_sq_m)),
                         max(2.5, vz_down + 1.0),
                     )
                     # Cap MPC planned thrust at smooth 1-engine tracking envelope (~72% max)
@@ -5052,6 +5128,7 @@ class RtlsController3D:
                 v_air = self._air_vel(est)
                 d_ret = self._retro_dir(v_air, 20.0)
                 has_fj_gl = self.fdir is not None and any(self.fdir.fin_jammed)
+                has_eo_gl = self.fdir is not None and any(self.fdir.engine_failed)
                 non_east_gl = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 r_abs_gl0 = abs(degrees(roll_angle_rad(est.quat_wxyz)))
                 r_om_gl0 = abs(degrees(est.omega_body_rad_s[2]))
@@ -5105,14 +5182,26 @@ class RtlsController3D:
                     else _smoothstep((h - (h_ignite + 280.0)) / 420.0)
                 )
                 gl_max_a_eff = (
-                    17.5
-                    if (self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl))
-                    else s.glide_max_alpha_deg
+                    18.5
+                    if (
+                        self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl) and (not has_eo_gl)
+                    )
+                    else (
+                        17.5
+                        if (self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl))
+                        else s.glide_max_alpha_deg
+                    )
                 )
                 hi_z0_eff = (
-                    25_000.0
-                    if (self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl))
-                    else 19_000.0
+                    26_500.0
+                    if (
+                        self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl) and (not has_eo_gl)
+                    )
+                    else (
+                        25_000.0
+                        if (self.vehicle.use_v50_full_thermo_tvc and (not has_fj_gl))
+                        else 19_000.0
+                    )
                 )
                 hi_z_cap = 6.0 + (gl_max_a_eff - 6.0) * (
                     1.0 - _smoothstep((est.pos_enu_m[2] - hi_z0_eff) / 8_000.0)
@@ -5131,9 +5220,11 @@ class RtlsController3D:
                         - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
                     )
                     qcap_asds_lift = (
-                        11.5 * (1.0 - _smoothstep((q_pa - 5_500.0) / 2_500.0)) * r_safe_asds
+                        (11.5 if has_eo_gl else 13.5)
+                        * (1.0 - _smoothstep((q_pa - 5_200.0) / 2_300.0))
+                        * r_safe_asds
                     )
-                    qcap_rtls_lift = 13.5 * q_lift_w_rtls
+                    qcap_rtls_lift = (13.5 if has_eo_gl else 14.5) * q_lift_w_rtls
                     q_cap = min(
                         hi_z_cap,
                         (
