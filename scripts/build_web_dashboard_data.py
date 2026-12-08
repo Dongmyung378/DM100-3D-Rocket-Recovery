@@ -1,11 +1,11 @@
-"""Build compact certified JSON bundle for the DM100-R (v5.0.3) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v5.1.0) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 3 flagship DM100-R v5.0.3 Earth orbital reusability missions:
-       - Earth RTLS — 654 m 3-to-1 Falcon 9 Hoverslam (19.6 s, 0.0 s hover, 0.004 m)
-       - Wet ASDS Rough Sea — SS4 + 45 s Blackout + Zero-Hover Descent (0.0 s hover, 0.055 m)
-       - Polar SSO RTLS — 97 deg Sun-Synchronous Zero-Hover Descent (0.0 s hover, 0.082 m)
-  2. Archived Single-SHA (`d9e322f`) Kaggle DM100-R v5.0.3 Monte Carlo datasets:
+  1. Live certified 6DOF runs of 3 flagship DM100-R v5.1.0 Earth orbital reusability missions:
+       - Earth RTLS — 12.2 deg Lifting-Body Glide & 653 m 3-to-1 Hoverslam (0.0 s hover, 0.001 m)
+       - Ballistic Wet ASDS SS4 — 288 km + 10.8 deg Glide + Octagrabber (0.0 s hover, 0.125 m)
+       - Polar SSO RTLS — 212.4 deg Polar Launch + 15.3 deg Glide (0.0 s hover, 0.070 m)
+  2. Archived Single-SHA (`55214a8`) Kaggle DM100-R v5.1.0 Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -30,7 +30,12 @@ from typing import Any
 
 import numpy as np
 
-from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config
+from dm100_3d.config import (
+    DM100VehicleConfig,
+    GncV2Config,
+    PhysicsV2Config,
+    remap_asds_anchor_for_dm100_r,
+)
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
 from dm100_3d.validation_suites import get_validation_suite
 
@@ -68,11 +73,15 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
         keep_idx.add(i)
     for i in range(1, n):
         sep_changed = bool(frames[i].upper_attached) != bool(frames[i - 1].upper_attached)
+        og_changed = bool(getattr(frames[i], "octagrabber_engaged", False)) != bool(
+            getattr(frames[i - 1], "octagrabber_engaged", False)
+        )
         if (
             str(frames[i].phase) != str(frames[i - 1].phase)
             or int(getattr(frames[i], "active_engines", 0))
             != int(getattr(frames[i - 1], "active_engines", 0))
             or sep_changed
+            or og_changed
         ):
             keep_idx.add(i - 1)
             keep_idx.add(i)
@@ -142,7 +151,19 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
             "fin": fin_ext,
             "up": int(bool(fr.upper_attached)),
             "ph": str(fr.phase),
+            "aoa": round(float(getattr(fr, "alpha_deg", 0.0)), 1),
+            "m": round(float(getattr(fr, "mach", 0.0)), 2),
         }
+        tps_k = getattr(fr, "tps_temp_k", None)
+        if tps_k is not None:
+            item["tps"] = round(float(tps_k), 1)
+        crush_4 = getattr(fr, "leg_plastic_crush_m", None)
+        if crush_4 is not None:
+            max_cr_mm = max(float(c) for c in crush_4) * 1000.0
+            if max_cr_mm > 0.05:
+                item["cr"] = round(max_cr_mm, 1)
+        if bool(getattr(fr, "octagrabber_engaged", False)):
+            item["og"] = 1
         fin_def = getattr(fr, "fin_deflection_rad", None)
         if fin_ext > 0.05 and fin_def is not None:
             defs = [round(float(d), 3) for d in fin_def[:4]]
@@ -180,7 +201,10 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
 def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
     v32m = res.get("v32_realism_metrics") or {}
     s2 = res.get("upper_stage_orbit") or {}
+    asds_m = res.get("asds_metrics") or {}
+    b2g = res.get("block2_gear_metrics") or {}
     lb = (res.get("phases") or {}).get("landing_burn") or {}
+    bb = (res.get("phases") or {}).get("boostback") or {}
     return {
         "passed": bool(res["requirements_passed"]),
         "outcome": str(res["outcome"]),
@@ -204,7 +228,17 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
             float(v32m.get("peak_s2_plume_heat_w_m2") or 0.0) / 1000.0, 1
         ),
         "peak_leg_aero_n": round(float(v32m.get("peak_leg_aero_drag_n") or 0.0), 1),
+        "boostback_s": round(
+            max(0.0, float(bb.get("end_s", 0.0)) - float(bb.get("start_s", 0.0))), 2
+        ),
         "landing_burn_s": round(float(lb.get("end_s", 0.0)) - float(lb.get("start_s", 0.0)), 1),
+        "max_plastic_crush_mm": round(float(b2g.get("max_plastic_crush_m") or 0.0) * 1000.0, 1),
+        "octagrabber_engaged": bool(asds_m.get("octagrabber_engaged", False)),
+        "octagrabber_engage_time_s": (
+            round(float(asds_m["octagrabber_engage_time_s"]), 2)
+            if asds_m.get("octagrabber_engage_time_s") is not None
+            else None
+        ),
         "stage2_orbit_inserted": bool(s2.get("orbit_inserted", False)),
         "stage2_inclination_deg": round(float(s2.get("inclination_deg") or 0.0), 2),
         "stage2_rem_kg": round(float(s2.get("upper_propellant_remaining_kg") or 0.0), 1),
@@ -293,7 +327,7 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build DM100-R v5.0.3 Web 3D Explorer bundle.")
+    parser = argparse.ArgumentParser(description="Build DM100-R v5.1.0 Web 3D Explorer bundle.")
     parser.add_argument(
         "--replays-json",
         type=Path,
@@ -303,13 +337,17 @@ def main() -> None:
     args = parser.parse_args()
 
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    replays_repo_ref = "55214a8"
     if args.replays_json is not None:
         print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
-        replays = json.loads(args.replays_json.read_text(encoding="utf-8"))["replays"]
+        raw_rep = json.loads(args.replays_json.read_text(encoding="utf-8"))
+        replays = raw_rep["replays"]
+        if raw_rep.get("repo_ref"):
+            replays_repo_ref = str(raw_rep["repo_ref"])[:7]
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
-            "[Web Data] Generating 3 live certified DM100-R v5.0.3 Earth 6DOF mission replays...",
+            "[Web Data] Generating 3 live certified DM100-R v5.1.0 Earth 6DOF mission replays...",
             flush=True,
         )
 
@@ -327,13 +365,16 @@ def main() -> None:
             ),
         )
 
-        # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 + 45 s Plasma GPS Blackout + 5-Zone TPS
-        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[21].
-        asds_ss4_idx = 21
+        # 2. DM100-R Wet ASDS Rough Sea — SS4 Quartering Rough Hero + 5-Zone TPS + Octagrabber
+        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[12]
+        # (asds-13-ss4-quartering-rough-hero) at DM100-R's natural 288 km ballistic barge station.
+        asds_ss4_idx = 12
         asds_ss4_scen = get_validation_suite("edge-asds")[asds_ss4_idx]
-        asds_ss4_phys = _enable_dm100r_tps(
+        asds_ss4_phys_raw = _enable_dm100r_tps(
             asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31()
         )
+        asds_ss4_anchor = remap_asds_anchor_for_dm100_r(asds_ss4_phys_raw.asds_anchor_xy_m)
+        asds_ss4_phys = dataclasses.replace(asds_ss4_phys_raw, asds_anchor_xy_m=asds_ss4_anchor)
         asds_ss4_sseed = int(
             np.random.SeedSequence([int(asds_ss4_scen.seed), asds_ss4_idx, 202601]).generate_state(
                 1, dtype=np.uint32
@@ -347,12 +388,16 @@ def main() -> None:
                 sensor_seed=asds_ss4_sseed,
                 record_replay=True,
                 physics_v2=asds_ss4_phys,
-                gnc_v2=GncV2Config.asds_wet_v31(),
+                gnc_v2=GncV2Config.dm100r_asds_wet_v51(anchor_xy_m=asds_ss4_anchor),
             ),
         )
 
-        # 3. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
-        sso_scen = get_validation_suite("fault-sensor-120")[110]
+        # 3. DM100-R Polar SSO RTLS — High-Azimuth (212.4 deg) Sun-Synchronous 700 km Orbit + RTLS
+        sso_scen = get_validation_suite("fault-sensor-120")[102]
+        sso_phys = sso_scen.physics_v2 or PhysicsV2Config.full_v32()
+        sso_gnc = sso_scen.gnc_v2 or dataclasses.replace(
+            GncV2Config.full_v32(), launch_azimuth_deg=sso_phys.launch_azimuth_deg
+        )
         sso_sum, sso_frames = run_flight_3d(
             sso_scen,
             vehicle=veh,
@@ -360,8 +405,8 @@ def main() -> None:
                 seed=sso_scen.seed,
                 sensor_seed=sso_scen.seed + 1000,
                 record_replay=True,
-                physics_v2=sso_scen.physics_v2 or PhysicsV2Config.full_v32(),
-                gnc_v2=GncV2Config.full_v32(),
+                physics_v2=sso_phys,
+                gnc_v2=sso_gnc,
             ),
         )
 
@@ -383,11 +428,11 @@ def main() -> None:
         replays = {
             "dm100r_rtls": {
                 "title": (
-                    "DM100-R v5.0.3 Earth RTLS — Ground-Proximity 3-to-1 Falcon 9 Hoverslam (LC-01)"
+                    "DM100-R v5.1.0 Earth RTLS — Lifting-Body Aero Glide & 3-to-1 Hoverslam (LC-01)"
                 ),
                 "subtitle": (
-                    "100t GLOW · 654 m 3-to-1 Hoverslam (0.0 s Hover) + Flush S2 Separation + "
-                    "5-Zone TPS + Pure-TVC 1 kHz PWM RCS + Stage 2 PEG"
+                    "100t GLOW · 12 deg Lifting-Body Glide + 657 m 3-to-1 Hoverslam (0.0 s Hover) "
+                    "+ Flush S2 Sep + 5-Zone TPS + 1 kHz PWM RCS + Stage 2 PEG"
                 ),
                 "environment": "earth_pad",
                 "target_xy": [0.0, 0.0],
@@ -395,28 +440,26 @@ def main() -> None:
                 "frames": _downsample_replay_frames(rtls_frames),
             },
             "dm100r_asds_ss4": {
-                "title": (
-                    "DM100-R v5.0.3 Wet ASDS — Rough Sea State 4 + Zero-Hover Monotonic Hoverslam"
-                ),
+                "title": ("DM100-R v5.1.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
                 "subtitle": (
-                    "6DOF Directional JONSWAP Waves + Wet Deck + Zero-Hover Continuous Descent "
-                    "(0.0 s Hover, 0.01 m/s Re-Drop) + 5 Hz Wave-Sync MPC + 5-Zone TPS"
+                    "288 km Natural Ballistic Barge (2.9 s Trim BB, 92.2% Prop) + "
+                    "6DOF JONSWAP SS4 + Zero-Hover Descent + Octagrabber Capture + 5-Zone TPS"
                 ),
                 "environment": "asds_ocean",
                 "target_xy": list(
                     (asds_ss4_sum.get("asds_metrics") or {}).get("anchor_xy_m")
-                    or [358_000.0, -5_600.0]
+                    or [288_000.0, -4_400.0]
                 ),
                 "summary": _mission_summary(asds_ss4_sum),
                 "frames": _downsample_replay_frames(asds_ss4_frames),
             },
             "dm100r_sso_rtls": {
                 "title": (
-                    "DM100-R v5.0.3 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
+                    "DM100-R v5.1.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
                 ),
                 "subtitle": (
-                    "High-Azimuth Polar Launch + 683 m 3-to-1 Zero-Hover Continuous Descent "
-                    "(0.0 s Hover, 0.02 m/s Re-Drop) + Stage 2 700 km SSO PEG"
+                    "High-Azimuth Polar Launch + 13.5 deg Lifting Glide + 690 m 3-to-1 "
+                    "Zero-Hover Continuous Descent (0.0 s Hover) + Stage 2 700 km SSO PEG"
                 ),
                 "environment": "earth_pad",
                 "target_xy": [0.0, 0.0],
@@ -472,8 +515,8 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "5.0.3-dm100r",
-        "repo_ref": "d9e322f",
+        "version": "5.1.0-dm100r",
+        "repo_ref": replays_repo_ref,
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
         "replays": replays,

@@ -336,6 +336,9 @@ class MuJoCoPlant3D:
         self.asds_touchdown_heave_m: float = 0.0
         self.asds_touchdown_heave_vel_m_s: float = 0.0
         self.asds_ocean_contact: bool = False
+        self.octagrabber_engaged: bool = False
+        self.octagrabber_engage_time_s: float | None = None
+        self._octagrabber_anchor_loc_xy: tuple[float, float] = (0.0, 0.0)
         self._last_engine_throttles_7: tuple[float, float, float, float, float, float, float] = (
             0.0,
             0.0,
@@ -2326,6 +2329,62 @@ class MuJoCoPlant3D:
                     upper_attached=self.upper_attached,
                     booster_xy_m=(float(p_com[0]), float(p_com[1])),
                 )
+                # v5.1.0 Causal ASDS Octagrabber post-touchdown capture (DM100-R only;
+                # activates >= 1.8 s post-touchdown so first-contact criteria stay untouched)
+                if (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and self.mission_mode == "ASDS"
+                    and self.touchdown_time_s is not None
+                    and (self.time_s - self.touchdown_time_s >= 1.8)
+                ):
+                    p_dk_og = np.asarray(deck_sub.pos_enu_m, dtype=np.float64)
+                    v_dk_og = np.asarray(deck_sub.vel_enu_m_s, dtype=np.float64)
+                    om_dk_og = np.asarray(deck_sub.omega_world_rad_s, dtype=np.float64)
+                    dp_dk = p_com - p_dk_og
+                    v_dk_com = v_dk_og + np.cross(om_dk_og, dp_dk)
+                    v_rel = v_com - v_dk_com
+                    if not self.octagrabber_engaged:
+                        all_legs = all(self._last_contact.leg_in_contact)
+                        n_dk_og = np.asarray(deck_sub.normal_enu, dtype=np.float64)
+                        zdn = float(r_wb[:, 2] @ n_dk_og)
+                        tilt_rel_deg = degrees(acos(max(-1.0, min(1.0, zdn))))
+                        rel_spd = float(np.linalg.norm(v_rel))
+                        if (
+                            all_legs
+                            and tilt_rel_deg <= 3.5
+                            and rel_spd <= 0.45
+                            and self.engine_throttle <= 1e-3
+                        ):
+                            self.octagrabber_engaged = True
+                            self.octagrabber_engage_time_s = self.time_s
+                            dp_loc0 = deck_sub.rot_wb.T @ dp_dk
+                            self._octagrabber_anchor_loc_xy = (
+                                float(dp_loc0[0]),
+                                float(dp_loc0[1]),
+                            )
+                    if self.octagrabber_engaged and self.octagrabber_engage_time_s is not None:
+                        dp_loc = deck_sub.rot_wb.T @ dp_dk
+                        v_rel_loc = deck_sub.rot_wb.T @ v_rel
+                        og_ramp = max(
+                            0.0,
+                            min(1.0, (self.time_s - self.octagrabber_engage_time_s) / 0.40),
+                        )
+                        fx_loc = -45_000.0 * (
+                            float(dp_loc[0]) - self._octagrabber_anchor_loc_xy[0]
+                        ) - 18_000.0 * float(v_rel_loc[0])
+                        fy_loc = -45_000.0 * (
+                            float(dp_loc[1]) - self._octagrabber_anchor_loc_xy[1]
+                        ) - 18_000.0 * float(v_rel_loc[1])
+                        fxy_norm = hypot(fx_loc, fy_loc)
+                        if fxy_norm > 35_000.0:
+                            sc_og = 35_000.0 / fxy_norm
+                            fx_loc *= sc_og
+                            fy_loc *= sc_og
+                        f_og_loc = np.array(
+                            [fx_loc * og_ramp, fy_loc * og_ramp, -8_000.0 * og_ramp],
+                            dtype=np.float64,
+                        )
+                        f_w_ext = f_w_ext + deck_sub.rot_wb @ f_og_loc
 
             if in_contact_zone and (not pv2.chopstick_catch_enabled):
                 self.body.step_block2_gear_mechanics(
@@ -2779,6 +2838,30 @@ class MuJoCoPlant3D:
                     deck_omega_enu_rad_s=(
                         deck_rep.omega_world_rad_s if deck_rep is not None else None
                     ),
+                    leg_plastic_crush_m=(
+                        (
+                            float(self.body.leg_plastic_crush_m[0]),
+                            float(self.body.leg_plastic_crush_m[1]),
+                            float(self.body.leg_plastic_crush_m[2]),
+                            float(self.body.leg_plastic_crush_m[3]),
+                        )
+                        if self.physics_v2.use_crush_core_gear
+                        else None
+                    ),
+                    tps_temp_k=(
+                        (
+                            self._tps_5zone.temp_base_k
+                            if self.vehicle.use_v50_full_thermo_tvc
+                            else self._tps_model.temp_k
+                        )
+                        if self.physics_v2.tps_thermal_enabled
+                        else None
+                    ),
+                    octagrabber_engaged=(
+                        self.octagrabber_engaged
+                        if (self.asds_wave is not None and self.vehicle.use_v50_full_thermo_tvc)
+                        else None
+                    ),
                 )
             )
             self._next_replay_s += self._replay_dt_s
@@ -3021,6 +3104,8 @@ class MuJoCoPlant3D:
                     "deck_friction_mu": self.physics_v2.asds_deck_friction_mu,
                     "directional_spread_deg": self.physics_v2.asds_directional_spread_deg,
                     "dp_drift_amp_m": self.physics_v2.asds_dp_drift_amp_m,
+                    "octagrabber_engaged": self.octagrabber_engaged,
+                    "octagrabber_engage_time_s": self.octagrabber_engage_time_s,
                 }
                 if self.asds_wave is not None
                 else None

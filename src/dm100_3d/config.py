@@ -27,6 +27,18 @@ LEG_UNIT_DIRS: tuple[tuple[float, float], ...] = (
     (0.0, 1.0),
     (0.0, -1.0),
 )
+LEGACY_ASDS_ANCHOR_XY_M: tuple[float, float] = (358_000.0, -5_600.0)
+DM100R_BALLISTIC_ASDS_ANCHOR_XY_M: tuple[float, float] = (288_000.0, -4_400.0)
+
+
+def remap_asds_anchor_for_dm100_r(anchor_xy_m: tuple[float, float]) -> tuple[float, float]:
+    """Shift legacy 358 km ASDS barge station (preserving any offset) to DM100-R 288 km station."""
+    dx = float(anchor_xy_m[0]) - LEGACY_ASDS_ANCHOR_XY_M[0]
+    dy = float(anchor_xy_m[1]) - LEGACY_ASDS_ANCHOR_XY_M[1]
+    return (
+        DM100R_BALLISTIC_ASDS_ANCHOR_XY_M[0] + dx,
+        DM100R_BALLISTIC_ASDS_ANCHOR_XY_M[1] + dy,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -731,6 +743,38 @@ class PhysicsV2Config:
         return base
 
     @classmethod
+    def dm100r_asds_wet_v51(
+        cls,
+        *,
+        sea_state: int = 3,
+        hs_m: float | None = None,
+        tp_s: float | None = None,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        anchor_xy_m: tuple[float, float] = DM100R_BALLISTIC_ASDS_ANCHOR_XY_M,
+        wave_seed: int = 31001,
+        deck_friction_mu: float = 0.32,
+        directional_spread_deg: float = 28.0,
+        dp_drift_amp_m: float = 1.5,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v5.1.0 DM100-R natural ballistic ASDS station (288 km) + 5-zone TPS + Wet Deck."""
+        return cls.asds_wet_v31(
+            sea_state=sea_state,
+            hs_m=hs_m,
+            tp_s=tp_s,
+            wave_heading_deg=wave_heading_deg,
+            barge_heading_deg=barge_heading_deg,
+            anchor_xy_m=anchor_xy_m,
+            wave_seed=wave_seed,
+            deck_friction_mu=deck_friction_mu,
+            directional_spread_deg=directional_spread_deg,
+            dp_drift_amp_m=dp_drift_amp_m,
+            tps_thermal_enabled=True,
+            **overrides,
+        )
+
+    @classmethod
     def full_v32(cls, **overrides: object) -> PhysicsV2Config:
         """v3.2.0 Full Real-World Launch, Propulsion, Aero-Thermal & Sensor-FDIR stack."""
         return cls(
@@ -944,6 +988,23 @@ class GncV2Config:
             asds_deck_mean_z_m=float(deck_mean_z_m),
             asds_wave_sync_weight=float(wave_sync_weight),
             use_block2_margin_hardening=True,
+        )
+
+    @classmethod
+    def dm100r_asds_wet_v51(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_BALLISTIC_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+    ) -> GncV2Config:
+        """v5.1.0 DM100-R natural ballistic ASDS station (288 km) GNC preset."""
+        return cls.asds_wet_v31(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
         )
 
     @classmethod

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>DM100-R — 6DOF Rocket Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=5.0.3" />
+  <link rel="stylesheet" href="styles.css?v=5.1.0" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -24,7 +24,7 @@
       <div>
         <div class="brand-title-row">
           <span class="brand-title">DM100-R</span>
-          <span class="brand-ver">v5.0.3</span>
+          <span class="brand-ver">v5.1.0</span>
         </div>
         <p class="brand-sub">6DOF REUSABLE LAUNCH VEHICLE EXPLORER</p>
       </div>
@@ -44,7 +44,7 @@
         <span class="cert-check" aria-hidden="true">✓</span>
         <span class="cert-strip-title">12,360 / 12,360 (100%) Certified</span>
         <span class="cert-strip-sep">·</span>
-        <span class="cert-strip-sub">0 Catastrophic · 100% 700 km Orbit · Zero-Hover Monotonic Hoverslam (RTLS/ASDS/SSO) · SHA d9e322f</span>
+        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic · 10.8°–15.3° Lifting-Body Glide · 288 km Ballistic ASDS + Octagrabber · &lt;20 ms All-Tick WCET · SHA 55214a8</span>
       </div>
     </div>
 
@@ -77,6 +77,8 @@
                 <div class="hud-kv"><span>Thrust</span><strong id="hudThr">0%</strong></div>
                 <div class="hud-kv"><span>Fuel</span><strong id="hudProp">0 kg</strong></div>
                 <div class="hud-kv"><span>Fins</span><strong id="hudFins">0%</strong></div>
+                <div class="hud-kv"><span>AoA / Mach</span><strong id="hudAoa">0.0° · M0.0</strong></div>
+                <div class="hud-kv"><span id="hudAuxLabel">TPS Temp</span><strong id="hudAuxVal">288 K</strong></div>
               </div>
               <div class="hud-engines">
                 <div class="hud-eng-clusters">
@@ -135,6 +137,7 @@
           <div class="plot-divider"></div>
           <div id="plotAlt" class="plot-box"></div>
           <div id="plotVelThr" class="plot-box"></div>
+          <div id="plotDescent" class="plot-box"></div>
         </div>
       </div>
     </section>
@@ -143,7 +146,7 @@
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div class="hint-text">Single-SHA d9e322f · 12,360 / 12,360 (100%)</div>
+        <div class="hint-text" id="mcCertHint">Single-SHA 55214a8 · 12,360 / 12,360 (100%)</div>
       </div>
 
       <div class="card">
@@ -207,7 +210,7 @@ print(info["outcome"], info["pos_err_m"])</code></pre>
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>Certification History (v2.2 → v5.0.3)</h2>
+          <h2>Certification History (v2.2 → v5.1.0)</h2>
           <span class="sub">Single-SHA V&amp;V</span>
         </div>
         <div style="overflow-x:auto;">
@@ -229,11 +232,11 @@ print(info["outcome"], info["pos_err_m"])</code></pre>
     </section>
 
     <footer class="site-footer">
-      <span>DM100-R (v5.0.3) · Single-SHA d9e322f</span>
+      <span id="footerVer">DM100-R (v5.1.0) · Single-SHA 55214a8</span>
       <span>C++20 FSW · MuJoCo · MIT License</span>
     </footer>
   </main>
 
-  <script src="app.js?v=5.0.3"></script>
+  <script src="app.js?v=5.1.0"></script>
 </body>
 </html>

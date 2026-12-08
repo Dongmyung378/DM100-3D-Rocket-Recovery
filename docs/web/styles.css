@@ -319,8 +319,8 @@ main {
 #viewport3d {
   position: relative;
   width: 100%;
-  height: 510px;
-  flex: 1 1 510px;
+  height: 556px;
+  flex: 1 1 556px;
   background: #030b16;
   touch-action: none;
 }
@@ -660,7 +660,7 @@ main {
   border-top: 1px solid var(--line-soft);
 }
 
-.plot-box { width: 100%; height: 222px; }
+.plot-box { width: 100%; height: 172px; }
 .plot-tall { width: 100%; height: 390px; }
 
 .mc-grid {

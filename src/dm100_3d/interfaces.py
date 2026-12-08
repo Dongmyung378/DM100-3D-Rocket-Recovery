@@ -169,6 +169,10 @@ class ReplayFrame3D:
     deck_quat_wxyz: tuple[float, float, float, float] | None = None
     deck_vel_enu_m_s: tuple[float, float, float] | None = None
     deck_omega_enu_rad_s: tuple[float, float, float] | None = None
+    # Optional dm100_replay_3d_v2 (v5.1.0) crush-core, TPS temperature & ASDS Octagrabber fields
+    leg_plastic_crush_m: tuple[float, float, float, float] | None = None
+    tps_temp_k: float | None = None
+    octagrabber_engaged: bool | None = None
 
     def has_v2_fields(self) -> bool:
         """Return True if any dm100_replay_3d_v2 optional field is populated."""
@@ -181,6 +185,9 @@ class ReplayFrame3D:
             or self.ground_effect_force_n is not None
             or self.mpc_predicted_traj_enu is not None
             or self.deck_pos_enu_m is not None
+            or self.leg_plastic_crush_m is not None
+            or self.tps_temp_k is not None
+            or self.octagrabber_engaged is not None
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -246,6 +253,12 @@ class ReplayFrame3D:
             payload["deck_vel_enu_m_s"] = [float(v) for v in self.deck_vel_enu_m_s]
         if self.deck_omega_enu_rad_s is not None:
             payload["deck_omega_enu_rad_s"] = [float(v) for v in self.deck_omega_enu_rad_s]
+        if self.leg_plastic_crush_m is not None:
+            payload["leg_plastic_crush_m"] = [float(v) for v in self.leg_plastic_crush_m]
+        if self.tps_temp_k is not None:
+            payload["tps_temp_k"] = float(self.tps_temp_k)
+        if self.octagrabber_engaged is not None:
+            payload["octagrabber_engaged"] = bool(self.octagrabber_engaged)
         return payload
 
     @classmethod
@@ -335,6 +348,13 @@ class ReplayFrame3D:
             else None,
             deck_omega_enu_rad_s=_t3(raw["deck_omega_enu_rad_s"])
             if raw.get("deck_omega_enu_rad_s") is not None
+            else None,
+            leg_plastic_crush_m=_t4(raw["leg_plastic_crush_m"])
+            if raw.get("leg_plastic_crush_m") is not None
+            else None,
+            tps_temp_k=float(raw["tps_temp_k"]) if raw.get("tps_temp_k") is not None else None,
+            octagrabber_engaged=bool(raw["octagrabber_engaged"])
+            if raw.get("octagrabber_engaged") is not None
             else None,
         )
 

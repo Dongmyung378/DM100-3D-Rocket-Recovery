@@ -29,7 +29,12 @@ for _env_var in (
 import numpy as np  # noqa: E402
 
 from dm100_3d._backend import active_backend_name, get_cpp_backend, use_cpp_full_engine  # noqa: E402
-from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config  # noqa: E402
+from dm100_3d.config import (  # noqa: E402
+    DM100VehicleConfig,
+    GncV2Config,
+    PhysicsV2Config,
+    remap_asds_anchor_for_dm100_r,
+)
 from dm100_3d.replay import export_replay_json  # noqa: E402
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d  # noqa: E402
 from dm100_3d.validation_suites import (  # noqa: E402
@@ -211,6 +216,15 @@ def _run_one(
                 )
         else:
             gnc_v2 = _resolve_gnc_v2(gnc_preset)
+        # v5.1.0 DM100-R natural ballistic ASDS station (288 km; leaves Legacy Block 2 @ 358 km)
+        if (
+            vehicle_preset == "dm100_r"
+            and (phys_v2.asds_enabled or gnc_v2.use_asds_landing)
+            and abs(float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0) <= 30_000.0
+        ):
+            new_anchor = remap_asds_anchor_for_dm100_r(phys_v2.asds_anchor_xy_m)
+            phys_v2 = replace(phys_v2, asds_anchor_xy_m=new_anchor)
+            gnc_v2 = replace(gnc_v2, asds_anchor_xy_m=new_anchor)
         if rl_mode != "none" or cbf_enabled:
             gnc_v2 = replace(
                 gnc_v2,

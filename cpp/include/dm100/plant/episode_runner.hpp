@@ -307,6 +307,12 @@ struct ReplayFrameCpp {
     Vec4 deck_quat_wxyz{1.0, 0.0, 0.0, 0.0};
     Vec3 deck_vel_enu_m_s{0.0, 0.0, 0.0};
     Vec3 deck_omega_enu_rad_s{0.0, 0.0, 0.0};
+    bool has_leg_plastic_crush{false};
+    Vec4 leg_plastic_crush_m{0.0, 0.0, 0.0, 0.0};
+    bool has_tps_temp{false};
+    double tps_temp_k{288.15};
+    bool has_octagrabber{false};
+    bool octagrabber_engaged{false};
 };
 
 struct EpisodeResultCpp {
@@ -379,6 +385,8 @@ struct EpisodeResultCpp {
     double asds_touchdown_heave_m{0.0};
     double asds_touchdown_heave_vel_m_s{0.0};
     bool asds_ocean_contact{false};
+    bool octagrabber_engaged{false};
+    double octagrabber_engage_time_s{0.0};
 
     // v3.2.0 realism & causal sensor FDIR metrics
     bool hold_down_clamped{false};
@@ -570,6 +578,10 @@ public:
     double radar_stuck_val_m_{0.0};
     // v4.0.0 Track A Chopstick Catch arms state
     v40::ChopstickCatchArmsCpp chopstick_arms_{};
+    // v5.1.0 Causal ASDS Octagrabber post-touchdown hold-down capture state
+    bool octagrabber_engaged_{false};
+    double octagrabber_engage_time_s_{0.0};
+    Vec2 octagrabber_anchor_loc_xy_{0.0, 0.0};
 
     EpisodeResultCpp res{};
 
@@ -603,6 +615,9 @@ public:
         ch_cfg.pin_station_m = flags.chopstick_pin_station_m;
         ch_cfg.capture_radius_m = flags.chopstick_capture_radius_m;
         chopstick_arms_.reset(ch_cfg);
+        octagrabber_engaged_ = false;
+        octagrabber_engage_time_s_ = 0.0;
+        octagrabber_anchor_loc_xy_ = {0.0, 0.0};
         v32_aux_rng_state_ = flags.sensor_seed ^ 0x56333200ULL;
         radar_stuck_latched_ = false;
         radar_stuck_val_m_ = 0.0;
@@ -2219,6 +2234,58 @@ private:
                     p_com[0],
                     p_com[1]
                 );
+                // v5.1.0 Causal ASDS Octagrabber post-touchdown hold-down capture (DM100-R only;
+                // activates strictly >= 1.8 s after touchdown so first-contact criteria are untouched)
+                if (vehicle.use_v50_full_thermo_tvc &&
+                    mission_mode == abi::MissionModeId::Asds &&
+                    res.has_touchdown_time &&
+                    (time_s - res.touchdown_time_s >= 1.8)) {
+                    const Vec3 dp_dk = p_com - deck_sub.pos_enu_m;
+                    const Vec3 v_dk_com =
+                        deck_sub.vel_enu_m_s + cross3(deck_sub.omega_world_rad_s, dp_dk);
+                    const Vec3 v_rel = v_com - v_dk_com;
+                    if (!octagrabber_engaged_) {
+                        const bool all_legs =
+                            last_contact_.leg_in_contact[0] && last_contact_.leg_in_contact[1] &&
+                            last_contact_.leg_in_contact[2] && last_contact_.leg_in_contact[3];
+                        const double zdn = r_wb[2] * deck_sub.normal_enu[0] +
+                                           r_wb[5] * deck_sub.normal_enu[1] +
+                                           r_wb[8] * deck_sub.normal_enu[2];
+                        const double tilt_rel_deg = rad2deg(std::acos(clamp_val(zdn, -1.0, 1.0)));
+                        const double rel_spd = norm3(v_rel);
+                        if (all_legs && tilt_rel_deg <= 3.5 && rel_spd <= 0.45 &&
+                            engine_throttle <= 1e-3) {
+                            octagrabber_engaged_ = true;
+                            octagrabber_engage_time_s_ = time_s;
+                            const Vec3 dp_loc0 = mat3_t_vec(deck_sub.rot_wb, dp_dk);
+                            octagrabber_anchor_loc_xy_ = {dp_loc0[0], dp_loc0[1]};
+                            res.octagrabber_engaged = true;
+                            res.octagrabber_engage_time_s = time_s;
+                        }
+                    }
+                    if (octagrabber_engaged_) {
+                        const Vec3 dp_loc = mat3_t_vec(deck_sub.rot_wb, dp_dk);
+                        const Vec3 v_rel_loc = mat3_t_vec(deck_sub.rot_wb, v_rel);
+                        const double og_ramp =
+                            clamp_val((time_s - octagrabber_engage_time_s_) / 0.40, 0.0, 1.0);
+                        double fx_loc =
+                            -45'000.0 * (dp_loc[0] - octagrabber_anchor_loc_xy_[0]) -
+                            18'000.0 * v_rel_loc[0];
+                        double fy_loc =
+                            -45'000.0 * (dp_loc[1] - octagrabber_anchor_loc_xy_[1]) -
+                            18'000.0 * v_rel_loc[1];
+                        const double fxy_norm = std::hypot(fx_loc, fy_loc);
+                        if (fxy_norm > 35'000.0) {
+                            const double sc_og = 35'000.0 / fxy_norm;
+                            fx_loc *= sc_og;
+                            fy_loc *= sc_og;
+                        }
+                        const Vec3 f_og_loc{
+                            fx_loc * og_ramp, fy_loc * og_ramp, -8'000.0 * og_ramp
+                        };
+                        f_w_ext = f_w_ext + mat3_vec(deck_sub.rot_wb, f_og_loc);
+                    }
+                }
             }
 
             if (in_contact_zone && (!flags.chopstick_catch_enabled)) {
@@ -2637,6 +2704,19 @@ private:
                 rf.deck_quat_wxyz = dk_rep.quat_wxyz;
                 rf.deck_vel_enu_m_s = dk_rep.vel_enu_m_s;
                 rf.deck_omega_enu_rad_s = dk_rep.omega_world_rad_s;
+            }
+            if (flags.use_crush_core_gear) {
+                rf.has_leg_plastic_crush = true;
+                rf.leg_plastic_crush_m = body.leg_plastic_crush_m;
+            }
+            if (flags.tps_thermal_enabled) {
+                rf.has_tps_temp = true;
+                rf.tps_temp_k =
+                    vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_base_k : tps_model_.temp_k;
+            }
+            if (has_asds && vehicle.use_v50_full_thermo_tvc) {
+                rf.has_octagrabber = true;
+                rf.octagrabber_engaged = octagrabber_engaged_;
             }
             res.replay_frames.push_back(rf);
             next_replay_s_ += replay_dt_s_;
