@@ -1,11 +1,11 @@
-"""Build compact certified JSON bundle for the DM100-R (v5.0.3) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v5.1.0) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 3 flagship DM100-R v5.0.3 Earth orbital reusability missions:
-       - Earth RTLS — 654 m 3-to-1 Falcon 9 Hoverslam (19.6 s, 0.0 s hover, 0.004 m)
-       - Wet ASDS Rough Sea — SS4 + 45 s Blackout + Zero-Hover Descent (0.0 s hover, 0.055 m)
-       - Polar SSO RTLS — 97 deg Sun-Synchronous Zero-Hover Descent (0.0 s hover, 0.082 m)
-  2. Archived Single-SHA (`d9e322f`) Kaggle DM100-R v5.0.3 Monte Carlo datasets:
+  1. Live certified 6DOF runs of 3 flagship DM100-R v5.1.0 Earth orbital reusability missions:
+       - Earth RTLS — 12.2 deg Lifting-Body Glide & 653 m 3-to-1 Hoverslam (0.0 s hover, 0.001 m)
+       - Ballistic Wet ASDS SS4 — 288 km + 10.8 deg Glide + Octagrabber (0.0 s hover, 0.125 m)
+       - Polar SSO RTLS — 212.4 deg Polar Launch + 15.3 deg Glide (0.0 s hover, 0.070 m)
+  2. Archived Single-SHA (`55214a8`) Kaggle DM100-R v5.1.0 Monte Carlo datasets:
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
@@ -327,7 +327,7 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build DM100-R v5.0.3 Web 3D Explorer bundle.")
+    parser = argparse.ArgumentParser(description="Build DM100-R v5.1.0 Web 3D Explorer bundle.")
     parser.add_argument(
         "--replays-json",
         type=Path,
@@ -337,7 +337,7 @@ def main() -> None:
     args = parser.parse_args()
 
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    replays_repo_ref = "ccfa6fe"
+    replays_repo_ref = "55214a8"
     if args.replays_json is not None:
         print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
         raw_rep = json.loads(args.replays_json.read_text(encoding="utf-8"))
@@ -347,7 +347,7 @@ def main() -> None:
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
-            "[Web Data] Generating 3 live certified DM100-R v5.0.3 Earth 6DOF mission replays...",
+            "[Web Data] Generating 3 live certified DM100-R v5.1.0 Earth 6DOF mission replays...",
             flush=True,
         )
 
