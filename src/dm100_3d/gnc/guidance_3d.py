@@ -3281,9 +3281,9 @@ class RtlsController3D:
                         rel_d = vb_dir_xy - d_tilt_raw
                         rel_nrm = float(np.linalg.norm(rel_d))
                         rel_cap = radians(
-                            1.95
+                            1.65
                             + 0.85 * _smoothstep((h_vref - 4.5) / 5.0)
-                            + 0.80 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
+                            + 0.95 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
                         )
                         if rel_nrm > rel_cap and rel_nrm > 1e-12:
                             vb_dir_xy = d_tilt_raw + rel_d * (rel_cap / rel_nrm)

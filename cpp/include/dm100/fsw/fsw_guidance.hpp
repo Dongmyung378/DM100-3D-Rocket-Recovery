@@ -4174,8 +4174,8 @@ private:
                         };
                         const double rel_nrm = std::hypot(rel_d[0], rel_d[1]);
                         const double rel_cap = deg2rad(
-                            1.95 + 0.85 * smoothstep((h_vref - 4.5) / 5.0) +
-                            0.80 * smoothstep((v_xy_mag_now - 0.18) / 0.24)
+                            1.65 + 0.85 * smoothstep((h_vref - 4.5) / 5.0) +
+                            0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24)
                         );
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
                             vb_dir_xy = {
