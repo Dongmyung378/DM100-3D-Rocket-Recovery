@@ -337,7 +337,7 @@ def main() -> None:
     args = parser.parse_args()
 
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    replays_repo_ref = "95c7c8b"
+    replays_repo_ref = "ccfa6fe"
     if args.replays_json is not None:
         print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
         raw_rep = json.loads(args.replays_json.read_text(encoding="utf-8"))
@@ -365,10 +365,10 @@ def main() -> None:
             ),
         )
 
-        # 2. DM100-R Wet ASDS Rough Sea — Sea State 4 Terminal Deck Gust + 5-Zone TPS + Octagrabber
-        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[19]
-        # (asds-20-ss4-gust-terminal-deck) at DM100-R's natural 288 km ballistic barge station.
-        asds_ss4_idx = 19
+        # 2. DM100-R Wet ASDS Rough Sea — SS4 Quartering Rough Hero + 5-Zone TPS + Octagrabber
+        # Use the exact certified evaluate_3d.py deterministic sensor seed for edge-asds[12]
+        # (asds-13-ss4-quartering-rough-hero) at DM100-R's natural 288 km ballistic barge station.
+        asds_ss4_idx = 12
         asds_ss4_scen = get_validation_suite("edge-asds")[asds_ss4_idx]
         asds_ss4_phys_raw = _enable_dm100r_tps(
             asds_ss4_scen.physics_v2 or PhysicsV2Config.asds_wet_v31()
@@ -392,8 +392,12 @@ def main() -> None:
             ),
         )
 
-        # 3. DM100-R Polar SSO RTLS — High-Azimuth Sun-Synchronous 700 km Orbit + RTLS
-        sso_scen = get_validation_suite("fault-sensor-120")[110]
+        # 3. DM100-R Polar SSO RTLS — High-Azimuth (212.4 deg) Sun-Synchronous 700 km Orbit + RTLS
+        sso_scen = get_validation_suite("fault-sensor-120")[102]
+        sso_phys = sso_scen.physics_v2 or PhysicsV2Config.full_v32()
+        sso_gnc = sso_scen.gnc_v2 or dataclasses.replace(
+            GncV2Config.full_v32(), launch_azimuth_deg=sso_phys.launch_azimuth_deg
+        )
         sso_sum, sso_frames = run_flight_3d(
             sso_scen,
             vehicle=veh,
@@ -401,8 +405,8 @@ def main() -> None:
                 seed=sso_scen.seed,
                 sensor_seed=sso_scen.seed + 1000,
                 record_replay=True,
-                physics_v2=sso_scen.physics_v2 or PhysicsV2Config.full_v32(),
-                gnc_v2=GncV2Config.full_v32(),
+                physics_v2=sso_phys,
+                gnc_v2=sso_gnc,
             ),
         )
 
