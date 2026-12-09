@@ -2336,6 +2336,11 @@ class RtlsController3D:
             tilt_b_deg = degrees(tilt_angle_rad(est.quat_wxyz))
             gb_deg_s = degrees(float(np.linalg.norm(est.gyro_bias_body_rad_s)))
             a_lat_dist_b = hypot(float(self._land_bxy_smooth[0]), float(self._land_bxy_smooth[1]))
+            w_fc_surf_x, w_fc_surf_y, _ = self.forecast_wind.at(0.0, est.time_s)
+            w_fc_surf_spd = hypot(w_fc_surf_x, w_fc_surf_y)
+            w_surf_wind_crisp = (
+                1.0 if self._asds_mode_active else (1.0 - _smoothstep((w_fc_surf_spd - 4.0) / 2.2))
+            )
             h_crisp_top = 95.0 if self._asds_mode_active else 70.0
             h_crisp_span = 30.0 if self._asds_mode_active else 25.0
             r_crisp_thr = 1.60 if self._asds_mode_active else 1.20
@@ -2354,6 +2359,7 @@ class RtlsController3D:
                 * (1.0 - _smoothstep((tilt_b_deg - tl_crisp_thr) / tl_crisp_span))
                 * (1.0 - _smoothstep((gb_deg_s - 0.12) / 0.20))
                 * (1.0 - _smoothstep((a_lat_dist_b - 0.65) / 0.55))
+                * w_surf_wind_crisp
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and (not has_fault_b)

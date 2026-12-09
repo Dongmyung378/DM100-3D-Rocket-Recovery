@@ -3339,6 +3339,10 @@ private:
             const double tilt_b_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
             const double gb_deg_s = rad2deg(norm3(est.gyro_bias_body_rad_s));
             const double a_lat_dist_b = std::hypot(land_bxy_smooth_[0], land_bxy_smooth_[1]);
+            const Vec3 w_fc_surf_b = forecast_wind->at(0.0, est.time_s);
+            const double w_fc_surf_spd = std::hypot(w_fc_surf_b[0], w_fc_surf_b[1]);
+            const double w_surf_wind_crisp =
+                asds_mode_active_ ? 1.0 : (1.0 - smoothstep((w_fc_surf_spd - 4.0) / 2.2));
             const double h_crisp_top = asds_mode_active_ ? 95.0 : 70.0;
             const double h_crisp_span = asds_mode_active_ ? 30.0 : 25.0;
             const double r_crisp_thr = asds_mode_active_ ? 1.60 : 1.20;
@@ -3358,7 +3362,8 @@ private:
                        (1.0 - smoothstep((v_div_b - v_crisp_thr) / v_crisp_span)) *
                        (1.0 - smoothstep((tilt_b_deg - tl_crisp_thr) / tl_crisp_span)) *
                        (1.0 - smoothstep((gb_deg_s - 0.12) / 0.20)) *
-                       (1.0 - smoothstep((a_lat_dist_b - 0.65) / 0.55)))
+                       (1.0 - smoothstep((a_lat_dist_b - 0.65) / 0.55)) *
+                       w_surf_wind_crisp)
                     : 0.0;
             const double a_lo_crisp = a_lo_safe;
             const double a_hi_crisp = std::min(
