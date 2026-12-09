@@ -1387,8 +1387,8 @@ public:
                         11.0 - 6.2 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
                         0.8 * smoothstep((q_pa - 7'500.0) / 3'500.0);
                     const double qcap_asds_lift =
-                        (has_eo_gl ? 11.5 : 13.5) *
-                        (1.0 - smoothstep((q_pa - 5'200.0) / 2'300.0)) * r_safe_asds;
+                        (has_eo_gl ? 11.5 : 12.2) *
+                        (1.0 - smoothstep((q_pa - 5'500.0) / 2'500.0)) * r_safe_asds;
                     const double qcap_rtls_lift = (has_eo_gl ? 13.5 : 14.5) * q_lift_w_rtls;
                     q_cap = std::min(
                         hi_z_cap,
@@ -3339,33 +3339,36 @@ private:
             const double tilt_b_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
             const double gb_deg_s = rad2deg(norm3(est.gyro_bias_body_rad_s));
             const double a_lat_dist_b = std::hypot(land_bxy_smooth_[0], land_bxy_smooth_[1]);
-            const double h_crisp_top = asds_mode_active_ ? 240.0 : 320.0;
-            const double r_crisp_thr = asds_mode_active_ ? 1.6 : 1.2;
-            const double v_crisp_thr = asds_mode_active_ ? 1.00 : 0.65;
-            const double tl_crisp_thr = asds_mode_active_ ? 2.8 : 2.2;
+            const double h_crisp_top = asds_mode_active_ ? 95.0 : 70.0;
+            const double h_crisp_span = asds_mode_active_ ? 30.0 : 25.0;
+            const double r_crisp_thr = asds_mode_active_ ? 1.60 : 1.20;
+            const double r_crisp_span = asds_mode_active_ ? 1.60 : 1.40;
+            const double rs_crisp_thr = asds_mode_active_ ? 1.75 : 1.60;
+            const double rs_crisp_span = asds_mode_active_ ? 0.85 : 0.65;
+            const double v_crisp_thr = asds_mode_active_ ? 0.95 : 0.82;
+            const double v_crisp_span = asds_mode_active_ ? 0.80 : 0.65;
+            const double tl_crisp_thr = asds_mode_active_ ? 2.60 : 1.85;
+            const double tl_crisp_span = asds_mode_active_ ? 1.50 : 1.15;
             w_crisp =
                 (vehicle.use_v50_full_thermo_tvc && (!has_fault_b) && (!hc_rescue_latched_) &&
                  (!est.gps_blackout) && (!radar_lost_crisp) && landing_single_engine)
-                    ? ((1.0 - smoothstep((h_vref - h_crisp_top) / 80.0)) *
-                       (1.0 - smoothstep((r_div_b - r_crisp_thr) / 2.0)) *
-                       (1.0 - smoothstep((v_div_b - v_crisp_thr) / 1.2)) *
-                       (1.0 - smoothstep((tilt_b_deg - tl_crisp_thr) / 2.2)) *
+                    ? ((1.0 - smoothstep((h_vref - h_crisp_top) / h_crisp_span)) *
+                       (1.0 - smoothstep((r_div_b - r_crisp_thr) / r_crisp_span)) *
+                       (1.0 - smoothstep((r_stop_b - rs_crisp_thr) / rs_crisp_span)) *
+                       (1.0 - smoothstep((v_div_b - v_crisp_thr) / v_crisp_span)) *
+                       (1.0 - smoothstep((tilt_b_deg - tl_crisp_thr) / tl_crisp_span)) *
                        (1.0 - smoothstep((gb_deg_s - 0.12) / 0.20)) *
-                       (1.0 - smoothstep((a_lat_dist_b - 1.0) / 1.2)))
+                       (1.0 - smoothstep((a_lat_dist_b - 0.65) / 0.55)))
                     : 0.0;
-            const double a_lo_crisp = clamp_val(
-                a_lo_safe + (asds_mode_active_ ? 0.15 : 0.25),
-                a_lo_safe,
-                std::max(a_lo_safe, a_max_1_net - 3.5)
-            );
+            const double a_lo_crisp = a_lo_safe;
             const double a_hi_crisp = std::min(
                 a_max_1_net - 1.45,
                 std::max(a_lo_crisp + 3.0, a_min_1_chk + 0.84 * (a_max_1_net - a_min_1_chk))
             );
-            const double a_mid_raw = asds_mode_active_ ? 4.2 : 5.8;
+            const double a_mid_raw = asds_mode_active_ ? 4.2 : 5.6;
             const double a_mid_crisp =
                 clamp_val(a_mid_raw, a_lo_crisp, std::max(a_lo_crisp, a_hi_crisp - 0.8));
-            const double h_fl_crisp = asds_mode_active_ ? 14.5 : 13.0;
+            const double h_fl_crisp = asds_mode_active_ ? 15.0 : 13.5;
             const double h_shape_crisp = asds_mode_active_ ? 205.0 : 170.0;
 
             a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp;
@@ -3613,7 +3616,7 @@ private:
                     std::sqrt(v_td_m * v_td_m + 2.0 * a_mono * std::max(h_vref, 0.0));
                 if (v_mono_now < v_ref_b) {
                     const double w_mc_rel =
-                        smoothstep((w_crisp - 0.45) / 0.35) * smoothstep((h_vref - 14.0) / 10.0);
+                        smoothstep((w_crisp - 0.65) / 0.25) * smoothstep((h_vref - 14.0) / 8.0);
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_ref_b;
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b;
                 }
@@ -3627,7 +3630,7 @@ private:
                 az_net = a_ff_b + k_v * (vz_down - v_ref_b);
             }
             az_net = clamp_val(az_net, -3.5, a_max_1_net);
-            if (w_crisp > 0.05 && h_vref > 6.0 && vz_down < v_ref_b) {
+            if (w_crisp > 0.35 && h_vref > 6.0 && vz_down < v_ref_b) {
                 az_net = std::max(az_net, 0.45);
             }
 
@@ -3701,10 +3704,18 @@ private:
                     }
                     if (vehicle.use_v50_full_thermo_tvc) {
                         const double r_cap_h = std::max(r_xy_h, r_stop_h);
-                        const double v_hc_base = asds_mode_active_ ? 6.2 : 7.2;
+                        const double w_crisp_hc =
+                            w_crisp *
+                            (1.0 - smoothstep((r_cap_h - 1.60) / 0.50)) *
+                            (1.0 - smoothstep((v_xy_h - 0.88) / 0.40)) *
+                            (1.0 - smoothstep((tilt_h_deg - 1.8) / 1.1));
+                        const double v_hc_lo = asds_mode_active_ ? 3.5 : 3.8;
+                        const double v_hc_hi = asds_mode_active_ ? 5.8 : 7.8;
+                        const double v_hc_base = (1.0 - w_crisp_hc) * v_hc_lo + w_crisp_hc * v_hc_hi;
+                        const double v_hc_slp = (1.0 - w_crisp_hc) * 0.14 + w_crisp_hc * 0.22;
                         const double v_hold_cont = std::min(
                             v_ref_b,
-                            std::max(v_down_floor, v_hc_base + 0.22 * std::max(0.0, h_vref - 16.0))
+                            std::max(v_down_floor, v_hc_base + v_hc_slp * std::max(0.0, h_vref - 18.0))
                         );
                         const double h_latch_top = asds_mode_active_ ? 43.0 : 35.0;
                         const double r_latch_c = asds_mode_active_ ? 3.4 : 4.3;

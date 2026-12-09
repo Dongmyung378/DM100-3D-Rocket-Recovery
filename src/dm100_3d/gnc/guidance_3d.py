@@ -2336,17 +2336,24 @@ class RtlsController3D:
             tilt_b_deg = degrees(tilt_angle_rad(est.quat_wxyz))
             gb_deg_s = degrees(float(np.linalg.norm(est.gyro_bias_body_rad_s)))
             a_lat_dist_b = hypot(float(self._land_bxy_smooth[0]), float(self._land_bxy_smooth[1]))
-            h_crisp_top = 240.0 if self._asds_mode_active else 320.0
-            r_crisp_thr = 1.6 if self._asds_mode_active else 1.2
-            v_crisp_thr = 1.00 if self._asds_mode_active else 0.65
-            tl_crisp_thr = 2.8 if self._asds_mode_active else 2.2
+            h_crisp_top = 95.0 if self._asds_mode_active else 70.0
+            h_crisp_span = 30.0 if self._asds_mode_active else 25.0
+            r_crisp_thr = 1.60 if self._asds_mode_active else 1.20
+            r_crisp_span = 1.60 if self._asds_mode_active else 1.40
+            rs_crisp_thr = 1.75 if self._asds_mode_active else 1.60
+            rs_crisp_span = 0.85 if self._asds_mode_active else 0.65
+            v_crisp_thr = 0.95 if self._asds_mode_active else 0.82
+            v_crisp_span = 0.80 if self._asds_mode_active else 0.65
+            tl_crisp_thr = 2.60 if self._asds_mode_active else 1.85
+            tl_crisp_span = 1.50 if self._asds_mode_active else 1.15
             w_crisp = (
-                (1.0 - _smoothstep((h_vref - h_crisp_top) / 80.0))
-                * (1.0 - _smoothstep((r_div_b - r_crisp_thr) / 2.0))
-                * (1.0 - _smoothstep((v_div_b - v_crisp_thr) / 1.2))
-                * (1.0 - _smoothstep((tilt_b_deg - tl_crisp_thr) / 2.2))
+                (1.0 - _smoothstep((h_vref - h_crisp_top) / h_crisp_span))
+                * (1.0 - _smoothstep((r_div_b - r_crisp_thr) / r_crisp_span))
+                * (1.0 - _smoothstep((r_stop_b - rs_crisp_thr) / rs_crisp_span))
+                * (1.0 - _smoothstep((v_div_b - v_crisp_thr) / v_crisp_span))
+                * (1.0 - _smoothstep((tilt_b_deg - tl_crisp_thr) / tl_crisp_span))
                 * (1.0 - _smoothstep((gb_deg_s - 0.12) / 0.20))
-                * (1.0 - _smoothstep((a_lat_dist_b - 1.0) / 1.2))
+                * (1.0 - _smoothstep((a_lat_dist_b - 0.65) / 0.55))
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and (not has_fault_b)
@@ -2357,20 +2364,14 @@ class RtlsController3D:
                 )
                 else 0.0
             )
-            a_lo_crisp = max(
-                a_lo_safe,
-                min(
-                    max(a_lo_safe, a_max_1_net - 3.5),
-                    a_lo_safe + (0.15 if self._asds_mode_active else 0.25),
-                ),
-            )
+            a_lo_crisp = a_lo_safe
             a_hi_crisp = min(
                 a_max_1_net - 1.45,
                 max(a_lo_crisp + 3.0, a_min_1_chk + 0.84 * (a_max_1_net - a_min_1_chk)),
             )
-            a_mid_raw = 4.2 if self._asds_mode_active else 5.8
+            a_mid_raw = 4.2 if self._asds_mode_active else 5.6
             a_mid_crisp = max(a_lo_crisp, min(max(a_lo_crisp, a_hi_crisp - 0.8), a_mid_raw))
-            h_fl_crisp = 14.5 if self._asds_mode_active else 13.0
+            h_fl_crisp = 15.0 if self._asds_mode_active else 13.5
             h_shape_crisp = 205.0 if self._asds_mode_active else 170.0
 
             a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp
@@ -2613,8 +2614,8 @@ class RtlsController3D:
                 )
                 v_mono_now = sqrt(v_td_m * v_td_m + 2.0 * a_mono * max(h_vref, 0.0))
                 if v_mono_now < v_ref_b:
-                    w_mc_rel = _smoothstep((w_crisp - 0.45) / 0.35) * _smoothstep(
-                        (h_vref - 14.0) / 10.0
+                    w_mc_rel = _smoothstep((w_crisp - 0.65) / 0.25) * _smoothstep(
+                        (h_vref - 14.0) / 8.0
                     )
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_ref_b
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b
@@ -2628,7 +2629,7 @@ class RtlsController3D:
                 )
                 az_net = a_ff_b + k_v * (vz_down - v_ref_b)
             az_net = max(-3.5, min(a_max_1_net, az_net))
-            if w_crisp > 0.05 and h_vref > 6.0 and vz_down < v_ref_b:
+            if w_crisp > 0.35 and h_vref > 6.0 and vz_down < v_ref_b:
                 az_net = max(az_net, 0.45)
 
             # Hover-Translate Terminal Capture Gate (for TWR_min < 1 deep-throttle boosters):
@@ -2719,10 +2720,19 @@ class RtlsController3D:
                         )
                     if self.vehicle.use_v50_full_thermo_tvc:
                         r_cap_h = max(r_xy_h, r_stop_h)
-                        v_hc_base = 6.2 if self._asds_mode_active else 7.2
+                        w_crisp_hc = (
+                            w_crisp
+                            * (1.0 - _smoothstep((r_cap_h - 1.60) / 0.50))
+                            * (1.0 - _smoothstep((v_xy_h - 0.88) / 0.40))
+                            * (1.0 - _smoothstep((tilt_h_deg - 1.8) / 1.1))
+                        )
+                        v_hc_lo = 3.5 if self._asds_mode_active else 3.8
+                        v_hc_hi = 5.8 if self._asds_mode_active else 7.8
+                        v_hc_base = (1.0 - w_crisp_hc) * v_hc_lo + w_crisp_hc * v_hc_hi
+                        v_hc_slp = (1.0 - w_crisp_hc) * 0.14 + w_crisp_hc * 0.22
                         v_hold_cont = min(
                             v_ref_b,
-                            max(v_down_floor, v_hc_base + 0.22 * max(0.0, h_vref - 16.0)),
+                            max(v_down_floor, v_hc_base + v_hc_slp * max(0.0, h_vref - 18.0)),
                         )
                         h_latch_top = 43.0 if self._asds_mode_active else 35.0
                         r_latch_c = 3.4 if self._asds_mode_active else 4.3
@@ -5227,8 +5237,8 @@ class RtlsController3D:
                         - 0.8 * _smoothstep((q_pa - 7_500.0) / 3_500.0)
                     )
                     qcap_asds_lift = (
-                        (11.5 if has_eo_gl else 13.5)
-                        * (1.0 - _smoothstep((q_pa - 5_200.0) / 2_300.0))
+                        (11.5 if has_eo_gl else 12.2)
+                        * (1.0 - _smoothstep((q_pa - 5_500.0) / 2_500.0))
                         * r_safe_asds
                     )
                     qcap_rtls_lift = (13.5 if has_eo_gl else 14.5) * q_lift_w_rtls
