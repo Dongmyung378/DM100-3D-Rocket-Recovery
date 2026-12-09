@@ -3391,8 +3391,8 @@ private:
         const double v_fl_sq_b = v_td * v_td + (a_lo + a_mid) * h_flare;
         const double v_top_sq_b = v_fl_sq_b + (a_mid + a_hi) * (h_shape - h_flare);
         double v_top_b = 0.0;
-        double a_ff_2z = a_lo;
-        double v_stage_b_cap = v_td;
+        double a_ff_2z = 0.0;
+        double v_stage_b_cap = 0.0;
         if (use_v51_hiwind_rtls) {
             const double h_c_v51 = std::min(h_vref, h_shape_v51);
             v_stage_b_cap = std::sqrt(
@@ -3404,7 +3404,7 @@ private:
             a_ff_2z = a_lo_v51 + (a_hi_v51 - a_lo_v51) * (h_c_v51 / h_shape_v51);
         } else {
             v_top_b = std::sqrt(std::max(v_td * v_td, v_top_sq_b));
-            double v_b_sq = v_td * v_td;
+            double v_b_sq = 0.0;
             if (h_vref <= h_flare) {
                 const double k1_b = (a_mid - a_lo) / std::max(h_flare, 1e-6);
                 v_b_sq = v_td * v_td + 2.0 * a_lo * h_vref + k1_b * h_vref * h_vref;
@@ -3863,14 +3863,14 @@ private:
                         gnc_v2.use_block2_margin_hardening
                             ? ((h_vref > 40.0) ? 24.0 : std::max(8.0, h_vref - 14.0))
                             : ((h_vref > 42.0) ? 30.0 : std::max(14.0, h_vref - 12.0));
-                    double v_tgt_raw = v_td;
+                    double v_tgt_raw = 0.0;
                     if (use_v51_hiwind_rtls) {
                         v_tgt_raw = std::sqrt(
                             v_td * v_td + 2.0 * a_lo_v51 * z_tgt_mpc +
                             ((a_hi_v51 - a_lo_v51) / h_shape_v51) * z_tgt_mpc * z_tgt_mpc
                         );
                     } else {
-                        double v_tgt_sq_m = v_td * v_td;
+                        double v_tgt_sq_m = 0.0;
                         if (z_tgt_mpc <= h_flare) {
                             const double k1_m = (a_mid - a_lo) / std::max(h_flare, 1e-6);
                             v_tgt_sq_m = v_td * v_td + 2.0 * a_lo * z_tgt_mpc +

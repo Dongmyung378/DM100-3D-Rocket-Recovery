@@ -2101,6 +2101,8 @@
       }
     }
 
+    const secNow = nowMs * 0.001;
+
     // Animate cryogenic LOX vent plume on pad during early liftoff (t < 7 s)
     if (padVentGroup) {
       const showVent = !isMars && fr.up === 1 && fr.t < 7.0 && fr.p[2] < 220;
@@ -2115,7 +2117,6 @@
       }
     }
 
-    const secNow = nowMs * 0.001;
     if (rcsGroup) {
       rcsGroup.visible = !isMars && fr.up === 0 && phLow === "flip" && fr.p[2] > 20000;
       if (rcsGroup.visible) {
@@ -2647,7 +2648,7 @@
           textposition: "outside",
           cliponaxis: false,
           orientation: "h",
-          name: "p99 (% of own budget)",
+          name: "p99",
           type: "bar",
           marker: { color: rev.map((it) => it.colorP99) },
           hovertemplate: "%{y}<br>%{text}<extra></extra>",
@@ -2659,13 +2660,13 @@
           textposition: "outside",
           cliponaxis: false,
           orientation: "h",
-          name: "Worst-Case Max (% of own budget)",
+          name: "Worst-Case Max",
           type: "bar",
           marker: { color: rev.map((it) => it.colorMax) },
           hovertemplate: "%{y}<br>%{text}<extra></extra>",
         },
       ], plotLayoutBase({
-        margin: { l: 158, r: 168, t: 54, b: 44 },
+        margin: { l: 158, r: 168, t: 68, b: 44 },
         barmode: "group",
         xaxis: {
           title: "RTOS Deadline Budget Utilization [% of Own Period] (Lower = Better)",
@@ -2683,15 +2684,15 @@
         }],
         annotations: [{
           x: 100,
-          y: 1.05,
+          y: 1.01,
           yref: "paper",
-          text: "100% Deadline Limit",
+          text: "100% Limit",
           showarrow: false,
-          xanchor: "right",
+          xanchor: "center",
           yanchor: "bottom",
           font: { size: 10, color: "#9b2c2c" },
         }],
-        legend: { orientation: "h", y: 1.05, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
+        legend: { orientation: "h", y: 1.13, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
       }), { responsive: true });
 
       const tblEl = document.getElementById("wcetTableBody");
