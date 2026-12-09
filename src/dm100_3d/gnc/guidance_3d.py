@@ -2381,37 +2381,57 @@ class RtlsController3D:
             h_shape_crisp = 205.0 if self._asds_mode_active else 170.0
 
             a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp
-            a_mid = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_mid_crisp
             a_hi = (1.0 - w_crisp) * a_hi_v51 + w_crisp * a_hi_crisp
-            h_flare = (1.0 - w_crisp) * 1.0 + w_crisp * h_fl_crisp
-            h_shape = max(
-                h_flare + 20.0,
-                (1.0 - w_crisp) * h_shape_v51 + w_crisp * h_shape_crisp,
-            )
+            h_shape = (1.0 - w_crisp) * h_shape_v51 + w_crisp * h_shape_crisp
         else:
             wd = 1.0
             w_crisp = 0.0
+            a_lo_v51 = a_lo_safe
+            a_hi_v51 = a_hi_safe
+            h_shape_v51 = 680.0
+            a_lo_crisp = a_lo_safe
+            a_mid_crisp = a_lo_safe
+            a_hi_crisp = a_hi_safe
+            h_fl_crisp = 1.0
+            h_shape_crisp = 680.0
             a_lo = a_lo_safe
-            a_mid = a_lo_safe
             a_hi = a_hi_safe
-            h_flare = 1.0
             h_shape = 680.0
-        v_fl_sq_b = v_td * v_td + (a_lo + a_mid) * h_flare
-        v_top_sq_b = v_fl_sq_b + (a_mid + a_hi) * (h_shape - h_flare)
-        v_top_b = sqrt(max(v_td * v_td, v_top_sq_b))
-        if h_vref <= h_flare:
-            k1_b = (a_mid - a_lo) / max(h_flare, 1e-6)
-            v_b_sq = v_td * v_td + 2.0 * a_lo * h_vref + k1_b * h_vref * h_vref
-            a_ff_2z = a_lo + k1_b * h_vref
-        elif h_vref <= h_shape:
-            dh_b = h_vref - h_flare
-            k2_b = (a_hi - a_mid) / max(h_shape - h_flare, 1e-6)
-            v_b_sq = v_fl_sq_b + 2.0 * a_mid * dh_b + k2_b * dh_b * dh_b
-            a_ff_2z = a_mid + k2_b * dh_b
-        else:
-            v_b_sq = v_top_sq_b + 2.0 * a_hi * (h_vref - h_shape)
-            a_ff_2z = a_hi
-        v_stage_b_cap = sqrt(max(v_td * v_td, v_b_sq))
+        h_c_v51 = min(h_vref, h_shape_v51)
+        v_b_v51 = sqrt(
+            v_td * v_td
+            + 2.0 * a_lo_v51 * h_vref
+            + ((a_hi_v51 - a_lo_v51) / h_shape_v51) * h_c_v51 * h_c_v51
+            + 2.0 * a_hi_v51 * max(0.0, h_vref - h_shape_v51)
+        )
+        v_top_b_v51 = sqrt(v_td * v_td + (a_lo_v51 + a_hi_v51) * h_shape_v51)
+        a_ff_v51 = a_lo_v51 + (a_hi_v51 - a_lo_v51) * (h_c_v51 / h_shape_v51)
+
+        v_stage_b_cap = v_b_v51
+        v_top_b = v_top_b_v51
+        a_ff_2z = a_ff_v51
+        v_fl_sq_c = v_td * v_td
+        v_top_sq_c = v_td * v_td
+        if w_crisp > 0.0:
+            v_fl_sq_c = v_td * v_td + (a_lo_crisp + a_mid_crisp) * h_fl_crisp
+            v_top_sq_c = v_fl_sq_c + (a_mid_crisp + a_hi_crisp) * (h_shape_crisp - h_fl_crisp)
+            v_top_c = sqrt(max(v_td * v_td, v_top_sq_c))
+            if h_vref <= h_fl_crisp:
+                k1_c = (a_mid_crisp - a_lo_crisp) / max(h_fl_crisp, 1e-6)
+                v_c_sq = v_td * v_td + 2.0 * a_lo_crisp * h_vref + k1_c * h_vref * h_vref
+                a_ff_c = a_lo_crisp + k1_c * h_vref
+            elif h_vref <= h_shape_crisp:
+                dh_c = h_vref - h_fl_crisp
+                k2_c = (a_hi_crisp - a_mid_crisp) / max(h_shape_crisp - h_fl_crisp, 1e-6)
+                v_c_sq = v_fl_sq_c + 2.0 * a_mid_crisp * dh_c + k2_c * dh_c * dh_c
+                a_ff_c = a_mid_crisp + k2_c * dh_c
+            else:
+                v_c_sq = v_top_sq_c + 2.0 * a_hi_crisp * (h_vref - h_shape_crisp)
+                a_ff_c = a_hi_crisp
+            v_b_c = sqrt(max(v_td * v_td, v_c_sq))
+            v_stage_b_cap = (1.0 - w_crisp) * v_b_v51 + w_crisp * v_b_c
+            v_top_b = (1.0 - w_crisp) * v_top_b_v51 + w_crisp * v_top_c
+            a_ff_2z = (1.0 - w_crisp) * a_ff_v51 + w_crisp * a_ff_c
         if self.vehicle.use_v43_hoverslam_sep:
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
@@ -2906,21 +2926,32 @@ class RtlsController3D:
                         z_tgt_mpc = 24.0 if h_vref > 40.0 else max(8.0, h_vref - 14.0)
                     else:
                         z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
-                    if z_tgt_mpc <= h_flare:
-                        k1_m = (a_mid - a_lo) / max(h_flare, 1e-6)
-                        v_tgt_sq_m = (
-                            v_td * v_td + 2.0 * a_lo * z_tgt_mpc + k1_m * z_tgt_mpc * z_tgt_mpc
-                        )
-                    elif z_tgt_mpc <= h_shape:
-                        dh_m = z_tgt_mpc - h_flare
-                        k2_m = (a_hi - a_mid) / max(h_shape - h_flare, 1e-6)
-                        v_tgt_sq_m = v_fl_sq_b + 2.0 * a_mid * dh_m + k2_m * dh_m * dh_m
-                    else:
-                        v_tgt_sq_m = v_top_sq_b + 2.0 * a_hi * (z_tgt_mpc - h_shape)
-                    v_tgt_mpc = min(
-                        sqrt(max(v_td * v_td, v_tgt_sq_m)),
-                        max(2.5, vz_down + 1.0),
+                    v_tgt_v51 = sqrt(
+                        v_td * v_td
+                        + 2.0 * a_lo_v51 * z_tgt_mpc
+                        + ((a_hi_v51 - a_lo_v51) / h_shape_v51) * z_tgt_mpc * z_tgt_mpc
                     )
+                    v_tgt_blend = v_tgt_v51
+                    if w_crisp > 0.0:
+                        if z_tgt_mpc <= h_fl_crisp:
+                            k1_m = (a_mid_crisp - a_lo_crisp) / max(h_fl_crisp, 1e-6)
+                            v_tgt_sq_c = (
+                                v_td * v_td
+                                + 2.0 * a_lo_crisp * z_tgt_mpc
+                                + k1_m * z_tgt_mpc * z_tgt_mpc
+                            )
+                        elif z_tgt_mpc <= h_shape_crisp:
+                            dh_m = z_tgt_mpc - h_fl_crisp
+                            k2_m = (a_hi_crisp - a_mid_crisp) / max(
+                                h_shape_crisp - h_fl_crisp, 1e-6
+                            )
+                            v_tgt_sq_c = v_fl_sq_c + 2.0 * a_mid_crisp * dh_m + k2_m * dh_m * dh_m
+                        else:
+                            v_tgt_sq_c = v_top_sq_c + 2.0 * a_hi_crisp * (z_tgt_mpc - h_shape_crisp)
+                        v_tgt_blend = (1.0 - w_crisp) * v_tgt_v51 + w_crisp * sqrt(
+                            max(v_td * v_td, v_tgt_sq_c)
+                        )
+                    v_tgt_mpc = min(v_tgt_blend, max(2.5, vz_down + 1.0))
                     # Cap MPC planned thrust at smooth 1-engine tracking envelope (~72% max)
                     # so GFOLD avoids cliff-dive bang-bang & leaves ample tracking headroom.
                     t_max_mpc = max(
