@@ -3269,7 +3269,7 @@ private:
             a_max_1_net - 2.0,
             std::max(a_lo_safe + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk))
         );
-        double v_td =
+        const double v_td =
             asds_mode_active_
                 ? (vehicle.use_v50_full_thermo_tvc
                        ? (0.32 + 0.46 * smoothstep((-v_d[2] - 0.04) / 0.52))
@@ -3338,34 +3338,35 @@ private:
             const bool radar_lost_crisp = (crisp_no_radar_ticks_ >= 8);
             const double tilt_b_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
             const double gb_deg_s = rad2deg(norm3(est.gyro_bias_body_rad_s));
+            const double a_lat_dist_b = std::hypot(land_bxy_smooth_[0], land_bxy_smooth_[1]);
             const double h_crisp_top = asds_mode_active_ ? 240.0 : 320.0;
-            const double r_crisp_thr = asds_mode_active_ ? 2.0 : 1.5;
-            const double v_crisp_thr = asds_mode_active_ ? 1.2 : 0.85;
-            const double tl_crisp_thr = asds_mode_active_ ? 3.2 : 2.6;
+            const double r_crisp_thr = asds_mode_active_ ? 1.6 : 1.2;
+            const double v_crisp_thr = asds_mode_active_ ? 1.00 : 0.65;
+            const double tl_crisp_thr = asds_mode_active_ ? 2.8 : 2.2;
             w_crisp =
                 (vehicle.use_v50_full_thermo_tvc && (!has_fault_b) && (!hc_rescue_latched_) &&
                  (!est.gps_blackout) && (!radar_lost_crisp) && landing_single_engine)
                     ? ((1.0 - smoothstep((h_vref - h_crisp_top) / 80.0)) *
-                       (1.0 - smoothstep((r_div_b - r_crisp_thr) / 2.2)) *
-                       (1.0 - smoothstep((v_div_b - v_crisp_thr) / 1.4)) *
-                       (1.0 - smoothstep((tilt_b_deg - tl_crisp_thr) / 2.4)) *
-                       (1.0 - smoothstep((gb_deg_s - 0.12) / 0.20)))
+                       (1.0 - smoothstep((r_div_b - r_crisp_thr) / 2.0)) *
+                       (1.0 - smoothstep((v_div_b - v_crisp_thr) / 1.2)) *
+                       (1.0 - smoothstep((tilt_b_deg - tl_crisp_thr) / 2.2)) *
+                       (1.0 - smoothstep((gb_deg_s - 0.12) / 0.20)) *
+                       (1.0 - smoothstep((a_lat_dist_b - 1.0) / 1.2)))
                     : 0.0;
-            if (!asds_mode_active_ && w_crisp > 0.0) {
-                v_td = v_td + (0.58 - v_td) * w_crisp;
-            }
-            const double a_lo_raw = asds_mode_active_ ? 2.0 : 2.4;
-            const double a_lo_crisp =
-                clamp_val(a_lo_raw, a_lo_safe, std::max(a_lo_safe, a_max_1_net - 3.5));
+            const double a_lo_crisp = clamp_val(
+                a_lo_safe + (asds_mode_active_ ? 0.15 : 0.25),
+                a_lo_safe,
+                std::max(a_lo_safe, a_max_1_net - 3.5)
+            );
             const double a_hi_crisp = std::min(
                 a_max_1_net - 1.45,
                 std::max(a_lo_crisp + 3.0, a_min_1_chk + 0.84 * (a_max_1_net - a_min_1_chk))
             );
-            const double a_mid_raw = asds_mode_active_ ? 4.2 : 5.6;
+            const double a_mid_raw = asds_mode_active_ ? 4.2 : 5.8;
             const double a_mid_crisp =
                 clamp_val(a_mid_raw, a_lo_crisp, std::max(a_lo_crisp, a_hi_crisp - 0.8));
-            const double h_fl_crisp = asds_mode_active_ ? 8.5 : 6.5;
-            const double h_shape_crisp = asds_mode_active_ ? 200.0 : 170.0;
+            const double h_fl_crisp = asds_mode_active_ ? 14.5 : 13.0;
+            const double h_shape_crisp = asds_mode_active_ ? 205.0 : 170.0;
 
             a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp;
             a_mid = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_mid_crisp;
@@ -3611,7 +3612,8 @@ private:
                 const double v_mono_now =
                     std::sqrt(v_td_m * v_td_m + 2.0 * a_mono * std::max(h_vref, 0.0));
                 if (v_mono_now < v_ref_b) {
-                    const double w_mc_rel = smoothstep((w_crisp - 0.35) / 0.45);
+                    const double w_mc_rel =
+                        smoothstep((w_crisp - 0.45) / 0.35) * smoothstep((h_vref - 14.0) / 10.0);
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_ref_b;
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b;
                 }
