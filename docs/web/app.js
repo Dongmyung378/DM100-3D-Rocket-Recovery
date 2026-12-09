@@ -1833,9 +1833,9 @@
   }
 
   const MISSION_SHORT_TITLES = {
-    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit · 18°–25° Lifting-Body Glide & Crisp Falcon 9 Hoverslam"],
-    dm100r_asds_ss4: ["Ocean ASDS (288 km · SS4)", "Natural Ballistic Barge · Sustained Glide + Rolling SS4 + Octagrabber"],
-    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit · 18°–25° Lifting Glide & Crisp Zero-Hover RTLS"],
+    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | 13.0° Lifting-Body Glide & 5.0 s Crisp Falcon 9 Hoverslam"],
+    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 11.5° Glide + Rolling SS4 + Octagrabber"],
+    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | 15.9° Lifting Glide & Zero-Hover RTLS"],
   };
 
   function selectMission(key) {
@@ -1848,7 +1848,7 @@
     document.getElementById("missionTitle").textContent = shortMeta ? shortMeta[0] : m.title;
     document.getElementById("missionSubtitle").textContent = shortMeta ? shortMeta[1] : m.subtitle;
     document.getElementById("missionOutcome").textContent =
-      (m.summary.passed ? "PASS · " : "FAIL · ") + String(m.summary.outcome).toUpperCase();
+      (m.summary.passed ? "PASS | " : "FAIL | ") + String(m.summary.outcome).toUpperCase();
 
     const s = m.summary;
     const kpis = [
@@ -1987,7 +1987,7 @@
           yref: "paper",
           x: 1.0,
           y: 1.05,
-          text: `Hover: ${hovS.toFixed(1)} s · Zero-Hover`,
+          text: `Hover: ${hovS.toFixed(1)} s | Zero-Hover`,
           showarrow: false,
           xanchor: "right",
           yanchor: "bottom",
@@ -2335,7 +2335,7 @@
       if (carriageMesh) carriageMesh.position.y = railY;
     }
 
-    // Update unified HUD telemetry panel + permanent Pressure (q) & Skin Temp (°C · K) + glowing 7-engine SVG clusters
+    // Update unified HUD telemetry panel + permanent Pressure (q) & Skin Temp (°C / K) + glowing 7-engine SVG clusters
     document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
     document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
     document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s` : `${fr.spd.toFixed(1)} m/s`;
@@ -2348,7 +2348,7 @@
     if (hudAoaEl) {
       const aoaDisp = fr.aoa !== undefined ? fr.aoa.toFixed(1) : "0.0";
       const machDisp = (fr.m !== undefined ? fr.m : (fr.mach || 0)).toFixed(1);
-      hudAoaEl.textContent = `${aoaDisp}° · M${machDisp}`;
+      hudAoaEl.textContent = `${aoaDisp}° / M${machDisp}`;
     }
     // Always-visible Dynamic Pressure q [kPa] (estimate from ISA density & speed if bundle lacks qd)
     const hudPressEl = document.getElementById("hudPress");
@@ -2366,7 +2366,7 @@
     if (hudTempEl) {
       const tK = fr.tps || 288.15;
       const tC = Math.round(tK - 273.15);
-      hudTempEl.textContent = `${tC} °C · ${Math.round(tK)} K`;
+      hudTempEl.textContent = `${tC} °C (${Math.round(tK)} K)`;
       hudTempEl.className = tC >= 550 ? "hud-hot" : (tC >= 250 ? "hud-warm" : "");
     }
     const hudAuxLbl = document.getElementById("hudAuxLabel");
@@ -2374,7 +2374,7 @@
     if (hudAuxLbl && hudAuxVal) {
       if (fr.og === 1) {
         hudAuxLbl.textContent = "Octagrabber";
-        hudAuxVal.textContent = fr.cr > 0.1 ? `LOCK · ${fr.cr.toFixed(0)}mm` : "LOCKED";
+        hudAuxVal.textContent = fr.cr > 0.1 ? `LOCK (${fr.cr.toFixed(0)} mm)` : "LOCKED";
         hudAuxVal.className = "hud-ok";
       } else if (phLow === "touchdown_settle" && fr.cr > 0.1) {
         hudAuxLbl.textContent = "Crush Core";
@@ -2630,6 +2630,15 @@
       const p99Txt = rev.map((it, idx) => `p99 ${fmtDur(it.p99)} (${p99Pct[idx] < 0.1 ? p99Pct[idx].toFixed(2) : p99Pct[idx].toFixed(1)}%)`);
       const maxTxt = rev.map((it, idx) => `Max ${fmtDur(it.max)} (${maxPct[idx] < 0.1 ? maxPct[idx].toFixed(2) : maxPct[idx].toFixed(1)}%)`);
 
+      const wcetNoteEl = document.getElementById("wcetNote");
+      if (wcetNoteEl) {
+        const execUsStr = (execP99Ms * 1000).toFixed(1);
+        const execPctStr = (100.0 * execP99Ms / 20.0).toFixed(2);
+        wcetNoteEl.innerHTML =
+          `<strong>Flight C++20 FSW</strong> executes in <strong>${execUsStr} μs p99</strong> (<strong>${execPctStr}%</strong> of the 20 ms 50 Hz frame). ` +
+          `Higher ms timings below are <em>host OS UDP socket jitter</em>, the <em>non-flight Python reference</em>, or the <em>asynchronous 2 Hz MPC planner</em> (500 ms budget).`;
+      }
+
       Plotly.newPlot("plotWcet", [
         {
           y: yLabels,
@@ -2656,11 +2665,11 @@
           hovertemplate: "%{y}<br>%{text}<extra></extra>",
         },
       ], plotLayoutBase({
-        margin: { l: 158, r: 128, t: 48, b: 44 },
+        margin: { l: 158, r: 168, t: 54, b: 44 },
         barmode: "group",
         xaxis: {
           title: "RTOS Deadline Budget Utilization [% of Own Period] (Lower = Better)",
-          range: [0, 108],
+          range: [0, 122],
           ticksuffix: "%",
         },
         yaxis: { automargin: true },
@@ -2674,7 +2683,7 @@
         }],
         annotations: [{
           x: 100,
-          y: 1.04,
+          y: 1.05,
           yref: "paper",
           text: "100% Deadline Limit",
           showarrow: false,
@@ -2682,7 +2691,7 @@
           yanchor: "bottom",
           font: { size: 10, color: "#9b2c2c" },
         }],
-        legend: { orientation: "h", y: 1.04, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
+        legend: { orientation: "h", y: 1.05, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
       }), { responsive: true });
 
       const tblEl = document.getElementById("wcetTableBody");
@@ -2758,8 +2767,8 @@
       ],
       [
         "v5.2.0",
-        "Deep Lifting Glide, Crisp F9 Hoverslam & Cinematic 3D",
-        `Sustained 18°–25° dense-air aero glide, crisp Falcon 9 hoverslam (zero slow crawl), cinematic 3D + DM100 livery + live q/TPS telemetry (SHA ${shaShort})`,
+        "Lifting Glide, Crisp F9 Hoverslam & Cinematic 3D",
+        `Sustained 11.5°–15.9° aero glide, crisp Falcon 9 hoverslam (5.0 s RTLS / 9.0 s ASDS last 30 m, 0.0 s hover), cinematic 3D + DM100 livery + live q/TPS telemetry (SHA ${shaShort})`,
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${totCat} / 12,360`,
       ],
@@ -2894,6 +2903,21 @@
         setCamMode(b.dataset.cam);
       });
     });
+
+    const shaShortBoot = String(bundle.repo_ref || "562c0b8").slice(0, 7);
+    const execP99BootUs = ((bundle.wcet && bundle.wcet.udp_sil_loopback && bundle.wcet.udp_sil_loopback.fsw_exec_p99_ms) || 0.025) * 1000.0;
+    const stripSubEl = document.getElementById("certStripSub");
+    if (stripSubEl) {
+      stripSubEl.textContent = `0 Catastrophic | 11.5°–15.9° Lifting-Body Glide | 5.0 s Crisp F9 Hoverslam | 288 km Ballistic ASDS + Octagrabber | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
+    }
+    const mcHintEl = document.getElementById("mcCertHint");
+    if (mcHintEl) {
+      mcHintEl.textContent = `Single-SHA ${shaShortBoot} | 12,360 / 12,360 (100%)`;
+    }
+    const footerVerEl = document.getElementById("footerVer");
+    if (footerVerEl) {
+      footerVerEl.textContent = `DM100-R (v5.2.0) | Single-SHA ${shaShortBoot} Certified`;
+    }
 
     const firstMissionKey = bundle.replays.dm100r_rtls ? "dm100r_rtls" : Object.keys(bundle.replays)[0];
     selectMission(firstMissionKey);

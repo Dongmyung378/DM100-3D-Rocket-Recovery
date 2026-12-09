@@ -201,7 +201,7 @@ def _profile_native_udp_sil(sample_packets: list[TelemetryPacket3D]) -> dict[str
     atmo = Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True)
     wind = Wind3DConfig()
     sens = SensorConfig3D()
-    gv2 = GncV2Config.full_v32()
+    gv2 = GncV2Config.dm100r_asds_wet_v51()
     gv2_no_mpc = GncV2Config(
         **{
             **{f: getattr(gv2, f) for f in gv2.__dataclass_fields__},
@@ -391,21 +391,22 @@ def main() -> None:
     if s_trk["max_ms"] < 20.0:
         ax.axvspan(float(s_trk["max_ms"]), 20.0, color="#2ca02c", alpha=0.07)
     ax.set_xlim(0.0, x_max)
-    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.28)
+    ax.set_ylim(0.0, ax.get_ylim()[1] * 1.32)
     ax.set_xlabel("Real Wet ASDS Moving-Deck MPC Solve [ms]", fontsize=9.5, fontweight="bold")
     ax.set_ylabel("Solve Count", fontsize=9.5, fontweight="bold")
     ax.set_title(
-        "C. Async 2 Hz Wet ASDS MPC (500 ms Budget)", fontsize=10.5, fontweight="bold", pad=28
+        "C. Async 2 Hz Wet ASDS MPC (500 ms Budget)", fontsize=10.5, fontweight="bold", pad=36
     )
     ax.grid(axis="y", alpha=0.28, linestyle=":")
+    box_x, box_ha = (0.89, "right") if float(s_trk["p50_ms"]) < 9.5 else (0.04, "left")
     ax.text(
-        0.56,
-        0.92,
+        box_x,
+        0.94,
         f"Track p50: {s_trk['p50_ms']:.2f} ms\nTrack Max: {s_trk['max_ms']:.2f} ms\n"
         f"Init Lock: {s_c['max_ms']:.2f} ms\n"
         f"2 Hz (500ms) Margin: {s_c['deadline_margin_pct']:.1f}%",
         transform=ax.transAxes,
-        ha="center",
+        ha=box_ha,
         va="top",
         fontsize=8.0,
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "edgecolor": "#d62728"},

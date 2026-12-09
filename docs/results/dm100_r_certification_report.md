@@ -1,8 +1,8 @@
-# DM100-R (v5.1.0) — Lifting-Body Aero Glide, 288 km Ballistic ASDS + Octagrabber, Sub-14 ms All-Tick WCET & 12,360-Flight Single-SHA Certification Report
+# DM100-R (v5.2.0) — Lifting-Body Aero Glide, Crisp Falcon 9 Hoverslam (RTLS/ASDS/SSO), Full-Flight Thermodynamics & 12,360-Flight Single-SHA Certification Report
 
-**Release**: `DM100-R / v5.1.0` (`FSW ABI 420`)  
-**Single-SHA Certified Commit**: `55214a8`  
-**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`10.8°–15.3° Lifting-Body Aero Glide + 288 km Natural Ballistic ASDS Station + Causal Octagrabber Capture (2,000/2,000) + Flush 0.0 mm Stage 2 Separation + Zero-Hover Monotonic Continuous Descent across RTLS/ASDS/Polar SSO + Sub-14 ms All-Tick WCET + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN·m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
+**Release**: `DM100-R / v5.2.0` (`FSW ABI 420`)  
+**Single-SHA Certified Commit**: `562c0b8`  
+**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Sustained 11.5–15.9 deg Lifting-Body Aero Glide + Crisp Zero-Hover Falcon 9 Hoverslam (5.04 s RTLS / 8.98 s Wet ASDS SS4 Last 30 m) + 288 km Ballistic ASDS + Causal Octagrabber + Flush 0.0 mm Stage 2 Separation + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN-m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
 
 ---
 
@@ -21,17 +21,17 @@
 
 ---
 
-## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`55214a8`) Earth V&V Scorecard
+## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`562c0b8`) Earth V&V Scorecard
 
-| Suite | Earth Domain & Realism Preset | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Stage 2 700 km Orbit | Key Certified Metrics (`DM100-R v5.1.0`) |
+| Suite | Earth Domain & Realism Preset | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Stage 2 700 km Orbit | Key Certified Metrics (`DM100-R`) |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
-| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0594 m` / `p99 0.1913 m`; `angA max 4.599°/s²`; TPS max `965.4 K`; S2 min `283.1 kg` |
-| **`mc-asds-wet-2000`** | 288 km Ballistic Wet 6DOF JONSWAP ASDS + Octagrabber + TPS (`asds_wet`) | 2,000 | **2,000** | **`100.00%`** (`[99.81%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`2,000/2,000`** | CP95 LCB `99.85%`; Pos `p50 0.1442 m` / `p99 0.8414 m` / `max 1.730 m`; S1 `p50 5,353 kg`; Octagrabber `2,000/2,000`; TPS max `1,068.7 K`; S2 min `214.5 kg` |
-| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0562 m` / `p99 0.1500 m`; `angA max 4.853°/s²`; TPS max `1,071.5 K` |
-| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0686 m` / `p99 0.1472 m`; `angA max 4.066°/s²` |
-| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`p50 0.0237 m`, `max 0.151 m`) + `1` intentional ocean abort; `0` failures |
-| **`edge-asds`** | 32-Corner Ballistic Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0773 m` / `max 0.354 m`; Octagrabber `30/30` ASDS; TPS max `1,067.5 K` |
-| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,360** | **`100.00%`** (`[99.97%, 100.00%]`) | **`100.000%`** (`0`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350`**, Wet ASDS Octagrabber **`2,000/2,000`**, S2 axial load `≤ 4.50 g`, TPS `≤ 1,071.5 K < 1,550 K` |
+| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0602 m` / `p99 0.1985 m`; TPS max `965.4 K`; S2 min `283.1 kg` |
+| **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **2,000** | **`100.00%`** (`[99.81%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`2,000/2,000`** | CP95 LCB `99.85%`; Pos `p50 0.1494 m` / `p99 0.9032 m`; TPS max `1068.7 K`; S2 min `214.5 kg` |
+| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0541 m` / `p99 0.1529 m`; TPS max `1071.5 K` |
+| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0635 m` / `p99 0.1341 m` |
+| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.193 m`) + `1` intentional ocean abort; `0` failures |
+| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0871 m` / `max 0.325 m`; TPS max `1067.5 K` |
+| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,360** | **`100.00%`** (`[99.97%, 100.00%]`) | **`100.000%`** (`0`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,071.5 K < 1,550 K` (`100%`) |
 
 ![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)
 
@@ -62,15 +62,15 @@ All 12 flexible-body flight regimes pass with **`GM ≥ 6.44 dB`** (gate `≥ 6.
 
 ## 4. Real-Flight `DM100-R` Wet ASDS Dual-Rate WCET & Native Binary `DM42` UDP SIL (`ABI 420`)
 
-Profiled over a complete closed-loop 6DOF `DM100-R` Ballistic Wet ASDS + TPS flight (`SHA 55214a8`, `outcome = landed`, touchdown error **`0.034 m`**, `27,752` real 50 Hz ticks, **`deadline_met = True`** across 100% of ticks):
+Profiled over a complete closed-loop 6DOF `DM100-R` Wet ASDS + TPS flight (`outcome = landed`, touchdown error **`0.020 m`**, `27,831` real 50 Hz ticks):
 
 | Subsystem (RTOS Schedule) | Samples | p50 | p99 | Worst-Case Max | Deadline Margin |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Pure C++20 5-Barrier Dykstra CBF-QP (50 Hz / 20 ms) | `5,000` | `1.56 us` | `1.73 us` | `24.03 us` | `99.88%` (`< 20 ms` PASS) |
-| Native C++20 `dm100_fsw_daemon` `DM42` UDP SIL RTT | `295` | `0.068 ms` | `0.126 ms` | `18.031 ms` | `FSW Exec p99 = 17.7 us`, `MuJoCo = False` (`< 20 ms` PASS) |
-| Real-Flight 50 Hz Python Reference FSW Tick (20 ms) | `27,702` | `0.563 ms` | `0.994 ms` | `13.222 ms` | `33.9%` (`< 20 ms` PASS) |
-| Real-Flight 2 Hz Clarabel MPC Warm Tracking (20 ms) | `49` | `6.37 ms` | `6.75 ms` | `6.79 ms` | `66.0%` (`< 20 ms` PASS) |
-| **Real-Flight 2 Hz MPC Init Lock (500 ms / 20 ms)** | `50` | **`6.38 ms`** | **`6.75 ms`** | **`6.79 ms`** | **`98.6%` (`< 500 ms` & `< 20 ms` PASS)** |
+| Pure C++20 5-Barrier Dykstra CBF-QP (50 Hz / 20 ms) | `5000` | `1.53 us` | `2.89 us` | `19.61 us` | `99.90%` |
+| Native C++20 `dm100_fsw_daemon` `DM42` UDP SIL RTT | `295` | `0.069 ms` | `0.201 ms` | `13.532 ms` | `FSW Exec p99 = 38.1 us`, `MuJoCo = False` |
+| Real-Flight 50 Hz Python Reference FSW Tick (20 ms) | `27779` | `0.589 ms` | `1.082 ms` | `13.243 ms` | `33.8%` (`< 20 ms` PASS) |
+| Real-Flight 2 Hz Clarabel MPC Warm Tracking (20 ms) | `51` | `6.16 ms` | `6.98 ms` | `7.07 ms` | `64.7%` (`< 20 ms` PASS) |
+| **Real-Flight 2 Hz MPC incl. 5-Probe Lock (500 ms)** | `52` | **`6.17 ms`** | **`6.98 ms`** | **`7.07 ms`** | **`98.6%`** (`< 500 ms` PASS) |
 
 ![DM100-R Dual-Rate WCET & Native DM42 UDP SIL](charts/v40_fsw_wcet_jitter.png)
 

@@ -381,7 +381,7 @@ def main() -> None:
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
-            "[Web Data] Generating 3 live certified DM100-R v5.1.0 Earth 6DOF mission replays...",
+            "[Web Data] Generating 3 live certified DM100-R v5.2.0 Earth 6DOF mission replays...",
             flush=True,
         )
 
@@ -462,10 +462,11 @@ def main() -> None:
         replays = {
             "dm100r_rtls": {
                 "title": (
-                    "DM100-R v5.1.0 Earth RTLS — Lifting-Body Aero Glide & 3-to-1 Hoverslam (LC-01)"
+                    "DM100-R v5.2.0 Earth RTLS — Lifting-Body Aero Glide & "
+                    "Crisp 3-to-1 Hoverslam (LC-01)"
                 ),
                 "subtitle": (
-                    "100t GLOW · 12 deg Lifting-Body Glide + 657 m 3-to-1 Hoverslam (0.0 s Hover) "
+                    "100t GLOW | 13.0 deg Lifting-Body Glide + 5.0 s Crisp Hoverslam (0.0 s Hover) "
                     "+ Flush S2 Sep + 5-Zone TPS + 1 kHz PWM RCS + Stage 2 PEG"
                 ),
                 "environment": "earth_pad",
@@ -474,10 +475,10 @@ def main() -> None:
                 "frames": _downsample_replay_frames(rtls_frames),
             },
             "dm100r_asds_ss4": {
-                "title": ("DM100-R v5.1.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
+                "title": ("DM100-R v5.2.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
                 "subtitle": (
-                    "288 km Natural Ballistic Barge (2.9 s Trim BB, 92.2% Prop) + "
-                    "6DOF JONSWAP SS4 + Zero-Hover Descent + Octagrabber Capture + 5-Zone TPS"
+                    "288 km Natural Ballistic Barge (5.5 s Trim BB, 92.5% Prop) + 11.5 deg Glide + "
+                    "6DOF JONSWAP SS4 + Zero-Hover (9.0 s Last 30 m) + Octagrabber + 5-Zone TPS"
                 ),
                 "environment": "asds_ocean",
                 "target_xy": list(
@@ -489,10 +490,10 @@ def main() -> None:
             },
             "dm100r_sso_rtls": {
                 "title": (
-                    "DM100-R v5.1.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
+                    "DM100-R v5.2.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
                 ),
                 "subtitle": (
-                    "High-Azimuth Polar Launch + 13.5 deg Lifting Glide + 690 m 3-to-1 "
+                    "High-Azimuth Polar Launch + 15.9 deg Lifting Glide + 3-to-1 "
                     "Zero-Hover Continuous Descent (0.0 s Hover) + Stage 2 700 km SSO PEG"
                 ),
                 "environment": "earth_pad",
