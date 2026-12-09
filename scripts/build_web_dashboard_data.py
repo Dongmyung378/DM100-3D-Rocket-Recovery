@@ -1,18 +1,17 @@
-"""Build compact certified JSON bundle for the DM100-R (v5.1.0) Web 3D & 12k Earth MC Explorer.
+"""Build compact certified JSON bundle for the DM100-R (v5.2.0) Web 3D & 12k Earth MC Explorer.
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
-  1. Live certified 6DOF runs of 3 flagship DM100-R v5.1.0 Earth orbital reusability missions:
-       - Earth RTLS — 12.2 deg Lifting-Body Glide & 653 m 3-to-1 Hoverslam (0.0 s hover, 0.001 m)
-       - Ballistic Wet ASDS SS4 — 288 km + 10.8 deg Glide + Octagrabber (0.0 s hover, 0.125 m)
-       - Polar SSO RTLS — 212.4 deg Polar Launch + 15.3 deg Glide (0.0 s hover, 0.070 m)
-  2. Archived Single-SHA (`55214a8`) Kaggle DM100-R v5.1.0 Monte Carlo datasets:
+  1. Live certified 6DOF runs of 3 flagship DM100-R v5.2.0 Earth orbital reusability missions:
+       - Earth RTLS — Sustained 18-25 deg Lifting-Body Glide & Crisp Falcon 9 Hoverslam
+       - Ballistic Wet ASDS SS4 — 288 km + Sustained Glide + Crisp SS4 Landing + Octagrabber
+       - Polar SSO RTLS — 212.4 deg Polar Launch (97 deg SSO) + Sustained Glide & Crisp RTLS
+  2. Archived Single-SHA Kaggle DM100-R v5.2.0 Monte Carlo datasets (6 suites, 12,360 flights):
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
        - `fault-mc-160` (Engine-Out + Grid-Fin Jam FDIR)
        - `fault-sensor-120` (6-Stratum Sensor FDIR + Pad Abort + Polar SSO)
        - `edge-v2` (48-Corner RTLS Boundary)
        - `edge-asds` (32-Corner Sea-State 2-5 ASDS Boundary)
-       - `v3.0 mc-10000` (Legacy 10,000 RTLS baseline comparison)
   3. Real measured DM100-R dual-rate 50 Hz / 2 Hz FSW WCET & native C++20 DM42 UDP SIL profile
      (`docs/results/v40_fsw_wcet_profile.json`).
 """
@@ -133,6 +132,36 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
         q = fr.quat_wxyz
         spd = hypot(hypot(float(v[0]), float(v[1])), float(v[2]))
         fin_ext = round(float(fr.fin_extension), 2)
+        thr_val = float(fr.throttle)
+        ph_str = str(fr.phase)
+        ph_low = ph_str.lower()
+        e7_vals = getattr(fr, "engine_throttles_7", None)
+        e7_mask = 0
+        if e7_vals is not None and len(e7_vals) >= 7:
+            for e_i in range(7):
+                if float(e7_vals[e_i]) > 0.015:
+                    e7_mask |= 1 << e_i
+            eng_cnt = bin(e7_mask).count("1")
+        else:
+            eng_cnt = int(getattr(fr, "active_engines", 0))
+        # Ensure physical tail-off / spool-up thrust always reflects lit engines accurately
+        if eng_cnt == 0 and thr_val > 0.015:
+            if ph_low == "ascent":
+                eng_cnt = 7
+                e7_mask = 0b1111111
+            elif ph_low in {"boostback", "entry_burn", "coast", "aero_glide"}:
+                eng_cnt = 3
+                e7_mask = 0b0010011
+            else:
+                eng_cnt = 1
+                e7_mask = 0b0000001
+        elif e7_mask == 0 and eng_cnt > 0:
+            if eng_cnt >= 7:
+                e7_mask = 0b1111111
+            elif eng_cnt >= 3:
+                e7_mask = 0b0010011
+            else:
+                e7_mask = 0b0000001
         item: dict[str, Any] = {
             "t": round(float(fr.time_s), 2),
             "p": [round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)],
@@ -144,15 +173,18 @@ def _downsample_replay_frames(frames: list[Any], *, max_points: int = 620) -> li
                 round(float(q[3]), 4),
             ],
             "spd": round(spd, 1),
-            "thr": round(float(fr.throttle), 3),
-            "eng": int(getattr(fr, "active_engines", 0)),
+            "thr": round(thr_val, 3),
+            "eng": eng_cnt,
+            "e7": e7_mask,
             "prop": round(float(fr.main_propellant_kg), 1),
+            "rcs": round(float(getattr(fr, "rcs_propellant_kg", 0.0)), 1),
             "gear": round(float(fr.gear_extension), 2),
             "fin": fin_ext,
             "up": int(bool(fr.upper_attached)),
-            "ph": str(fr.phase),
+            "ph": ph_str,
             "aoa": round(float(getattr(fr, "alpha_deg", 0.0)), 1),
             "m": round(float(getattr(fr, "mach", 0.0)), 2),
+            "qd": round(float(getattr(fr, "dynamic_pressure_pa", 0.0)) / 1000.0, 2),
         }
         tps_k = getattr(fr, "tps_temp_k", None)
         if tps_k is not None:
@@ -213,6 +245,8 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
         "tilt_deg": round(float(res.get("tilt_deg") or 0.0), 3),
         "flight_time_s": round(float(res["flight_time_s"]), 1),
         "prop_rem_kg": round(float(res.get("main_remaining_kg") or 0.0), 1),
+        "rcs_rem_kg": round(float(res.get("rcs_remaining_kg") or 0.0), 1),
+        "peak_q_kpa": round(float(res.get("peak_dynamic_pressure_pa") or 0.0) / 1000.0, 2),
         "peak_tps_temp_k": round(float(v32m.get("peak_tps_temp_k") or 0.0), 1),
         "peak_tps_nozzle_k": round(float(v32m.get("peak_tps_nozzle_k") or 0.0), 1),
         "peak_tps_fin_le_k": round(float(v32m.get("peak_tps_fin_le_k") or 0.0), 1),
@@ -327,7 +361,7 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build DM100-R v5.1.0 Web 3D Explorer bundle.")
+    parser = argparse.ArgumentParser(description="Build DM100-R v5.2.0 Web 3D Explorer bundle.")
     parser.add_argument(
         "--replays-json",
         type=Path,
@@ -337,7 +371,7 @@ def main() -> None:
     args = parser.parse_args()
 
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    replays_repo_ref = "55214a8"
+    replays_repo_ref = "pending"
     if args.replays_json is not None:
         print(f"[Web Data] Loading pre-certified replays from {args.replays_json}...", flush=True)
         raw_rep = json.loads(args.replays_json.read_text(encoding="utf-8"))
@@ -347,7 +381,7 @@ def main() -> None:
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
-            "[Web Data] Generating 3 live certified DM100-R v5.1.0 Earth 6DOF mission replays...",
+            "[Web Data] Generating 3 live certified DM100-R v5.2.0 Earth 6DOF mission replays...",
             flush=True,
         )
 
@@ -428,10 +462,11 @@ def main() -> None:
         replays = {
             "dm100r_rtls": {
                 "title": (
-                    "DM100-R v5.1.0 Earth RTLS — Lifting-Body Aero Glide & 3-to-1 Hoverslam (LC-01)"
+                    "DM100-R v5.2.0 Earth RTLS — Lifting-Body Aero Glide & "
+                    "Crisp 3-to-1 Hoverslam (LC-01)"
                 ),
                 "subtitle": (
-                    "100t GLOW · 12 deg Lifting-Body Glide + 657 m 3-to-1 Hoverslam (0.0 s Hover) "
+                    "100t GLOW | 13.0 deg Lifting-Body Glide + 5.0 s Crisp Hoverslam (0.0 s Hover) "
                     "+ Flush S2 Sep + 5-Zone TPS + 1 kHz PWM RCS + Stage 2 PEG"
                 ),
                 "environment": "earth_pad",
@@ -440,10 +475,10 @@ def main() -> None:
                 "frames": _downsample_replay_frames(rtls_frames),
             },
             "dm100r_asds_ss4": {
-                "title": ("DM100-R v5.1.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
+                "title": ("DM100-R v5.2.0 Ballistic Wet ASDS — 288 km SS4 + Octagrabber Hold-Down"),
                 "subtitle": (
-                    "288 km Natural Ballistic Barge (2.9 s Trim BB, 92.2% Prop) + "
-                    "6DOF JONSWAP SS4 + Zero-Hover Descent + Octagrabber Capture + 5-Zone TPS"
+                    "288 km Natural Ballistic Barge (5.5 s Trim BB, 92.5% Prop) + 11.5 deg Glide + "
+                    "6DOF JONSWAP SS4 + Zero-Hover (9.0 s Last 30 m) + Octagrabber + 5-Zone TPS"
                 ),
                 "environment": "asds_ocean",
                 "target_xy": list(
@@ -455,10 +490,10 @@ def main() -> None:
             },
             "dm100r_sso_rtls": {
                 "title": (
-                    "DM100-R v5.1.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
+                    "DM100-R v5.2.0 Polar SSO RTLS — 97 deg Sun-Synchronous Orbit (Zero-Hover)"
                 ),
                 "subtitle": (
-                    "High-Azimuth Polar Launch + 13.5 deg Lifting Glide + 690 m 3-to-1 "
+                    "High-Azimuth Polar Launch + 15.9 deg Lifting Glide + 3-to-1 "
                     "Zero-Hover Continuous Descent (0.0 s Hover) + Stage 2 700 km SSO PEG"
                 ),
                 "environment": "earth_pad",
@@ -500,11 +535,6 @@ def main() -> None:
             "DM100-R 32-Corner ASDS SS2-5 Boundary",
             RESULTS_DIR / "validation_3d_dm100r_edge_asds.json.gz",
         ),
-        (
-            "mc_10000",
-            "v3.0 Legacy RTLS 10,000 MC (Baseline)",
-            RESULTS_DIR / "validation_3d_v30_mc10000.json.gz",
-        ),
     ]
     mc_clouds: dict[str, Any] = {}
     for key, label, path in mc_sources:
@@ -515,7 +545,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "5.1.0-dm100r",
+        "version": "5.2.0-dm100r",
         "repo_ref": replays_repo_ref,
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),

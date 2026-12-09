@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>DM100-R — 6DOF Rocket Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=5.1.0" />
+  <link rel="stylesheet" href="styles.css?v=5.2.0" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -24,7 +24,7 @@
       <div>
         <div class="brand-title-row">
           <span class="brand-title">DM100-R</span>
-          <span class="brand-ver">v5.1.0</span>
+          <span class="brand-ver">v5.2.0</span>
         </div>
         <p class="brand-sub">6DOF REUSABLE LAUNCH VEHICLE EXPLORER</p>
       </div>
@@ -43,8 +43,8 @@
       <div class="cert-strip-left">
         <span class="cert-check" aria-hidden="true">✓</span>
         <span class="cert-strip-title">12,360 / 12,360 (100%) Certified</span>
-        <span class="cert-strip-sep">·</span>
-        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic · 10.8°–15.3° Lifting-Body Glide · 288 km Ballistic ASDS + Octagrabber · &lt;20 ms All-Tick WCET · SHA 55214a8</span>
+        <span class="cert-strip-sep">|</span>
+        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic | 11.5°–15.9° Lifting-Body Glide | 5.0 s Crisp F9 Hoverslam | 288 km Ballistic ASDS + Octagrabber | Native C++20 FSW</span>
       </div>
     </div>
 
@@ -52,7 +52,7 @@
     <section id="tab-replay" class="tab-panel active">
       <div class="mission-bar">
         <div class="pill-group" id="missionPills"></div>
-        <div class="hint-text">Drag to orbit · Scroll to zoom</div>
+        <div class="hint-text">Drag to orbit / Scroll to zoom</div>
       </div>
 
       <div class="replay-grid">
@@ -77,29 +77,50 @@
                 <div class="hud-kv"><span>Thrust</span><strong id="hudThr">0%</strong></div>
                 <div class="hud-kv"><span>Fuel</span><strong id="hudProp">0 kg</strong></div>
                 <div class="hud-kv"><span>Fins</span><strong id="hudFins">0%</strong></div>
-                <div class="hud-kv"><span>AoA / Mach</span><strong id="hudAoa">0.0° · M0.0</strong></div>
-                <div class="hud-kv"><span id="hudAuxLabel">TPS Temp</span><strong id="hudAuxVal">288 K</strong></div>
+                <div class="hud-kv"><span>AoA / Mach</span><strong id="hudAoa">0.0° / M0.0</strong></div>
+                <div class="hud-kv"><span>Pressure (q)</span><strong id="hudPress">0.0 kPa</strong></div>
+                <div class="hud-kv"><span>Skin Temp</span><strong id="hudTemp">15 °C (288 K)</strong></div>
+                <div class="hud-kv"><span id="hudAuxLabel">RCS Fuel</span><strong id="hudAuxVal">120 kg</strong></div>
               </div>
               <div class="hud-engines">
                 <div class="hud-eng-clusters">
-                  <div class="eng-cluster-card">
+                  <div class="eng-cluster-card" id="engCardS1">
                     <svg class="eng-svg-s1" viewBox="-28 -28 56 56" aria-label="Stage 1 7-engine circular layout">
+                      <defs>
+                        <filter id="s1Glow" x="-50%" y="-50%" width="200%" height="200%">
+                          <feGaussianBlur stdDeviation="2.1" result="blur" />
+                          <feMerge>
+                            <feMergeNode in="blur" />
+                            <feMergeNode in="SourceGraphic" />
+                          </feMerge>
+                        </filter>
+                      </defs>
                       <circle cx="0" cy="0" r="25" class="eng-housing" />
                       <g id="hudS1Cluster"></g>
                     </svg>
                     <div class="eng-meta">
                       <span class="hud-eng-stage">S1 (7×)</span>
-                      <strong class="hud-eng-count" id="hudS1Text">0 / 7</strong>
+                      <strong class="hud-eng-count" id="hudS1Text">0 / 7 OFF</strong>
+                      <span class="hud-eng-sub" id="hudS1Sub">Standby</span>
                     </div>
                   </div>
-                  <div class="eng-cluster-card">
+                  <div class="eng-cluster-card" id="engCardS2">
                     <svg class="eng-svg-s2" viewBox="-20 -20 40 40" aria-label="Stage 2 vacuum engine">
+                      <defs>
+                        <filter id="s2Glow" x="-50%" y="-50%" width="200%" height="200%">
+                          <feGaussianBlur stdDeviation="2.0" result="blur" />
+                          <feMerge>
+                            <feMergeNode in="blur" />
+                            <feMergeNode in="SourceGraphic" />
+                          </feMerge>
+                        </filter>
+                      </defs>
                       <circle cx="0" cy="0" r="17" class="eng-housing" />
                       <g id="hudS2Cluster"></g>
                     </svg>
                     <div class="eng-meta">
                       <span class="hud-eng-stage">S2 (1×)</span>
-                      <strong class="hud-eng-count" id="hudS2Text">OFF</strong>
+                      <strong class="hud-eng-count" id="hudS2Text">0 / 1 OFF</strong>
                       <span class="hud-eng-sub" id="hudS2Sub">Stowed</span>
                     </div>
                   </div>
@@ -146,7 +167,7 @@
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div class="hint-text" id="mcCertHint">Single-SHA 55214a8 · 12,360 / 12,360 (100%)</div>
+        <div class="hint-text" id="mcCertHint">Single-SHA 562c0b8 | 12,360 / 12,360 (100%)</div>
       </div>
 
       <div class="card">
@@ -184,45 +205,52 @@
       <div class="mc-grid" style="margin-top:0;">
         <div class="card">
           <div class="card-head">
-            <h2>Real-Time FSW WCET &amp; UDP SIL</h2>
-            <span class="sub">C++20 ABI 420</span>
+            <h2>Real-Time FSW WCET &amp; RTOS Budget</h2>
+            <span class="sub">Flight C++20 Binary vs. SIL / Async Loop</span>
+          </div>
+          <div class="wcet-note" id="wcetNote">
+            <strong>Flight C++20 FSW</strong> executes well below 0.5% of the 20 ms 50 Hz frame. Higher ms timings below are <em>host OS UDP socket jitter</em>, the <em>non-flight Python reference</em>, or the <em>asynchronous 2 Hz MPC planner</em> (500 ms budget).
           </div>
           <div id="plotWcet" class="plot-tall"></div>
         </div>
         <div class="card">
           <div class="card-head">
-            <h2>Gymnasium RL Quickstart</h2>
-            <span class="sub">dm100_3d.gym_env</span>
+            <h2>RTOS Timing &amp; Budget Breakdown</h2>
+            <span class="sub">C++20 ABI 420 | Real Wet ASDS Flight</span>
           </div>
-          <pre class="code-block"><code>from dm100_3d.gym_env import DM100LandingEnv
-
-env = DM100LandingEnv(mode="rtls", cbf_shield=True, max_steps=400)
-obs, info = env.reset(seed=4001)
-for _ in range(400):
-    action = env.action_space.sample() * 0.0
-    obs, reward, terminated, truncated, info = env.step(action)
-    if terminated or truncated:
-        break
-print(info["outcome"], info["pos_err_m"])</code></pre>
+          <div style="overflow-x:auto;">
+            <table class="cert-table wcet-table">
+              <thead>
+                <tr>
+                  <th>Subsystem</th>
+                  <th>Role</th>
+                  <th>p99</th>
+                  <th>Max</th>
+                  <th>Budget</th>
+                  <th>Used</th>
+                </tr>
+              </thead>
+              <tbody id="wcetTableBody"></tbody>
+            </table>
+          </div>
           <div class="kpi-strip" id="wcetKpis"></div>
         </div>
       </div>
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>Certification History (v2.2 → v5.1.0)</h2>
-          <span class="sub">Single-SHA V&amp;V</span>
+          <h2>Certification History (v2.2 → v5.2.0)</h2>
+          <span class="sub">Core Milestones &amp; Upgrades</span>
         </div>
         <div style="overflow-x:auto;">
           <table class="cert-table">
             <thead>
               <tr>
-                <th>Release</th>
+                <th>Era</th>
                 <th>Milestone</th>
-                <th>Suites</th>
+                <th>Key Upgrade</th>
                 <th>Pass Rate</th>
                 <th>Cat.</th>
-                <th>Highlights</th>
               </tr>
             </thead>
             <tbody id="certBody"></tbody>
@@ -232,11 +260,11 @@ print(info["outcome"], info["pos_err_m"])</code></pre>
     </section>
 
     <footer class="site-footer">
-      <span id="footerVer">DM100-R (v5.1.0) · Single-SHA 55214a8</span>
-      <span>C++20 FSW · MuJoCo · MIT License</span>
+      <span id="footerVer">DM100-R (v5.2.0) | Single-SHA 562c0b8 Certified</span>
+      <span>C++20 FSW | MuJoCo | MIT License</span>
     </footer>
   </main>
 
-  <script src="app.js?v=5.1.0"></script>
+  <script src="app.js?v=5.2.0"></script>
 </body>
 </html>
