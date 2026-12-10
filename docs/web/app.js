@@ -1,4 +1,4 @@
-/* DM100-R (v5.2.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v5.3.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -3132,6 +3132,8 @@
       thr: lerp(a.thr, b.thr),
       eng: a.eng !== undefined ? a.eng : undefined,
       e7: a.e7 !== undefined ? a.e7 : undefined,
+      ef: a.ef !== undefined ? a.ef : 0,
+      fdir: a.fdir !== undefined ? a.fdir : "",
       prop: lerp(a.prop, b.prop),
       rcs: a.rcs !== undefined && b.rcs !== undefined ? lerp(a.rcs, b.rcs) : (a.rcs !== undefined ? a.rcs : undefined),
       qd: a.qd !== undefined && b.qd !== undefined ? lerp(a.qd, b.qd) : (a.qd || 0),
@@ -3176,9 +3178,10 @@
   }
 
   const MISSION_SHORT_TITLES = {
-    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | 13.0° Lifting-Body Glide & 5.0 s Crisp Falcon 9 Hoverslam"],
-    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 11.5° Glide + Rolling SS4 + Octagrabber"],
-    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | 15.9° Lifting Glide & Zero-Hover RTLS"],
+    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | Mach 1.73 Supersonic Entry (-11 K TPS) & Crisp Zero-Hover Hoverslam"],
+    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 26.2 s Zero-Hover SS4 (+603 kg Saved) + Octagrabber"],
+    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | Azimuth-Aligned Mach 1.74 Entry & 28.2 s Monotonic RTLS"],
+    dm100r_eo_rtls: ["Engine-Out FDIR (7→6 RTLS)", "Mid-Ascent Engine #5 Failure at T+106 s | 6-Engine Orbit + 0.025 m RTLS"],
   };
 
   function selectMission(key) {
@@ -3202,6 +3205,9 @@
     ];
     if (s.peak_tps_temp_k !== undefined && s.peak_tps_temp_k > 0) {
       kpis.push({ l: "Peak Heat", v: s.peak_tps_temp_k.toFixed(0) + " K", cls: "accent" });
+    }
+    if (s.eo_engine_idx !== undefined) {
+      kpis.push({ l: "FDIR Fault", v: `EO-${s.eo_engine_idx} PASS`, cls: "ok" });
     }
     if (s.octagrabber_engaged) {
       kpis.push({ l: "Octagrabber", v: "LOCKED", cls: "ok" });
@@ -3444,6 +3450,10 @@
           : (phLow === "ascent" ? 7 : ((phLow === "boostback" || phLow === "entry_burn" || phLow === "coast" || phLow === "aero_glide") ? 3 : 1));
         s1Mask = cntRaw >= 7 ? 0b1111111 : (cntRaw >= 3 ? 0b0010011 : 0b0000001);
       }
+    }
+    const s1FaultMask = fr.ef || 0;
+    if (s1FaultMask) {
+      s1Mask &= ~s1FaultMask;
     }
     let s1On = 0;
     for (let bi = 0; bi < 7; bi++) {
@@ -3787,6 +3797,10 @@
         hudAuxLbl.textContent = "Octagrabber";
         hudAuxVal.textContent = fr.cr > 0.1 ? `LOCK (${fr.cr.toFixed(0)} mm)` : "LOCKED";
         hudAuxVal.className = "hud-ok";
+      } else if (s1FaultMask > 0) {
+        hudAuxLbl.textContent = "FDIR Status";
+        hudAuxVal.textContent = fr.fdir ? `${fr.fdir} ISOLATED` : "EO ISOLATED";
+        hudAuxVal.className = "hud-fault";
       } else if (phLow === "touchdown_settle" && fr.cr > 0.1) {
         hudAuxLbl.textContent = "Crush Core";
         hudAuxVal.textContent = `${fr.cr.toFixed(1)} mm`;
@@ -3812,23 +3826,38 @@
         coords.push([+(Math.cos(a) * 14.5).toFixed(2), +(Math.sin(a) * 14.5).toFixed(2)]);
       }
       let svg = "";
+      let s1FaultCnt = 0;
       coords.forEach(([cx, cy], idx) => {
-        const lit = Boolean(s1Mask & (1 << idx));
-        svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="${lit ? "eng-nozzle-s1" : "eng-nozzle-off"}"${lit ? ' filter="url(#s1Glow)"' : ""} />`;
-        if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.4" class="eng-core" />`;
+        const faulted = Boolean(s1FaultMask & (1 << idx));
+        const lit = !faulted && Boolean(s1Mask & (1 << idx));
+        if (faulted) {
+          s1FaultCnt++;
+          svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="eng-nozzle-fault" />`;
+          svg += `<line x1="${(cx - 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx + 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
+          svg += `<line x1="${(cx + 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx - 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
+        } else {
+          svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="${lit ? "eng-nozzle-s1" : "eng-nozzle-off"}"${lit ? ' filter="url(#s1Glow)"' : ""} />`;
+          if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.4" class="eng-core" />`;
+        }
       });
       s1ClusterEl.innerHTML = svg;
-      s1TxtEl.textContent = `${s1On} / 7 ${s1On > 0 ? "ON" : "OFF"}`;
+      const availS1 = 7 - s1FaultCnt;
+      s1TxtEl.textContent = s1FaultCnt > 0
+        ? `${s1On} / ${availS1} ${s1On > 0 ? "ON" : "OFF"}`
+        : `${s1On} / 7 ${s1On > 0 ? "ON" : "OFF"}`;
       s1TxtEl.classList.toggle("lit", s1On > 0);
       if (s1SubEl) {
         const s1StateWord = phLow === "ignition"
           ? "IGNITING"
-          : (phLow === "hold_down" ? "HOLD-DOWN" : "FIRING");
+          : (phLow === "hold_down" ? "HOLD-DOWN" : (s1FaultCnt > 0 ? `${fr.fdir || "EO"} FDIR` : "FIRING"));
         s1SubEl.textContent = s1On > 0
           ? `${s1StateWord} ${activeThrPct}%`
-          : (phLow === "pre_launch" ? "STANDBY" : (phLow === "touchdown_settle" ? "Shutdown" : "Coast"));
+          : (s1FaultCnt > 0 ? `${fr.fdir || "EO"} FAULT` : (phLow === "pre_launch" ? "STANDBY" : (phLow === "touchdown_settle" ? "Shutdown" : "Coast")));
       }
-      if (s1CardEl) s1CardEl.classList.toggle("firing-s1", s1On > 0);
+      if (s1CardEl) {
+        s1CardEl.classList.toggle("firing-s1", s1On > 0 && s1FaultCnt === 0);
+        s1CardEl.classList.toggle("fault-s1", s1FaultCnt > 0);
+      }
     }
     const s2ClusterEl = document.getElementById("hudS2Cluster");
     const s2TxtEl = document.getElementById("hudS2Text");
@@ -3845,31 +3874,51 @@
       if (s2CardEl) s2CardEl.classList.toggle("firing-s2", lit2);
     }
 
-    // Camera target (look along booster body midpoint +12 m along actual nose axis)
+    // Camera target & positioning (including SpaceX-style Onboard Interstage Cam!)
     const target = new THREE.Vector3();
     let rad = orbitRadius;
-    if (camMode === "follow") {
-      const bodyMid = new THREE.Vector3(0, 12.0, 0).applyQuaternion(rocketGroup.quaternion);
-      target.copy(pos3).add(bodyMid);
-    } else if (camMode === "pad") {
-      target.set(0, m.environment === "chopstick_tower" ? 26 : 14, 0);
-      rad = Math.min(rad, 320);
+    if (camMode === "onboard") {
+      // Mounted high on upper interstage just above titanium grid fins (y=22.4m), looking down past fins, DM100 livery & legs!
+      const mountLocal = new THREE.Vector3(2.85, 23.35, 0.95);
+      const lookLocal = new THREE.Vector3(0.35, -18.0, 0.0);
+      const upLocal = new THREE.Vector3(0.95, 0.0, 0.31).normalize();
+      const camPosW = mountLocal.applyQuaternion(rocketGroup.quaternion).add(pos3);
+      const lookPosW = lookLocal.applyQuaternion(rocketGroup.quaternion).add(pos3);
+      const upW = upLocal.applyQuaternion(rocketGroup.quaternion).normalize();
+      if (Math.abs(camera.fov - 58) > 0.2 || Math.abs(camera.near - 0.25) > 0.05) {
+        camera.fov = 58;
+        camera.near = 0.25;
+        camera.updateProjectionMatrix();
+      }
+      camera.up.copy(upW);
+      camera.position.copy(camPosW);
+      camera.lookAt(lookPosW);
     } else {
-      target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
-      rad = Math.max(rad, 1400);
+      if (camMode === "follow") {
+        const bodyMid = new THREE.Vector3(0, 12.0, 0).applyQuaternion(rocketGroup.quaternion);
+        target.copy(pos3).add(bodyMid);
+      } else if (camMode === "pad") {
+        target.set(0, m.environment === "chopstick_tower" ? 26 : 14, 0);
+        rad = Math.min(rad, 320);
+      } else {
+        target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
+        rad = Math.max(rad, 1400);
+      }
+      // Dynamic safe camera near plane (boosts 24-bit depth buffer precision 10x-24x to eliminate any ground/pad z-fighting!)
+      const desiredNear = Math.max(0.8, Math.min(rad * 0.08, 6.0));
+      if (Math.abs(camera.fov - 44) > 0.2 || Math.abs(camera.near - desiredNear) > 0.05) {
+        camera.fov = 44;
+        camera.near = desiredNear;
+        camera.updateProjectionMatrix();
+      }
+      camera.up.set(0, 1, 0);
+      camera.position.set(
+        target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
+        Math.max(2.5, target.y + rad * Math.cos(orbitPhi)),
+        target.z + rad * Math.sin(orbitPhi) * Math.sin(orbitTheta)
+      );
+      camera.lookAt(target);
     }
-    // Dynamic safe camera near plane (boosts 24-bit depth buffer precision 10x-24x to eliminate any ground/pad z-fighting!)
-    const desiredNear = Math.max(0.8, Math.min(rad * 0.08, 6.0));
-    if (Math.abs(camera.near - desiredNear) > 0.05) {
-      camera.near = desiredNear;
-      camera.updateProjectionMatrix();
-    }
-    camera.position.set(
-      target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
-      Math.max(2.5, target.y + rad * Math.cos(orbitPhi)),
-      target.z + rad * Math.sin(orbitPhi) * Math.sin(orbitTheta)
-    );
-    camera.lookAt(target);
 
     // Keep directional sun shadow frustum centered on rocket for crisp pad & ASDS shadows
     if (sunLight) {
@@ -4249,7 +4298,14 @@
       [
         "v5.2.0",
         "Lifting Glide, Crisp F9 Hoverslam & Cinematic 3D",
-        `Sustained 11.5°–15.9° aero glide, crisp Falcon 9 hoverslam (5.0 s RTLS / 9.0 s ASDS last 30 m, 0.0 s hover), cinematic 3D + DM100 livery + live q/TPS telemetry (SHA ${shaShort})`,
+        "Sustained 11.5°–15.9° aero glide, crisp Falcon 9 hoverslam (0.0 s hover), cinematic 3D + DM100 livery + live q/TPS telemetry",
+        "100.00%",
+        "0 / 12,360",
+      ],
+      [
+        "v5.3.0",
+        "Supersonic Entry Burn, Unified Hoverslam & Engine-Out FDIR Showcase",
+        `Mach 1.53–1.91 supersonic Entry Burn (-1.1 to -2.5 s, -5.1 to -6.6 K TPS, +129 to +298 kg saved), zero-hover RTLS/ASDS/SSO hoverslams (19.7 s / 28.7 s / 19.4 s), RTLS CEP99 -12.6% & Wet ASDS CEP99 -15.5% (max roll 3.22°), Engine-Out (7→6) & Onboard Cam (SHA ${shaShort})`,
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${totCat} / 12,360`,
       ],
@@ -4280,7 +4336,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json?v=5.2.0");
+      const resp = await fetch("data/showcase_bundle.json?v=5.3.0");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
@@ -4297,6 +4353,7 @@
       dm100r_rtls: "Earth RTLS",
       dm100r_asds_ss4: "Ocean ASDS (SS4)",
       dm100r_sso_rtls: "Polar SSO",
+      dm100r_eo_rtls: "Engine-Out (7→6)",
     };
     const mPills = document.getElementById("missionPills");
     Object.entries(bundle.replays).forEach(([k, v]) => {
@@ -4332,9 +4389,19 @@
     });
 
     // Playback & camera controls
-    document.getElementById("btnPlay").addEventListener("click", (e) => {
-      playing = !playing;
-      e.target.textContent = playing ? "Pause" : "Play";
+    const btnPlayEl = document.getElementById("btnPlay");
+    if (btnPlayEl) {
+      btnPlayEl.addEventListener("click", () => {
+        playing = !playing;
+        btnPlayEl.textContent = playing ? "Pause" : "Play";
+      });
+    }
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space" && document.activeElement && !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) {
+        e.preventDefault();
+        playing = !playing;
+        if (btnPlayEl) btnPlayEl.textContent = playing ? "Pause" : "Play";
+      }
     });
     document.getElementById("btnReset").addEventListener("click", () => {
       // Start at T-3.2 s before exact liftoff: ~1.6 s engines OFF -> 0.65 s staggered ignition -> 0.8 s hold-down clamp snap -> immediate liftoff!
@@ -4388,11 +4455,11 @@
       });
     });
 
-    const shaShortBoot = String(bundle.repo_ref || "562c0b8").slice(0, 7);
+    const shaShortBoot = String(bundle.repo_ref || "a0705f4").slice(0, 7);
     const execP99BootUs = ((bundle.wcet && bundle.wcet.udp_sil_loopback && bundle.wcet.udp_sil_loopback.fsw_exec_p99_ms) || 0.025) * 1000.0;
     const stripSubEl = document.getElementById("certStripSub");
     if (stripSubEl) {
-      stripSubEl.textContent = `0 Catastrophic | 11.5°–15.9° Lifting-Body Glide | 5.0 s Crisp F9 Hoverslam | 288 km Ballistic ASDS + Octagrabber | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
+      stripSubEl.textContent = `0 Catastrophic | Mach 1.73–2.02 Supersonic Entry | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
     }
     const mcHintEl = document.getElementById("mcCertHint");
     if (mcHintEl) {
@@ -4400,7 +4467,7 @@
     }
     const footerVerEl = document.getElementById("footerVer");
     if (footerVerEl) {
-      footerVerEl.textContent = `DM100-R (v5.2.0) | Single-SHA ${shaShortBoot} Certified`;
+      footerVerEl.textContent = `DM100-R (v5.3.0) | Single-SHA ${shaShortBoot} Certified`;
     }
 
     const firstMissionKey = bundle.replays.dm100r_rtls ? "dm100r_rtls" : Object.keys(bundle.replays)[0];

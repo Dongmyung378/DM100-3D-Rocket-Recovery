@@ -438,6 +438,11 @@ main {
   box-shadow: 0 0 12px rgba(245, 158, 11, 0.35);
 }
 
+.eng-cluster-card.fault-s1 {
+  border-color: #ef4444;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.48);
+}
+
 .eng-cluster-card.firing-s2 {
   border-color: #60a5fa;
   box-shadow: 0 0 12px rgba(96, 165, 250, 0.35);
@@ -479,6 +484,23 @@ main {
   fill: #38bdf8;
   stroke: #e0f2fe;
   stroke-width: 1.2;
+}
+
+.eng-nozzle-fault {
+  fill: #dc2626;
+  stroke: #fecaca;
+  stroke-width: 1.35;
+}
+
+.eng-fault-x {
+  stroke: #ffffff;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+}
+
+.hud-fault {
+  color: #f87171 !important;
+  font-weight: 700;
 }
 
 .eng-core {

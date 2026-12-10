@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>DM100-R — 6DOF Rocket Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=5.2.0" />
+  <link rel="stylesheet" href="styles.css?v=5.3.0" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -24,7 +24,7 @@
       <div>
         <div class="brand-title-row">
           <span class="brand-title">DM100-R</span>
-          <span class="brand-ver">v5.2.0</span>
+          <span class="brand-ver">v5.3.0</span>
         </div>
         <p class="brand-sub">6DOF REUSABLE LAUNCH VEHICLE EXPLORER</p>
       </div>
@@ -44,7 +44,7 @@
         <span class="cert-check" aria-hidden="true">✓</span>
         <span class="cert-strip-title">12,360 / 12,360 (100%) Certified</span>
         <span class="cert-strip-sep">|</span>
-        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic | 11.5°–15.9° Lifting-Body Glide | 5.0 s Crisp F9 Hoverslam | 288 km Ballistic ASDS + Octagrabber | Native C++20 FSW</span>
+        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic | Mach 1.73–2.02 Supersonic Entry Burn | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW</span>
       </div>
     </div>
 
@@ -129,6 +129,7 @@
             </div>
             <div class="cam-bar">
               <button class="cam-btn active" data-cam="follow">Follow</button>
+              <button class="cam-btn" data-cam="onboard">Onboard Cam</button>
               <button class="cam-btn" data-cam="pad">Pad / Barge</button>
               <button class="cam-btn" data-cam="overview">Overview</button>
             </div>
@@ -167,7 +168,7 @@
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div class="hint-text" id="mcCertHint">Single-SHA 562c0b8 | 12,360 / 12,360 (100%)</div>
+        <div class="hint-text" id="mcCertHint">Single-SHA a0705f4 | 12,360 / 12,360 (100%)</div>
       </div>
 
       <div class="card">
@@ -239,7 +240,7 @@
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>Certification History (v2.2 → v5.2.0)</h2>
+          <h2>Certification History (v2.2 → v5.3.0)</h2>
           <span class="sub">Core Milestones &amp; Upgrades</span>
         </div>
         <div style="overflow-x:auto;">
@@ -260,11 +261,11 @@
     </section>
 
     <footer class="site-footer">
-      <span id="footerVer">DM100-R (v5.2.0) | Single-SHA 562c0b8 Certified</span>
+      <span id="footerVer">DM100-R (v5.3.0) | Single-SHA a0705f4 Certified</span>
       <span>C++20 FSW | MuJoCo | MIT License</span>
     </footer>
   </main>
 
-  <script src="app.js?v=5.2.0h"></script>
+  <script src="app.js?v=5.3.0"></script>
 </body>
 </html>

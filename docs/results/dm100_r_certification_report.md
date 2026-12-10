@@ -1,8 +1,8 @@
-# DM100-R (v5.2.0) — Lifting-Body Aero Glide, Crisp Falcon 9 Hoverslam (RTLS/ASDS/SSO), Full-Flight Thermodynamics & 12,360-Flight Single-SHA Certification Report
+# DM100-R (v5.3.0) — Supersonic Entry Burn, Unified Zero-Hover Hoverslam, ASDS MEKF Roll Decoupling & 12,360-Flight Single-SHA Certification Report
 
-**Release**: `DM100-R / v5.2.0` (`FSW ABI 420`)  
-**Single-SHA Certified Commit**: `562c0b8`  
-**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Sustained 11.5–15.9 deg Lifting-Body Aero Glide + Crisp Zero-Hover Falcon 9 Hoverslam (5.04 s RTLS / 8.98 s Wet ASDS SS4 Last 30 m) + 288 km Ballistic ASDS + Causal Octagrabber + Flush 0.0 mm Stage 2 Separation + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN-m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
+**Release**: `DM100-R / v5.3.0` (`FSW ABI 420`)  
+**Single-SHA Certified Commit**: `a0705f4`  
+**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Mach 1.53-1.91 Supersonic Entry Burn (-1.1 to -2.5 s, +129 to +298 kg S1 Methalox saved, -5.1 to -6.6 K TPS) | ASDS AeroGlide MEKF Roll Decoupling (max roll 3.22 deg, Wet ASDS CEP99 -15.5%, RTLS 10k CEP99 -12.6%) | Unified Zero-Hover Falcon 9 Hoverslams (RTLS 19.7 s / 0.010 m, Wet ASDS SS4 28.7 s / 0.055 m, Polar SSO 19.4 s / 0.119 m, Engine-Out 7->6 0.054 m) | 288 km Ballistic ASDS + Causal Octagrabber | 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN-m 1 kHz PWM RCS + 5 Hz GFOLD MPC`)
 
 ---
 
@@ -21,19 +21,21 @@
 
 ---
 
-## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`562c0b8`) Earth V&V Scorecard
+## 2. Verified `DM100-R` 12,360-Flight Single-SHA (`a0705f4`) Earth V&V Scorecard
 
 | Suite | Earth Domain & Realism Preset | Cases | Passed | Pass Rate (95% Wilson CI) | Hull Survival (Cat.) | FDIR FP | Stage 2 700 km Orbit | Key Certified Metrics (`DM100-R`) |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :--- |
-| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0602 m` / `p99 0.1985 m`; TPS max `965.4 K`; S2 min `283.1 kg` |
-| **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **2,000** | **`100.00%`** (`[99.81%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`2,000/2,000`** | CP95 LCB `99.85%`; Pos `p50 0.1494 m` / `p99 0.9032 m`; TPS max `1068.7 K`; S2 min `214.5 kg` |
-| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0541 m` / `p99 0.1529 m`; TPS max `1071.5 K` |
-| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0635 m` / `p99 0.1341 m` |
-| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.193 m`) + `1` intentional ocean abort; `0` failures |
-| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0871 m` / `max 0.325 m`; TPS max `1067.5 K` |
-| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,360** | **`100.00%`** (`[99.97%, 100.00%]`) | **`100.000%`** (`0`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,071.5 K < 1,550 K` (`100%`) |
+| **`mc-10000`** | Full-Realism RTLS (`full_v32`, 54-scalar LHS) | 10,000 | **10,000** | **`100.00%`** (`[99.96%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`10,000/10,000`** | CP95 LCB `99.97%`; Pos `p50 0.0594 m` / `p99 0.1734 m`; TPS max `958.2 K`; S2 min `283.1 kg` |
+| **`mc-asds-wet-2000`** | Wet 6DOF JONSWAP ASDS + TPS (`asds_wet`) | 2,000 | **2,000** | **`100.00%`** (`[99.81%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`2,000/2,000`** | CP95 LCB `99.85%`; Pos `p50 0.1461 m` / `p99 0.7629 m`; TPS max `1067.9 K`; S2 min `214.5 kg` |
+| **`fault-mc-160`** | Engine-Out (`7→6`, `3→2`) & Fin-Jam FDIR (`full_v32`) | 160 | **160** | **`100.00%`** (`[97.66%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`160/160`** | Engine-Out `120/120`, Fin-Jam `40/40`; Pos `p50 0.0638 m` / `p99 0.1554 m`; TPS max `1067.6 K` |
+| **`fault-sensor-120`** | 6-Stratum Sensor FDIR + Pad Abort + Polar SSO (`full_v32`) | 120 | **120** | **`100.00%`** (`[96.90%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`110/110`** | Polar SSO `10/10`, Pad Abort `10/10`, Zero-FP `10/10`; Pos `p50 0.0616 m` / `p99 0.1647 m` |
+| **`edge-v2`** | 48-Corner RTLS Boundary Matrix (`full_v32`) | 48 | **48** | **`100.00%`** (`[92.59%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`48/48`** | `47` landed (`max 0.278 m`) + `1` intentional ocean abort; `0` failures |
+| **`edge-asds`** | 32-Corner Wet ASDS SS2–5 Boundary + TPS (`asds_wet`) | 32 | **32** | **`100.00%`** (`[89.28%, 100.00%]`) | **`100.00%`** (`0`) | **`0`** | **`32/32`** | Both SS5 storm corners upright on deck; Pos `p50 0.0700 m` / `max 0.640 m`; TPS max `1064.8 K` |
+| **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **12,360** | **12,360** | **`100.00%`** (`[99.97%, 100.00%]`) | **`100.000%`** (`0`) | **`0`** | **`12,350/12,350` (`100.00%`)** | Fairing jettison **`12,350/12,350` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ 1,067.9 K < 1,550 K` (`100%`) |
 
 ![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)
+
+![DM100-R v5.2.0 vs v5.3.0 Controlled A/B Trade Analysis](charts/dm100r_v53_ab_trade_analysis.png)
 
 ![DM100-R Aerothermal TPS, Stage 2 Orbit & 12-Regime CSI Bode](charts/dm100r_aerothermal_stage2_envelope.png)
 

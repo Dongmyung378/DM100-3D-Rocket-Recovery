@@ -1,6 +1,6 @@
-"""Generate DM100-R (v5.2.0) Earth Reusability Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
+"""Generate DM100-R (v5.3.0) Earth Reusability Scorecards, V&V Report & AIAA/IEEE LaTeX Whitepaper.
 
-Reads Single-SHA (`562c0b8`) DM100-R Kaggle archives + real-flight dual-rate WCET JSON profile
+Reads Single-SHA (`a0705f4`) DM100-R Kaggle archives + real-flight dual-rate WCET JSON profile
 from `docs/results/` and produces:
   1. `docs/results/charts/dm100r_12k_earth_vv_scorecard.png`
   2. `docs/results/charts/dm100r_aerothermal_stage2_envelope.png`
@@ -32,7 +32,17 @@ RESULTS_DIR = REPO_ROOT / "docs" / "results"
 CHARTS_DIR = RESULTS_DIR / "charts"
 PAPER_DIR = REPO_ROOT / "docs" / "paper"
 
-DM100R_COMMIT_SHA = "562c0b8"
+DM100R_COMMIT_SHA = "a0705f4"
+
+# Cohesive Oxford Navy (#002147) project palette matching Portfolio-Cloudflare theme
+NAVY_PRIMARY = "#002147"
+NAVY_DARK = "#001630"
+NAVY_SECONDARY = "#2D537B"
+NAVY_GREEN = "#1F5A3D"
+NAVY_RUST = "#9A3412"
+NAVY_CANVAS = "#F4F6F9"
+NAVY_BORDER = "#CDD8E4"
+NAVY_MUTED = "#556473"
 
 LATEX_TEMPLATE = r"""\documentclass[conference,twocolumn]{IEEEtran}
 \usepackage{amsmath,amssymb,amsfonts}
@@ -46,13 +56,13 @@ LATEX_TEMPLATE = r"""\documentclass[conference,twocolumn]{IEEEtran}
 
 \author{\IEEEauthorblockN{Dongmyung Park and DM100 3D Autonomy Team}
 \IEEEauthorblockA{Open-Source Aerospace GNC \& High-Fidelity 6-DOF Earth Reusability Platform\\
-Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v5.2.0 / DM100-R (FSW ABI __ABI_VER__)}}
+Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v5.3.0 / DM100-R (FSW ABI __ABI_VER__)}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present \textbf{DM100-R} (DM100 3D v5.2.0), an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform pairing a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~__ABI_VER__) and standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, zero Python/MuJoCo, IEEE~802.3 CRC32 \texttt{DM42} wire protocol). The \textbf{DM100-R} flagship vehicle closes a physically realistic \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget delivering \SI{1500}{\kilogram} to a \SI{700}{\kilo\meter} circular orbit with realistic Methalox performance ($I_{\text{sp,sl}}=\SI{332}{\second}$, Stage~2 $I_{\text{sp,vac}}=\SI{380}{\second}$), \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{220}{\kilogram} payload fairing jettison at \SI{110}{\kilo\meter}, closed-loop Stage~2 Powered Explicit Guidance (PEG) capped at \SI{4.50}{g}, and a mandatory \SI{180}{\meter/\second} (\SI{71.8}{\kilogram}) controlled deorbit reserve. Releases v5.0.0--v5.2.0 upgrade the entire launch-to-touchdown physics and control stack with full-flight coupled thermodynamics, Pure-TVC authority, flush \SI{0.0}{\milli\meter}-discontinuity stage separation, \SI{288}{\kilo\meter} natural ballistic wet ASDS recovery with causal Octagrabber hold-down, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), and crisp zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{652.7}{\meter} ignition, \SI{18.76}{\second} burn, \SI{5.04}{\second} final \SI{30}{\meter}, \SI{0.0}{\second} hover, \SI{0.006}{\meter} error), Polar SSO (\SI{753.1}{\meter}, \SI{0.0}{\second} hover, \SI{0.00}{\meter/\second} re-drop, \SI{0.092}{\meter} error), and Wet ASDS SS4 (\SI{8.98}{\second} final \SI{30}{\meter}, \SI{0.0}{\second} hover, \SI{0.116}{\meter} touchdown): realistic \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM cold-gas/hot-gas RCS with \SI{15}{\milli\second} minimum impulse bit (eliminating unrealistic lateral RCS slides), 4-leg aerodynamic deployment drag and torque, a 5-zone structural thermal network (base heat shield, nozzle skirt, titanium fin leading edge, interstage, tank wall), cryogenic LOX/CH$_4$ tank boil-off and ullage pressurization dynamics, \SI{42}{\kilogram} pre-ignition chill-down propellant bleed, launch-pad ignition overpressure (IOP, $\le\SI{16.8}{\kilo\newton}$), Summerfield nozzle flow-separation side-loads ($\le\SI{3.93}{\kilo\newton}$) mitigated by a mass-capped closed-loop rapid start-transient kick, Saha plasma radio-blackout ionization, live Stage~2 vacuum plume radiant/convective impingement heating, ground plume density thermal reduction, closed-loop ascent Max-Q $q\alpha$ load relief, \SI{5}{\hertz} receding-horizon Clarabel GFOLD MPC, and a \SI{65}{\milli\second} causal transonic disturbance observer. The 6-DOF physics stack couples WGS84/$J_2$ oblate geodesy, 2-mode Euler-Bernoulli flexible body dynamics, dual-tank LOX/CH$_4$ slosh, supersonic retro-propulsion (SRP) bow-shock interference, longitudinal POGO, ullage settling, continuous exo-atmospheric-to-touchdown grid-fin deployment, late landing-leg deployment, and 6-DOF directional JONSWAP wet autonomous spaceport drone ship (ASDS) motion inside a pluggable recovery architecture. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown Multiplicative Extended Kalman Filter (MEKF) with GPS-roll covariance decoupling, causal sensor/actuator FDIR, a 12-regime coupled structure-interaction (CSI) Bode stability gate ($\text{GM}\ge\SI{__CSI_MIN_GM__}{\decibel}$, $\text{PM}\ge__CSI_MIN_PM__^\circ$, Flex~1 $\le\SI{__CSI_MAX_F1__}{\decibel}$), Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra CBF-QP executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__DM100R_TOTAL__} certified Single-SHA (\texttt{__SHA8__}) Earth flights---10,000 full-realism RTLS (\textbf{__DM_MC10K_PCT__\%} pass, \textbf{__DM_MC10K_SURV__\%} hull survival), 2,000 Wet ASDS+TPS (\textbf{__DM_WET2K_PCT__\%} pass, \textbf{__DM_WET2K_SURV__\%} survival), 160 engine-out/fin-jam FDIR (\textbf{__DM_FLT160_PCT__\%}), 120 sensor-FDIR/Polar-SSO (\textbf{__DM_SENS120_PCT__\%}), 48 RTLS corners (\textbf{__DM_EDGE_PCT__\%}), and 32 ASDS SS2--5 corners (\textbf{__DM_EASDS_PCT__\%})---DM100-R achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance, \textbf{__DM100R_SURV__\%} hull survival, \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison (__DM100R_S2_OK__), and \textbf{100.00\%} 5-zone TPS thermal compliance (peak \SI{__DM_WET2K_TPS_MAX__}{\kelvin} vs.\ \SI{1550}{\kelvin} limit), while meeting dual-rate real-flight Wet ASDS determinacy (\SI{__UDP_EXEC_P99_US__}{\micro\second} p99 native C++20 FSW execution and __COMB_MARGIN_PCT__\% MPC margin).
+We present \textbf{DM100-R} (DM100 3D v5.3.0), an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform pairing a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~__ABI_VER__) and standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, zero Python/MuJoCo, IEEE~802.3 CRC32 \texttt{DM42} wire protocol). The \textbf{DM100-R} flagship vehicle closes a physically realistic \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget delivering \SI{1500}{\kilogram} to a \SI{700}{\kilo\meter} circular orbit with realistic Methalox performance ($I_{\text{sp,sl}}=\SI{332}{\second}$, Stage~2 $I_{\text{sp,vac}}=\SI{380}{\second}$), \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{220}{\kilogram} payload fairing jettison at \SI{110}{\kilo\meter}, closed-loop Stage~2 Powered Explicit Guidance (PEG) capped at \SI{4.50}{g}, and a mandatory \SI{180}{\meter/\second} (\SI{71.8}{\kilogram}) controlled deorbit reserve. Releases v5.0.0--v5.3.0 upgrade the launch-to-touchdown physics and control stack with full-flight coupled thermodynamics, Pure-TVC authority, flush \SI{0.0}{\milli\meter}-discontinuity stage separation, \SI{288}{\kilo\meter} natural ballistic wet ASDS recovery with causal Octagrabber hold-down, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), true Falcon~9 supersonic Entry Burn cutoff (Mach~1.53--1.91 exit on RTLS/SSO/Engine-Out, saving $+129$ to $+298$~kg Stage~1 Methalox and lowering aft base TPS temperatures by $5.1$--\SI{6.6}{\kelvin} via shorter retroplume heating), ASDS AeroGlide MEKF roll-covariance decoupling (holding worst-case roll $\le 3.22^\circ$ and cutting Wet ASDS CEP99 by $15.5\%$ to \SI{__DM_WET2K_POS_P99__}{\meter}, while tightening RTLS 10k CEP99 by $12.6\%$ to \SI{__DM_MC10K_POS_P99__}{\meter}), and unified zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{19.7}{\second} burn, \SI{0.0}{\second} hover, \SI{0.010}{\meter} error), Wet ASDS SS4 (\SI{28.7}{\second} burn, \SI{0.0}{\second} hover, \SI{0.055}{\meter} error), Polar SSO (\SI{19.4}{\second} burn, \SI{0.0}{\second} hover, \SI{0.119}{\meter} error), and Engine-Out 7$\to$6 RTLS (\SI{0.054}{\meter} error): realistic \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM cold-gas/hot-gas RCS with \SI{15}{\milli\second} minimum impulse bit, 4-leg aerodynamic deployment drag and torque, a 5-zone structural thermal network, cryogenic LOX/CH$_4$ tank boil-off and ullage pressurization dynamics, \SI{42}{\kilogram} pre-ignition chill-down bleed, launch-pad IOP ($\le\SI{16.8}{\kilo\newton}$), Summerfield nozzle side-loads ($\le\SI{3.93}{\kilo\newton}$), Saha plasma blackout ionization, live Stage~2 vacuum plume heating, ground plume thermal reduction, closed-loop Max-Q $q\alpha$ load relief, \SI{5}{\hertz} receding-horizon Clarabel GFOLD MPC, and a \SI{65}{\milli\second} causal transonic disturbance observer. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown MEKF with post-separation GPS-roll covariance decoupling, causal sensor/actuator FDIR, a 12-regime CSI Bode stability gate ($\text{GM}\ge\SI{__CSI_MIN_GM__}{\decibel}$, $\text{PM}\ge__CSI_MIN_PM__^\circ$, Flex~1 $\le\SI{__CSI_MAX_F1__}{\decibel}$), Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra CBF-QP executing in \SI{__CBF_P99_US__}{\micro\second} (p99). Across \textbf{__DM100R_TOTAL__} certified Single-SHA (\texttt{__SHA8__}) Earth flights---10,000 full-realism RTLS (\textbf{__DM_MC10K_PCT__\%} pass, \textbf{__DM_MC10K_SURV__\%} hull survival), 2,000 Wet ASDS+TPS (\textbf{__DM_WET2K_PCT__\%} pass, \textbf{__DM_WET2K_SURV__\%} survival), 160 engine-out/fin-jam FDIR (\textbf{__DM_FLT160_PCT__\%}), 120 sensor-FDIR/Polar-SSO (\textbf{__DM_SENS120_PCT__\%}), 48 RTLS corners (\textbf{__DM_EDGE_PCT__\%}), and 32 ASDS SS2--5 corners (\textbf{__DM_EASDS_PCT__\%})---DM100-R achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance, \textbf{__DM100R_SURV__\%} hull survival, \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison (__DM100R_S2_OK__), and \textbf{100.00\%} 5-zone TPS thermal compliance (peak \SI{__DM_WET2K_TPS_MAX__}{\kelvin} vs.\ \SI{1550}{\kelvin} limit), while meeting dual-rate real-flight Wet ASDS determinacy (\SI{__UDP_EXEC_P99_US__}{\micro\second} p99 native C++20 FSW execution and __COMB_MARGIN_PCT__\% MPC margin).
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -100,7 +110,7 @@ Orbital Payload & Target \SI{700}{\kilo\meter} Circular LEO / SSO & \SI{1500}{\k
 Gravity and Coriolis/transport accelerations follow WGS84/$J_2$ oblate Earth geodesy. Dual-tank LOX/CH$_4$ propellant slosh is modeled via coupled spherical-pendulum modes~\cite{abramson1966dynamic}, interacting with 2-mode Euler-Bernoulli flexible body dynamics projected at stage separation, longitudinal POGO feed-system feedback~\cite{rubin1966pogo}, hold-down clamp release with pad abort, 3D umbilical tower clearance, and transonic CP shift. The upgraded DM100-R TPS model augments Sutton-Graves convective heating~\cite{sutton1971general} with turbulent adiabatic recovery temperature $T_{\text{aw}}=T_\infty[1+r\frac{\gamma-1}{2}M^2]$ ($r=0.89$), local supersonic stagnation scaling, Methalox base-plume radiation, and non-vacuum SRP recirculation against a \SI{1550}{\kelvin} thermal limit.
 
 \subsection{Wet ASDS Ocean Barge \& Pluggable Stage~2 Orbital Closure}
-Downrange barge recovery at \SI{358}{\kilo\meter} integrates 6-DOF directional JONSWAP spectra~\cite{hasselmann1973jonswap} (Sea States 1--5) with directional spreading ($28^\circ$), dynamic-positioning drift ($\pm\SI{1.5}{\meter}$), wet deck friction ($\mu\in[0.25,0.40]$), and honeycomb crush-core struts with hydraulic collet lockout. After separation, Stage~2 jettisons its \SI{220}{\kilogram} fairing at \SI{110}{\kilo\meter}, executes closed-loop PEG insertion into a \SI{700}{\kilo\meter} circular orbit while throttling down to respect \SI{4.50}{g} axial structural loads, and verifies sufficient residual propellant ($\ge\SI{71.8}{\kilogram}$) for a \SI{180}{\meter/\second} controlled deorbit burn.
+Downrange barge recovery at \SI{288}{\kilo\meter} integrates 6-DOF directional JONSWAP spectra~\cite{hasselmann1973jonswap} (Sea States 1--5) with directional spreading ($28^\circ$), dynamic-positioning drift ($\pm\SI{1.5}{\meter}$), wet deck friction ($\mu\in[0.25,0.40]$), causal Octagrabber deck hold-down, and honeycomb crush-core struts with hydraulic collet lockout. After separation, Stage~2 jettisons its \SI{220}{\kilogram} fairing at \SI{110}{\kilo\meter}, executes closed-loop PEG insertion into a \SI{700}{\kilo\meter} circular orbit while throttling down to respect \SI{4.50}{g} axial structural loads, and verifies sufficient residual propellant ($\ge\SI{71.8}{\kilogram}$) for a \SI{180}{\meter/\second} controlled deorbit burn.
 
 \section{Causal 50~Hz Flight Software \& 12-Regime CSI Gate}
 All onboard GNC operates strictly on noisy, delayed \texttt{TelemetryPacket3D} packets with zero plant oracle access. A 15-state strapdown MEKF~\cite{markley2003attitude} fuses 500~Hz IMU, GPS (with plasma blackout re-acquisition), star tracker, and slant radar altimetry, guarded by causal sensor FDIR ($\chi^2>16$ radar RAIM, pyrotechnic spike isolation, gyro TMR voting, engine-out and grid-fin jam detection with zero false positives).
@@ -173,13 +183,20 @@ Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} verify dual-rate real-time determin
 
 \begin{figure}[t]
 \centering
+\includegraphics[width=\columnwidth]{../results/charts/dm100r_v53_ab_trade_analysis.png}
+\caption{Controlled v5.2.0 vs.\ v5.3.0 A/B engineering trade across 12,360 certified Single-SHA flights: (A) supersonic Entry Burn duration reduction, (B) Stage~1 Methalox savings at fixed \SI{100000}{\kilogram} GLOW, (C) lower aft base TPS temperature from shorter retroplume heating, and (D) improved CEP99 touchdown precision.}
+\label{fig:v53_ab}
+\end{figure}
+
+\begin{figure}[t]
+\centering
 \includegraphics[width=\columnwidth]{../results/charts/v40_fsw_wcet_jitter.png}
 \caption{Measured DM100-R real-flight Wet ASDS dual-rate WCET distribution across pure C++20 CBF-QP ($n=5,000$), real 50~Hz FSW ticks, native C++20 \texttt{DM42} binary UDP SIL loopback, and 2~Hz moving-deck Clarabel MPC solves.}
 \label{fig:wcet}
 \end{figure}
 
 \section{Conclusion}
-DM100-R (DM100 3D v5.2.0) demonstrates that a physically realistic 100-ton Earth orbital reusable launch vehicle paired with a standalone, header-clean C++20 flight software architecture (\texttt{dm100\_fsw} ABI~__ABI_VER__, native binary \texttt{DM42} UDP SIL), full-flight 5-zone coupled thermodynamics (cryo boil-off, chill-down bleed, IOP, Summerfield separation side-loads, Saha plasma blackout, Stage~2 plume heating, 4-leg aero), Pure-TVC \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM RCS, 5~Hz GFOLD MPC, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), crisp zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{5.04}{\second} final \SI{30}{\meter}), Polar SSO, and 288~km Ballistic Wet ASDS SS4 (\SI{8.98}{\second} final \SI{30}{\meter}) with causal Octagrabber hold-down, late landing-leg deployment, flush 4.8~s cold stage separation, and 12-regime CSI Bode gate achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance and \textbf{__DM100R_SURV__\%} hull survival across \textbf{__DM100R_TOTAL__} Single-SHA Earth RTLS, Wet ASDS, fault-injection, Polar SSO, and boundary flights, with \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison, and \textbf{100.00\%} 5-zone TPS thermal safety. All source code, certified archives, Gymnasium APIs, and the interactive Web 3D Explorer are released openly under the MIT License.
+DM100-R (DM100 3D v5.3.0) demonstrates that a physically realistic 100-ton Earth orbital reusable launch vehicle paired with a standalone, header-clean C++20 flight software architecture (\texttt{dm100\_fsw} ABI~__ABI_VER__, native binary \texttt{DM42} UDP SIL), full-flight 5-zone coupled thermodynamics, Pure-TVC \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM RCS, 5~Hz GFOLD MPC, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), true Falcon~9 supersonic Entry Burn (Mach~1.53--1.91 exit, saving $+129$ to $+298$~kg Stage~1 Methalox and lowering peak aft TPS temperatures by $5.1$--\SI{6.6}{\kelvin}, Fig.~\ref{fig:v53_ab}), ASDS AeroGlide MEKF roll-covariance decoupling (holding max roll $\le 3.22^\circ$ and improving Wet ASDS CEP99 by $15.5\%$, while tightening RTLS 10k CEP99 by $12.6\%$), unified zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{0.010}{\meter}), 288~km Ballistic Wet ASDS SS4 (\SI{0.055}{\meter}, Octagrabber hold-down), Polar SSO (\SI{0.119}{\meter}), and Engine-Out 7$\to$6 RTLS (\SI{0.054}{\meter}), late landing-leg deployment, flush 4.8~s cold stage separation, and a 12-regime CSI Bode gate achieves \textbf{__DM100R_PASS__ (__DM100R_PCT__\%)} specification compliance and \textbf{__DM100R_SURV__\%} hull survival across \textbf{__DM100R_TOTAL__} Single-SHA Earth RTLS, Wet ASDS, fault-injection, Polar SSO, and boundary flights, with \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison, and \textbf{100.00\%} 5-zone TPS thermal safety. All source code, certified archives, Gymnasium APIs, and the interactive Web 3D Explorer (featuring SpaceX-style Onboard Cam and live Engine-Out FDIR telemetry) are released openly under the MIT License.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
@@ -313,7 +330,7 @@ def _plot_dm100r_12k_comparison(
 ) -> None:
     del v30_mc10k, v30_asds2k
     fig, axes = plt.subplots(1, 3, figsize=(15.6, 5.4), dpi=160)
-    fig.patch.set_facecolor("white")
+    fig.patch.set_facecolor(NAVY_CANVAS)
 
     cats = ["RTLS 10,000 MC\n(Full-Realism)", "Wet ASDS 2,000 MC\n(288 km + Octagrabber)"]
     x = np.arange(len(cats))
@@ -321,8 +338,9 @@ def _plot_dm100r_12k_comparison(
 
     # Panel A: Spec Pass Rate (%)
     ax = axes[0]
+    ax.set_facecolor("white")
     dm_pass = [dm_mc10k["pass_pct"], dm_wet2k["pass_pct"]]
-    bars = ax.bar(x, dm_pass, w, color=["#002147", "#1b5e3a"], edgecolor="#0f172a")
+    bars = ax.bar(x, dm_pass, w, color=[NAVY_PRIMARY, NAVY_SECONDARY], edgecolor=NAVY_DARK)
     for bar in bars:
         h = bar.get_height()
         ax.text(
@@ -333,23 +351,35 @@ def _plot_dm100r_12k_comparison(
             va="bottom",
             fontsize=9.0,
             fontweight="bold",
+            color=NAVY_PRIMARY,
         )
     ax.set_ylim(95.0, 101.2)
     ax.set_xticks(x)
-    ax.set_xticklabels(cats, fontsize=8.6, fontweight="bold")
-    ax.set_ylabel("Strict Aerospace Spec Pass Rate [%]", fontsize=9.2, fontweight="bold")
-    ax.set_title("A. 12,000-Flight Earth Spec Pass Rate", fontsize=10.4, fontweight="bold", pad=12)
-    ax.grid(axis="y", alpha=0.25, linestyle=":")
+    ax.set_xticklabels(cats, fontsize=8.6, fontweight="bold", color=NAVY_PRIMARY)
+    ax.set_ylabel(
+        "Strict Aerospace Spec Pass Rate [%]", fontsize=9.2, fontweight="bold", color=NAVY_PRIMARY
+    )
+    ax.set_title(
+        "A. 12,000-Flight Earth Spec Pass Rate",
+        fontsize=10.4,
+        fontweight="bold",
+        pad=12,
+        color=NAVY_PRIMARY,
+    )
+    ax.grid(axis="y", color=NAVY_BORDER, alpha=0.8, linestyle=":")
 
     # Panel B: Touchdown Precision (CEP50 / CEP99 vs 2.0 m Spec)
     ax = axes[1]
+    ax.set_facecolor("white")
     meds = [dm_mc10k["pos_med"], dm_wet2k["pos_med"]]
     p99s = [dm_mc10k["pos_p99"], dm_wet2k["pos_p99"]]
-    b_m = ax.bar(x - 0.18, meds, 0.34, label="CEP50 (Median)", color="#38bdf8", edgecolor="#075985")
-    b_p = ax.bar(
-        x + 0.18, p99s, 0.34, label="CEP99 (99th Pct)", color="#1b4472", edgecolor="#002147"
+    b_m = ax.bar(
+        x - 0.18, meds, 0.34, label="CEP50 (Median)", color="#7EA3C6", edgecolor=NAVY_SECONDARY
     )
-    ln = ax.axhline(2.0, color="#dc2626", linestyle="--", linewidth=1.4, label="Spec Limit (2.0 m)")
+    b_p = ax.bar(
+        x + 0.18, p99s, 0.34, label="CEP99 (99th Pct)", color=NAVY_PRIMARY, edgecolor=NAVY_DARK
+    )
+    ln = ax.axhline(2.0, color=NAVY_RUST, linestyle="--", linewidth=1.4, label="Spec Limit (2.0 m)")
     for grp in (b_m, b_p):
         for bar in grp:
             h = bar.get_height()
@@ -361,13 +391,22 @@ def _plot_dm100r_12k_comparison(
                 va="bottom",
                 fontsize=8.2,
                 fontweight="bold",
+                color=NAVY_PRIMARY,
             )
     ax.set_ylim(0.0, 2.35)
     ax.set_xticks(x)
-    ax.set_xticklabels(cats, fontsize=8.6, fontweight="bold")
-    ax.set_ylabel("Touchdown Radial Position Error [m]", fontsize=9.2, fontweight="bold")
-    ax.set_title("B. Touchdown Precision (CEP50 / CEP99)", fontsize=10.4, fontweight="bold", pad=28)
-    ax.grid(axis="y", alpha=0.25, linestyle=":")
+    ax.set_xticklabels(cats, fontsize=8.6, fontweight="bold", color=NAVY_PRIMARY)
+    ax.set_ylabel(
+        "Touchdown Radial Position Error [m]", fontsize=9.2, fontweight="bold", color=NAVY_PRIMARY
+    )
+    ax.set_title(
+        "B. Touchdown Precision (CEP50 / CEP99)",
+        fontsize=10.4,
+        fontweight="bold",
+        pad=28,
+        color=NAVY_PRIMARY,
+    )
+    ax.grid(axis="y", color=NAVY_BORDER, alpha=0.8, linestyle=":")
     ax.legend(
         handles=[b_m, b_p, ln],
         loc="lower center",
@@ -379,6 +418,7 @@ def _plot_dm100r_12k_comparison(
 
     # Panel C: Safety & Reusability Scorecard
     ax = axes[2]
+    ax.set_facecolor("white")
     metrics_lbl = [
         "Hull Survival\n(0 Cat.)",
         "FDIR Precision\n(0 FP)",
@@ -387,7 +427,7 @@ def _plot_dm100r_12k_comparison(
     ]
     xc = np.arange(len(metrics_lbl))
     vals = [100.0, 100.0, 100.0, 100.0]
-    b_s = ax.bar(xc, vals, 0.52, color="#15803d", edgecolor="#14532d", alpha=0.88)
+    b_s = ax.bar(xc, vals, 0.52, color=NAVY_GREEN, edgecolor="#133A27", alpha=0.92)
     for bar in b_s:
         ax.text(
             bar.get_x() + bar.get_width() / 2,
@@ -397,24 +437,31 @@ def _plot_dm100r_12k_comparison(
             va="bottom",
             fontsize=8.5,
             fontweight="bold",
-            color="#14532d",
+            color=NAVY_GREEN,
         )
     ax.set_ylim(90.0, 103.0)
     ax.set_xticks(xc)
-    ax.set_xticklabels(metrics_lbl, fontsize=7.8, fontweight="bold")
-    ax.set_ylabel("Certified Compliance [%]", fontsize=9.2, fontweight="bold")
-    ax.set_title("C. Zero-Failure Safety & Orbit Gates", fontsize=10.4, fontweight="bold", pad=12)
-    ax.grid(axis="y", alpha=0.25, linestyle=":")
+    ax.set_xticklabels(metrics_lbl, fontsize=7.8, fontweight="bold", color=NAVY_PRIMARY)
+    ax.set_ylabel("Certified Compliance [%]", fontsize=9.2, fontweight="bold", color=NAVY_PRIMARY)
+    ax.set_title(
+        "C. Zero-Failure Safety & Orbit Gates",
+        fontsize=10.4,
+        fontweight="bold",
+        pad=12,
+        color=NAVY_PRIMARY,
+    )
+    ax.grid(axis="y", color=NAVY_BORDER, alpha=0.8, linestyle=":")
 
     fig.suptitle(
-        f"DM100-R (v5.2.0) 12,000-Flight Earth Certification Scorecard "
+        f"DM100-R (v5.3.0) 12,000-Flight Earth Certification Scorecard "
         f"(RTLS {dm_mc10k['pass_pct']:.2f}% | Wet ASDS+TPS {dm_wet2k['pass_pct']:.2f}% | 0 Catastrophic)",
         fontsize=11.4,
         fontweight="bold",
+        color=NAVY_PRIMARY,
         y=0.98,
     )
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.92))
-    fig.savefig(out_path, dpi=160)
+    fig.savefig(out_path, dpi=160, facecolor=NAVY_CANVAS)
     plt.close(fig)
 
 
@@ -426,73 +473,92 @@ def _plot_dm100r_aerothermal_stage2_csi(
     out_path: Path,
 ) -> None:
     fig, axes = plt.subplots(1, 3, figsize=(15.8, 5.4), dpi=160)
-    fig.patch.set_facecolor("white")
+    fig.patch.set_facecolor(NAVY_CANVAS)
 
     # Panel A: Aerothermal TPS Peak Temperature Distribution
     ax = axes[0]
+    ax.set_facecolor("white")
     ax.hist(
         dm_mc10k["tps_vals"],
         bins=40,
-        alpha=0.72,
-        color="#0284c7",
+        alpha=0.78,
+        color=NAVY_PRIMARY,
         label=f"RTLS 10k (max {dm_mc10k['tps_max']:.0f} K)",
         density=True,
     )
     ax.hist(
         dm_wet2k["tps_vals"],
         bins=40,
-        alpha=0.72,
-        color="#f97316",
+        alpha=0.74,
+        color=NAVY_RUST,
         label=f"ASDS 2k (max {dm_wet2k['tps_max']:.0f} K)",
         density=True,
     )
-    ax.axvline(1550.0, color="#dc2626", linestyle="--", linewidth=1.6, label="Limit (1,550 K)")
-    ax.set_xlim(740.0, 1620.0)
-    ax.set_xlabel("Peak Aerothermal + Base-Plume TPS Temp [K]", fontsize=9.0, fontweight="bold")
-    ax.set_ylabel("Probability Density", fontsize=9.0, fontweight="bold")
-    ax.set_title(
-        "A. Upgraded TPS Envelope (12,000/12,000 PASS)", fontsize=10.2, fontweight="bold", pad=38
+    ax.axvline(1550.0, color="#B91C1C", linestyle="--", linewidth=1.6, label="Limit (1,550 K)")
+    ax.set_xlim(720.0, 1620.0)
+    ax.set_xlabel(
+        "Peak Aerothermal + Base-Plume TPS Temp [K]",
+        fontsize=9.0,
+        fontweight="bold",
+        color=NAVY_PRIMARY,
     )
-    ax.grid(alpha=0.25, linestyle=":")
+    ax.set_ylabel("Probability Density", fontsize=9.0, fontweight="bold", color=NAVY_PRIMARY)
+    ax.set_title(
+        "A. Upgraded TPS Envelope (12,000/12,000 PASS)",
+        fontsize=10.2,
+        fontweight="bold",
+        pad=38,
+        color=NAVY_PRIMARY,
+    )
+    ax.grid(color=NAVY_BORDER, alpha=0.8, linestyle=":")
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2, fontsize=7.4, frameon=False)
 
     # Panel B: Stage 2 Remaining Propellant vs Controlled Deorbit Reserve
     ax = axes[1]
+    ax.set_facecolor("white")
     ax.hist(
         dm_mc10k["s2_rem_vals"],
         bins=40,
-        alpha=0.72,
-        color="#22c55e",
+        alpha=0.76,
+        color=NAVY_GREEN,
         label=f"RTLS 10k (med {dm_mc10k['s2_rem_med']:.0f} kg)",
         density=True,
     )
     ax.hist(
         dm_wet2k["s2_rem_vals"],
         bins=40,
-        alpha=0.68,
-        color="#818cf8",
+        alpha=0.72,
+        color=NAVY_SECONDARY,
         label=f"ASDS 2k (med {dm_wet2k['s2_rem_med']:.0f} kg)",
         density=True,
     )
     ax.axvline(
         71.8,
-        color="#dc2626",
+        color=NAVY_RUST,
         linestyle="--",
         linewidth=1.6,
         label="Deorbit Reserve (71.8 kg)",
     )
     ax.set_xlabel(
-        "Stage 2 Residual Propellant at 700 km Orbit [kg]", fontsize=9.0, fontweight="bold"
+        "Stage 2 Residual Propellant at 700 km Orbit [kg]",
+        fontsize=9.0,
+        fontweight="bold",
+        color=NAVY_PRIMARY,
     )
-    ax.set_ylabel("Probability Density", fontsize=9.0, fontweight="bold")
+    ax.set_ylabel("Probability Density", fontsize=9.0, fontweight="bold", color=NAVY_PRIMARY)
     ax.set_title(
-        "B. Stage 2 Orbit + Deorbit Margin (100.00%)", fontsize=10.2, fontweight="bold", pad=38
+        "B. Stage 2 Orbit + Deorbit Margin (100.00%)",
+        fontsize=10.2,
+        fontweight="bold",
+        pad=38,
+        color=NAVY_PRIMARY,
     )
-    ax.grid(alpha=0.25, linestyle=":")
+    ax.grid(color=NAVY_BORDER, alpha=0.8, linestyle=":")
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2, fontsize=7.4, frameon=False)
 
     # Panel C: 12-Regime DM100-R CSI Bode Stability Margins
     ax = axes[2]
+    ax.set_facecolor("white")
     idx = np.arange(len(csi_res))
     gms = [r.worst_gm_db for r in csi_res]
     pms = [r.worst_pm_deg for r in csi_res]
@@ -507,18 +573,22 @@ def _plot_dm100r_aerothermal_stage2_csi(
         for r in csi_res
     ]
     ax2 = ax.twinx()
-    b_gm = ax.bar(idx - 0.18, gms, 0.34, color="#0284c7", alpha=0.85, label="Gain Margin [dB]")
-    b_pm = ax2.bar(idx + 0.18, pms, 0.34, color="#16a34a", alpha=0.75, label="Phase Margin [deg]")
-    ax.axhline(6.0, color="#0284c7", linestyle="--", linewidth=1.1)
-    ax2.axhline(35.0, color="#16a34a", linestyle=":", linewidth=1.3)
+    b_gm = ax.bar(idx - 0.18, gms, 0.34, color=NAVY_PRIMARY, alpha=0.90, label="Gain Margin [dB]")
+    b_pm = ax2.bar(idx + 0.18, pms, 0.34, color=NAVY_GREEN, alpha=0.80, label="Phase Margin [deg]")
+    ax.axhline(6.0, color=NAVY_PRIMARY, linestyle="--", linewidth=1.1)
+    ax2.axhline(35.0, color=NAVY_GREEN, linestyle=":", linewidth=1.3)
     ax.set_xticks(idx)
-    ax.set_xticklabels(short_names, rotation=42, ha="right", fontsize=6.9)
-    ax.set_ylabel("Gain Margin [dB]", fontsize=8.8, fontweight="bold", color="#0284c7")
-    ax2.set_ylabel("Phase Margin [deg]", fontsize=8.8, fontweight="bold", color="#16a34a")
+    ax.set_xticklabels(short_names, rotation=42, ha="right", fontsize=6.9, color=NAVY_PRIMARY)
+    ax.set_ylabel("Gain Margin [dB]", fontsize=8.8, fontweight="bold", color=NAVY_PRIMARY)
+    ax2.set_ylabel("Phase Margin [deg]", fontsize=8.8, fontweight="bold", color=NAVY_GREEN)
     ax.set_title(
-        "C. 12-Regime DM100-R CSI Bode Gate (12/12 PASS)", fontsize=10.2, fontweight="bold", pad=28
+        "C. 12-Regime DM100-R CSI Bode Gate (12/12 PASS)",
+        fontsize=10.2,
+        fontweight="bold",
+        pad=28,
+        color=NAVY_PRIMARY,
     )
-    ax.grid(axis="y", alpha=0.2, linestyle=":")
+    ax.grid(axis="y", color=NAVY_BORDER, alpha=0.75, linestyle=":")
     handles = [b_gm, b_pm]
     labels = ["Gain Margin [dB] (>=6)", "Phase Margin [deg] (>=35)"]
     ax.legend(
@@ -532,13 +602,14 @@ def _plot_dm100r_aerothermal_stage2_csi(
     )
 
     fig.suptitle(
-        "DM100-R (v5.2.0) Physical Realism — Turbulent/Plume TPS, Stage 2 700 km PEG & 12-Regime CSI Bode",
+        "DM100-R (v5.3.0) Physical Realism | Turbulent/Plume TPS, Stage 2 700 km PEG & 12-Regime CSI Bode",
         fontsize=11.4,
         fontweight="bold",
+        color=NAVY_PRIMARY,
         y=0.98,
     )
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.92))
-    fig.savefig(out_path, dpi=160)
+    fig.savefig(out_path, dpi=160, facecolor=NAVY_CANVAS)
     plt.close(fig)
 
 
@@ -580,11 +651,11 @@ def _write_markdown_reports(
         for r in csi_res
     )
 
-    md = f"""# DM100-R (v5.2.0) — Lifting-Body Aero Glide, Crisp Falcon 9 Hoverslam (RTLS/ASDS/SSO), Full-Flight Thermodynamics & 12,360-Flight Single-SHA Certification Report
+    md = f"""# DM100-R (v5.3.0) — Supersonic Entry Burn, Unified Zero-Hover Hoverslam, ASDS MEKF Roll Decoupling & 12,360-Flight Single-SHA Certification Report
 
-**Release**: `DM100-R / v5.2.0` (`FSW ABI {abi_ver}`)  
+**Release**: `DM100-R / v5.3.0` (`FSW ABI {abi_ver}`)  
 **Single-SHA Certified Commit**: `{sha}`  
-**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Sustained 11.5–15.9 deg Lifting-Body Aero Glide + Crisp Zero-Hover Falcon 9 Hoverslam (5.04 s RTLS / 8.98 s Wet ASDS SS4 Last 30 m) + 288 km Ballistic ASDS + Causal Octagrabber + Flush 0.0 mm Stage 2 Separation + 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN-m 1 kHz PWM RCS + 4-Leg Aero + 5 Hz GFOLD MPC + Closed-Loop Ascent Load Relief`)
+**Mission Focus**: **100% Earth Orbital Reusability & Full-Flight Thermodynamic Fidelity** (`Mach 1.53-1.91 Supersonic Entry Burn (-1.1 to -2.5 s, +129 to +298 kg S1 Methalox saved, -5.1 to -6.6 K TPS) | ASDS AeroGlide MEKF Roll Decoupling (max roll 3.22 deg, Wet ASDS CEP99 -15.5%, RTLS 10k CEP99 -12.6%) | Unified Zero-Hover Falcon 9 Hoverslams (RTLS 19.7 s / 0.010 m, Wet ASDS SS4 28.7 s / 0.055 m, Polar SSO 19.4 s / 0.119 m, Engine-Out 7->6 0.054 m) | 288 km Ballistic ASDS + Causal Octagrabber | 5-Zone TPS + Cryo Boil-Off + Chill-Down + IOP + Summerfield + Saha Plasma + S2 Plume Heating + Pure-TVC 55 kN-m 1 kHz PWM RCS + 5 Hz GFOLD MPC`)
 
 ---
 
@@ -616,6 +687,8 @@ def _write_markdown_reports(
 | **Grand Total** | **All 6 Official `DM100-R` Earth Suites** | **{tot_n:,}** | **{tot_pass:,}** | **`{100.0 * tot_pass / tot_n:.2f}%`** (`[{tot_wlo:.2f}%, {tot_whi:.2f}%]`) | **`{100.0 * (tot_n - tot_cat) / tot_n:.3f}%`** (`{tot_cat}`) | **`{tot_fp}`** | **`{tot_s2_ok:,}/{tot_s2_n:,}` (`100.00%`)** | Fairing jettison **`{tot_fair_ok:,}/{tot_s2_n:,}` (`100.00%`)**, S2 axial load `≤ 4.50 g` (`100%`), TPS `≤ {tot_tps_max:,.1f} K < 1,550 K` (`100%`) |
 
 ![DM100-R 12k Earth V&V Scorecard](charts/dm100r_12k_earth_vv_scorecard.png)
+
+![DM100-R v5.2.0 vs v5.3.0 Controlled A/B Trade Analysis](charts/dm100r_v53_ab_trade_analysis.png)
 
 ![DM100-R Aerothermal TPS, Stage 2 Orbit & 12-Regime CSI Bode](charts/dm100r_aerothermal_stage2_envelope.png)
 
@@ -654,9 +727,9 @@ DM100 3D focuses strictly on **Earth orbital launch and booster reusability (`DM
     (RESULTS_DIR / "dm100_r_certification_report.md").write_text(md, encoding="utf-8")
 
     # Keep v4_0_platform_nextgen_report.md cleanly pointing to DM100-R while preserving archive context
-    v40_ptr = f"""# DM100 3D v4.0–v5.1.0 Platform Archive Note (Superseded by DM100-R v5.2.0)
+    v40_ptr = f"""# DM100 3D v4.0–v5.2.0 Platform Archive Note (Superseded by DM100-R v5.3.0)
 
-> **Superseded**: The flagship certification report is now [**DM100-R (v5.2.0) Lifting-Body Aero Glide, Crisp Falcon 9 Hoverslam (RTLS/ASDS/SSO), Full-Flight Thermodynamics & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA {sha}`, `ABI {abi_ver}`), which pairs sustained lifting-body aero glide (`12.96 deg` RTLS / `11.48 deg` ASDS / `15.93 deg` Polar SSO), crisp zero-hover Falcon 9 hoverslams across Earth RTLS (`652.7 m` ign, `18.76 s` burn, `5.04 s` last 30 m, `0.0 s` hover, `0.006 m`), Polar SSO (`753.1 m`, `0.0 s` hover, `0.00 m/s` redrop, `0.092 m`), and 288 km Ballistic Wet ASDS SS4 (`8.98 s` last 30 m, `0.0 s` hover, `0.116 m`, Octagrabber hold-down) with full-flight coupled 5-zone TPS, cryo tank boil-off, chill-down bleed, launch IOP + Summerfield nozzle separation side-loads, Saha plasma blackout, Stage 2 plume heating, Pure-TVC 55 kN-m 1 kHz PWM RCS, 4-leg aero, 5 Hz GFOLD MPC, closed-loop ascent load relief, and complete Stage 2 700 km orbital closure (`{tot_pass:,}/{tot_n:,} = {100.0 * tot_pass / tot_n:.2f}%`, `{100.0 * (tot_n - tot_cat) / tot_n:.3f}%` hull survival, `0` FDIR FP).
+> **Superseded**: The flagship certification report is now [**DM100-R (v5.3.0) Supersonic Entry Burn, Unified Zero-Hover Hoverslam, ASDS MEKF Roll Decoupling & 12,360-Flight V&V Report**](dm100_r_certification_report.md) (`SHA {sha}`, `ABI {abi_ver}`), which upgrades `DM100-R` with Mach `1.53–1.91` supersonic Entry Burn cutoff (`+129` to `+298 kg` Stage 1 Methalox saved, `5.1–6.6 K` lower peak aft TPS temperature), ASDS AeroGlide MEKF roll-covariance decoupling (`maxRoll <= 3.22 deg`, Wet ASDS `CEP99 -15.5%`, RTLS 10k `CEP99 -12.6%`), unified zero-hover Falcon 9 hoverslams across Earth RTLS (`0.010 m`), 288 km Ballistic Wet ASDS SS4 (`0.055 m`, Octagrabber hold-down), Polar SSO (`0.119 m`), and Engine-Out 7->6 RTLS (`0.054 m`), alongside full-flight coupled 5-zone TPS and complete Stage 2 700 km orbital closure (`{tot_pass:,}/{tot_n:,} = {100.0 * tot_pass / tot_n:.2f}%`, `{100.0 * (tot_n - tot_cat) / tot_n:.3f}%` hull survival, `0` FDIR FP).
 
 ## Historical `v4.0–v4.1.1` Platform Milestones Preserved for Non-Regression
 - **Standalone C++20 FSW Library (`dm100_fsw`)**: Compile-time SIL isolation (`-Wall -Wextra -Werror`, ASan/UBSan, header-wide `clang-tidy`, Windows MSVC CI), upgraded to `ABI {abi_ver}` with zero-pickle native binary `DM42` UDP SIL daemon (`dm100_fsw_daemon`).
