@@ -9,6 +9,12 @@
   let playing = true;
   let speedMult = 4.0;
   let simTime = 0.0;
+  const PRE_IGN_START = -4.0;
+  const IGN_START = -1.2;
+  const LEG_LEN_M = 5.05;
+  const LEG_HINGE_Y = 1.25;
+  const LEG_DEPLOY_RAD = 0.78;
+  const EXTRA_LEG_LIFT_M = 1.55; // exact visual lift matching longer Falcon 9-style legs (1.81 m nozzle-to-ground gap)
   let activeSepTime = null;
   let activeOgTime = null;
   let lastWallMs = performance.now();
@@ -1068,14 +1074,15 @@
     rocketGroup.add(finGroup);
 
     // 4 Heavy-Duty Falcon-Style Carbon A-Frame Landing Legs + Telescoping Pistons + Self-Leveling Footpads
-    // At legAng=0.905 rad & legLen=3.12 m with horizontal self-leveling footPivot:
-    // footSole bottom = 1.15 - 3.12*cos(0.905) - 0.11 = -0.887 m -> rests 100% flat on pad/deck (0.89..0.92 m)!
+    // At LEG_DEPLOY_RAD=0.78 rad & LEG_LEN_M=5.05 m (hinge at y=1.25 m) with horizontal self-leveling footPivot:
+    // footSole bottom = 1.25 - 5.05*cos(0.78) - 0.11 = -2.450 m -> 1.81 m clear daylight below engine bells (-0.64 m)!
+    // Stowed top = 1.25 + 5.05 = 6.30 m -> cleanly below DM100 fuselage lettering (7.06 m), zero clipping!
     legGroup = new THREE.Group();
     legPivots = [];
     footPivots = [];
     legPistonGroups = [];
     legPistonRods = [];
-    const legLen = 3.12;
+    const legLen = LEG_LEN_M;
     const legDarkMat = new THREE.MeshStandardMaterial({ color: 0x151b24, metalness: 0.42, roughness: 0.44 });
     const legTrimMat = new THREE.MeshStandardMaterial({ color: 0x2b3544, metalness: 0.62, roughness: 0.36 });
     const soleMat = new THREE.MeshStandardMaterial({ color: 0x0f1319, roughness: 0.90 });
@@ -1083,28 +1090,28 @@
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       const mount = new THREE.Group();
-      mount.position.set(Math.cos(a) * 1.54, 1.15, Math.sin(a) * 1.54);
+      mount.position.set(Math.cos(a) * 1.54, LEG_HINGE_Y, Math.sin(a) * 1.54);
       mount.rotation.y = -a;
 
       // Heavy forged lower hinge bracket on booster skirt
-      const lowerBracket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 1.12), legTrimMat);
+      const lowerBracket = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 1.18), legTrimMat);
       lowerBracket.position.set(0.05, 0.0, 0.0);
       mount.add(lowerBracket);
 
-      // Upper telescoping actuator anchor housing at station 6.50 m (y = +5.35 in mount-local)
-      const upperHousing = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.85, 0.52), legTrimMat);
-      upperHousing.position.set(0.06, 5.35, 0.0);
+      // Upper telescoping actuator anchor housing at station 6.65 m (y = +5.40 in mount-local)
+      const upperHousing = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.92, 0.56), legTrimMat);
+      upperHousing.position.set(0.06, 5.40, 0.0);
       mount.add(upperHousing);
 
-      // Dynamic kinematic telescoping hydraulic strut anchored at (0.06, 5.35, 0)
+      // Dynamic kinematic telescoping hydraulic strut anchored at (0.06, 5.40, 0)
       const pistonGroup = new THREE.Group();
-      pistonGroup.position.set(0.06, 5.35, 0.0);
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.145, 3.25, 12), legDarkMat);
-      barrel.position.y = -1.625;
-      const collarRing = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.18, 12), titanMat);
-      collarRing.position.y = -3.22;
+      pistonGroup.position.set(0.06, 5.40, 0.0);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.15, 4.15, 12), legDarkMat);
+      barrel.position.y = -2.075;
+      const collarRing = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.20, 12), titanMat);
+      collarRing.position.y = -4.12;
       // Unit-length (1.0 m) chrome inner piston rod dynamically scaled along -Y each frame
-      const rodGeo = new THREE.CylinderGeometry(0.095, 0.095, 1.0, 12);
+      const rodGeo = new THREE.CylinderGeometry(0.098, 0.098, 1.0, 12);
       rodGeo.translate(0, -0.5, 0);
       const rod = new THREE.Mesh(rodGeo, chromeMat);
       pistonGroup.add(barrel, collarRing, rod);
@@ -1117,32 +1124,32 @@
       pivot.rotation.z = Math.PI; // stowed flush upward along lower hull
 
       // Broad sculpted tapered carbon-composite aerodynamic clamshell fairing
-      const mainFairing = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.21, legLen * 0.94, 6), legDarkMat);
-      mainFairing.scale.set(0.58, 1.0, 1.48);
-      mainFairing.position.set(0.10, -legLen * 0.47, 0);
+      const mainFairing = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.22, legLen * 0.95, 6), legDarkMat);
+      mainFairing.scale.set(0.56, 1.0, 1.48);
+      mainFairing.position.set(0.11, -legLen * 0.475, 0);
       pivot.add(mainFairing);
 
       // Twin heavy A-frame carbon side struts forming structural triangle to ankle
       [-1, 1].forEach((s) => {
-        const aStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, legLen * 0.92, 10), legTrimMat);
-        aStrut.position.set(0.0, -legLen * 0.45, s * 0.30);
-        aStrut.rotation.x = s * 0.12;
+        const aStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.10, legLen * 0.93, 10), legTrimMat);
+        aStrut.position.set(0.0, -legLen * 0.46, s * 0.34);
+        aStrut.rotation.x = s * 0.095;
         pivot.add(aStrut);
       });
 
       // Mid-leg actuator clevis knuckle where telescoping chrome piston attaches
-      const clevis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.42), titanMat);
-      clevis.position.set(0.0, -1.85, 0.0);
+      const clevis = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.38, 0.48), titanMat);
+      clevis.position.set(0.0, -2.85, 0.0);
       pivot.add(clevis);
 
       // Heavy articulated ankle joint + self-leveling horizontal octagonal crush-core footpad
-      const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.28, 10), titanMat);
-      ankle.position.y = -legLen + 0.14;
+      const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.30, 0.30, 10), titanMat);
+      ankle.position.y = -legLen + 0.15;
       const footPivot = new THREE.Group();
       footPivot.position.y = -legLen;
-      const footUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 0.12, 8), legTrimMat);
+      const footUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.66, 0.13, 8), legTrimMat);
       footUpper.position.y = 0.0;
-      const footSole = new THREE.Mesh(new THREE.CylinderGeometry(0.60, 0.62, 0.06, 8), soleMat);
+      const footSole = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.70, 0.06, 8), soleMat);
       footSole.position.y = -0.08;
       footPivot.add(footUpper, footSole);
       pivot.add(ankle, footPivot);
@@ -1759,7 +1766,57 @@
 
   function interpFrame(frames, t) {
     if (!frames.length) return null;
-    if (t <= frames[0].t) return frames[0];
+    if (t < frames[0].t) {
+      // Pre-launch pad standby (T-4.0 s .. T-1.2 s: all 7 engines OFF) -> staggered ignition (T-1.2 s .. T+0.02 s)
+      const f0 = frames[0];
+      if (t < IGN_START) {
+        return {
+          ...f0,
+          t,
+          v: [0, 0, 0],
+          spd: 0.0,
+          thr: 0.0,
+          eng: 0,
+          e7: 0,
+          qd: 0.0,
+          aoa: 0.0,
+          m: 0.0,
+          tps: 288.15,
+          ph: "pre_launch",
+        };
+      }
+      const u = Math.max(0, Math.min(1, (t - IGN_START) / Math.max(1e-6, f0.t - IGN_START)));
+      // Torque-balanced Falcon 9 staggered startup: center (#0) -> pairs (1,4) -> (2,5) -> (3,6)
+      let e7 = 0b0000001;
+      let eng = 1;
+      if (u >= 0.75) {
+        e7 = 0b1111111;
+        eng = 7;
+      } else if (u >= 0.50) {
+        e7 = 0b0110111;
+        eng = 5;
+      } else if (u >= 0.25) {
+        e7 = 0b0010011;
+        eng = 3;
+      }
+      const baseThr = f0.thr || 0.393;
+      const thrRamp = 0.04 + (baseThr - 0.04) * Math.pow(u, 1.2);
+      const tpsRamp = 288.15 + ((f0.tps || 288.15) - 288.15) * u;
+      return {
+        ...f0,
+        t,
+        v: [0, 0, 0],
+        spd: 0.0,
+        thr: thrRamp,
+        eng,
+        e7,
+        qd: 0.0,
+        aoa: 0.0,
+        m: 0.0,
+        tps: tpsRamp,
+        ph: "ignition",
+      };
+    }
     if (t >= frames[frames.length - 1].t) return frames[frames.length - 1];
     let lo = 0, hi = frames.length - 1;
     while (lo + 1 < hi) {
@@ -1898,8 +1955,11 @@
     if (btnFins) btnFins.textContent = isMars ? "SRP Burn" : "Entry";
     const tMax = m.frames[m.frames.length - 1].t;
     simTime = Math.max(0, tMax - 24.0); // Start right at dramatic terminal burn/catch!
-    document.getElementById("timeSlider").max = tMax;
-    document.getElementById("timeSlider").value = simTime;
+    const sl = document.getElementById("timeSlider");
+    sl.min = PRE_IGN_START;
+    sl.max = tMax;
+    sl.step = 0.05;
+    sl.value = simTime;
     orbitRadius = m.environment === "chopstick_tower" ? 68 : 88;
     renderTelemetryPlots(m);
   }
@@ -2020,8 +2080,19 @@
 
     const originXY = m.target_xy || [0, 0];
     const pos3 = enuToThree(fr.p, originXY);
-    rocketGroup.position.copy(pos3);
+    const gearExt = Math.max(0.0, Math.min(1.0, fr.gear || 0));
+    const isMars = m.environment === "mars_crater";
+    const hasLegs = m.environment !== "chopstick_tower";
     setMeshQuaternionEnu(rocketGroup, fr.q);
+    if (hasLegs && gearExt > 0.0) {
+      // Lift rocket smoothly along its nose axis as longer Falcon 9-style legs deploy -> exact flush foot contact + 1.81 m nozzle clearance!
+      const bodyUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rocketGroup.quaternion);
+      pos3.addScaledVector(bodyUp, EXTRA_LEG_LIFT_M * gearExt);
+    } else if (fr.up === 1 && !isMars && fr.p[2] < 14.0) {
+      // Keep 7 engine bells cleanly visible above LC-01 pad surface during pre-launch & hold-down liftoff
+      pos3.y += 0.56 * Math.max(0.0, 1.0 - Math.max(0.0, fr.p[2] - 0.2) / 12.0);
+    }
+    rocketGroup.position.copy(pos3);
 
     const s2Coast = (m.summary && m.summary.stage2_coast_s) || 4.8;
     upperMesh.visible = fr.up === 1;
@@ -2065,7 +2136,6 @@
 
     const phLow = String(fr.ph || "").toLowerCase();
     const thr = fr.thr || 0;
-    const isMars = m.environment === "mars_crater";
     // Derive exact lit 7-engine bitmask directly from physical thrust & telemetry bitmask (never drops on tail-off/spool!)
     let s1Mask = 0;
     if (thr > 0.012) {
@@ -2103,12 +2173,12 @@
 
     const secNow = nowMs * 0.001;
 
-    // Animate cryogenic LOX vent plume on pad during early liftoff (t < 7 s)
+    // Animate cryogenic LOX vent plume on pad during pre-launch countdown & early liftoff (t < 7 s)
     if (padVentGroup) {
       const showVent = !isMars && fr.up === 1 && fr.t < 7.0 && fr.p[2] < 220;
       padVentGroup.visible = showVent;
       if (showVent) {
-        const vFade = Math.max(0, 1.0 - fr.t / 7.0);
+        const vFade = Math.max(0, 1.0 - Math.max(0, fr.t) / 7.0);
         padVentGroup.userData.mat.opacity = 0.42 * vFade;
         padVentGroup.children.forEach((vp, i) => {
           vp.lookAt(camera.position);
@@ -2149,12 +2219,11 @@
         if (finDeflectPivots[i]) finDeflectPivots[i].rotation.x = finDefs[i] || 0;
       }
     }
-    const gearExt = Math.max(0.0, Math.min(1.0, fr.gear || 0));
-    legGroup.visible = m.environment !== "chopstick_tower";
+    legGroup.visible = hasLegs;
     if (legGroup.visible) {
-      // Swing sturdy A-frame carbon legs (legAng=0.905 rad -> exact -0.888 m vertical drop, ZERO deck sinking!)
-      const legAng = Math.PI * (1.0 - gearExt) + 0.905 * gearExt;
-      const xTop = 0.06, yTop = 5.35, dAtt = 1.85;
+      // Swing longer Falcon 9-style A-frame carbon legs (LEG_DEPLOY_RAD=0.78 rad -> 1.81 m nozzle-to-ground daylight!)
+      const legAng = Math.PI * (1.0 - gearExt) + LEG_DEPLOY_RAD * gearExt;
+      const xTop = 0.06, yTop = 5.40, dAtt = 2.85;
       const xLeg = dAtt * Math.sin(legAng);
       const yLeg = -dAtt * Math.cos(legAng);
       const pdx = xLeg - xTop;
@@ -2337,7 +2406,8 @@
     }
 
     // Update unified HUD telemetry panel + permanent Pressure (q) & Skin Temp (°C / K) + glowing 7-engine SVG clusters
-    document.getElementById("hudTime").textContent = `T+${fr.t.toFixed(1)} s`;
+    document.getElementById("hudTime").textContent =
+      fr.t < -0.05 ? `T-${Math.abs(fr.t).toFixed(1)} s` : `T+${Math.max(0, fr.t).toFixed(1)} s`;
     document.getElementById("hudAlt").textContent = fr.p[2] > 2000 ? `${(fr.p[2] / 1000).toFixed(2)} km` : `${fr.p[2].toFixed(1)} m`;
     document.getElementById("hudSpd").textContent = fr.mach !== undefined ? `${fr.spd.toFixed(0)} m/s` : `${fr.spd.toFixed(1)} m/s`;
     const activeThrPct = s1On > 0 ? Math.min(100, Math.round(thr * (7.0 / s1On) * 100)) : 0;
@@ -2411,7 +2481,9 @@
       s1TxtEl.textContent = `${s1On} / 7 ${s1On > 0 ? "ON" : "OFF"}`;
       s1TxtEl.classList.toggle("lit", s1On > 0);
       if (s1SubEl) {
-        s1SubEl.textContent = s1On > 0 ? `FIRING ${activeThrPct}%` : (phLow === "touchdown_settle" ? "Shutdown" : "Coast");
+        s1SubEl.textContent = s1On > 0
+          ? `${phLow === "ignition" ? "IGNITING" : "FIRING"} ${activeThrPct}%`
+          : (phLow === "pre_launch" ? "STANDBY" : (phLow === "touchdown_settle" ? "Shutdown" : "Coast"));
       }
       if (s1CardEl) s1CardEl.classList.toggle("firing-s1", s1On > 0);
     }
@@ -2857,12 +2929,12 @@
       e.target.textContent = playing ? "Pause" : "Play";
     });
     document.getElementById("btnReset").addEventListener("click", () => {
-      const m = bundle.replays[activeMissionKey];
-      const firstLit = m && m.frames ? m.frames.find((x) => (x.thr || 0) > 0.05) : null;
-      simTime = firstLit ? firstLit.t : 0.04;
+      // Start at T-3.8 s on LC-01 pad with all 7 engines OFF -> staggered ignition -> full liftoff!
+      simTime = PRE_IGN_START + 0.2;
+      document.getElementById("timeSlider").value = simTime;
       setCamMode("follow");
-      orbitRadius = 62;
-      orbitPhi = 1.22;
+      orbitRadius = 56;
+      orbitPhi = 1.26;
       orbitTheta = 0.72;
     });
     document.getElementById("btnStageSep").addEventListener("click", () => {
@@ -2871,6 +2943,7 @@
       const sepFr = m.frames.find((x) => x.up === 0);
       if (sepFr) {
         simTime = Math.max(0, sepFr.t - 1.5);
+        document.getElementById("timeSlider").value = simTime;
         setCamMode("follow");
         orbitRadius = 95;
       }
@@ -2884,6 +2957,7 @@
           : m.frames.find((x) => (x.fin || 0) > 0.02 || String(x.ph).toLowerCase() === "entry_burn");
         if (targetFr) {
           simTime = Math.max(0, targetFr.t - 1.5);
+          document.getElementById("timeSlider").value = simTime;
           setCamMode("follow");
           orbitRadius = 52;
         }
@@ -2892,6 +2966,7 @@
     document.getElementById("btnTerminal").addEventListener("click", () => {
       const m = bundle.replays[activeMissionKey];
       simTime = Math.max(0, m.frames[m.frames.length - 1].t - 24.0);
+      document.getElementById("timeSlider").value = simTime;
     });
     document.getElementById("timeSlider").addEventListener("input", (e) => {
       simTime = parseFloat(e.target.value);
