@@ -24,14 +24,14 @@
   let renderer, scene, camera, sunLight;
   let rocketGroup, plumeGroup, plumeOuterMesh, plumeLight, rcsGroup, padVentGroup;
   let plumeOuterUniforms, plumeJetMeshes = [], plumeJetUniforms, nozzleGlowMats = [], s2PlumeUniforms, rcsUniforms, rcsMounts = [];
-  let plasmaSheathMesh, plasmaUniforms, slipstreamGroup, slipstreamMat;
+  let plasmaSheathMesh, plasmaUniforms, plasmaLight, vaporConeGroup, vaporConeUniforms, slipstreamGroup, slipstreamMat;
   let finGroup, legGroup, pinRingMesh, upperMesh;
   let finFoldPivots = [], finDeflectPivots = [], legPivots = [], footPivots = [], legPistonGroups = [], legPistonRods = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat, s2FairingL, s2FairingR, s2PayloadGroup;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
   let octagrabberMesh, octagrabberArms = [], octagrabberLampMat;
-  let skyDomeMesh, skyUniforms, starPoints, starUniforms;
-  let oceanMesh, oceanUniforms, coastalLandMesh, coastalLandUniforms, impingementMesh, groundWashMesh, groundWashUniforms, steamCloudGroup;
+  let skyDomeMesh, skyUniforms, starPoints, starUniforms, cloudDeckGroup;
+  let oceanMesh, oceanUniforms, coastalLandMesh, coastalLandUniforms, asdsSprayGroup, impingementMesh, groundWashMesh, groundWashUniforms, steamCloudGroup;
   let strongbackArmPivot, holdDownClamps = [], towerBeaconMats = [], envFog;
   let activeLaunchPos3 = null;
   let orbitTheta = 0.78, orbitPhi = 1.12, orbitRadius = 74.0;
@@ -1167,6 +1167,36 @@
     starPoints = new THREE.Points(starGeo, starMat);
     starPoints.renderOrder = -9;
     scene.add(starPoints);
+
+    // 3D Volumetric Low-Altitude Coastal Cumulus Cloud Deck (toroidally wraps around camera at 2.0-4.3 km for genuine cloud fly-through!)
+    cloudDeckGroup = new THREE.Group();
+    const cloudTex = makeCloudPuffTexture();
+    let cSeed = 7731;
+    const cRand = () => {
+      cSeed = (cSeed * 16807) % 2147483647;
+      return (cSeed - 1) / 2147483646;
+    };
+    const cloudTile = 8400.0;
+    for (let i = 0; i < 28; i++) {
+      const bx = (cRand() - 0.5) * cloudTile;
+      const bz = (cRand() - 0.5) * cloudTile;
+      const by = 2050.0 + cRand() * 2250.0;
+      const w = 520.0 + cRand() * 680.0;
+      const h = w * (0.42 + cRand() * 0.16);
+      const cMat = new THREE.MeshBasicMaterial({
+        map: cloudTex,
+        color: new THREE.Color(0xf6f8fb),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0,
+        fog: false,
+      });
+      const puff = new THREE.Mesh(new THREE.PlaneGeometry(w, h), cMat);
+      puff.userData = { bx, by, bz, baseOp: 0.34 + cRand() * 0.28, drift: 8.0 + cRand() * 14.0 };
+      puff.renderOrder = -2;
+      cloudDeckGroup.add(puff);
+    }
+    scene.add(cloudDeckGroup);
   }
 
   function buildProceduralEnvMap() {
@@ -1332,6 +1362,57 @@
         "  col = mix(col, colWake, smoothstep(0.45, 0.95, t) * 0.55);",
         "  float alpha = rim * axial * flow * uIntensity;",
         "  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.85));",
+        "}",
+      ].join("\n"),
+    });
+  }
+
+  function buildVaporConeMaterial() {
+    // Transonic Prandtl-Glauert shock condensation cone (Mach ~0.88-1.15) with feathered turbulence & sunlit scattering
+    vaporConeUniforms = {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.54, 0.56, 0.44).normalize() },
+    };
+    return new THREE.ShaderMaterial({
+      uniforms: vaporConeUniforms,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      vertexShader: [
+        "varying vec2 vUv;",
+        "varying vec3 vNormalW;",
+        "varying vec3 vNormalV;",
+        "varying vec3 vViewDir;",
+        "void main() {",
+        "  vUv = uv;",
+        "  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);",
+        "  vNormalW = normalize(mat3(modelMatrix) * normal);",
+        "  vNormalV = normalize(normalMatrix * normal);",
+        "  vViewDir = normalize(-mvPos.xyz);",
+        "  gl_Position = projectionMatrix * mvPos;",
+        "}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec2 vUv;",
+        "varying vec3 vNormalW;",
+        "varying vec3 vNormalV;",
+        "varying vec3 vViewDir;",
+        "uniform float uTime;",
+        "uniform float uIntensity;",
+        "uniform vec3 uSunDir;",
+        "void main() {",
+        "  float t = clamp(vUv.y, 0.0, 1.0);", // 0 = crisp shock lip at fairing, 1 = feathered trailing vapor
+        "  float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));",
+        "  float edgeSoft = pow(ndv, 0.62);",
+        "  float lead = smoothstep(0.0, 0.09, t);",
+        "  float tail = pow(max(0.0, 1.0 - t), 1.45);",
+        "  float streak = 0.72 + 0.18 * sin(vUv.x * 37.699 + t * 8.0) + 0.12 * sin(t * 24.0 - uTime * 36.0 + vUv.x * 18.85);",
+        "  float sunLit = 0.55 + 0.45 * clamp(dot(normalize(vNormalW), uSunDir) * 0.5 + 0.5, 0.0, 1.0);",
+        "  vec3 col = mix(vec3(0.76, 0.86, 0.96), vec3(0.99, 0.99, 1.00), sunLit);",
+        "  float alpha = lead * tail * edgeSoft * streak * uIntensity * 0.78;",
+        "  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.82));",
         "}",
       ].join("\n"),
     });
@@ -2057,7 +2138,7 @@
     plumeGroup.visible = false;
     rocketGroup.add(plumeGroup);
 
-    // ===== REENTRY PLASMA SHEATH GLOW (ACTIVE DURING ENTRY BURN & SUPERSONIC GLIDE) =====
+    // ===== REENTRY PLASMA SHEATH GLOW + DYNAMIC RIM LIGHT (ACTIVE DURING ENTRY BURN & SUPERSONIC GLIDE) =====
     const sheathGeo = new THREE.LatheGeometry([
       new THREE.Vector2(0.45, -0.55),
       new THREE.Vector2(1.92, -0.25),
@@ -2069,6 +2150,32 @@
     plasmaSheathMesh = new THREE.Mesh(sheathGeo, buildPlasmaSheathMaterial());
     plasmaSheathMesh.visible = false;
     rocketGroup.add(plasmaSheathMesh);
+    plasmaLight = new THREE.PointLight(0xff6828, 0.0, 52, 1.4);
+    plasmaLight.position.y = -1.4;
+    rocketGroup.add(plasmaLight);
+
+    // ===== TRANSONIC PRANDTL-GLAUERT VAPOR CONE (MACH ~0.88 - 1.15 SHOCK CONDENSATION) =====
+    vaporConeGroup = new THREE.Group();
+    const vaporMat = buildVaporConeMaterial();
+    const mainConeGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(1.56, 0.0),
+      new THREE.Vector2(2.15, -0.55),
+      new THREE.Vector2(3.45, -1.65),
+      new THREE.Vector2(5.15, -3.25),
+      new THREE.Vector2(6.55, -5.20),
+    ], 40);
+    const mainCone = new THREE.Mesh(mainConeGeo, vaporMat);
+    const subConeGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(1.58, -4.8),
+      new THREE.Vector2(2.45, -5.6),
+      new THREE.Vector2(3.85, -7.2),
+      new THREE.Vector2(4.65, -8.8),
+    ], 32);
+    const subCone = new THREE.Mesh(subConeGeo, vaporMat);
+    vaporConeGroup.add(mainCone, subCone);
+    vaporConeGroup.position.y = 29.0;
+    vaporConeGroup.visible = false;
+    rocketGroup.add(vaporConeGroup);
 
     // ===== LIFTING-BODY AERO-GLIDE AIRFLOW SLIPSTREAM STREAKS =====
     slipstreamGroup = new THREE.Group();
@@ -2615,6 +2722,7 @@
     oceanUniforms = null;
     coastalLandMesh = null;
     coastalLandUniforms = null;
+    asdsSprayGroup = null;
     impingementMesh = null;
     groundWashMesh = null;
     groundWashUniforms = null;
@@ -2832,6 +2940,29 @@
         });
         octagrabberMesh.position.set(-31.5, 0.04, 0.0);
         bargeMesh.add(octagrabberMesh);
+
+        // Dynamic Sea State 4 Hull Wave Spray Plumes along port, starboard, bow & stern waterlines
+        asdsSprayGroup = new THREE.Group();
+        const sprayTex = makeCloudPuffTexture();
+        const sprayCoords = [
+          [-32, -26.8], [-16, -26.8], [0, -26.8], [16, -26.8], [32, -26.8],
+          [-32, 26.8], [-16, 26.8], [0, 26.8], [16, 26.8], [32, 26.8],
+          [-46.2, 0], [46.2, 0],
+        ];
+        sprayCoords.forEach(([sx, sz], idx) => {
+          const spMat = new THREE.MeshBasicMaterial({
+            map: sprayTex,
+            color: 0xdff1fc,
+            transparent: true,
+            depthWrite: false,
+            opacity: 0.22,
+          });
+          const sp = new THREE.Mesh(new THREE.PlaneGeometry(16, 7.5), spMat);
+          sp.position.set(sx, -3.1, sz);
+          sp.userData = { baseY: -3.1, phase: idx * 1.17, freq: 1.55 + (idx % 3) * 0.35 };
+          asdsSprayGroup.add(sp);
+        });
+        bargeMesh.add(asdsSprayGroup);
 
         bargeMesh.position.set(0, 4.0, 0);
         envGroup.add(bargeMesh);
@@ -3476,10 +3607,10 @@
       nozzleGlowMats.forEach((gm) => { gm.opacity = 0.0; });
     }
 
-    // Update reentry plasma glow sheath (driven by real TPS temperature & supersonic Mach)
+    // Update reentry plasma glow sheath + dynamic hull rim illumination (driven by real TPS temperature & supersonic Mach)
+    const machNow = fr.m || fr.mach || 0;
     if (plasmaSheathMesh && plasmaUniforms) {
       const tpsK = fr.tps || 288.15;
-      const machNow = fr.m || 0;
       const reentAlt = fr.up === 0 && fr.p[2] > 4500 && fr.p[2] < 68000;
       const thermalGlow = Math.max(0, Math.min(1, (tpsK - 440) / 520));
       const machGlow = reentAlt ? Math.max(0, Math.min(1, (machNow - 1.5) / 3.2)) : 0;
@@ -3489,6 +3620,28 @@
         plasmaUniforms.uTime.value = secNow;
         plasmaUniforms.uIntensity.value = pInt;
         plasmaUniforms.uHotFrac.value = Math.max(0, Math.min(1, (tpsK - 650) / 450));
+      }
+      if (plasmaLight) plasmaLight.intensity = plasmaSheathMesh.visible ? pInt * 6.2 : 0.0;
+    }
+
+    // Update Transonic Prandtl-Glauert Vapor Cone right around Mach 0.88 - 1.15 (both ascent & supersonic descent!)
+    if (vaporConeGroup && vaporConeUniforms) {
+      const altNow = fr.p[2] || 0;
+      const inHumidBand = !isMars && altNow > 1200 && altNow < 15000 && machNow > 0.85 && machNow < 1.18;
+      const mBell = inHumidBand ? Math.exp(-Math.pow((machNow - 1.00) / 0.088, 2.0)) : 0.0;
+      const altFade = Math.max(0, Math.min(1, 1.0 - (altNow - 9500) / 5500));
+      const vInt = mBell * altFade;
+      vaporConeGroup.visible = vInt > 0.025;
+      if (vaporConeGroup.visible) {
+        vaporConeUniforms.uTime.value = secNow;
+        vaporConeUniforms.uIntensity.value = vInt;
+        if (fr.up === 1) {
+          vaporConeGroup.position.y = 29.0;
+          vaporConeGroup.rotation.x = 0.0;
+        } else {
+          vaporConeGroup.position.y = 1.6;
+          vaporConeGroup.rotation.x = Math.PI;
+        }
       }
     }
 
@@ -3759,6 +3912,48 @@
         coastalLandUniforms.uTime.value = secNow;
         coastalLandUniforms.uSpace.value = spaceFrac;
         coastalLandUniforms.uAlpha.value = localWaterAlpha;
+      }
+    }
+    // Animate dynamic Sea State 4 ocean wave spray plumes around rolling ASDS barge hull
+    if (asdsSprayGroup && bargeMesh) {
+      const bargeDist = camera.position.distanceTo(bargeMesh.position);
+      asdsSprayGroup.visible = bargeDist < 2200 && localWaterAlpha > 0.2;
+      if (asdsSprayGroup.visible) {
+        const tiltBoost = Math.min(1.0, Math.abs(bargeMesh.rotation.x) * 8.0 + Math.abs(bargeMesh.rotation.z) * 8.0);
+        asdsSprayGroup.children.forEach((sp) => {
+          const ud = sp.userData;
+          const surge = 0.5 + 0.5 * Math.sin(secNow * ud.freq + ud.phase);
+          sp.position.y = ud.baseY + surge * (1.25 + tiltBoost * 0.8);
+          const sc = 0.82 + surge * (0.42 + tiltBoost * 0.25);
+          sp.scale.set(sc, 0.78 + surge * 0.55, 1.0);
+          sp.material.opacity = (0.12 + surge * (0.24 + tiltBoost * 0.14)) * localWaterAlpha;
+          sp.lookAt(camera.position);
+        });
+      }
+    }
+    // Animate 3D volumetric coastal cumulus cloud deck (toroidally wrapped around camera at 2.0-4.3 km for true fly-through!)
+    if (cloudDeckGroup) {
+      const showClouds = !isMars && camAlt < 11500;
+      cloudDeckGroup.visible = showClouds;
+      if (showClouds) {
+        const tile = 8400.0;
+        const halfT = tile * 0.5;
+        const altEnv = Math.max(0, Math.min(1, 1.0 - (camAlt - 6200) / 4800)) * (0.26 + 0.74 * Math.min(1, camAlt / 900));
+        cloudDeckGroup.children.forEach((puff) => {
+          const ud = puff.userData;
+          const wx = ud.bx + secNow * ud.drift;
+          const dx = (((wx - camera.position.x) % tile) + tile * 1.5) % tile - halfT;
+          const dz = (((ud.bz - camera.position.z) % tile) + tile * 1.5) % tile - halfT;
+          puff.position.set(camera.position.x + dx, ud.by, camera.position.z + dz);
+          const hDist = Math.hypot(dx, dz);
+          const dist3 = Math.hypot(hDist, ud.by - camera.position.y);
+          const edgeFade = Math.max(0, 1.0 - Math.max(0, hDist - 2400) / 1700);
+          const nearFade = Math.max(0, Math.min(1, (dist3 - 85) / 210));
+          puff.material.opacity = ud.baseOp * altEnv * edgeFade * nearFade;
+          const lit = camera.position.y > ud.by ? 1.0 : 0.0;
+          puff.material.color.setRGB(0.82 + 0.17 * lit, 0.88 + 0.10 * lit, 0.94 + 0.03 * lit);
+          puff.lookAt(camera.position);
+        });
       }
     }
     if (starPoints && starUniforms) {
