@@ -2300,7 +2300,11 @@ class RtlsController3D:
         )
         if self._asds_mode_active:
             v_td = (
-                (0.32 + 0.46 * _smoothstep((-float(v_d[2]) - 0.04) / 0.52))
+                (
+                    0.28
+                    if self._hc_rescue_latched
+                    else (0.32 + 0.46 * _smoothstep((-float(v_d[2]) - 0.04) / 0.52))
+                )
                 if self.vehicle.use_v50_full_thermo_tvc
                 else (0.28 if self.gnc_v2.use_block2_margin_hardening else 0.35)
             )
@@ -2667,6 +2671,17 @@ class RtlsController3D:
                     v_rel_b = min(v_ref_b, v_mono_now + 0.22)
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_rel_b
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b
+            if (
+                self.vehicle.use_v50_full_thermo_tvc
+                and self._asds_mode_active
+                and self._hc_rescue_latched
+                and (not is_abort)
+            ):
+                a_resc = min(a_lo_safe, 0.40)
+                v_resc = sqrt(v_td * v_td + 2.0 * a_resc * max(h_vref, 0.0))
+                if v_resc < v_ref_b:
+                    v_ref_b = v_resc
+                    a_ff_b = a_resc
             if vz_down <= 0.78 * v_td:
                 az_net = -3.5
             else:

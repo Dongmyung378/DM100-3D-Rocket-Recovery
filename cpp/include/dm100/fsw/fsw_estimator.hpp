@@ -935,7 +935,7 @@ private:
                     if (allow_gps) {
                         if (vehicle.use_v43_hoverslam_sep && gnc_v2.use_block2_margin_hardening &&
                             (!pkt.upper_attached) &&
-                            ((!gnc_v2.use_asds_landing) ||
+                            ((!gnc_v2.use_asds_landing) || vehicle.use_v50_full_thermo_tvc ||
                              (pkt.engine_throttle > 0.01 && p[2] < 2500.0))) {
                             for (std::size_t r_idx : {std::size_t{8}, std::size_t{14}}) {
                                 for (std::size_t c_idx = 0; c_idx < 15; ++c_idx) {

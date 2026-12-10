@@ -3299,7 +3299,9 @@ private:
         const double v_td =
             asds_mode_active_
                 ? (vehicle.use_v50_full_thermo_tvc
-                       ? (0.32 + 0.46 * smoothstep((-v_d[2] - 0.04) / 0.52))
+                       ? (hc_rescue_latched_
+                              ? 0.28
+                              : (0.32 + 0.46 * smoothstep((-v_d[2] - 0.04) / 0.52)))
                        : (gnc_v2.use_block2_margin_hardening ? 0.28 : 0.35))
                 : (gnc_v2.use_online_mpc
                        ? 0.38
@@ -3674,6 +3676,16 @@ private:
                     const double v_rel_b = std::min(v_ref_b, v_mono_now + 0.22);
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_rel_b;
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b;
+                }
+            }
+            if (vehicle.use_v50_full_thermo_tvc && asds_mode_active_ && hc_rescue_latched_ &&
+                (!is_abort)) {
+                const double a_resc = std::min(a_lo_safe, 0.40);
+                const double v_resc =
+                    std::sqrt(v_td * v_td + 2.0 * a_resc * std::max(h_vref, 0.0));
+                if (v_resc < v_ref_b) {
+                    v_ref_b = v_resc;
+                    a_ff_b = a_resc;
                 }
             }
             if (vz_down <= 0.78 * v_td) {

@@ -646,6 +646,7 @@ class CausalEstimator3D:
                             and (not pkt.upper_attached)
                             and (
                                 (not self.gnc_v2.use_asds_landing)
+                                or self.vehicle.use_v50_full_thermo_tvc
                                 or (pkt.engine_throttle > 0.01 and float(self.p[2]) < 2_500.0)
                             )
                         ):
