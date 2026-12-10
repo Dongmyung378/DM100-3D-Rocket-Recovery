@@ -624,7 +624,8 @@
   }
 
   function makeBargeDeckTexture() {
-    // High-resolution weathered non-skid naval steel ASDS deck (staggered welded hull plating — zero graph-paper grid!)
+    // High-resolution 2048x1024 (POT for full mipmaps + 16x anisotropy) mapped onto 90 m x 52 m ASDS hull.
+    // All rings, crosshairs, X mark, and stencils are drawn in EXACT 1:1 real-world meter coordinates so circles are 100% round!
     const c = document.createElement("canvas");
     c.width = 2048;
     c.height = 1024;
@@ -655,71 +656,81 @@
       ctx.fillRect(x, y, sz, sz);
     }
 
-    // Subtle staggered maritime hull weld seams (realistic ship-plate offsets, low contrast)
+    // Enter exact 1:1 world-meter coordinate system: X in [-45, +45] m, Z in [-26, +26] m
+    ctx.save();
+    ctx.translate(1024, 512);
+    ctx.scale(2048 / 90.0, 1024 / 52.0);
+
+    // Subtle staggered maritime hull weld seams (true 6.5 m x 11.25 m steel plates)
     ctx.strokeStyle = "rgba(10, 15, 22, 0.30)";
-    ctx.lineWidth = 2;
-    for (let row = 0; row < 8; row++) {
-      const y = row * 128;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(2048, y); ctx.stroke();
-      const offset = (row % 2) * 128;
-      for (let x = offset; x < 2048; x += 256) {
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 128); ctx.stroke();
+    ctx.lineWidth = 0.09;
+    for (let row = -4; row <= 4; row++) {
+      const y = row * 6.5;
+      ctx.beginPath(); ctx.moveTo(-45, y); ctx.lineTo(45, y); ctx.stroke();
+      const offset = (Math.abs(row) % 2) * 5.625;
+      for (let x = -45 + offset; x < 45; x += 11.25) {
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 6.5); ctx.stroke();
       }
     }
 
-    // Authentic methalox landing exhaust scorch bloom around center target
-    const scorch = ctx.createRadialGradient(1024, 512, 36, 1024, 512, 430);
+    // Authentic circular methalox landing exhaust scorch bloom around center target
+    const scorch = ctx.createRadialGradient(0, 0, 1.8, 0, 0, 20.0);
     scorch.addColorStop(0.0, "rgba(8, 11, 16, 0.68)");
     scorch.addColorStop(0.55, "rgba(16, 20, 28, 0.28)");
     scorch.addColorStop(1.0, "rgba(8, 12, 18, 0)");
     ctx.fillStyle = scorch;
-    ctx.fillRect(0, 0, 2048, 1024);
+    ctx.fillRect(-45, -26, 90, 52);
 
-    // Double perimeter brass safety border
+    // Uniform-margin double perimeter brass safety border
     ctx.strokeStyle = "#c8a452";
-    ctx.lineWidth = 14;
-    ctx.strokeRect(42, 42, 1964, 940);
+    ctx.lineWidth = 0.64;
+    ctx.strokeRect(-42.8, -23.8, 85.6, 47.6);
     ctx.strokeStyle = "rgba(200, 164, 82, 0.38)";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(66, 66, 1916, 892);
+    ctx.lineWidth = 0.20;
+    ctx.strokeRect(-41.6, -22.6, 83.2, 45.2);
 
-    // Concentric aerospace landing target rings & compass ticks
+    // Geometrically PERFECT 1:1 circular aerospace landing target rings (R = 14.8 m & 8.4 m) + compass ticks
     ctx.strokeStyle = "#e0be69";
-    ctx.lineWidth = 18;
-    ctx.beginPath(); ctx.arc(1024, 512, 312, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 0.82;
+    ctx.beginPath(); ctx.arc(0, 0, 14.8, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = "rgba(224, 190, 105, 0.52)";
-    ctx.lineWidth = 7;
-    ctx.beginPath(); ctx.arc(1024, 512, 174, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = "rgba(244, 241, 232, 0.42)";
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 0.34;
+    ctx.beginPath(); ctx.arc(0, 0, 8.4, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = "rgba(244, 241, 232, 0.44)";
+    ctx.lineWidth = 0.24;
     for (let i = 0; i < 24; i++) {
       const a = (i * Math.PI) / 12;
       ctx.beginPath();
-      ctx.moveTo(1024 + Math.cos(a) * 324, 512 + Math.sin(a) * 324);
-      ctx.lineTo(1024 + Math.cos(a) * 344, 512 + Math.sin(a) * 344);
+      ctx.moveTo(Math.cos(a) * 15.4, Math.sin(a) * 15.4);
+      ctx.lineTo(Math.cos(a) * 16.4, Math.sin(a) * 16.4);
       ctx.stroke();
     }
 
-    // Target alignment crosshairs
+    // Target alignment crosshairs (exact 1:1 lengths in all 4 directions)
     ctx.strokeStyle = "rgba(240, 232, 210, 0.56)";
-    ctx.lineWidth = 8;
-    [[1024 - 380, 512, 1024 - 192, 512], [1024 + 192, 512, 1024 + 380, 512],
-     [1024, 512 - 380, 1024, 512 - 192], [1024, 512 + 192, 1024, 512 + 380]].forEach(([x1, y1, x2, y2]) => {
+    ctx.lineWidth = 0.38;
+    [[-18.0, 0, -9.2, 0], [9.2, 0, 18.0, 0], [0, -18.0, 0, -9.2], [0, 9.2, 0, 18.0]].forEach(([x1, y1, x2, y2]) => {
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     });
 
-    // Crisp center X landing mark
+    // Crisp exact 90-degree center X landing mark
     ctx.strokeStyle = "#f4f1e8";
-    ctx.lineWidth = 22;
-    ctx.beginPath(); ctx.moveTo(950, 438); ctx.lineTo(1098, 586); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(1098, 438); ctx.lineTo(950, 586); ctx.stroke();
+    ctx.lineWidth = 1.05;
+    ctx.beginPath(); ctx.moveTo(-3.4, -3.4); ctx.lineTo(3.4, 3.4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(3.4, -3.4); ctx.lineTo(-3.4, 3.4); ctx.stroke();
 
-    // Deck callsign stencils
+    // Undistorted razor-sharp deck callsign stencils (rasterized at 72px then mapped cleanly to exact meter space)
+    ctx.save();
+    ctx.scale(1 / 24, 1 / 24);
     ctx.fillStyle = "rgba(244, 241, 232, 0.80)";
-    ctx.font = "800 66px 'Segoe UI', Arial, sans-serif";
+    ctx.font = "800 72px 'Segoe UI', Arial, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("DM100-R", 355, 534);
-    ctx.fillText("ASDS-01", 1693, 534);
+    ctx.textBaseline = "middle";
+    ctx.fillText("DM100-R", -28.0 * 24, 0);
+    ctx.fillText("ASDS-01", 28.0 * 24, 0);
+    ctx.restore();
+
+    ctx.restore();
 
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 16;
