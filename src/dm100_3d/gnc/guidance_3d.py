@@ -199,7 +199,7 @@ class RtlsController3D:
             # entry cutoff (still well below 32.5 kPa ascent Max-Q and 42 kPa structural limit),
             # cutting Entry Burn by ~5-7 s for Mach ~1.8 supersonic drag braking while
             # preserving 100.00% 5-zone TPS and <=5.0 deg/s^2 Dryden/Fin-Jam margin.
-            q_cut_v53 = 17_000.0 if self.gnc_v2.use_asds_landing else 21_500.0
+            q_cut_v53 = 17_000.0 if self.gnc_v2.use_asds_landing else 19_000.0
             self.settings = replace(
                 Guidance3DSettings(),
                 entry_q_trigger_pa=q_cut_v53 + 1_000.0,
@@ -680,7 +680,7 @@ class RtlsController3D:
             )
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
             else (
-                min(self.settings.entry_q_cutoff_pa, 21_500.0)
+                min(self.settings.entry_q_cutoff_pa, 19_000.0)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and (not self._asds_mode_active)
@@ -2671,12 +2671,7 @@ class RtlsController3D:
                     v_rel_b = min(v_ref_b, v_mono_now + 0.22)
                     v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_rel_b
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b
-            if (
-                self.vehicle.use_v50_full_thermo_tvc
-                and self._asds_mode_active
-                and self._hc_rescue_latched
-                and (not is_abort)
-            ):
+            if self.vehicle.use_v50_full_thermo_tvc and self._hc_rescue_latched and (not is_abort):
                 a_resc = min(a_lo_safe, 0.40)
                 v_resc = sqrt(v_td * v_td + 2.0 * a_resc * max(h_vref, 0.0))
                 if v_resc < v_ref_b:
@@ -2712,6 +2707,11 @@ class RtlsController3D:
                 if self.vehicle.use_v50_full_thermo_tvc
                 else 0.35
             )
+            h_hc_min_gate = (
+                8.0
+                if ((not self._asds_mode_active) and self.vehicle.use_v50_full_thermo_tvc)
+                else 12.0
+            )
             if (
                 self.gnc_v2.use_block2_margin_hardening
                 and (not is_abort)
@@ -2719,7 +2719,7 @@ class RtlsController3D:
                 and (t_min_eff_ratio < 0.935)
                 and (est.main_propellant_kg > 1_850.0)
                 and (float(est.vel_enu_m_s[2]) < vz_hc_lim)
-                and (12.0 < h_vref < 100.0)
+                and (h_hc_min_gate < h_vref < 100.0)
             ):
                 r_xy_h = hypot(p_rel_xy[0], p_rel_xy[1])
                 v_xy_h = hypot(v_rel_xy[0], v_rel_xy[1])
@@ -2749,7 +2749,12 @@ class RtlsController3D:
                         )
                     )
                     tl_hc_thr = (3.20 - 1.40 * wd) if self._asds_mode_active else (4.20 - 2.40 * wd)
-                    w_alt_h = _smoothstep((h_vref - 12.0) / 6.0) * (
+                    h_lo_hc = (
+                        12.0 - 3.5 * _smoothstep((r_xy_h - 1.75) / 0.65)
+                        if ((not self._asds_mode_active) and self.vehicle.use_v50_full_thermo_tvc)
+                        else 12.0
+                    )
+                    w_alt_h = _smoothstep((h_vref - h_lo_hc) / 6.0) * (
                         1.0 - _smoothstep((h_vref - h_hc_top) / h_hc_span)
                     )
                     w_err_h = max(
@@ -3116,7 +3121,18 @@ class RtlsController3D:
                             and r_xy_now < r_vb_v5
                             and r_stop_now < rs_vb_v5
                         )
-                        or (h_vref <= 11.5)
+                        or (
+                            h_vref
+                            <= (
+                                8.2
+                                if (
+                                    (not self._asds_mode_active)
+                                    and in_hover_capture
+                                    and r_xy_now > 1.75
+                                )
+                                else 11.5
+                            )
+                        )
                         or (
                             (not in_hover_capture)
                             and h_vref <= h_fb_v5
@@ -4108,6 +4124,26 @@ class RtlsController3D:
             land_acc_lim = min(
                 land_acc_lim, 0.55 if self.gnc_v2.use_block2_margin_hardening else 0.65
             )
+        rtls_hiq_ign = False
+        if (
+            self.vehicle.use_v50_full_thermo_tvc
+            and (not self._asds_mode_active)
+            and (not vertical_body)
+            and (el_lb < 0.45)
+        ):
+            _, _, rho_ig = self.forecast_atmo.at(est.pos_enu_m[2])
+            v2_ig = (
+                float(est.vel_enu_m_s[0]) ** 2
+                + float(est.vel_enu_m_s[1]) ** 2
+                + float(est.vel_enu_m_s[2]) ** 2
+            )
+            q_lb_ig = 0.5 * rho_ig * v2_ig
+            if q_lb_ig > 7_500.0:
+                q_ig_w = _smoothstep((q_lb_ig - 7_500.0) / 1_500.0)
+                t_ig_w = 1.0 - _smoothstep((el_lb - 0.18) / 0.27)
+                ig_q_cap = 0.55 + (1.0 - q_ig_w * t_ig_w) * 2.25
+                land_acc_lim = min(land_acc_lim, ig_q_cap)
+                rtls_hiq_ign = (el_lb < 0.35) and (q_lb_ig > 8_000.0)
         if (
             self.vehicle.use_v43_hoverslam_sep
             and in_hover_capture
@@ -4193,7 +4229,7 @@ class RtlsController3D:
                 else (est.fin_extension >= 0.05 and h > 300.0)
             ),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
-            high_q_guard=pre_ign,
+            high_q_guard=(pre_ign or rtls_hiq_ign),
             rcs_deadband_nm=(
                 5_000.0
                 if (pre_ign or (self.gnc_v2.use_block2_margin_hardening and block2_fin_handoff))
@@ -5007,7 +5043,7 @@ class RtlsController3D:
                 )
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else (
-                    min(s.entry_q_cutoff_pa, 21_500.0)
+                    min(s.entry_q_cutoff_pa, 19_000.0)
                     if (
                         self.vehicle.use_v50_full_thermo_tvc
                         and (not self._asds_mode_active)
@@ -5354,6 +5390,9 @@ class RtlsController3D:
                         if self.vehicle.use_v50_full_thermo_tvc:
                             q_cap -= 1.85 * _smoothstep((q_pa - 10_500.0) / 4_000.0)
                             q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl))
+                            q_cap *= 1.0 - 0.35 * _smoothstep(
+                                (q_pa - 14_500.0) / 3_500.0
+                            ) * _smoothstep((mach_gl - 1.00) / 0.15)
                             if h < 7_500.0 and q_pa < (11_500.0 if non_east_gl else 9_500.0):
                                 a_sub_floor = (
                                     (4.6 + 3.2 * r_safe_rtls)
@@ -5628,15 +5667,19 @@ class RtlsController3D:
                         * (1.0 - _smoothstep((roll_rate_gl - 0.80) / 0.80))
                     )
                     if w_trans_damp > 1e-4:
-                        td_gain = 0.45 if self.vehicle.use_v50_full_thermo_tvc else 1.35
+                        td_gain = (
+                            0.45 * (1.0 - _smoothstep((q_pa - 14_500.0) / 2_500.0))
+                            if self.vehicle.use_v50_full_thermo_tvc
+                            else 1.35
+                        )
                         gl_acc_lim += td_gain * w_trans_damp
                         gl_acc_guard += td_gain * w_trans_damp
-                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
-                        q_shave = 0.45 * _smoothstep(
-                            (q_pa - 13_500.0) / 3_000.0
-                        ) + 0.25 * _smoothstep((q_pa - 17_000.0) / 3_500.0)
-                        gl_acc_lim = max(0.42, gl_acc_lim - q_shave)
-                        gl_acc_guard = max(0.68, gl_acc_guard - q_shave)
+                    if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_000.0:
+                        q_shave = 0.48 * _smoothstep(
+                            (q_pa - 13_000.0) / 3_000.0
+                        ) + 0.30 * _smoothstep((q_pa - 16_000.0) / 3_000.0)
+                        gl_acc_lim = max(0.36, gl_acc_lim - q_shave)
+                        gl_acc_guard = max(0.58, gl_acc_guard - q_shave)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and self.gnc_v2.use_block2_margin_hardening
