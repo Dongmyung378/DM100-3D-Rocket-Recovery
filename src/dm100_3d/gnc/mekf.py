@@ -836,7 +836,7 @@ class CausalEstimator3D:
                                     allow_upd = True
                                     if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
                                         h_est_base = float(self.p[2]) - mp_r.cg_station_m * cos_th
-                                        if h_est_base < 12.0 and pkt.engine_throttle > 0.05:
+                                        if h_est_base < 12.0 and pkt.engine_throttle > 0.02:
                                             u_pw = max(0.0, min(1.0, (12.0 - h_est_base) / 8.0))
                                             pw = u_pw * u_pw * (3.0 - 2.0 * u_pw)
                                             r_rad += (0.55 * pw) ** 2

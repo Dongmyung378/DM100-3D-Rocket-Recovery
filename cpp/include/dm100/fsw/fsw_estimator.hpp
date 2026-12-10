@@ -1131,7 +1131,7 @@ private:
                                 bool allow_upd = true;
                                 if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
                                     const double h_est_base = p[2] - mp_r.cg_station_m * cos_th;
-                                    if (h_est_base < 12.0 && pkt.engine_throttle > 0.05) {
+                                    if (h_est_base < 12.0 && pkt.engine_throttle > 0.02) {
                                         const double pw = smoothstep((12.0 - h_est_base) / 8.0);
                                         r_rad += (0.55 * pw) * (0.55 * pw);
                                         if (std::abs(y_rad_eff) > 0.35) {
