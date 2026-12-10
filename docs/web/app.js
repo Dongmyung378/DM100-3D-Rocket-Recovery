@@ -30,8 +30,8 @@
   let stage2Group, stage2PlumeGroup, stage2NozzleMat, s2FairingL, s2FairingR, s2PayloadGroup;
   let envGroup, trajLine, bargeMesh, leftArmMesh, rightArmMesh, carriageMesh;
   let octagrabberMesh, octagrabberArms = [], octagrabberLampMat;
-  let skyDomeMesh, skyUniforms, starPoints, starUniforms, earthGlobeMesh, earthUniforms, earthAtmoMesh, earthAtmoUniforms;
-  let oceanMesh, oceanUniforms, impingementMesh, groundWashMesh, groundWashUniforms, steamCloudGroup;
+  let skyDomeMesh, skyUniforms, starPoints, starUniforms;
+  let oceanMesh, oceanUniforms, coastalLandMesh, coastalLandUniforms, impingementMesh, groundWashMesh, groundWashUniforms, steamCloudGroup;
   let strongbackArmPivot, holdDownClamps = [], towerBeaconMats = [], envFog;
   let activeLaunchPos3 = null;
   let orbitTheta = 0.78, orbitPhi = 1.12, orbitRadius = 74.0;
@@ -268,55 +268,136 @@
     return tex;
   }
 
-  function makeTerrainTexture() {
-    const c = document.createElement("canvas");
-    c.width = 1024;
-    c.height = 1024;
-    const ctx = c.getContext("2d");
-    // Natural coastal scrubland / Cape Canaveral tones
-    const rg = ctx.createRadialGradient(512, 512, 60, 512, 512, 512);
-    rg.addColorStop(0.0, "#3a4640");
-    rg.addColorStop(0.58, "#2d3e33");
-    rg.addColorStop(0.78, "#4b5446");
-    rg.addColorStop(0.90, "#9b927b"); // sandy beach perimeter
-    rg.addColorStop(0.96, "#c7d4d8"); // gentle coastal surf foam
-    rg.addColorStop(1.0, "#244963");
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, 1024, 1024);
-
-    // Subtle organic dune/vegetation stipple (deterministic PRNG)
-    let seed = 1337;
-    const rand = () => {
-      seed = (seed * 16807) % 2147483647;
-      return (seed - 1) / 2147483646;
+  function buildCoastalLandMaterial() {
+    // Photorealistic procedural multi-octave FBM Cape Canaveral coastal island shader
+    // (weathered concrete pad apron, access causeway, coastal scrub/grass, dry-to-wet sandy beach & animated surf edge)
+    coastalLandUniforms = {
+      uTime: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.54, 0.56, 0.44).normalize() },
+      uSpace: { value: 0.0 },
+      uAlpha: { value: 1.0 },
     };
-    for (let i = 0; i < 4200; i++) {
-      const ang = rand() * Math.PI * 2;
-      const rad = Math.sqrt(rand()) * 425;
-      const x = 512 + Math.cos(ang) * rad;
-      const y = 512 + Math.sin(ang) * rad;
-      const r = 2 + rand() * 8;
-      ctx.fillStyle = rad > 360
-        ? `rgba(176, 165, 138, ${0.12 + rand() * 0.16})`
-        : `rgba(${28 + Math.floor(rand() * 24)}, ${48 + Math.floor(rand() * 28)}, ${34 + Math.floor(rand() * 18)}, ${0.14 + rand() * 0.22})`;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Concrete access causeway road leading toward pad
-    ctx.fillStyle = "rgba(84, 92, 100, 0.72)";
-    ctx.fillRect(500, 512, 24, 420);
-    ctx.strokeStyle = "rgba(224, 196, 120, 0.55)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([12, 10]);
-    ctx.beginPath();
-    ctx.moveTo(512, 560);
-    ctx.lineTo(512, 920);
-    ctx.stroke();
-
-    const tex = new THREE.CanvasTexture(c);
-    tex.anisotropy = 8;
-    return tex;
+    return new THREE.ShaderMaterial({
+      uniforms: coastalLandUniforms,
+      transparent: true,
+      depthWrite: true,
+      fog: false,
+      vertexShader: [
+        "varying vec3 vLocalPos;",
+        "varying vec3 vWorldPos;",
+        "varying vec3 vWorldN;",
+        "void main() {",
+        "  vLocalPos = position;",
+        "  vec4 wp = modelMatrix * vec4(position, 1.0);",
+        "  vWorldPos = wp.xyz;",
+        "  vWorldN = normalize(mat3(modelMatrix) * normal);",
+        "  gl_Position = projectionMatrix * viewMatrix * wp;",
+        "}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec3 vLocalPos;",
+        "varying vec3 vWorldPos;",
+        "varying vec3 vWorldN;",
+        "uniform float uTime;",
+        "uniform vec3 uSunDir;",
+        "uniform float uSpace;",
+        "uniform float uAlpha;",
+        "float hash21(vec2 p) {",
+        "  p = fract(p * vec2(127.1, 311.7));",
+        "  p += dot(p, p + 34.12);",
+        "  return fract(p.x * p.y);",
+        "}",
+        "float vnoise(vec2 p) {",
+        "  vec2 i = floor(p);",
+        "  vec2 f = fract(p);",
+        "  vec2 u = f * f * (3.0 - 2.0 * f);",
+        "  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),",
+        "             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);",
+        "}",
+        "float fbm(vec2 p) {",
+        "  float v = 0.0;",
+        "  float a = 0.50;",
+        "  mat2 m = mat2(0.80, -0.60, 0.60, 0.80);",
+        "  for (int i = 0; i < 5; i++) {",
+        "    v += a * vnoise(p);",
+        "    p = m * p * 2.03 + vec2(13.7, 9.2);",
+        "    a *= 0.50;",
+        "  }",
+        "  return v;",
+        "}",
+        "void main() {",
+        "  if (uAlpha < 0.01) discard;",
+        "  vec2 xz = vLocalPos.xz;",
+        "  float r = length(xz);",
+        "  float elev = vLocalPos.y;",
+        "  vec3 viewVec = cameraPosition - vWorldPos;",
+        "  float dist = length(viewVec);",
+        "  vec3 V = viewVec / max(dist, 0.001);",
+        "  float detailFade = 1.0 / (1.0 + dist * 0.0018);",
+        "  // Multi-scale FBM for organic Cape Canaveral vegetation, coastal dunes, gravel & concrete grain",
+        "  float nMacro = fbm(xz * 0.016);",
+        "  float nMid = fbm(xz * 0.068 + vec2(4.2, -7.1));",
+        "  float nFine = vnoise(xz * 0.42);",
+        "  float nGrain = vnoise(xz * 1.95);",
+        "  // Coastal scrubland & Atlantic dune meadow palette (organic natural greens + sandy dry grass)",
+        "  vec3 darkScrub = vec3(0.115, 0.175, 0.118);",
+        "  vec3 oliveGrass = vec3(0.205, 0.265, 0.165);",
+        "  vec3 drySedge = vec3(0.355, 0.345, 0.235);",
+        "  vec3 scrubCol = mix(darkScrub, oliveGrass, smoothstep(0.28, 0.72, nMacro * 0.65 + nMid * 0.35));",
+        "  scrubCol = mix(scrubCol, drySedge, smoothstep(0.56, 0.84, nMid * 0.7 + nFine * 0.3) * 0.55);",
+        "  scrubCol *= (0.86 + 0.24 * nFine * detailFade);",
+        "  // Engineered crushed-gravel & weathered concrete apron cleanly encompassing LC-01 pad & Strongback tower",
+        "  float towerDist = length(xz - vec2(-16.5, -13.5));",
+        "  float apronField = min(r - 36.0, towerDist - 12.5);",
+        "  float concreteMask = 1.0 - smoothstep(-3.0, 2.5, apronField + (nMid - 0.5) * 2.2);",
+        "  float gravelMask = (1.0 - smoothstep(1.0, 14.0, apronField + (nMid - 0.5) * 6.5)) * (1.0 - concreteMask);",
+        "  vec2 slabGrid = abs(fract(xz * 0.125) - 0.5);",
+        "  float slabSeam = 1.0 - smoothstep(0.465, 0.492, max(slabGrid.x, slabGrid.y));",
+        "  vec3 concCol = vec3(0.31, 0.34, 0.37) * (0.90 + 0.16 * nFine + 0.06 * nGrain) * mix(0.84, 1.0, slabSeam);",
+        "  vec3 gravelCol = vec3(0.37, 0.36, 0.33) * (0.82 + 0.30 * nFine + 0.10 * nGrain);",
+        "  // Clean coastal concrete access causeway road extending South (+Z) away from pad",
+        "  float roadX = abs(xz.x);",
+        "  float roadMask = (1.0 - smoothstep(3.6, 4.4, roadX)) * smoothstep(22.0, 26.0, xz.y) * (1.0 - smoothstep(245.0, 268.0, xz.y));",
+        "  float roadDash = (1.0 - smoothstep(0.10, 0.22, roadX)) * step(0.45, fract(xz.y * 0.11));",
+        "  vec3 roadCol = vec3(0.25, 0.27, 0.30) * (0.92 + 0.14 * nGrain);",
+        "  roadCol = mix(roadCol, vec3(0.76, 0.66, 0.36), roadDash * 0.72);",
+        "  vec3 albedo = mix(scrubCol, gravelCol, gravelMask);",
+        "  albedo = mix(albedo, concCol, concreteMask);",
+        "  albedo = mix(albedo, roadCol, roadMask * (1.0 - concreteMask * 0.3));",
+        "  // Organic sandy beach shoreline -> wet darkened sand -> animated turquoise-white coastal surf swash!",
+        "  float beachNoise = (nMid - 0.5) * 0.14;",
+        "  float beachFactor = smoothstep(-0.36, -0.62, elev + beachNoise);",
+        "  vec3 drySand = vec3(0.66, 0.60, 0.48) * (0.90 + 0.18 * nFine + 0.08 * nGrain);",
+        "  vec3 wetSand = vec3(0.36, 0.33, 0.27) * (0.92 + 0.12 * nGrain);",
+        "  float wetFactor = smoothstep(-0.82, -1.08, elev + beachNoise * 0.5);",
+        "  vec3 sandCol = mix(drySand, wetSand, wetFactor);",
+        "  albedo = mix(albedo, sandCol, beachFactor);",
+        "  // Animated white ocean surf foam lapping gently along the beach waterline (y ~ -1.15 m)",
+        "  float waveCycle = sin(uTime * 1.35 + nMacro * 8.0 + r * 0.06) * 0.055;",
+        "  float foamEdge = elev - (-1.10 + waveCycle);",
+        "  float foamBand = exp(-pow(foamEdge / 0.095, 2.0)) * smoothstep(0.36, 0.72, nMid * 0.6 + nFine * 0.4);",
+        "  albedo = mix(albedo, vec3(0.86, 0.91, 0.95), clamp(foamBand * 0.85, 0.0, 0.85));",
+        "  // Procedural micro-relief normal perturbation + natural sunlit coastal illumination",
+        "  float hL = vnoise((xz + vec2(0.45, 0.0)) * 0.38);",
+        "  float hD = vnoise((xz + vec2(0.0, 0.45)) * 0.38);",
+        "  float bumpAmp = mix(0.22, 0.06, max(concreteMask, beachFactor)) * detailFade;",
+        "  vec3 N = normalize(vWorldN + vec3((nFine - hL) * bumpAmp, 0.0, (nFine - hD) * bumpAmp));",
+        "  float ndl = max(dot(N, uSunDir), 0.0);",
+        "  vec3 sunLit = vec3(1.06, 1.01, 0.93) * ndl * 0.92;",
+        "  vec3 skyAmb = mix(vec3(0.18, 0.24, 0.30), vec3(0.38, 0.52, 0.68), clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.65;",
+        "  vec3 col = albedo * (sunLit + skyAmb);",
+        "  // Subtle sun specular sheen on wet beach sand",
+        "  vec3 H = normalize(uSunDir + V);",
+        "  float wetSpec = pow(max(dot(N, H), 0.0), 42.0) * wetFactor * beachFactor * (1.0 - foamBand) * 0.38;",
+        "  col += vec3(1.0, 0.94, 0.84) * wetSpec;",
+        "  // Seamless coastal atmospheric haze matching Atlantic ocean & Rayleigh sky dome 1-to-1",
+        "  vec3 horizonCol = mix(vec3(0.68, 0.81, 0.92), vec3(0.04, 0.12, 0.26), uSpace);",
+        "  float fogAmt = 1.0 - exp(-dist * mix(0.000095, 0.000004, uSpace));",
+        "  col = mix(col, horizonCol, clamp(fogAmt, 0.0, 1.0));",
+        "  gl_FragColor = vec4(col, uAlpha);",
+        "}",
+      ].join("\n"),
+    });
   }
 
   function makeCloudPuffTexture() {
@@ -476,11 +557,12 @@
         "  float ndh = max(dot(N, H), 0.0);",
         "  float sunGlint = pow(ndh, 320.0) * 2.6 + pow(ndh, 36.0) * 0.22;",
         "  col += vec3(1.0, 0.93, 0.79) * sunGlint * (0.25 + 0.75 * detailFade) * (1.0 - uSpace * 0.6);",
-        "  // Seamless coastal atmospheric haze blending identically into sky horizon",
+        "  // Seamless coastal atmospheric haze blending identically into sky horizon + circular outer edge soften",
         "  vec3 horizonCol = mix(vec3(0.68, 0.81, 0.92), vec3(0.04, 0.12, 0.26), uSpace);",
         "  float fogAmt = 1.0 - exp(-dist * mix(0.000095, 0.000004, uSpace));",
         "  col = mix(col, horizonCol, clamp(fogAmt, 0.0, 1.0));",
-        "  gl_FragColor = vec4(col, uAlpha);",
+        "  float edgeFade = 1.0 - smoothstep(52000.0, 93000.0, length(vRelXZ));",
+        "  gl_FragColor = vec4(col, uAlpha * edgeFade);",
         "}",
       ].join("\n"),
     });
@@ -552,52 +634,94 @@
     return tex;
   }
 
-  function makeLandingPadTexture(label = "LZ-1") {
+  function makeLandingPadTexture(label = "LC-01") {
     const c = document.createElement("canvas");
-    c.width = 1024;
-    c.height = 1024;
+    c.width = 2048;
+    c.height = 2048;
     const ctx = c.getContext("2d");
 
-    // Concrete apron
-    ctx.fillStyle = "#48515c";
-    ctx.fillRect(0, 0, 1024, 1024);
+    // Weathered aerospace concrete deck base
+    ctx.fillStyle = "#525b66";
+    ctx.fillRect(0, 0, 2048, 2048);
 
-    // Subtle concrete radial slabs & exhaust scorch
-    ctx.strokeStyle = "rgba(255,255,255,0.06)";
-    ctx.lineWidth = 2;
+    // Fine realistic concrete aggregate grain (deterministic PRNG)
+    let seed = 9187;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 14000; i++) {
+      const x = rand() * 2048;
+      const y = rand() * 2048;
+      const sz = 1.5 + rand() * 4.5;
+      const bright = rand() > 0.5 ? 215 : 35;
+      ctx.fillStyle = `rgba(${bright}, ${bright + 4}, ${bright + 8}, ${0.03 + rand() * 0.06})`;
+      ctx.fillRect(x, y, sz, sz);
+    }
+
+    // Concentric + radial concrete expansion slab joints
+    ctx.strokeStyle = "rgba(18, 24, 32, 0.34)";
+    ctx.lineWidth = 3;
     for (let i = 0; i < 16; i++) {
       const a = (i * Math.PI) / 8;
       ctx.beginPath();
-      ctx.moveTo(512, 512);
-      ctx.lineTo(512 + Math.cos(a) * 512, 512 + Math.sin(a) * 512);
+      ctx.moveTo(1024 + Math.cos(a) * 185, 1024 + Math.sin(a) * 185);
+      ctx.lineTo(1024 + Math.cos(a) * 1024, 1024 + Math.sin(a) * 1024);
       ctx.stroke();
     }
-    const scorch = ctx.createRadialGradient(512, 512, 18, 512, 512, 340);
-    scorch.addColorStop(0, "rgba(18, 21, 26, 0.65)");
-    scorch.addColorStop(0.6, "rgba(28, 32, 38, 0.25)");
-    scorch.addColorStop(1, "rgba(0,0,0,0)");
+    [410, 680, 910].forEach((rr) => {
+      ctx.beginPath();
+      ctx.arc(1024, 1024, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    // Authentic methalox exhaust scorch patina radiating from center
+    const scorch = ctx.createRadialGradient(1024, 1024, 60, 1024, 1024, 720);
+    scorch.addColorStop(0.0, "rgba(15, 18, 22, 0.72)");
+    scorch.addColorStop(0.45, "rgba(24, 28, 34, 0.34)");
+    scorch.addColorStop(1.0, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = scorch;
-    ctx.fillRect(0, 0, 1024, 1024);
+    ctx.fillRect(0, 0, 2048, 2048);
 
-    // Outer brass safety perimeter + crisp white inner circle
-    ctx.strokeStyle = "#c8a452";
-    ctx.lineWidth = 14;
-    ctx.beginPath(); ctx.arc(512, 512, 460, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = "#ece9e1";
+    // Painted flush dark steel flame deflector grate ring at pad center (zero z-fighting!)
+    ctx.fillStyle = "#1c232d";
+    ctx.beginPath();
+    ctx.arc(1024, 1024, 174, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#354150";
+    ctx.lineWidth = 4;
+    for (let g = -168; g <= 168; g += 14) {
+      const half = Math.sqrt(Math.max(0, 170 * 170 - g * g));
+      ctx.beginPath();
+      ctx.moveTo(1024 - half, 1024 + g);
+      ctx.lineTo(1024 + half, 1024 + g);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "#627286";
     ctx.lineWidth = 10;
-    ctx.beginPath(); ctx.arc(512, 512, 235, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(1024, 1024, 176, 0, Math.PI * 2);
+    ctx.stroke();
 
-    // Crosshairs & LZ-1 mark
-    ctx.strokeStyle = "rgba(236, 233, 225, 0.72)";
-    ctx.lineWidth = 7;
-    [[110, 512, 220, 512], [804, 512, 914, 512], [512, 110, 512, 220], [512, 804, 512, 914]].forEach(([x1, y1, x2, y2]) => {
+    // Outer brass safety perimeter + crisp white bullseye landing circle
+    ctx.strokeStyle = "#c8a452";
+    ctx.lineWidth = 28;
+    ctx.beginPath(); ctx.arc(1024, 1024, 920, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = "#ece9e1";
+    ctx.lineWidth = 18;
+    ctx.beginPath(); ctx.arc(1024, 1024, 480, 0, Math.PI * 2); ctx.stroke();
+
+    // Alignment crosshairs & crisp pad stencil outside central grate
+    ctx.strokeStyle = "rgba(236, 233, 225, 0.76)";
+    ctx.lineWidth = 14;
+    [[220, 1024, 450, 1024], [1598, 1024, 1828, 1024], [1024, 220, 1024, 450], [1024, 1598, 1024, 1828]].forEach(([x1, y1, x2, y2]) => {
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     });
-    ctx.fillStyle = "#f5f3ec";
-    ctx.font = "700 104px 'Segoe UI', Arial, sans-serif";
+    ctx.fillStyle = "rgba(245, 243, 236, 0.90)";
+    ctx.font = "800 132px 'Segoe UI', Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, 512, 512);
+    ctx.fillText(label, 1024, 1345);
 
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 8;
@@ -610,8 +734,12 @@
       uSpace: { value: 0.0 },
       uMars: { value: 0.0 },
       uTime: { value: 0.0 },
+      uCamAltKm: { value: 0.05 },
+      uCamXZKm: { value: new THREE.Vector2(0, 0) },
       uSunDir: { value: sunDirVec.clone() },
     };
+    // Unified analytical ray-traced Planet Earth + C-infinity continuous exponential Rayleigh atmosphere
+    // + daytime volumetric FBM clouds + deep space Milky Way (ZERO sphere-shell clipping on ascent or descent!)
     const skyMat = new THREE.ShaderMaterial({
       uniforms: skyUniforms,
       side: THREE.BackSide,
@@ -629,6 +757,8 @@
         "uniform float uSpace;",
         "uniform float uMars;",
         "uniform float uTime;",
+        "uniform float uCamAltKm;",
+        "uniform vec2 uCamXZKm;",
         "uniform vec3 uSunDir;",
         "float hash21(vec2 p) {",
         "  p = fract(p * vec2(127.1, 311.7));",
@@ -653,60 +783,141 @@
         "  }",
         "  return v;",
         "}",
+        "float hash31(vec3 p) {",
+        "  p = fract(p * vec3(127.1, 311.7, 74.7));",
+        "  p += dot(p, p.yzx + 19.19);",
+        "  return fract((p.x + p.y) * p.z);",
+        "}",
+        "float noise3(vec3 p) {",
+        "  vec3 i = floor(p);",
+        "  vec3 f = fract(p);",
+        "  vec3 u = f * f * (3.0 - 2.0 * f);",
+        "  float n000 = hash31(i);",
+        "  float n100 = hash31(i + vec3(1.0, 0.0, 0.0));",
+        "  float n010 = hash31(i + vec3(0.0, 1.0, 0.0));",
+        "  float n110 = hash31(i + vec3(1.0, 1.0, 0.0));",
+        "  float n001 = hash31(i + vec3(0.0, 0.0, 1.0));",
+        "  float n101 = hash31(i + vec3(1.0, 0.0, 1.0));",
+        "  float n011 = hash31(i + vec3(0.0, 1.0, 1.0));",
+        "  float n111 = hash31(i + vec3(1.0, 1.0, 1.0));",
+        "  return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),",
+        "             mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);",
+        "}",
+        "float fbm3(vec3 p) {",
+        "  float v = 0.0; float a = 0.50;",
+        "  for (int i = 0; i < 5; i++) {",
+        "    v += a * noise3(p);",
+        "    p = p * 2.04 + vec3(4.1, 2.7, 8.3);",
+        "    a *= 0.50;",
+        "  }",
+        "  return v;",
+        "}",
         "void main() {",
         "  vec3 dir = normalize(vDir);",
-        "  float h = clamp(dir.y, -0.45, 1.0);",
-        "  float ht = clamp(h, 0.0, 1.0);",
-        "  // Physically-inspired coastal Cape Rayleigh + Mie sky gradient",
-        "  vec3 earthZenith = vec3(0.042, 0.165, 0.395);",
-        "  vec3 earthMid = vec3(0.165, 0.425, 0.725);",
-        "  vec3 earthHorizon = vec3(0.68, 0.81, 0.92);",
-        "  vec3 dayCol = mix(earthHorizon, earthMid, pow(ht, 0.36));",
-        "  dayCol = mix(dayCol, earthZenith, pow(ht, 0.95));",
-        "  // Warm golden Mie horizon glow toward sun azimuth",
         "  float sunDot = max(dot(dir, uSunDir), 0.0);",
-        "  float horizBand = exp(-abs(h) * 8.5);",
-        "  dayCol += vec3(0.28, 0.19, 0.09) * horizBand * pow(sunDot, 2.2);",
-        "  // Volumetric-lit FBM cumulus + high-altitude wispy cirrus clouds projected on spherical sky dome!",
-        "  if (h > 0.015 && uSpace < 0.98 && uMars < 0.5) {",
-        "    vec2 cUv = dir.xz / (h + 0.16);",
-        "    vec2 wind = vec2(uTime * 0.0055, uTime * 0.0022);",
-        "    float baseN = fbm(cUv * 0.52 + wind);",
-        "    float detailN = fbm(cUv * 1.45 - wind * 1.3 + vec2(3.7, 9.2));",
-        "    float cumDensity = smoothstep(0.47, 0.76, baseN * 0.76 + detailN * 0.30);",
-        "    // Sample slightly toward sun for realistic bright silver-lining + cool blue cloud base!",
-        "    vec2 sunStep = normalize(uSunDir.xz + vec2(0.0001)) * 0.14;",
-        "    float litN = fbm((cUv + sunStep) * 0.52 + wind);",
-        "    float selfShadow = clamp((baseN - litN) * 2.8 + 0.55, 0.0, 1.0);",
-        "    vec3 cloudLit = vec3(0.99, 0.98, 0.95) + vec3(0.18, 0.13, 0.06) * pow(sunDot, 4.0);",
-        "    vec3 cloudShade = vec3(0.46, 0.58, 0.72);",
-        "    vec3 cloudCol = mix(cloudShade, cloudLit, selfShadow);",
-        "    // High-altitude streaky cirrus wisps",
-        "    float cirrus = smoothstep(0.58, 0.85, fbm(vec2(cUv.x * 0.35 + cUv.y * 0.12, cUv.y * 1.25) + wind * 0.4)) * 0.32;",
-        "    float horizFade = smoothstep(0.015, 0.18, h) * (1.0 - smoothstep(0.82, 1.0, h) * 0.25);",
-        "    float cloudAlpha = clamp((cumDensity * 0.82 + cirrus) * horizFade * (1.0 - uSpace), 0.0, 0.88);",
-        "    dayCol = mix(dayCol, mix(cloudCol, earthHorizon, 0.18 * (1.0 - smoothstep(0.02, 0.25, h))), cloudAlpha);",
+        "  float ht = clamp(dir.y, 0.0, 1.0);",
+        "  // Mars mission dedicated dusty atmosphere + deep rust zenith",
+        "  if (uMars > 0.5) {",
+        "    vec3 marsCol = mix(vec3(0.52, 0.28, 0.17), vec3(0.11, 0.05, 0.03), pow(ht, 0.58));",
+        "    marsCol += vec3(0.95, 0.78, 0.62) * (pow(sunDot, 20.0) * 0.24 + pow(sunDot, 520.0) * 1.4);",
+        "    if (dir.y < 0.0) marsCol = mix(marsCol, vec3(0.24, 0.12, 0.07), smoothstep(0.0, -0.25, dir.y));",
+        "    gl_FragColor = vec4(marsCol, 1.0);",
+        "    return;",
         "  }",
+        "  // Exact cancellation-free ray-sphere planet geometry in kilometers (R_E = 1500 km)",
+        "  const float R_E = 1500.0;",
+        "  float alt = max(0.001, uCamAltKm);",
+        "  float r = R_E + alt;",
+        "  float b = r * dir.y;",
+        "  float c = alt * (2.0 * R_E + alt);",
+        "  float disc = b * b - c;",
+        "  // Smooth continuous altitude-driven atmosphere thinning (1 at sea level -> 0 in space)",
+        "  float dayWeight = exp(-alt / 13.5);",
+        "  float spaceFade = smoothstep(3.5, 34.0, alt);",
+        "  vec3 earthHorizon = vec3(0.68, 0.81, 0.92);",
+        "  vec3 limbBright = mix(earthHorizon, vec3(0.36, 0.72, 1.00), spaceFade);",
+        "  vec3 horizMie = vec3(0.24, 0.16, 0.08) * pow(sunDot, 2.2) * dayWeight;",
+        "  vec3 horizonEdgeCol = mix(limbBright, earthHorizon, dayWeight) + horizMie;",
+        "  if (disc > 0.0 && b < 0.0) {",
+        "    // === RAY HITS CURVED PLANET EARTH BELOW === (100% seamless with limb glow at ndv -> 0!)",
+        "    float tHit = -b - sqrt(disc);",
+        "    vec3 P = vec3(0.0, r, 0.0) + dir * tHit;",
+        "    vec3 N = normalize(P);",
+        "    float ndv = clamp(dot(N, -dir), 0.0, 1.0);",
+        "    // Planet surface coordinates gliding smoothly with camera downrange flight",
+        "    vec2 gOff = uCamXZKm / R_E;",
+        "    vec3 sp = vec3(N.x + gOff.x, N.y, N.z + gOff.y);",
+        "    // Atlantic coastline to the East (+X), lush Florida-style coastal continent to the West (-X)",
+        "    float baseNoise = fbm3(sp * 8.5 + vec3(1.8, 0.2, 2.6));",
+        "    float westBias = smoothstep(0.055, -0.085, sp.x + 0.028 * sin(sp.z * 16.0));",
+        "    float landField = baseNoise * 0.72 + westBias * 0.38;",
+        "    float coast = smoothstep(0.555, 0.595, landField);",
+        "    float shelf = smoothstep(0.495, 0.560, landField);",
+        "    float arid = smoothstep(0.52, 0.74, fbm3(sp * 13.5 + vec3(9.2, 1.5, 3.1)));",
+        "    vec3 deepSea = vec3(0.014, 0.068, 0.165);",
+        "    vec3 shallowSea = vec3(0.036, 0.195, 0.305);",
+        "    vec3 oceanCol = mix(deepSea, shallowSea, shelf);",
+        "    vec3 landCol = mix(vec3(0.115, 0.235, 0.135), vec3(0.45, 0.39, 0.26), arid);",
+        "    vec3 surf = mix(oceanCol, landCol, coast);",
+        "    // Swirling high-altitude synoptic weather cloud bands across the curved globe",
+        "    vec3 cp = sp * 11.5 + vec3(uTime * 0.00045, 0.0, 0.0);",
+        "    float swirl = fbm3(cp + vec3(fbm3(cp * 0.65) * 1.25));",
+        "    float clouds = smoothstep(0.50, 0.77, swirl) * smoothstep(2.0, 14.0, alt);",
+        "    // Natural sunlit globe shading + Atlantic ocean solar glitter",
+        "    float ndl = max(dot(N, uSunDir), 0.0);",
+        "    float dayLit = 0.16 + 0.94 * pow(ndl, 0.85);",
+        "    vec3 H = normalize(uSunDir - dir);",
+        "    float oceanSpec = (1.0 - coast) * (1.0 - clouds) * pow(max(dot(N, H), 0.0), 56.0) * 0.58;",
+        "    vec3 earthCol = mix(surf, vec3(0.95, 0.97, 1.00), clouds * 0.88) * dayLit + vec3(1.0, 0.95, 0.86) * oceanSpec;",
+        "    // Continuous aerial perspective + SpaceX electric-blue Rayleigh limb reaching horizonEdgeCol at ndv=0!",
+        "    float rim = pow(1.0 - ndv, 2.55);",
+        "    float hazeBase = (1.0 - spaceFade) * 0.12 * (1.0 - ndv);",
+        "    earthCol = mix(earthCol, horizonEdgeCol, clamp(rim + hazeBase, 0.0, 1.0));",
+        "    gl_FragColor = vec4(earthCol, 1.0);",
+        "    return;",
+        "  }",
+        "  // === RAY MISSES EARTH: CONTINUOUS EXPONENTIAL RAYLEIGH LIMB + DAY CLOUDS + STARRY SPACE ===",
+        "  float hMin = (b < 0.0) ? max(0.0, r * length(dir.xz) - R_E) : alt;",
         "  // Deep orbital space backdrop + subtle Milky Way galactic band",
         "  vec3 spaceCol = vec3(0.004, 0.007, 0.016);",
         "  vec3 mwAxis = normalize(vec3(0.42, 0.74, -0.52));",
         "  float mwBand = exp(-pow(dot(dir, mwAxis) * 4.6, 2.0));",
         "  float mwDust = fbm(dir.xz * 3.8 + dir.yy * 2.2);",
         "  spaceCol += vec3(0.028, 0.042, 0.072) * mwBand * smoothstep(0.32, 0.78, mwDust);",
-        "  // Faint distant blue atmospheric glow band along space horizon",
-        "  float limbBand = exp(-pow((h + 0.04) / 0.10, 2.0));",
-        "  spaceCol += vec3(0.08, 0.28, 0.62) * limbBand * 0.55;",
-        "  vec3 col = mix(dayCol, spaceCol, uSpace);",
-        "  vec3 marsCol = mix(vec3(0.48, 0.25, 0.15), vec3(0.11, 0.05, 0.03), pow(ht, 0.6));",
-        "  col = mix(col, marsCol, uMars);",
+        "  // Smooth exponential Rayleigh scattering halo hugging the curved Earth horizon (C-infinity continuous!)",
+        "  float rho = exp(-hMin / 16.5);",
+        "  float rhoInner = exp(-hMin / 5.5);",
+        "  vec3 rayleighHalo = mix(vec3(0.05, 0.25, 0.76), limbBright, pow(rhoInner, 0.80)) * pow(rho, 1.32);",
+        "  vec3 orbitalSky = spaceCol + rayleighHalo;",
+        "  // Low-altitude physically-inspired coastal Rayleigh + Mie daytime sky + volumetric FBM clouds",
+        "  vec3 earthZenith = vec3(0.042, 0.165, 0.395);",
+        "  vec3 earthMid = vec3(0.165, 0.425, 0.725);",
+        "  vec3 dayCol = mix(earthHorizon, earthMid, pow(ht, 0.36));",
+        "  dayCol = mix(dayCol, earthZenith, pow(ht, 0.95));",
+        "  dayCol += vec3(0.24, 0.16, 0.08) * exp(-hMin / 14.0) * pow(sunDot, 2.2);",
+        "  if (dir.y > 0.015 && dayWeight > 0.02) {",
+        "    vec2 cUv = dir.xz / (dir.y + 0.16);",
+        "    vec2 wind = vec2(uTime * 0.0055, uTime * 0.0022);",
+        "    float baseN = fbm(cUv * 0.52 + wind);",
+        "    float detailN = fbm(cUv * 1.45 - wind * 1.3 + vec2(3.7, 9.2));",
+        "    float cumDensity = smoothstep(0.47, 0.76, baseN * 0.76 + detailN * 0.30);",
+        "    vec2 sunStep = normalize(uSunDir.xz + vec2(0.0001)) * 0.14;",
+        "    float litN = fbm((cUv + sunStep) * 0.52 + wind);",
+        "    float selfShadow = clamp((baseN - litN) * 2.8 + 0.55, 0.0, 1.0);",
+        "    vec3 cloudLit = vec3(0.99, 0.98, 0.95) + vec3(0.18, 0.13, 0.06) * pow(sunDot, 4.0);",
+        "    vec3 cloudShade = vec3(0.46, 0.58, 0.72);",
+        "    vec3 cloudCol = mix(cloudShade, cloudLit, selfShadow);",
+        "    float cirrus = smoothstep(0.58, 0.85, fbm(vec2(cUv.x * 0.35 + cUv.y * 0.12, cUv.y * 1.25) + wind * 0.4)) * 0.32;",
+        "    float horizFade = smoothstep(0.015, 0.18, dir.y) * (1.0 - smoothstep(0.82, 1.0, dir.y) * 0.25);",
+        "    float cloudAlpha = clamp((cumDensity * 0.82 + cirrus) * horizFade * dayWeight, 0.0, 0.86);",
+        "    dayCol = mix(dayCol, mix(cloudCol, earthHorizon, 0.18 * (1.0 - smoothstep(0.02, 0.25, dir.y))), cloudAlpha);",
+        "  }",
+        "  // Seamless transition between daytime coastal sky and orbital Rayleigh sky",
+        "  vec3 col = mix(orbitalSky, dayCol, dayWeight);",
         "  // Crisp solar disc + warm Mie atmospheric scattering aureole",
-        "  float sunHalo = pow(sunDot, 14.0) * mix(0.36, 0.12, uSpace) + pow(sunDot, 72.0) * 0.35;",
+        "  float sunHalo = pow(sunDot, 14.0) * mix(0.12, 0.36, dayWeight) + pow(sunDot, 72.0) * 0.35;",
         "  float sunCore = pow(sunDot, 680.0) * 1.85;",
         "  col += vec3(1.0, 0.92, 0.76) * sunHalo + vec3(1.0, 0.98, 0.94) * sunCore;",
-        "  if (h < 0.0) {",
-        "    vec3 belowCol = mix(vec3(0.028, 0.095, 0.185), vec3(0.005, 0.012, 0.028), uSpace);",
-        "    col = mix(col, belowCol, smoothstep(0.0, -0.22, h));",
-        "  }",
         "  gl_FragColor = vec4(col, 1.0);",
         "}",
       ].join("\n"),
@@ -715,7 +926,7 @@
     skyDomeMesh.renderOrder = -10;
     scene.add(skyDomeMesh);
 
-    // 3,200 Magnitude-Weighted, Color-Varied Circular 3D Starfield (O/B blue, A white, G gold, K amber!)
+    // 3,200 Magnitude-Weighted, Color-Varied Circular 3D Starfield (occluded cleanly behind curved Earth!)
     const starCount = 3200;
     const starPos = new Float32Array(starCount * 3);
     const starCol = new Float32Array(starCount * 3);
@@ -741,7 +952,7 @@
       starPos[i * 3 + 1] = R * u;
       starPos[i * 3 + 2] = R * rHor * Math.sin(phi);
       const pc = palette[Math.floor(sRand() * palette.length)];
-      const mag = Math.pow(sRand(), 2.8); // realistic power-law star magnitudes
+      const mag = Math.pow(sRand(), 2.8);
       const bright = 0.45 + 0.55 * mag;
       starCol[i * 3] = pc[0] * bright;
       starCol[i * 3 + 1] = pc[1] * bright;
@@ -752,7 +963,11 @@
     starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
     starGeo.setAttribute("aColor", new THREE.BufferAttribute(starCol, 3));
     starGeo.setAttribute("aSize", new THREE.BufferAttribute(starSize, 1));
-    starUniforms = { uOpacity: { value: 0.0 } };
+    starUniforms = {
+      uOpacity: { value: 0.0 },
+      uCamAltKm: { value: 0.05 },
+      uMars: { value: 0.0 },
+    };
     const starMat = new THREE.ShaderMaterial({
       uniforms: starUniforms,
       transparent: true,
@@ -762,161 +977,39 @@
       vertexShader: [
         "attribute vec3 aColor;",
         "attribute float aSize;",
+        "uniform float uCamAltKm;",
+        "uniform float uMars;",
         "varying vec3 vColor;",
+        "varying float vVis;",
         "void main() {",
         "  vColor = aColor;",
+        "  vec3 dir = normalize(position);",
+        "  float alt = max(0.001, uCamAltKm);",
+        "  float ratio = 1500.0 / (1500.0 + alt);",
+        "  float sinDip = sqrt(max(0.0, 1.0 - ratio * ratio));",
+        "  float earthVis = smoothstep(-sinDip + 0.005, -sinDip + 0.085, dir.y);",
+        "  float marsVis = smoothstep(0.02, 0.18, dir.y);",
+        "  vVis = mix(earthVis, marsVis, uMars);",
         "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
         "  gl_PointSize = aSize;",
         "}",
       ].join("\n"),
       fragmentShader: [
         "varying vec3 vColor;",
+        "varying float vVis;",
         "uniform float uOpacity;",
         "void main() {",
+        "  if (vVis < 0.01) discard;",
         "  float d = length(gl_PointCoord - vec2(0.5));",
         "  if (d > 0.5) discard;",
         "  float glow = pow(1.0 - d * 2.0, 1.85);",
-        "  gl_FragColor = vec4(vColor, glow * uOpacity);",
+        "  gl_FragColor = vec4(vColor, glow * uOpacity * vVis);",
         "}",
       ].join("\n"),
     });
     starPoints = new THREE.Points(starGeo, starMat);
     starPoints.renderOrder = -9;
     scene.add(starPoints);
-
-    // ===== HIGH-ALTITUDE CURVED 3D PLANET EARTH GLOBE + ELECTRIC-BLUE ATMOSPHERIC LIMB HALO =====
-    const R_EARTH_VIS = 180000;
-    earthUniforms = {
-      uSunDir: { value: sunDirVec.clone() },
-      uAlpha: { value: 0.0 },
-      uTime: { value: 0.0 },
-    };
-    const earthMat = new THREE.ShaderMaterial({
-      uniforms: earthUniforms,
-      transparent: true,
-      depthWrite: true,
-      fog: false,
-      vertexShader: [
-        "varying vec3 vWorldN;",
-        "varying vec3 vViewDir;",
-        "varying vec3 vLocalPos;",
-        "void main() {",
-        "  vLocalPos = normalize(position);",
-        "  vec4 wp = modelMatrix * vec4(position, 1.0);",
-        "  vWorldN = normalize(mat3(modelMatrix) * normal);",
-        "  vViewDir = normalize(cameraPosition - wp.xyz);",
-        "  gl_Position = projectionMatrix * viewMatrix * wp;",
-        "}",
-      ].join("\n"),
-      fragmentShader: [
-        "varying vec3 vWorldN;",
-        "varying vec3 vViewDir;",
-        "varying vec3 vLocalPos;",
-        "uniform vec3 uSunDir;",
-        "uniform float uAlpha;",
-        "uniform float uTime;",
-        "float hash31(vec3 p) {",
-        "  p = fract(p * vec3(127.1, 311.7, 74.7));",
-        "  p += dot(p, p.yzx + 19.19);",
-        "  return fract((p.x + p.y) * p.z);",
-        "}",
-        "float noise3(vec3 p) {",
-        "  vec3 i = floor(p);",
-        "  vec3 f = fract(p);",
-        "  vec3 u = f * f * (3.0 - 2.0 * f);",
-        "  float n000 = hash31(i);",
-        "  float n100 = hash31(i + vec3(1.0, 0.0, 0.0));",
-        "  float n010 = hash31(i + vec3(0.0, 1.0, 0.0));",
-        "  float n110 = hash31(i + vec3(1.0, 1.0, 0.0));",
-        "  float n001 = hash31(i + vec3(0.0, 0.0, 1.0));",
-        "  float n101 = hash31(i + vec3(1.0, 0.0, 1.0));",
-        "  float n011 = hash31(i + vec3(0.0, 1.0, 1.0));",
-        "  float n111 = hash31(i + vec3(1.0, 1.0, 1.0));",
-        "  return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),",
-        "             mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);",
-        "}",
-        "float fbm3(vec3 p) {",
-        "  float v = 0.0; float a = 0.5;",
-        "  for (int i = 0; i < 5; i++) { v += a * noise3(p); p = p * 2.05 + vec3(4.1, 2.7, 8.3); a *= 0.5; }",
-        "  return v;",
-        "}",
-        "void main() {",
-        "  if (uAlpha < 0.01) discard;",
-        "  vec3 N = normalize(vWorldN);",
-        "  vec3 V = normalize(vViewDir);",
-        "  vec3 p = vLocalPos * 7.5;",
-        "  // Procedural continents (Florida/Atlantic coast feel) + sapphire ocean + swirling clouds",
-        "  float landN = fbm3(p + vec3(1.8, -0.4, 2.6));",
-        "  float coast = smoothstep(0.49, 0.54, landN);",
-        "  float arid = smoothstep(0.56, 0.72, fbm3(p * 1.4 + vec3(9.2, 1.5, 3.1)));",
-        "  vec3 oceanCol = mix(vec3(0.018, 0.075, 0.195), vec3(0.035, 0.165, 0.315), smoothstep(0.40, 0.50, landN));",
-        "  vec3 landCol = mix(vec3(0.11, 0.25, 0.14), vec3(0.46, 0.40, 0.26), arid);",
-        "  vec3 surf = mix(oceanCol, landCol, coast);",
-        "  // Swirling white weather/cloud bands across the globe",
-        "  vec3 cp = vLocalPos * 10.5 + vec3(uTime * 0.0012, 0.0, 0.0);",
-        "  float swirl = fbm3(cp + vec3(fbm3(cp * 0.7) * 1.3));",
-        "  float clouds = smoothstep(0.50, 0.76, swirl);",
-        "  // Sun illumination + ocean glint + crisp Rayleigh atmospheric horizon scatter",
-        "  float ndl = max(dot(N, uSunDir), 0.0);",
-        "  float dayLit = 0.14 + 0.96 * pow(ndl, 0.85);",
-        "  vec3 H = normalize(uSunDir + V);",
-        "  float oceanSpec = (1.0 - coast) * (1.0 - clouds) * pow(max(dot(N, H), 0.0), 48.0) * 0.55;",
-        "  vec3 col = mix(surf, vec3(0.95, 0.97, 1.0), clouds * 0.88) * dayLit + vec3(1.0, 0.95, 0.86) * oceanSpec;",
-        "  // Iconic SpaceX bright cyan-blue Rayleigh scattering toward the curved limb",
-        "  float limb = pow(1.0 - max(dot(N, V), 0.0), 2.8);",
-        "  col = mix(col, vec3(0.24, 0.60, 0.98), clamp(limb * 0.88, 0.0, 0.92));",
-        "  gl_FragColor = vec4(col, uAlpha);",
-        "}",
-      ].join("\n"),
-    });
-    earthGlobeMesh = new THREE.Mesh(new THREE.SphereGeometry(R_EARTH_VIS, 72, 48), earthMat);
-    earthGlobeMesh.renderOrder = -8;
-    earthGlobeMesh.visible = false;
-    scene.add(earthGlobeMesh);
-
-    // Outer glowing atmospheric halo rim around the curved Earth limb
-    earthAtmoUniforms = {
-      uSunDir: { value: sunDirVec.clone() },
-      uAlpha: { value: 0.0 },
-    };
-    const atmoMat = new THREE.ShaderMaterial({
-      uniforms: earthAtmoUniforms,
-      side: THREE.BackSide,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-      vertexShader: [
-        "varying vec3 vWorldN;",
-        "varying vec3 vViewDir;",
-        "void main() {",
-        "  vec4 wp = modelMatrix * vec4(position, 1.0);",
-        "  vWorldN = normalize(mat3(modelMatrix) * normal);",
-        "  vViewDir = normalize(cameraPosition - wp.xyz);",
-        "  gl_Position = projectionMatrix * viewMatrix * wp;",
-        "}",
-      ].join("\n"),
-      fragmentShader: [
-        "varying vec3 vWorldN;",
-        "varying vec3 vViewDir;",
-        "uniform vec3 uSunDir;",
-        "uniform float uAlpha;",
-        "void main() {",
-        "  if (uAlpha < 0.01) discard;",
-        "  vec3 N = normalize(vWorldN);",
-        "  vec3 V = normalize(vViewDir);",
-        "  float ndv = max(0.0, -dot(N, V));",
-        "  float rim = pow(clamp(ndv * 3.6, 0.0, 1.0), 2.1) * smoothstep(0.0, 0.06, ndv);",
-        "  float sunSide = 0.45 + 0.55 * max(dot(N, uSunDir), 0.0);",
-        "  vec3 col = mix(vec3(0.12, 0.46, 0.98), vec3(0.58, 0.86, 1.0), rim);",
-        "  gl_FragColor = vec4(col * rim * 1.35 * sunSide, rim * uAlpha);",
-        "}",
-      ].join("\n"),
-    });
-    earthAtmoMesh = new THREE.Mesh(new THREE.SphereGeometry(R_EARTH_VIS + 6200, 64, 40), atmoMat);
-    earthAtmoMesh.renderOrder = -7;
-    earthAtmoMesh.visible = false;
-    scene.add(earthAtmoMesh);
   }
 
   function buildProceduralEnvMap() {
@@ -955,7 +1048,7 @@
     envFog = new THREE.FogExp2(0x7ca1c2, 0.000032);
     scene.fog = envFog;
 
-    camera = new THREE.PerspectiveCamera(44, container.clientWidth / container.clientHeight, 0.25, 500000);
+    camera = new THREE.PerspectiveCamera(44, container.clientWidth / container.clientHeight, 1.0, 500000);
     renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -1802,98 +1895,116 @@
     });
   }
 
+  function buildCoastalIslandGeometry() {
+    // Seamless sculpted organic Cape Canaveral barrier island (flat plateau at y = -0.32 m, smooth sandy beach sloping to -2.85 m seabed)
+    const angSegs = 96;
+    const radSegs = 34;
+    const verts = [];
+    const indices = [];
+    const smoothstep = (e0, e1, x) => {
+      const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const coastRadius = (a) => (
+      304.0
+      + 28.0 * Math.sin(2.0 * a + 0.45)
+      + 19.0 * Math.cos(3.0 * a - 0.85)
+      + 11.0 * Math.sin(5.0 * a + 1.20)
+      + 6.5 * Math.cos(7.0 * a - 0.40)
+    );
+    // Center vertex (index 0)
+    verts.push(0.0, -0.32, 0.0);
+    for (let ri = 1; ri <= radSegs; ri++) {
+      const u = ri / radSegs;
+      for (let ai = 0; ai < angSegs; ai++) {
+        const a = (ai / angSegs) * Math.PI * 2.0;
+        const rCoast = coastRadius(a);
+        const rMax = rCoast + 56.0;
+        const r = rMax * Math.pow(u, 1.08);
+        const x = Math.cos(a) * r;
+        const z = Math.sin(a) * r;
+        // Flat engineered spaceport plateau inside r <= rCoast - 44 m, smooth sandy beach slope across waterline y = -1.15 m
+        let y = -0.32;
+        if (r > rCoast - 44.0) {
+          const s = smoothstep(rCoast - 44.0, rMax, r);
+          y = -0.32 - s * 2.53;
+        }
+        verts.push(x, y, z);
+      }
+    }
+    // Inner fan around center (upward +Y winding: center -> aNext -> aCur)
+    for (let ai = 0; ai < angSegs; ai++) {
+      const next = (ai + 1) % angSegs;
+      indices.push(0, 1 + next, 1 + ai);
+    }
+    // Radial quad rings (upward +Y winding: i00 -> i01 -> i10 and i01 -> i11 -> i10)
+    for (let ri = 1; ri < radSegs; ri++) {
+      const row0 = 1 + (ri - 1) * angSegs;
+      const row1 = 1 + ri * angSegs;
+      for (let ai = 0; ai < angSegs; ai++) {
+        const next = (ai + 1) % angSegs;
+        const i00 = row0 + ai;
+        const i01 = row0 + next;
+        const i10 = row1 + ai;
+        const i11 = row1 + next;
+        indices.push(i00, i01, i10);
+        indices.push(i01, i11, i10);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   function buildCoastalLaunchComplex(centerPos3, padLabel = "LC-01") {
     const lcGroup = new THREE.Group();
     lcGroup.position.set(centerPos3.x, 0, centerPos3.z);
 
-    // Sculpted 3D Cape Canaveral coastal peninsula rising organically out of Atlantic Ocean (LC-01 top sits at EXACT y = 0.00 m!)
-    const terrainTex = makeTerrainTexture();
-    const headlandGeo = new THREE.CylinderGeometry(330, 395, 1.35, 72, 1);
-    const headland = new THREE.Mesh(
-      headlandGeo,
-      [
-        new THREE.MeshStandardMaterial({ color: 0x8f856d, roughness: 0.94 }),
-        new THREE.MeshStandardMaterial({ map: terrainTex, roughness: 0.90, metalness: 0.02 }),
-        new THREE.MeshStandardMaterial({ color: 0x3b4039, roughness: 0.95 }),
-      ]
-    );
-    headland.position.y = -0.82;
-    headland.receiveShadow = true;
-    lcGroup.add(headland);
+    // 1. Seamless procedural FBM coastal island (zero sphere hills, zero thin overlapping discs, zero z-fighting!)
+    coastalLandMesh = new THREE.Mesh(buildCoastalIslandGeometry(), buildCoastalLandMaterial());
+    coastalLandMesh.renderOrder = -4;
+    lcGroup.add(coastalLandMesh);
 
-    // Sculpted coastal sand dunes & natural vegetated berms ringing the outer spaceport perimeter
-    const duneMat = new THREE.MeshStandardMaterial({ color: 0x455442, roughness: 0.94 });
-    const sandMat = new THREE.MeshStandardMaterial({ color: 0xa89b7e, roughness: 0.92 });
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5d646b, roughness: 0.92 });
-    [
-      [115, -95, 42, 7.5], [-130, -85, 48, 8.2], [140, 80, 52, 6.8],
-      [-110, 125, 44, 7.0], [22, -165, 58, 9.0], [-175, 12, 46, 8.5],
-    ].forEach(([dx, dz, dr, dh]) => {
-      const mound = new THREE.Mesh(new THREE.SphereGeometry(dr, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), duneMat);
-      mound.scale.set(1.0, dh / dr, 1.25);
-      mound.position.set(dx, -0.35, dz);
-      mound.receiveShadow = true;
-      lcGroup.add(mound);
-    });
-    // Coastal beach shoreline sandbar & riprap boulders along ocean edge
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2;
-      const rr = 308 + (i % 3) * 14;
-      const bar = new THREE.Mesh(new THREE.SphereGeometry(24, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), i % 3 === 0 ? rockMat : sandMat);
-      bar.scale.set(1.4, 0.07, 0.85);
-      bar.rotation.y = a;
-      bar.position.set(Math.cos(a) * rr, -0.65, Math.sin(a) * rr);
-      lcGroup.add(bar);
-    }
-
-    // Concrete spaceport apron + painted safety ring flush beneath LC-01 pad (top at y = -0.05 m)
-    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x76818e, roughness: 0.86 });
-    const darkConcMat = new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.90 });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x4d5f74, metalness: 0.66, roughness: 0.36 });
-    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x26313e, metalness: 0.72, roughness: 0.34 });
-    const hazardMat = new THREE.MeshStandardMaterial({ color: 0xd9a838, roughness: 0.52 });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x6f7a87, roughness: 0.86 });
+    const darkConcMat = new THREE.MeshStandardMaterial({ color: 0x38414d, roughness: 0.90 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x4d5f74, metalness: 0.68, roughness: 0.34 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x242f3c, metalness: 0.74, roughness: 0.32 });
+    const hazardMat = new THREE.MeshStandardMaterial({ color: 0xd9a838, roughness: 0.50 });
     const whiteMat = new THREE.MeshStandardMaterial({ color: 0xeaf0f6, metalness: 0.14, roughness: 0.42 });
 
-    const apron = new THREE.Mesh(new THREE.CylinderGeometry(64, 70, 0.26, 64), new THREE.MeshStandardMaterial({ color: 0x46505c, roughness: 0.88 }));
-    apron.position.y = -0.18;
-    apron.receiveShadow = true;
-    lcGroup.add(apron);
-
-    // Main Launch & Recovery Pad (LC-01) — top face at EXACT physics ground y = 0.000 m (zero foot sinking!)
+    // 2. Main Solid Concrete Launch Pad (LC-01) — top face at EXACT physics ground y = 0.000 m, solid 0.50 m bevel sunk cleanly into island!
     const lcPadTex = makeLandingPadTexture(padLabel);
     const lcPad = new THREE.Mesh(
-      new THREE.CylinderGeometry(21.5, 23.2, 0.22, 64),
+      new THREE.CylinderGeometry(21.5, 23.6, 0.50, 72),
       [
         darkConcMat,
-        new THREE.MeshStandardMaterial({ map: lcPadTex, roughness: 0.82, metalness: 0.06 }),
+        new THREE.MeshStandardMaterial({ map: lcPadTex, roughness: 0.84, metalness: 0.05 }),
         darkConcMat,
       ]
     );
-    lcPad.position.y = -0.11;
+    lcPad.position.y = -0.25;
     lcPad.receiveShadow = true;
     lcGroup.add(lcPad);
 
-    // Recessed Exhaust Flame Grate Ring + Water-Deluge Perimeter Pipe Manifold around pad
-    const grateRing = new THREE.Mesh(new THREE.RingGeometry(2.1, 3.6, 32), darkSteelMat);
-    grateRing.rotation.x = -Math.PI / 2;
-    grateRing.position.y = 0.012;
-    lcGroup.add(grateRing);
-    const delugePipe = new THREE.Mesh(new THREE.TorusGeometry(22.2, 0.22, 10, 64), whiteMat);
-    delugePipe.rotation.x = Math.PI / 2;
-    delugePipe.position.y = 0.28;
-    lcGroup.add(delugePipe);
+    // Solid 3D chamfered steel exhaust curb ring framing central painted grate (zero coplanar z-fighting!)
+    const grateCurb = new THREE.Mesh(new THREE.TorusGeometry(3.68, 0.085, 10, 48), darkSteelMat);
+    grateCurb.rotation.x = Math.PI / 2;
+    grateCurb.position.y = 0.04;
+    lcGroup.add(grateCurb);
 
-    // 4 Articulated Hydraulic Hold-Down Clamps at inter-leg quadrants (clamp booster during HOLD-DOWN, snap open at T-0.0 s, fold flush on landing!)
+    // 4 Articulated Hydraulic Hold-Down Clamps (clamped during HOLD-DOWN, snap open at T-0.0 s, retracted on landing!)
     holdDownClamps = [];
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2 + Math.PI / 4;
       const clampBase = new THREE.Group();
       clampBase.position.set(Math.cos(a) * 2.02, 0.0, Math.sin(a) * 2.02);
       clampBase.rotation.y = -a;
-      const ped = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.24, 0.56), darkSteelMat);
-      ped.position.set(0.18, 0.12, 0);
+      const ped = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 0.56), darkSteelMat);
+      ped.position.set(0.18, 0.13, 0);
       const armPivot = new THREE.Group();
-      armPivot.position.set(0.05, 0.22, 0);
+      armPivot.position.set(0.05, 0.24, 0);
       const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.05, 0.34), steelMat);
       armPost.position.set(0.0, 0.52, 0);
       const clampJaw = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.22, 0.42), hazardMat);
@@ -1904,51 +2015,12 @@
       holdDownClamps.push({ base: clampBase, pivot: armPivot });
     }
 
-    // Sloped Concrete Flame Deflector Blast Walls with Steel Ribs & Hazard Trim flanking pad
-    [-26.5, 26.5].forEach((bx) => {
-      const sign = bx < 0 ? 1 : -1;
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(2.4, 4.0, 18.0), concreteMat);
-      wall.position.set(bx, 1.85, 0);
-      wall.castShadow = true;
-      wall.receiveShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.28, 18.2), hazardMat);
-      cap.position.set(bx, 3.92, 0);
-      lcGroup.add(wall, cap);
-      for (let rz = -7.0; rz <= 7.0; rz += 3.5) {
-        const buttress = new THREE.Mesh(new THREE.BoxGeometry(1.6, 3.4, 0.55), darkConcMat);
-        buttress.position.set(bx - sign * 1.4, 1.5, rz);
-        buttress.rotation.z = sign * 0.28;
-        lcGroup.add(buttress);
-      }
-    });
-
-    // High-Detail Water Deluge Tower with 4-Leg Cross-Braced Support Frame & Header Pipe
-    const dwX = 40, dwZ = -28;
-    const delugeTank = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.4, 6.8, 28), whiteMat);
-    delugeTank.position.set(dwX, 27.5, dwZ);
-    delugeTank.castShadow = true;
-    const delugeCap = new THREE.Mesh(new THREE.SphereGeometry(4.4, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), whiteMat);
-    delugeCap.scale.set(1, 0.35, 1);
-    delugeCap.position.set(dwX, 30.9, dwZ);
-    const delugeBand = new THREE.Mesh(new THREE.CylinderGeometry(4.46, 4.46, 0.9, 28), new THREE.MeshStandardMaterial({ color: 0x002147, roughness: 0.45 }));
-    delugeBand.position.set(dwX, 27.8, dwZ);
-    const mainRiser = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.72, 24.5, 14), whiteMat);
-    mainRiser.position.set(dwX, 12.2, dwZ);
-    lcGroup.add(delugeTank, delugeCap, delugeBand, mainRiser);
-    for (let k = 0; k < 4; k++) {
-      const a = (k * Math.PI) / 2 + Math.PI / 4;
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 25.0, 10), steelMat);
-      leg.position.set(dwX + Math.cos(a) * 3.4, 12.2, dwZ + Math.sin(a) * 3.4);
-      leg.rotation.z = Math.cos(a) * 0.08;
-      leg.rotation.x = -Math.sin(a) * 0.08;
-      lcGroup.add(leg);
-    }
-
-    // Detailed Cross-Braced Steel Lattice Strongback Launch & Umbilical Tower (21.4 m clear of pad center!)
+    // 3. Detailed Cross-Braced Steel Lattice Launch & Umbilical Tower (Strongback T/E — ONLY tower on site!)
     const tx = -16.5, tz = -13.5;
-    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(8.4, 1.8, 8.4), concreteMat);
-    towerBase.position.set(tx, 0.75, tz);
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(8.6, 2.2, 8.6), concreteMat);
+    towerBase.position.set(tx, 0.55, tz);
     towerBase.receiveShadow = true;
+    towerBase.castShadow = true;
     lcGroup.add(towerBase);
     [[-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1], [2.1, 2.1]].forEach(([cx, cz]) => {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 39.5, 12), steelMat);
@@ -1963,12 +2035,20 @@
       lcGroup.add(cPipe);
     });
     const braceGeo = new THREE.BoxGeometry(0.16, 7.6, 0.16);
+    const railBarXGeo = new THREE.BoxGeometry(5.05, 0.09, 0.09);
+    const railBarZGeo = new THREE.BoxGeometry(0.09, 0.09, 5.05);
     for (let lv = 6.4; lv <= 38.4; lv += 6.4) {
-      const ring = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.36, 4.8), darkSteelMat);
+      const ring = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.34, 4.8), darkSteelMat);
       ring.position.set(tx, lv - 0.5, tz);
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.10, 5.0), hazardMat);
-      rail.position.set(tx, lv + 0.45, tz);
-      lcGroup.add(ring, rail);
+      lcGroup.add(ring);
+      // True hollow 4-bar yellow safety handrails around each service deck
+      [-2.48, 2.48].forEach((off) => {
+        const rx = new THREE.Mesh(railBarXGeo, hazardMat);
+        rx.position.set(tx, lv + 0.52, tz + off);
+        const rz = new THREE.Mesh(railBarZGeo, hazardMat);
+        rz.position.set(tx + off, lv + 0.52, tz);
+        lcGroup.add(rx, rz);
+      });
       const midY = lv - 3.7;
       [-2.1, 2.1].forEach((side) => {
         const d1 = new THREE.Mesh(braceGeo, steelMat);
@@ -1986,7 +2066,7 @@
         lcGroup.add(d1, d1b, d2, d2b);
       });
     }
-    // Top tower crane jib & lightning mast + pulsing red aviation warning beacon
+    // Top lightning spire mast + pulsing red aviation warning beacon
     const craneMast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 6.5, 8), steelMat);
     craneMast.position.set(tx, 43.2, tz);
     const towerBeaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b30 });
@@ -2012,77 +2092,6 @@
     strongbackArmPivot.add(armBeamTop, armBeamBot, armPipe, qdHead);
     lcGroup.add(strongbackArmPivot);
 
-    // Detailed Cryogenic LOX & LCH4 Propellant Tank Farm + Equatorial Catwalks + Transfer Pipelines
-    [[-48, 22, "LOX"], [-33, 38, "CH4"]].forEach(([sx, sz]) => {
-      const sph = new THREE.Mesh(new THREE.SphereGeometry(5.6, 28, 20), whiteMat);
-      sph.position.set(sx, 7.6, sz);
-      sph.castShadow = true;
-      const catwalk = new THREE.Mesh(new THREE.TorusGeometry(6.05, 0.14, 8, 32), hazardMat);
-      catwalk.rotation.x = Math.PI / 2;
-      catwalk.position.set(sx, 7.6, sz);
-      const collar = new THREE.Mesh(new THREE.CylinderGeometry(5.72, 5.72, 0.35, 28, 1, true), new THREE.MeshStandardMaterial({ color: 0x002147, roughness: 0.45 }));
-      collar.position.set(sx, 7.6, sz);
-      lcGroup.add(sph, catwalk, collar);
-      for (let k = 0; k < 6; k++) {
-        const a = (k * Math.PI) / 3;
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.24, 7.2, 8), steelMat);
-        leg.position.set(sx + Math.cos(a) * 4.5, 3.2, sz + Math.sin(a) * 4.5);
-        lcGroup.add(leg);
-      }
-    });
-    // Cryogenic ground transfer pipeline connecting tank farm to LC-01 pad
-    const pipeRun = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 36.0, 10), whiteMat);
-    pipeRun.rotation.z = Math.PI / 2;
-    pipeRun.rotation.y = 0.45;
-    pipeRun.position.set(-28, 1.2, 14);
-    lcGroup.add(pipeRun);
-    // Horizontal N2 / Helium high-pressure bullet tanks
-    [-16, -21].forEach((hz) => {
-      const hTank = new THREE.Mesh(new THREE.CapsuleGeometry(1.8, 12.0, 8, 18), whiteMat);
-      hTank.rotation.z = Math.PI / 2;
-      hTank.position.set(-50, 2.5, hz);
-      lcGroup.add(hTank);
-    });
-
-    // Distant Spaceport Vehicle Integration Hangar (VIF) + Geodesic Telemetry Radar Tracking Dome!
-    const vif = new THREE.Group();
-    vif.position.set(-108, 0, -68);
-    vif.rotation.y = 0.42;
-    const vifMain = new THREE.Mesh(new THREE.BoxGeometry(36, 22, 62), new THREE.MeshStandardMaterial({ color: 0xd8dfe8, roughness: 0.62, metalness: 0.18 }));
-    vifMain.position.y = 11.0;
-    const vifRoof = new THREE.Mesh(new THREE.BoxGeometry(37.2, 1.4, 63.2), darkSteelMat);
-    vifRoof.position.y = 22.4;
-    const vifStripe = new THREE.Mesh(new THREE.BoxGeometry(36.4, 2.2, 62.4), new THREE.MeshStandardMaterial({ color: 0x002147, roughness: 0.48 }));
-    vifStripe.position.y = 17.5;
-    const vifDoor = new THREE.Mesh(new THREE.BoxGeometry(16, 16, 0.8), darkSteelMat);
-    vifDoor.position.set(0, 8.0, 31.1);
-    vif.add(vifMain, vifRoof, vifStripe, vifDoor);
-    lcGroup.add(vif);
-
-    // Geodesic Radar Tracking Station Dome
-    const rPed = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 5.2, 9.5, 16), concreteMat);
-    rPed.position.set(92, 4.75, -62);
-    const rDome = new THREE.Mesh(new THREE.IcosahedronGeometry(5.6, 2), whiteMat);
-    rDome.position.set(92, 12.2, -62);
-    lcGroup.add(rPed, rDome);
-
-    // 4 Tapered Lattice Lightning Protection Towers + Stadium Pad Floodlights + Pulsing Beacons
-    const lMat = new THREE.MeshStandardMaterial({ color: 0x5c6b7c, metalness: 0.58, roughness: 0.42 });
-    const lBeaconMat = new THREE.MeshBasicMaterial({ color: 0xffaa33 });
-    towerBeaconMats.push(lBeaconMat);
-    [[-44, -44], [44, -44], [-44, 44], [44, 44]].forEach(([mx, mz]) => {
-      const mastBase = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.2, 2.8), concreteMat);
-      mastBase.position.set(mx, 0.5, mz);
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.52, 40.0, 8), lMat);
-      mast.position.set(mx, 20.4, mz);
-      const floodHead = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 0.5), darkSteelMat);
-      floodHead.position.set(mx * 0.96, 16.5, mz * 0.96);
-      floodHead.lookAt(0, 4, 0);
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 10), lBeaconMat);
-      lamp.position.set(mx, 40.7, mz);
-      lcGroup.add(mastBase, mast, floodHead, lamp);
-    });
-
     return lcGroup;
   }
 
@@ -2101,6 +2110,8 @@
     carriageMesh = null;
     oceanMesh = null;
     oceanUniforms = null;
+    coastalLandMesh = null;
+    coastalLandUniforms = null;
     impingementMesh = null;
     groundWashMesh = null;
     groundWashUniforms = null;
@@ -2137,10 +2148,11 @@
       scene.background = new THREE.Color(0x162d47);
       if (envFog) envFog.color.setHex(0x4e6c88);
       oceanMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(180000, 180000),
+        new THREE.CircleGeometry(95000, 96),
         buildOceanWaterMaterial()
       );
       oceanMesh.rotation.x = -Math.PI / 2;
+      oceanMesh.renderOrder = -5;
       envGroup.add(oceanMesh);
 
       // Every mission launches from the exact same coastal spaceport LC-01!
@@ -2164,8 +2176,8 @@
         ]);
         hull.position.y = -1.8;
         hull.receiveShadow = true;
-        const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(89.6, 1.4, 51.6), bootTopMat);
-        lowerHull.position.y = -4.1;
+        const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(89.6, 2.2, 51.6), bootTopMat);
+        lowerHull.position.y = -4.6;
         bargeMesh.add(hull, lowerHull);
 
         // Subtle waterline wake foam collar around ASDS hull
@@ -2175,7 +2187,7 @@
           new THREE.MeshBasicMaterial({ map: foamTex, transparent: true, depthWrite: false, opacity: 0.46 })
         );
         bargeFoam.rotation.x = -Math.PI / 2;
-        bargeFoam.position.y = -3.75;
+        bargeFoam.position.y = -4.45;
         bargeMesh.add(bargeFoam);
 
         // Perimeter brass/yellow coaming lip + safety deck handrail posts along fore/aft edges
@@ -3154,6 +3166,12 @@
       target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
       rad = Math.max(rad, 1400);
     }
+    // Dynamic safe camera near plane (boosts 24-bit depth buffer precision 10x-24x to eliminate any ground/pad z-fighting!)
+    const desiredNear = Math.max(0.8, Math.min(rad * 0.08, 6.0));
+    if (Math.abs(camera.near - desiredNear) > 0.05) {
+      camera.near = desiredNear;
+      camera.updateProjectionMatrix();
+    }
     camera.position.set(
       target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
       Math.max(2.5, target.y + rad * Math.cos(orbitPhi)),
@@ -3167,51 +3185,48 @@
       sunLight.target.position.copy(pos3);
     }
 
-    // Altitude-driven atmosphere-to-space transition + volumetric FBM cloud sky + curved 3D Earth globe + ocean + starfield
+    // Altitude-driven analytical ray-traced curved Earth + C-infinity exponential Rayleigh atmosphere + ocean + coastal island + starfield
     const camAlt = Math.max(0, camera.position.y);
-    const spaceFrac = Math.max(0, Math.min(1, (camAlt - 9000) / 30000));
-    const globeAlpha = isMars ? 0.0 : Math.max(0, Math.min(1, (camAlt - 8000) / 17000));
+    const camAltKm = camAlt / 1000.0;
+    const spaceFrac = Math.max(0, Math.min(1, (camAlt - 7000) / 28000));
     if (skyDomeMesh) {
       skyDomeMesh.position.copy(camera.position);
       if (skyUniforms) {
         skyUniforms.uSpace.value = spaceFrac;
         skyUniforms.uTime.value = secNow;
+        skyUniforms.uCamAltKm.value = camAltKm;
+        skyUniforms.uCamXZKm.value.set(camera.position.x / 1000.0, camera.position.z / 1000.0);
       }
     }
-    if (earthGlobeMesh && earthAtmoMesh) {
-      const showGlobe = globeAlpha > 0.01;
-      earthGlobeMesh.visible = showGlobe;
-      earthAtmoMesh.visible = showGlobe;
-      if (showGlobe) {
-        const R_EARTH_VIS = 180000;
-        const hVis = R_EARTH_VIS * (camAlt / 6371000.0) * 5.2 + 2800.0;
-        const gx = camera.position.x;
-        const gy = camera.position.y - (R_EARTH_VIS + hVis);
-        const gz = camera.position.z;
-        earthGlobeMesh.position.set(gx, gy, gz);
-        earthAtmoMesh.position.set(gx, gy, gz);
-        earthUniforms.uAlpha.value = globeAlpha;
-        earthUniforms.uTime.value = secNow;
-        earthAtmoUniforms.uAlpha.value = globeAlpha;
-      }
-    }
+    const localWaterAlpha = Math.max(0, Math.min(1, 1.0 - (camAlt - 7000) / 11000));
     if (oceanMesh && oceanUniforms) {
-      const oceanAlpha = Math.max(0, Math.min(1, 1.0 - (camAlt - 12000) / 14000));
-      oceanMesh.visible = oceanAlpha > 0.01;
+      oceanMesh.visible = localWaterAlpha > 0.01;
       if (oceanMesh.visible) {
-        oceanMesh.position.set(camera.position.x, -0.85, camera.position.z);
-        oceanUniforms.uCamY.value = Math.max(0.5, camera.position.y + 0.85);
+        oceanMesh.position.set(camera.position.x, -1.15, camera.position.z);
+        oceanMesh.material.depthWrite = localWaterAlpha > 0.99;
+        oceanUniforms.uCamY.value = Math.max(0.5, camera.position.y + 1.15);
         oceanUniforms.uWaveOrigin.value.set(
           ((camera.position.x % 4096) + 4096) % 4096,
           ((camera.position.z % 4096) + 4096) % 4096
         );
         oceanUniforms.uSpace.value = spaceFrac;
-        oceanUniforms.uAlpha.value = oceanAlpha;
+        oceanUniforms.uAlpha.value = localWaterAlpha;
+      }
+    }
+    if (coastalLandMesh && coastalLandUniforms) {
+      coastalLandMesh.visible = localWaterAlpha > 0.01;
+      if (coastalLandMesh.visible) {
+        coastalLandMesh.material.depthWrite = localWaterAlpha > 0.99;
+        coastalLandUniforms.uTime.value = secNow;
+        coastalLandUniforms.uSpace.value = spaceFrac;
+        coastalLandUniforms.uAlpha.value = localWaterAlpha;
       }
     }
     if (starPoints && starUniforms) {
       starPoints.position.copy(camera.position);
       starUniforms.uOpacity.value = isMars ? 0.18 : Math.max(0, Math.min(1.0, (camAlt - 12000) / 24000));
+      starUniforms.uCamAltKm.value = camAltKm;
+      starUniforms.uMars.value = isMars ? 1.0 : 0.0;
     }
     if (envFog) {
       envFog.density = isMars ? 0.00003 : 0.000028 * Math.pow(1.0 - spaceFrac, 2.0);
