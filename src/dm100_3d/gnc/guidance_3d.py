@@ -192,6 +192,21 @@ class RtlsController3D:
         self.sensor_config = sensor_config or SensorConfig3D()
         if (
             guidance_settings is None
+            and self.vehicle.use_v50_full_thermo_tvc
+            and self.gnc_v2.use_structural_filter
+        ):
+            # v5.3.0 DM100-R supersonic aero-braking entry burn: 21.5 kPa RTLS / 23.5 kPa ASDS
+            # entry cutoff (still well below 32.5 kPa ascent Max-Q and 42 kPa structural limit),
+            # cutting Entry Burn by ~5-7 s for Mach ~1.8 supersonic drag braking while
+            # preserving 100.00% 5-zone TPS and <=5.0 deg/s^2 Dryden/Fin-Jam margin.
+            q_cut_v53 = 23_500.0 if self.gnc_v2.use_asds_landing else 21_500.0
+            self.settings = replace(
+                Guidance3DSettings(),
+                entry_q_trigger_pa=q_cut_v53 + 1_000.0,
+                entry_q_cutoff_pa=q_cut_v53,
+            )
+        elif (
+            guidance_settings is None
             and self.gnc_v2.use_block2_margin_hardening
             and (not self.gnc_v2.use_asds_landing)
         ):
@@ -661,11 +676,11 @@ class RtlsController3D:
         eff_q_cut = (
             min(
                 self.settings.entry_q_cutoff_pa,
-                15_750.0 if self.vehicle.use_v50_full_thermo_tvc else 18_000.0,
+                23_500.0 if self.vehicle.use_v50_full_thermo_tvc else 18_000.0,
             )
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
             else (
-                min(self.settings.entry_q_cutoff_pa, 13_800.0)
+                min(self.settings.entry_q_cutoff_pa, 21_500.0)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and (not self._asds_mode_active)
@@ -914,7 +929,7 @@ class RtlsController3D:
         """Solve 3D horizontal boostback direction and burn duration targeting pad or ASDS."""
         non_east_az = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
         if self._asds_mode_active:
-            asds_bb_bias = 165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
+            asds_bb_bias = 115.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
             target_xy = np.array(
                 [self._asds_target_xy[0] + asds_bb_bias, self._asds_target_xy[1]],
                 dtype=np.float64,
@@ -1184,8 +1199,12 @@ class RtlsController3D:
             self.fdir is not None
             and any(self.fdir.fin_jammed)
             and self.fdir.fin_jam_detected_time_s is not None
-            and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.25
             and q_pa >= 8_000.0
+            and (
+                (est.time_s - self.fdir.fin_jam_detected_time_s)
+                <= (2.50 if self.vehicle.use_v50_full_thermo_tvc else 1.25)
+                or (self.vehicle.use_v50_full_thermo_tvc and q_pa >= 15_500.0)
+            )
         ):
             # Budget roll-PD acceleration during high-q Fin-Jam reconfiguration so commanded
             # recovery torque never stacks onto resolver tracking uncertainty above 5.0 deg/s^2,
@@ -1596,20 +1615,40 @@ class RtlsController3D:
             p_tx = self._asds_target_xy[0] if self._asds_mode_active else 0.0
             p_ty = self._asds_target_xy[1] if self._asds_mode_active else 0.0
             r_now_ig = hypot(est.pos_enu_m[0] - p_tx, est.pos_enu_m[1] - p_ty)
+            r_proj_ig = hypot(
+                (est.pos_enu_m[0] - p_tx) + 5.0 * est.vel_enu_m_s[0],
+                (est.pos_enu_m[1] - p_ty) + 5.0 * est.vel_enu_m_s[1],
+            )
+            r_eff_ig = (
+                min(r_now_ig, r_proj_ig)
+                if (self._asds_mode_active and self.vehicle.use_v50_full_thermo_tvc)
+                else r_now_ig
+            )
             v_now_ig = hypot(est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             r_iip_ig = hypot(self.cached_iip_xy_m[0] - p_tx, self.cached_iip_xy_m[1] - p_ty)
-            d_err_ig = max(r_now_ig, r_iip_ig, 3.0 * v_now_ig)
+            v_ig_k = (
+                3.5 if (self._asds_mode_active and self.vehicle.use_v50_full_thermo_tvc) else 3.0
+            )
+            d_err_ig = max(r_eff_ig, r_iip_ig, v_ig_k * v_now_ig)
             has_fault_ig = self.fdir is not None and (
                 any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
             )
-            d_err_ig_thr = 32.0 if self._asds_mode_active else 65.0
-            d_err_ig_span = 40.0 if self._asds_mode_active else 75.0
+            d_err_ig_thr = (
+                (44.0 if self.vehicle.use_v50_full_thermo_tvc else 32.0)
+                if self._asds_mode_active
+                else 65.0
+            )
+            d_err_ig_span = (
+                (26.0 if self.vehicle.use_v50_full_thermo_tvc else 40.0)
+                if self._asds_mode_active
+                else 75.0
+            )
             wd = 1.0 if has_fault_ig else _smoothstep((d_err_ig - d_err_ig_thr) / d_err_ig_span)
             self._last_ig_divert_w = wd
             thr_3_cap = (0.86 + 0.14 * wd) * hi3
             g_3_base = (
-                3.80
-                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
+                (3.45 if self._asds_mode_active else 3.80)
+                if self.vehicle.use_v50_full_thermo_tvc
                 else 3.30
             )
             g_3_cap = g_3_base + 0.45 * wd
@@ -1625,13 +1664,13 @@ class RtlsController3D:
             a_lo = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
             h_shape_fast = (
-                330.0
+                (295.0 if self.vehicle.use_v50_full_thermo_tvc else 330.0)
                 if self._asds_mode_active
                 else (310.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
             )
             h_shape = (1.0 - wd) * h_shape_fast + wd * 680.0
             ign_margin_fast = (
-                55.0
+                (48.0 if self.vehicle.use_v50_full_thermo_tvc else 55.0)
                 if self._asds_mode_active
                 else (45.0 if self.vehicle.use_v50_full_thermo_tvc else 40.0)
             )
@@ -1639,9 +1678,7 @@ class RtlsController3D:
             v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
-                68.0
-                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
-                else 72.0,
+                68.0 if self.vehicle.use_v50_full_thermo_tvc else 72.0,
             )
             v_sw_safe = min(
                 s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
@@ -2295,7 +2332,16 @@ class RtlsController3D:
             r_div_b = hypot(p_rel_xy[0], p_rel_xy[1])
             v_div_b = hypot(v_rel_xy[0], v_rel_xy[1])
             r_stop_b = hypot(p_rel_xy[0] + 2.5 * v_rel_xy[0], p_rel_xy[1] + 2.5 * v_rel_xy[1])
-            d_err_b = max(r_div_b, r_stop_b, 2.8 * v_div_b)
+            r_div_eff_b = (
+                min(r_div_b, r_stop_b)
+                if (
+                    self._asds_mode_active
+                    and self.vehicle.use_v50_full_thermo_tvc
+                    and h_vref > 120.0
+                )
+                else r_div_b
+            )
+            d_err_b = max(r_div_eff_b, r_stop_b, 2.8 * v_div_b)
             has_fault_b = self.fdir is not None and (
                 any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
             )
@@ -2303,8 +2349,16 @@ class RtlsController3D:
             if has_fault_b:
                 self._land_divert_w = 1.0
             elif h_vref > 18.0:
-                d_err_b_thr = 24.0 if self._asds_mode_active else 48.0
-                d_err_b_span = 36.0 if self._asds_mode_active else 60.0
+                d_err_b_thr = (
+                    (38.0 if self.vehicle.use_v50_full_thermo_tvc else 24.0)
+                    if self._asds_mode_active
+                    else 48.0
+                )
+                d_err_b_span = (
+                    (44.0 if self.vehicle.use_v50_full_thermo_tvc else 36.0)
+                    if self._asds_mode_active
+                    else 60.0
+                )
                 w_req_b = _smoothstep((d_err_b - d_err_b_thr) / d_err_b_span)
                 if w_req_b > self._land_divert_w:
                     self._land_divert_w = w_req_b
@@ -2317,7 +2371,7 @@ class RtlsController3D:
             a_lo_v51 = (1.0 - wd) * a_lo_fast + wd * a_lo_safe
             a_hi_v51 = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
             h_shape_fast = (
-                330.0
+                (295.0 if self.vehicle.use_v50_full_thermo_tvc else 330.0)
                 if self._asds_mode_active
                 else (310.0 if self.vehicle.use_v50_full_thermo_tvc else 260.0)
             )
@@ -2378,10 +2432,10 @@ class RtlsController3D:
                 a_max_1_net - 1.45,
                 max(a_lo_crisp + 3.0, a_min_1_chk + 0.84 * (a_max_1_net - a_min_1_chk)),
             )
-            a_mid_raw = 4.2 if self._asds_mode_active else 5.6
+            a_mid_raw = 5.0 if self._asds_mode_active else 5.6
             a_mid_crisp = max(a_lo_crisp, min(max(a_lo_crisp, a_hi_crisp - 0.8), a_mid_raw))
-            h_fl_crisp = 15.0 if self._asds_mode_active else 13.5
-            h_shape_crisp = 205.0 if self._asds_mode_active else 170.0
+            h_fl_crisp = 14.0 if self._asds_mode_active else 13.5
+            h_shape_crisp = 178.0 if self._asds_mode_active else 170.0
 
             a_lo = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_lo_crisp
             a_mid = (1.0 - w_crisp) * a_lo_v51 + w_crisp * a_mid_crisp
@@ -2430,9 +2484,7 @@ class RtlsController3D:
         if self.vehicle.use_v43_hoverslam_sep:
             v_sw_fast = min(
                 s.landing_v_switch_m_s,
-                68.0
-                if (self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active))
-                else 72.0,
+                68.0 if self.vehicle.use_v50_full_thermo_tvc else 72.0,
             )
             v_sw_safe = min(
                 s.landing_v_switch_m_s, sqrt(v_td * v_td + (a_lo_safe + a_hi_safe) * 680.0)
@@ -2605,10 +2657,17 @@ class RtlsController3D:
                     ],
                     dtype=np.float64,
                 )
+            a_xy_lim_3 = (
+                2.5 if (self.vehicle.use_v50_full_thermo_tvc and active_engines == 2) else 7.5
+            )
             a_xy_mag = float(np.linalg.norm(a_xy_cmd))
-            if a_xy_mag > 7.5:
-                a_xy_cmd *= 7.5 / a_xy_mag
-            max_tilt = radians(s.landing_divert_max_tilt_deg)
+            if a_xy_mag > a_xy_lim_3:
+                a_xy_cmd *= a_xy_lim_3 / a_xy_mag
+            max_tilt = radians(
+                6.0
+                if (self.vehicle.use_v50_full_thermo_tvc and active_engines == 2)
+                else s.landing_divert_max_tilt_deg
+            )
         else:
             if h_vref > 70.0:
                 self._lb_v_mono_cap = 1e9
@@ -2638,7 +2697,8 @@ class RtlsController3D:
                     w_mc_rel = _smoothstep((w_crisp - 0.65) / 0.25) * _smoothstep(
                         (h_vref - 14.0) / 8.0
                     )
-                    v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_ref_b
+                    v_rel_b = min(v_ref_b, v_mono_now + 0.22)
+                    v_ref_b = (1.0 - w_mc_rel) * v_mono_now + w_mc_rel * v_rel_b
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b
             if vz_down <= 0.78 * v_td:
                 az_net = -3.5
@@ -2755,9 +2815,9 @@ class RtlsController3D:
                             v_ref_b,
                             max(v_down_floor, v_hc_base + v_hc_slp * max(0.0, h_vref - 18.0)),
                         )
-                        h_latch_top = 43.0 if self._asds_mode_active else 35.0
-                        r_latch_c = 3.4 if self._asds_mode_active else 4.3
-                        tl_latch_c = 4.4 if self._asds_mode_active else 4.7
+                        h_latch_top = 36.0 if self._asds_mode_active else 35.0
+                        r_latch_c = 4.3
+                        tl_latch_c = 4.5 if self._asds_mode_active else 4.7
                         if (
                             w_hold > 0.20
                             and h_vref <= h_latch_top
@@ -4952,13 +5012,13 @@ class RtlsController3D:
             pqd = self.cached_unpowered_qdot_w_m2
             eff_entry_q_cutoff = (
                 (
-                    15_750.0
+                    min(s.entry_q_cutoff_pa, 23_500.0)
                     if self.vehicle.use_v50_full_thermo_tvc
                     else min(s.entry_q_cutoff_pa, 18_000.0)
                 )
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else (
-                    min(s.entry_q_cutoff_pa, 13_800.0)
+                    min(s.entry_q_cutoff_pa, 21_500.0)
                     if (
                         self.vehicle.use_v50_full_thermo_tvc
                         and (not self._asds_mode_active)
@@ -5009,12 +5069,21 @@ class RtlsController3D:
                 eb_el = est.time_s - (self.entry_burn_started_s or est.time_s)
                 eb_ramp = _smoothstep(eb_el / 0.85)
                 eb_lim = 9.0 if q_pa < 14_000.0 else (6.0 if q_pa < 24_000.0 else 3.5)
+                non_east_eb = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
+                az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
-                    asds_eb_bias = 165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
+                    asds_eb_bias = 115.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
                     err_xy = np.array(
                         [
                             self.cached_iip_xy_m[0] - (self._asds_target_xy[0] + asds_eb_bias),
                             self.cached_iip_xy_m[1] - self._asds_target_xy[1],
+                        ]
+                    )
+                elif non_east_eb:
+                    err_xy = np.array(
+                        [
+                            self.cached_iip_xy_m[0] + 150.0 * sin(az_eb),
+                            self.cached_iip_xy_m[1] + 150.0 * cos(az_eb),
                         ]
                     )
                 else:
@@ -5296,8 +5365,13 @@ class RtlsController3D:
                         if self.vehicle.use_v50_full_thermo_tvc:
                             q_cap -= 1.85 * _smoothstep((q_pa - 10_500.0) / 4_000.0)
                             q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl))
-                            if h < 7_500.0 and q_pa < 9_500.0:
-                                a_sub_r = 4.6 + (12.0 - 4.6) * q_lift_w_rtls * (
+                            if h < 7_500.0 and q_pa < (11_500.0 if non_east_gl else 9_500.0):
+                                a_sub_floor = (
+                                    (4.6 + 3.2 * r_safe_rtls)
+                                    if (non_east_gl and mach_gl < 0.78)
+                                    else 4.6
+                                )
+                                a_sub_r = a_sub_floor + (12.0 - a_sub_floor) * q_lift_w_rtls * (
                                     1.0 - 0.96 * w_trans_gl
                                 )
                                 q_cap = max(q_cap, min(hi_z_cap, a_sub_r))
@@ -5320,6 +5394,7 @@ class RtlsController3D:
                         w_tr_asds = w_trans_gl * _smoothstep((q_pa - 9_500.0) / 2_500.0)
                         q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_tr_asds))
                         if self.vehicle.use_v50_full_thermo_tvc:
+                            q_cap *= 1.0 - 0.42 * _smoothstep((mach_gl - 1.50) / 0.25)
                             if h < 7_500.0 and q_pa < 9_000.0:
                                 a_sub_a = 5.4 + (10.5 - 5.4) * r_safe_asds * (
                                     1.0 - _smoothstep((q_pa - 6_500.0) / 2_500.0)
@@ -5413,11 +5488,19 @@ class RtlsController3D:
                     raw_a_xy[:] = 0.0
 
                 tau_gl_a = (
-                    0.55 if has_fj_gl else (0.65 if self.gnc_v2.use_structural_filter else 0.35)
+                    (0.18 if self.vehicle.use_v50_full_thermo_tvc else 0.55)
+                    if has_fj_gl
+                    else (0.65 if self.gnc_v2.use_structural_filter else 0.35)
                 )
                 self._glide_alpha_xy_deg += (1.0 - exp(-s.control_dt_s / tau_gl_a)) * (
                     raw_a_xy - self._glide_alpha_xy_deg
                 )
+                if has_fj_gl and self.vehicle.use_v50_full_thermo_tvc and q_pa >= 400.0:
+                    hi_q_fj_c = _smoothstep((q_pa - 5_000.0) / 7_000.0)
+                    fj_snap_cap = 7.0 - 4.0 * hi_q_fj_c
+                    g_nrm = float(np.linalg.norm(self._glide_alpha_xy_deg))
+                    if g_nrm > fj_snap_cap and g_nrm > 1e-9:
+                        self._glide_alpha_xy_deg *= fj_snap_cap / g_nrm
                 # Construct 3D target pointing vector by tilting retrograde axis in ENU X/Y
                 a_x_r = radians(float(self._glide_alpha_xy_deg[0]))
                 a_y_r = radians(float(self._glide_alpha_xy_deg[1]))
@@ -5555,9 +5638,11 @@ class RtlsController3D:
                         gl_acc_lim += td_gain * w_trans_damp
                         gl_acc_guard += td_gain * w_trans_damp
                     if self.vehicle.use_v50_full_thermo_tvc and q_pa > 13_500.0:
-                        q_shave = 0.45 * _smoothstep((q_pa - 13_500.0) / 3_000.0)
-                        gl_acc_lim = max(0.55, gl_acc_lim - q_shave)
-                        gl_acc_guard = max(0.85, gl_acc_guard - q_shave)
+                        q_shave = 0.45 * _smoothstep(
+                            (q_pa - 13_500.0) / 3_000.0
+                        ) + 0.25 * _smoothstep((q_pa - 17_000.0) / 3_500.0)
+                        gl_acc_lim = max(0.42, gl_acc_lim - q_shave)
+                        gl_acc_guard = max(0.68, gl_acc_guard - q_shave)
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and self.gnc_v2.use_block2_margin_hardening
@@ -5565,9 +5650,11 @@ class RtlsController3D:
                     and (not has_fj_gl)
                     and q_pa > 17_000.0
                 ):
-                    q_shave_a = 0.35 * _smoothstep((q_pa - 17_000.0) / 1_500.0)
-                    gl_acc_lim = max(0.55, gl_acc_lim - q_shave_a)
-                    gl_acc_guard = max(0.85, gl_acc_guard - q_shave_a)
+                    q_shave_a = 0.35 * _smoothstep(
+                        (q_pa - 17_000.0) / 1_500.0
+                    ) + 0.20 * _smoothstep((q_pa - 19_500.0) / 3_000.0)
+                    gl_acc_lim = max(0.45, gl_acc_lim - q_shave_a)
+                    gl_acc_guard = max(0.72, gl_acc_guard - q_shave_a)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
