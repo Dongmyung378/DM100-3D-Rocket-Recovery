@@ -3683,7 +3683,8 @@ private:
                     a_ff_b = (1.0 - w_mc_rel) * a_mono + w_mc_rel * a_ff_b;
                 }
             }
-            if (vehicle.use_v50_full_thermo_tvc && hc_rescue_latched_ && (!is_abort)) {
+            if (vehicle.use_v50_full_thermo_tvc && asds_mode_active_ && hc_rescue_latched_ &&
+                (!is_abort)) {
                 const double a_resc = std::min(a_lo_safe, 0.40);
                 const double v_resc =
                     std::sqrt(v_td * v_td + 2.0 * a_resc * std::max(h_vref, 0.0));
@@ -3701,8 +3702,11 @@ private:
                 az_net = a_ff_b + k_v * (vz_down - v_ref_b);
             }
             az_net = clamp_val(az_net, -3.5, a_max_1_net);
-            if (w_crisp > 0.35 && h_vref > 6.0 && vz_down < v_ref_b) {
-                az_net = std::max(az_net, 0.45);
+            if (w_crisp > 0.35 && h_vref > 6.0 && vz_down < v_ref_b &&
+                (asds_mode_active_ || vz_down > 1.8)) {
+                const double w_vz_fl =
+                    asds_mode_active_ ? 1.0 : smoothstep((vz_down - 1.8) / 1.2);
+                az_net = std::max(az_net, 0.45 * w_vz_fl);
             }
 
             double w_hold = 0.0;
@@ -4268,8 +4272,8 @@ private:
                         const double wt_floor =
                             asds_mode_active_
                                 ? 0.92
-                                : (0.45 +
-                                   0.45 * std::max(
+                                : (0.68 +
+                                   0.24 * std::max(
                                               smoothstep((v_xy_mag_now - 0.18) / 0.25),
                                               smoothstep((r_xy - 0.85) / 0.65)
                                           ));
