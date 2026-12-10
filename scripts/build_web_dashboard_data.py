@@ -2,10 +2,10 @@
 
 Generates `docs/web/data/showcase_bundle.json` directly from:
   1. Live certified 6DOF runs of 4 flagship DM100-R v5.3.0 Earth orbital reusability missions:
-       - Earth RTLS — Supersonic Mach 1.73 Entry Burn, Lifting Glide & Crisp Falcon 9 Hoverslam
-       - Ballistic Wet ASDS SS4 — 288 km + Supersonic Entry + 26.2 s Zero-Hover SS4 + Octagrabber
-       - Polar SSO RTLS — 212.4 deg Polar Launch (97 deg SSO) + Supersonic Entry & 28.2 s RTLS
-       - Engine-Out FDIR (7->6) — Mid-Ascent Engine #5 Failure + 6-Engine Orbit + 0.025 m RTLS
+       - Earth RTLS — Supersonic Mach 1.53 Entry Burn, Lifting Glide & 19.7 s Crisp Hoverslam
+       - Ballistic Wet ASDS SS4 — 288 km + Supersonic Entry + 28.7 s Zero-Hover SS4 + Octagrabber
+       - Polar SSO RTLS — 212.4 deg Polar Launch (97 deg SSO) + Mach 1.54 Entry & 19.4 s RTLS
+       - Engine-Out FDIR (7->6) — Mid-Ascent Engine #5 Failure + 6-Engine Orbit + 0.054 m RTLS
   2. Archived Single-SHA Kaggle DM100-R v5.3.0 Monte Carlo datasets (6 suites, 12,360 flights):
        - `mc-10000` (10,000 Full-Realism RTLS)
        - `mc-asds-wet-2000` (2,000 Wet ASDS + Turbulent TPS)
@@ -530,12 +530,12 @@ def main() -> None:
         replays = {
             "dm100r_rtls": {
                 "title": (
-                    "DM100-R v5.3.0 Earth RTLS — Supersonic Mach 1.73 Entry Burn & "
-                    "Crisp 3-to-1 Hoverslam (LC-01)"
+                    "DM100-R v5.3.0 Earth RTLS — Supersonic Mach 1.53 Entry Burn & "
+                    "19.7 s Crisp Hoverslam (LC-01)"
                 ),
                 "subtitle": (
-                    "100t GLOW | Mach 1.73 Supersonic Entry (-3.4 s / -11 K TPS) + Lifting Glide "
-                    "+ Crisp Zero-Hover Hoverslam + Flush S2 Sep + 5-Zone TPS + Stage 2 PEG"
+                    "100t GLOW | Mach 1.53 Supersonic Entry (+129 kg S1) + Lifting Glide "
+                    "+ 19.7 s Zero-Hover Hoverslam (0.010 m) + Flush S2 Sep + 5-Zone TPS"
                 ),
                 "environment": "earth_pad",
                 "target_xy": [0.0, 0.0],
@@ -545,11 +545,11 @@ def main() -> None:
             "dm100r_asds_ss4": {
                 "title": (
                     "DM100-R v5.3.0 Ballistic Wet ASDS — 288 km SS4 + "
-                    "26.2 s Zero-Hover + Octagrabber"
+                    "28.7 s Zero-Hover + Octagrabber"
                 ),
                 "subtitle": (
                     "288 km Natural Ballistic Barge + Supersonic Entry + 6DOF JONSWAP SS4 "
-                    "+ 26.2 s Zero-Hover Hoverslam (4.0 s Last 30 m, +603 kg Saved) + Octagrabber"
+                    "+ 28.7 s Zero-Hover Hoverslam (0.055 m, 5,640 kg Rem.) + Octagrabber"
                 ),
                 "environment": "asds_ocean",
                 "target_xy": list(
@@ -561,12 +561,12 @@ def main() -> None:
             },
             "dm100r_sso_rtls": {
                 "title": (
-                    "DM100-R v5.3.0 Polar SSO RTLS — Azimuth-Aligned Mach 1.74 Entry & "
-                    "28.2 s Landing"
+                    "DM100-R v5.3.0 Polar SSO RTLS — Azimuth-Aligned Mach 1.54 Entry & "
+                    "19.4 s Landing"
                 ),
                 "subtitle": (
-                    "212.4 deg Polar Launch + Azimuth-Aligned Mach 1.74 Entry (-4.0 s / -36 K TPS) "
-                    "+ 28.2 s Monotonic Zero-Hover RTLS (+532 kg Saved) + Stage 2 700 km SSO PEG"
+                    "212.4 deg Polar Launch + Azimuth-Aligned Mach 1.54 Entry "
+                    "+ 19.4 s Zero-Hover RTLS (0.119 m) + Stage 2 700 km SSO PEG"
                 ),
                 "environment": "earth_pad",
                 "target_xy": [0.0, 0.0],
@@ -579,7 +579,7 @@ def main() -> None:
                 ),
                 "subtitle": (
                     f"Engine #{eo_eng_idx} Out at T+{eo_time_s:.1f} s | Autonomous FDIR "
-                    "Re-Allocation + 6-Engine Ascent to 700 km Orbit + Mach 2.02 Entry + RTLS"
+                    "Re-Allocation + 6-Engine 700 km Orbit + Mach 1.91 Entry + 0.054 m RTLS"
                 ),
                 "environment": "earth_pad",
                 "target_xy": [0.0, 0.0],

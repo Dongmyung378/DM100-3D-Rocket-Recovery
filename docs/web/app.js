@@ -3178,10 +3178,10 @@
   }
 
   const MISSION_SHORT_TITLES = {
-    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | Mach 1.73 Supersonic Entry (-11 K TPS) & Crisp Zero-Hover Hoverslam"],
-    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 26.2 s Zero-Hover SS4 (+603 kg Saved) + Octagrabber"],
-    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | Azimuth-Aligned Mach 1.74 Entry & 28.2 s Monotonic RTLS"],
-    dm100r_eo_rtls: ["Engine-Out FDIR (7→6 RTLS)", "Mid-Ascent Engine #5 Failure at T+106 s | 6-Engine Orbit + 0.025 m RTLS"],
+    dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | Mach 1.53 Supersonic Entry (+129 kg S1) & 19.7 s Zero-Hover Hoverslam (0.010 m)"],
+    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 28.7 s Zero-Hover SS4 (0.055 m, 5,640 kg Rem.) + Octagrabber"],
+    dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | Azimuth-Aligned Mach 1.54 Entry & 19.4 s Zero-Hover RTLS (0.119 m)"],
+    dm100r_eo_rtls: ["Engine-Out FDIR (7→6 RTLS)", "Mid-Ascent Engine #5 Failure at T+106 s | 6-Engine Orbit + Mach 1.91 Entry + 0.054 m RTLS"],
   };
 
   function selectMission(key) {
@@ -4459,7 +4459,7 @@
     const execP99BootUs = ((bundle.wcet && bundle.wcet.udp_sil_loopback && bundle.wcet.udp_sil_loopback.fsw_exec_p99_ms) || 0.025) * 1000.0;
     const stripSubEl = document.getElementById("certStripSub");
     if (stripSubEl) {
-      stripSubEl.textContent = `0 Catastrophic | Mach 1.73–2.02 Supersonic Entry | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
+      stripSubEl.textContent = `0 Catastrophic | Mach 1.53–1.91 Supersonic Entry | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
     }
     const mcHintEl = document.getElementById("mcCertHint");
     if (mcHintEl) {
