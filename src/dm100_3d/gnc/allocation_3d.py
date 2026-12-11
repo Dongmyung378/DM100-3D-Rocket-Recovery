@@ -414,7 +414,19 @@ class PriorityControlAllocator3D:
             if inp.use_v65_allocator:
                 b_fin = b_mat[:, 0:4]
                 base_b4 = [(lo_y, hi_y), (lo_y, hi_y), (lo_x, hi_x), (lo_x, hi_x)]
-                feather_4 = np.array([ay_ret, ay_ret, ax_ret, ax_ret], dtype=np.float64)
+                feather_4 = (
+                    np.array(
+                        [
+                            max(-self._fin_lim, min(self._fin_lim, ay_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ay_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ax_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ax_ret)),
+                        ],
+                        dtype=np.float64,
+                    )
+                    if inp.fin_ref_deflection_rad is not None
+                    else np.array([ay_ret, ay_ret, ax_ret, ax_ret], dtype=np.float64)
+                )
                 if (
                     inp.fin_ref_deflection_rad is not None
                     and inp.fin_ref_torque_body_nm is not None
@@ -453,6 +465,16 @@ class PriorityControlAllocator3D:
                         cap_r = radians(4.0)
                         lj = max(lj, f4 - cap_r)
                         hj = min(hj, f4 + cap_r)
+                        if (
+                            inp.fin_ref_deflection_rad is not None
+                            and inp.nominal_fin_deflection_rad is not None
+                        ):
+                            cur_j = float(inp.nominal_fin_deflection_rad[j])
+                            sl_lo = cur_j - slew_step
+                            sl_hi = cur_j + slew_step
+                            if sl_lo <= hj and sl_hi >= lj:
+                                lj = max(lj, sl_lo)
+                                hj = min(hj, sl_hi)
                         if lj > hj:
                             mj = max(base_b4[j][0], min(base_b4[j][1], f4))
                             lj, hj = mj, mj
@@ -758,7 +780,8 @@ class PriorityControlAllocator3D:
                 roll_lo = 2_350.0 if self.vehicle.use_v60_core_physics else 1_450.0
                 roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
                 roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
-                vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+                vac_roll_cap_base = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+                vac_roll_cap = min(vac_roll_cap_base, float(i_vec[2]) * guard_rad_s2)
                 vac_bg_lim = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
                 for ax_i in range(3):
                     b_lo = 12_000.0 if ax_i < 2 else roll_lo
@@ -806,7 +829,8 @@ class PriorityControlAllocator3D:
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
-            vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_roll_cap_end_base = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_roll_cap_end = min(vac_roll_cap_end_base, float(i_vec[2]) * guard_rad_s2)
             vac_bg_lim_end = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 inp.use_v65_allocator

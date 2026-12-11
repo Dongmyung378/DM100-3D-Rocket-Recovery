@@ -385,7 +385,12 @@ public:
                 const std::array<std::pair<double, double>, 4> base_b4{{
                     {lo_y, hi_y}, {lo_y, hi_y}, {lo_x, hi_x}, {lo_x, hi_x},
                 }};
-                const Vec4 feather_4{ay_ret, ay_ret, ax_ret, ax_ret};
+                const Vec4 feather_4 = inp.has_fin_ref
+                                           ? Vec4{clamp_val(ay_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ay_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ax_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ax_ret, -fin_lim_, fin_lim_)}
+                                           : Vec4{ay_ret, ay_ret, ax_ret, ax_ret};
                 const Vec4 u_ref = inp.has_fin_ref ? inp.fin_ref_deflection_rad : feather_4;
                 const Vec3 t_ref = inp.has_fin_ref ? inp.fin_ref_torque_body_nm
                                                    : (tau0 + mul_bfin(u_ref));
@@ -423,6 +428,16 @@ public:
                         const double cap_r = deg2rad(4.0);
                         lj = std::max(lj, f4 - cap_r);
                         hj = std::min(hj, f4 + cap_r);
+                        if (inp.has_fin_ref && inp.has_nominal_fin_deflection) {
+                            const double cur_j =
+                                inp.nominal_fin_deflection_rad[static_cast<std::size_t>(j)];
+                            const double sl_lo = cur_j - slew_step;
+                            const double sl_hi = cur_j + slew_step;
+                            if (sl_lo <= hj && sl_hi >= lj) {
+                                lj = std::max(lj, sl_lo);
+                                hj = std::min(hj, sl_hi);
+                            }
+                        }
                         if (lj > hj) {
                             const double m_j = clamp_val(f4, base_b4[static_cast<std::size_t>(j)].first,
                                                          base_b4[static_cast<std::size_t>(j)].second);
@@ -745,7 +760,8 @@ public:
                 const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
                 const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
                 const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double vac_roll_cap_base = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double vac_roll_cap = std::min(vac_roll_cap_base, i_vec[2] * guard_rad_s2);
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
@@ -803,7 +819,9 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_roll_cap_end_base = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_roll_cap_end =
+                std::min(vac_roll_cap_end_base, i_vec[2] * guard_rad_s2);
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&

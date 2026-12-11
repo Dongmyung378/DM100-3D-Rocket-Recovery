@@ -139,9 +139,10 @@ public:
                           const Vec3& p_targ,
                           const Vec3& v_targ,
                           const Vec3& n_targ,
-                          double wave_pen) noexcept {
+                          double wave_pen,
+                          bool relaxed = false) noexcept {
             const CandidateResult cand = solve_fixed_tf(
-                tf_val, req, k_vert, a_ext, p_targ, v_targ, n_targ
+                tf_val, req, k_vert, a_ext, p_targ, v_targ, n_targ, relaxed
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
@@ -199,11 +200,43 @@ public:
             if (!best.feasible) {
                 const auto pidx = static_cast<std::size_t>(ranked[0].idx);
                 try_tf(
+                    clamp_val(t_kin, tf_lo, tf_hi),
+                    req.probe_deck_pos_enu[pidx],
+                    req.probe_deck_vel_enu[pidx],
+                    req.probe_deck_normal_enu[pidx],
+                    ranked[0].wave_pen
+                );
+            }
+            if (!best.feasible) {
+                const auto pidx = static_cast<std::size_t>(ranked[0].idx);
+                try_tf(
                     0.5 * (tf_lo + tf_hi),
                     req.probe_deck_pos_enu[pidx],
                     req.probe_deck_vel_enu[pidx],
                     req.probe_deck_normal_enu[pidx],
                     ranked[0].wave_pen
+                );
+            }
+            if (!best.feasible) {
+                const auto pidx = static_cast<std::size_t>(ranked[0].idx);
+                try_tf(
+                    clamp_val(tf_hi * 1.12, tf_lo, tf_hi * 1.25),
+                    req.probe_deck_pos_enu[pidx],
+                    req.probe_deck_vel_enu[pidx],
+                    req.probe_deck_normal_enu[pidx],
+                    ranked[0].wave_pen,
+                    true
+                );
+            }
+            if (!best.feasible) {
+                const auto pidx = static_cast<std::size_t>(ranked[0].idx);
+                try_tf(
+                    clamp_val(t_kin, tf_lo, tf_hi),
+                    req.probe_deck_pos_enu[pidx],
+                    req.probe_deck_vel_enu[pidx],
+                    req.probe_deck_normal_enu[pidx],
+                    ranked[0].wave_pen,
+                    true
                 );
             }
         } else {
@@ -228,6 +261,10 @@ public:
                     if (!best.feasible) {
                         try_tf(clamp_val(tf_lo + 0.78 * (tf_hi - tf_lo), tf_lo, tf_hi),
                                p_zero, v_zero, n_up, 0.0);
+                    }
+                    if (!best.feasible) {
+                        try_tf(clamp_val(tf_hi * 1.10, tf_lo, tf_hi * 1.25),
+                               p_zero, v_zero, n_up, 0.0, true);
                     }
                 }
             } else {
@@ -423,7 +460,8 @@ private:
         const std::array<Vec3, kN>& a_ext,
         const Vec3& p_targ,
         const Vec3& v_targ,
-        const Vec3& n_targ
+        const Vec3& n_targ,
+        bool relaxed = false
     ) const noexcept {
         CandidateResult res{};
         if (tf <= 0.4 || !std::isfinite(tf)) return res;
@@ -821,7 +859,9 @@ private:
         const double xy_err = std::hypot(res.pos[kN][0] - ox, res.pos[kN][1] - oy);
         const bool fuel_ok = m_nodes[kN] >= m_dry - 1.0;
         const bool finite_ok = std::isfinite(z_err) && std::isfinite(vz_err) && std::isfinite(xy_err);
-        if (finite_ok && fuel_ok && z_err <= 2.5 && vz_err <= 1.8) {
+        const double z_tol = relaxed ? 4.2 : 2.5;
+        const double vz_tol = relaxed ? 2.8 : 1.8;
+        if (finite_ok && fuel_ok && z_err <= z_tol && vz_err <= vz_tol) {
             res.feasible = true;
             res.fuel_burned_kg = std::max(0.0, m0 - m_nodes[kN]);
             res.term_pos_err_m = xy_err;
