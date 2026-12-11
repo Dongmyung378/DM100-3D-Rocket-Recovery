@@ -16,7 +16,7 @@ CDR Rev 3.1 architecture:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import cos, radians, sin, sqrt
+from math import atan2, cos, degrees, hypot, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -27,8 +27,11 @@ WGS84_A_M = 6_378_137.0
 WGS84_F = 1.0 / 298.257223563
 WGS84_B_M = WGS84_A_M * (1.0 - WGS84_F)
 WGS84_E2 = WGS84_F * (2.0 - WGS84_F)
+WGS84_EP2 = (WGS84_A_M * WGS84_A_M - WGS84_B_M * WGS84_B_M) / (WGS84_B_M * WGS84_B_M)
 WGS84_R_MEAN_M = 6_371_008.8
 WGS84_J2 = 1.08262668e-3
+WGS84_J3 = -2.53265648533224e-6
+WGS84_J4 = -1.619621591367e-6
 WGS84_MU_M3_S2 = 3.986004418e14
 WGS84_OMEGA_RAD_S = 7.292115e-5
 
@@ -277,4 +280,207 @@ def audit_j2_orbit_one_rev(
         max_altitude_km=(r_max - WGS84_R_MEAN_M) / 1000.0,
         mean_eccentricity=e_mean,
         orbital_period_s=period_s,
+    )
+
+
+def eci_j2_j4_gravity(r_vec_m: ArrayLike) -> NDArray[np.float64]:
+    """L12.2: Exact WGS-84 zonal harmonic gravity (Central + J2 + J3 + J4) in ECI/ECEF [m/s^2]."""
+    cpp = get_cpp_backend()
+    if cpp is not None and hasattr(cpp, "eci_j2_j4_gravity"):
+        return cpp.eci_j2_j4_gravity(r_vec_m)
+    r_vec = np.asarray(r_vec_m, dtype=np.float64).reshape(3)
+    x, y, z = float(r_vec[0]), float(r_vec[1]), float(r_vec[2])
+    r2 = x * x + y * y + z * z
+    r = sqrt(r2)
+    if r <= 1.0:
+        return np.zeros(3, dtype=np.float64)
+    r3 = r2 * r
+    r5 = r3 * r2
+    r7 = r5 * r2
+    s2 = (z * z) / r2
+    s4 = s2 * s2
+    a2 = WGS84_A_M * WGS84_A_M
+    a3 = a2 * WGS84_A_M
+    a4 = a2 * a2
+
+    mu_r3 = -WGS84_MU_M3_S2 / r3
+    j2_fac = -1.5 * WGS84_J2 * WGS84_MU_M3_S2 * a2 / r5
+    j3_fac = -2.5 * WGS84_J3 * WGS84_MU_M3_S2 * a3 / r7
+    j4_fac = 1.875 * WGS84_J4 * WGS84_MU_M3_S2 * a4 / r7
+
+    xy_scale = (
+        mu_r3
+        + j2_fac * (1.0 - 5.0 * s2)
+        + j3_fac * z * (3.0 - 7.0 * s2)
+        + j4_fac * (1.0 - 14.0 * s2 + 21.0 * s4)
+    )
+    az = (
+        mu_r3 * z
+        + j2_fac * z * (3.0 - 5.0 * s2)
+        + j3_fac * (z * z * (6.0 - 7.0 * s2) - 0.6 * r2)
+        + j4_fac * z * (5.0 - (70.0 / 3.0) * s2 + 21.0 * s4)
+    )
+    return np.array([xy_scale * x, xy_scale * y, az], dtype=np.float64)
+
+
+def ecef_to_geodetic_bowring(r_ecef_m: ArrayLike) -> tuple[float, float, float]:
+    """L12.1: Exact Bowring + 3-step iterative WGS-84 ECEF -> `(lat_deg, lon_deg, alt_m)`."""
+    cpp = get_cpp_backend()
+    if cpp is not None and hasattr(cpp, "ecef_to_geodetic_bowring"):
+        return tuple(float(v) for v in cpp.ecef_to_geodetic_bowring(r_ecef_m))  # type: ignore[return-value]
+    r_vec = np.asarray(r_ecef_m, dtype=np.float64).reshape(3)
+    x, y, z = float(r_vec[0]), float(r_vec[1]), float(r_vec[2])
+    p = hypot(x, y)
+    lon_rad = atan2(y, x)
+    if p < 1e-6:
+        lat_deg = 90.0 if z >= 0.0 else -90.0
+        return (lat_deg, degrees(lon_rad), abs(z) - WGS84_B_M)
+    theta = atan2(z * WGS84_A_M, p * WGS84_B_M)
+    st, ct = sin(theta), cos(theta)
+    lat = atan2(
+        z + WGS84_EP2 * WGS84_B_M * st * st * st,
+        p - WGS84_E2 * WGS84_A_M * ct * ct * ct,
+    )
+    for _ in range(3):
+        slat = sin(lat)
+        r_n = WGS84_A_M / sqrt(1.0 - WGS84_E2 * slat * slat)
+        lat = atan2(z + WGS84_E2 * r_n * slat, p)
+    slat, clat = sin(lat), cos(lat)
+    r_n = WGS84_A_M / sqrt(1.0 - WGS84_E2 * slat * slat)
+    if abs(clat) > 1e-6:
+        alt = p / clat - r_n
+    else:
+        alt = abs(z) / max(abs(slat), 1e-12) - r_n * (1.0 - WGS84_E2)
+    return (degrees(lat), degrees(lon_rad), float(alt))
+
+
+def enu_to_eci_state_epoch(
+    pos_enu_m: ArrayLike,
+    vel_enu_m_s: ArrayLike,
+    latitude_deg: float,
+    longitude_deg: float = 0.0,
+    gmst_rad: float = 0.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """L12.1: Map local ENU `(pos, vel)` to ECI at arbitrary epoch GMST/ERA angle `gmst_rad`."""
+    r_ecef, v_eci0 = enu_to_eci_state(pos_enu_m, vel_enu_m_s, latitude_deg, longitude_deg)
+    g = float(gmst_rad)
+    if abs(g) <= 1e-15:
+        return r_ecef, v_eci0
+    cg, sg = cos(g), sin(g)
+    r_eci = np.array(
+        [cg * r_ecef[0] - sg * r_ecef[1], sg * r_ecef[0] + cg * r_ecef[1], r_ecef[2]],
+        dtype=np.float64,
+    )
+    v_eci = np.array(
+        [cg * v_eci0[0] - sg * v_eci0[1], sg * v_eci0[0] + cg * v_eci0[1], v_eci0[2]],
+        dtype=np.float64,
+    )
+    return r_eci, v_eci
+
+
+def wgs84_enu_dynamic_gravity_and_coriolis(
+    *,
+    pos_enu_m: ArrayLike,
+    vel_enu_m_s: ArrayLike,
+    launch_latitude_deg: float,
+    launch_longitude_deg: float = 0.0,
+    coriolis_enabled: bool = True,
+) -> tuple[NDArray[np.float64], tuple[float, float, float], NDArray[np.float64]]:
+    """L12.1+L12.2: Exact ECEF J2-J4 gravity + centrifugal + Coriolis mapped to launch-pad ENU."""
+    cpp = get_cpp_backend()
+    if cpp is not None and hasattr(cpp, "wgs84_enu_dynamic_gravity_and_coriolis"):
+        a_enu, geod, r_ecef = cpp.wgs84_enu_dynamic_gravity_and_coriolis(
+            pos_enu_m,
+            vel_enu_m_s,
+            float(launch_latitude_deg),
+            float(launch_longitude_deg),
+            bool(coriolis_enabled),
+        )
+        return (
+            np.asarray(a_enu, dtype=np.float64),
+            (float(geod[0]), float(geod[1]), float(geod[2])),
+            np.asarray(r_ecef, dtype=np.float64),
+        )
+    p_enu = np.asarray(pos_enu_m, dtype=np.float64).reshape(3)
+    v_enu = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
+    r0_ecef = geodetic_to_ecef(launch_latitude_deg, launch_longitude_deg, 0.0)
+    rot = enu_to_ecef_rotmat(launch_latitude_deg, launch_longitude_deg)
+    r_ecef = r0_ecef + rot @ p_enu
+    v_ecef = rot @ v_enu
+    g_grav = eci_j2_j4_gravity(r_ecef)
+    om2 = WGS84_OMEGA_RAD_S * WGS84_OMEGA_RAD_S
+    a_tot = g_grav + np.array([om2 * r_ecef[0], om2 * r_ecef[1], 0.0], dtype=np.float64)
+    if coriolis_enabled:
+        a_tot[0] += 2.0 * WGS84_OMEGA_RAD_S * float(v_ecef[1])
+        a_tot[1] -= 2.0 * WGS84_OMEGA_RAD_S * float(v_ecef[0])
+    a_enu = rot.T @ a_tot
+    geod = ecef_to_geodetic_bowring(r_ecef)
+    return a_enu, geod, r_ecef
+
+
+def wgs84_local_vertical_j2_j4_and_transport(
+    *,
+    pos_enu_m: ArrayLike,
+    vel_enu_m_s: ArrayLike,
+    launch_latitude_deg: float,
+    launch_longitude_deg: float = 0.0,
+    coriolis_enabled: bool = True,
+    planar_coriolis_only: bool = False,
+) -> tuple[float, NDArray[np.float64], tuple[float, float, float], NDArray[np.float64]]:
+    """L12.1+L12.2: Local-vertical WGS-84 J2-J4 gravity + full 3D ellipsoidal transport."""
+    cpp = get_cpp_backend()
+    if cpp is not None and hasattr(cpp, "wgs84_local_vertical_j2_j4_and_transport"):
+        g_down, a_tc, geod, r_ecef = cpp.wgs84_local_vertical_j2_j4_and_transport(
+            pos_enu_m,
+            vel_enu_m_s,
+            float(launch_latitude_deg),
+            float(launch_longitude_deg),
+            bool(coriolis_enabled),
+            bool(planar_coriolis_only),
+        )
+        return (
+            float(g_down),
+            np.asarray(a_tc, dtype=np.float64),
+            (float(geod[0]), float(geod[1]), float(geod[2])),
+            np.asarray(r_ecef, dtype=np.float64),
+        )
+    p_enu = np.asarray(pos_enu_m, dtype=np.float64).reshape(3)
+    v_enu = np.asarray(vel_enu_m_s, dtype=np.float64).reshape(3)
+    h = max(0.0, float(p_enu[2]))
+    r_m0, _ = wgs84_radii_of_curvature(launch_latitude_deg)
+    dlat_deg = degrees(float(p_enu[1]) / (r_m0 + h))
+    lat_deg = max(-89.999, min(89.999, float(launch_latitude_deg) + dlat_deg))
+    r_m, r_n = wgs84_radii_of_curvature(lat_deg)
+    lat_rad = radians(lat_deg)
+    slat = sin(lat_rad)
+    clat = max(cos(lat_rad), 1e-6)
+    dlon_deg = degrees(float(p_enu[0]) / ((r_n + h) * clat))
+    lon_deg = float(launch_longitude_deg) + dlon_deg
+
+    r_ecef = geodetic_to_ecef(lat_deg, lon_deg, float(p_enu[2]))
+    rot_loc = enu_to_ecef_rotmat(lat_deg, lon_deg)
+    g_j24 = eci_j2_j4_gravity(r_ecef)
+    om2 = WGS84_OMEGA_RAD_S * WGS84_OMEGA_RAD_S
+    g_eff = g_j24 + np.array([om2 * r_ecef[0], om2 * r_ecef[1], 0.0], dtype=np.float64)
+    g_loc_enu = rot_loc.T @ g_eff
+    g_down = max(0.0, -float(g_loc_enu[2]))
+
+    vx, vy, vz = float(v_enu[0]), float(v_enu[1]), float(v_enu[2])
+    inv_rn = 1.0 / (r_n + h)
+    inv_rm = 1.0 / (r_m + h)
+    tlat = slat / clat
+    ax = float(g_loc_enu[0]) + (vx * vy * tlat - vx * vz) * inv_rn
+    ay = float(g_loc_enu[1]) - (vx * vx * tlat) * inv_rn - (vy * vz) * inv_rm
+    az = (vx * vx) * inv_rn + (vy * vy) * inv_rm
+    if coriolis_enabled:
+        om_y = WGS84_OMEGA_RAD_S * clat
+        om_z = 0.0 if planar_coriolis_only else (WGS84_OMEGA_RAD_S * slat)
+        ax += -2.0 * (om_y * vz - om_z * vy)
+        ay += -2.0 * (om_z * vx)
+        az += 2.0 * (om_y * vx)
+    return (
+        g_down,
+        np.array([ax, ay, az], dtype=np.float64),
+        (lat_deg, lon_deg, float(p_enu[2])),
+        r_ecef,
     )

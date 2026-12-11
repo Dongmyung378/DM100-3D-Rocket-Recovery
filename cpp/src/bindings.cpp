@@ -7,6 +7,7 @@
 
 #include "dm100/atmosphere_wind.hpp"
 #include "dm100/coords.hpp"
+#include "dm100/deterministic_rng.hpp"
 #include "dm100/earth_wgs84.hpp"
 #include "dm100/flex_3d.hpp"
 #include "dm100/forces_3d.hpp"
@@ -14,6 +15,7 @@
 #include "dm100/gnc/mekf.hpp"
 #include "dm100/gnc/notch_filter.hpp"
 #include "dm100/gnc/trajectory_pred.hpp"
+#include "dm100/physics/stage2_6dof_upfg.hpp"
 #include "dm100/slosh_3d.hpp"
 #include "dm100/srp_ge_feed.hpp"
 
@@ -169,16 +171,247 @@ NB_MODULE(_dm100_cpp, m) {
     m.def("eci_j2_gravity", [](nb::handle r) {
         return to_np3(earth::eci_j2_gravity(read_vec<3>(r)));
     });
+    m.def("eci_j2_j4_gravity", [](nb::handle r) {
+        return to_np3(earth::eci_j2_j4_gravity(read_vec<3>(r)));
+    });
+    m.def("ecef_to_geodetic_bowring", [](nb::handle r) {
+        const auto g = earth::ecef_to_geodetic_bowring(read_vec<3>(r));
+        return std::make_tuple(g.latitude_deg, g.longitude_deg, g.altitude_m);
+    });
+    m.def(
+        "enu_to_eci_state_epoch",
+        [](nb::handle p, nb::handle v, double lat, double lon, double gmst) {
+            const auto [re, ve] =
+                earth::enu_to_eci_state_epoch(read_vec<3>(p), read_vec<3>(v), lat, lon, gmst);
+            return std::make_tuple(to_np3(re), to_np3(ve));
+        },
+        nb::arg("pos_enu_m"),
+        nb::arg("vel_enu_m_s"),
+        nb::arg("latitude_deg"),
+        nb::arg("longitude_deg") = 0.0,
+        nb::arg("gmst_rad") = 0.0
+    );
+    m.def(
+        "wgs84_enu_dynamic_gravity_and_coriolis",
+        [](nb::handle p, nb::handle v, double lat, double lon, bool cor) {
+            const auto out = earth::wgs84_enu_dynamic_gravity_and_coriolis(
+                read_vec<3>(p), read_vec<3>(v), lat, lon, cor
+            );
+            return std::make_tuple(
+                to_np3(out.accel_enu_m_s2),
+                std::make_tuple(
+                    out.geodetic.latitude_deg, out.geodetic.longitude_deg, out.geodetic.altitude_m
+                ),
+                to_np3(out.r_ecef_m)
+            );
+        },
+        nb::arg("pos_enu_m"),
+        nb::arg("vel_enu_m_s"),
+        nb::arg("launch_lat_deg"),
+        nb::arg("launch_lon_deg") = 0.0,
+        nb::arg("coriolis_enabled") = true
+    );
+    m.def(
+        "wgs84_local_vertical_j2_j4_and_transport",
+        [](nb::handle p, nb::handle v, double lat, double lon, bool cor, bool planar) {
+            const auto out = earth::wgs84_local_vertical_j2_j4_and_transport(
+                read_vec<3>(p), read_vec<3>(v), lat, lon, cor, planar
+            );
+            return std::make_tuple(
+                out.gravity_down_m_s2,
+                to_np3(out.transport_coriolis_enu_m_s2),
+                std::make_tuple(
+                    out.geodetic.latitude_deg, out.geodetic.longitude_deg, out.geodetic.altitude_m
+                ),
+                to_np3(out.r_ecef_m)
+            );
+        },
+        nb::arg("pos_enu_m"),
+        nb::arg("vel_enu_m_s"),
+        nb::arg("launch_lat_deg"),
+        nb::arg("launch_lon_deg") = 0.0,
+        nb::arg("coriolis_enabled") = true,
+        nb::arg("planar_coriolis_only") = false
+    );
+
+    // --- L12.3 / L12.5 Atmosphere & LCC kernels ---
+    m.def("geometric_to_geopotential_m", &atmo::geometric_to_geopotential_m);
+    m.def("sutherland_viscosity_pa_s", &atmo::sutherland_viscosity_pa_s);
+    m.def("air_gamma_of_temperature", &atmo::air_gamma_of_temperature);
+    m.def("monin_obukhov_log_wind_scale", &atmo::monin_obukhov_log_wind_scale,
+          nb::arg("altitude_m"), nb::arg("z_ref_m") = 10.0, nb::arg("z0_m") = 0.03);
+    m.def(
+        "nrlmsise00_atmosphere",
+        [](double h, double t0, double p0, double ds, double us, double f107, double ap) {
+            const auto s = atmo::nrlmsise00_atmosphere(h, t0, p0, ds, us, f107, ap);
+            return std::make_tuple(
+                s.temperature_k,
+                s.pressure_pa,
+                s.density_kg_m3,
+                s.mean_molar_mass_g_mol,
+                s.viscosity_pa_s,
+                s.gamma
+            );
+        },
+        nb::arg("altitude_m"),
+        nb::arg("sea_level_temperature_k") = 288.15,
+        nb::arg("sea_level_pressure_pa") = 101325.0,
+        nb::arg("density_scale") = 1.0,
+        nb::arg("upper_air_density_scale") = 1.0,
+        nb::arg("f107_sfu") = 150.0,
+        nb::arg("ap_index") = 15.0
+    );
+    m.def(
+        "evaluate_launch_commit_criteria",
+        [](double gw, double us, double qa, double hs, bool asds) {
+            const auto ev = atmo::evaluate_launch_commit_criteria(gw, us, qa, hs, asds);
+            return std::make_tuple(
+                ev.go_for_launch,
+                ev.ground_wind_ok,
+                ev.upper_shear_ok,
+                ev.max_q_alpha_ok,
+                ev.sea_state_ok,
+                ev.min_margin
+            );
+        },
+        nb::arg("ground_wind_m_s"),
+        nb::arg("upper_wind_shear_m_s"),
+        nb::arg("predicted_max_q_alpha_kpa_deg"),
+        nb::arg("sea_state_hs_m") = 0.0,
+        nb::arg("asds_recovery") = false
+    );
+
+    // --- L15.5 Deterministic Philox4x64-10 PRNG ---
+    nb::class_<rng::Philox4x64Rng>(m, "Philox4x64RngCpp")
+        .def(
+            nb::init<std::uint64_t, std::uint64_t>(),
+            nb::arg("seed") = 0ULL,
+            nb::arg("stream_id") = 0ULL
+        )
+        .def("reset", &rng::Philox4x64Rng::reset, nb::arg("seed"), nb::arg("stream_id") = 0ULL)
+        .def("next_u64", &rng::Philox4x64Rng::next_u64)
+        .def("next_uniform", &rng::Philox4x64Rng::next_uniform)
+        .def("next_normal", &rng::Philox4x64Rng::next_normal);
+
+    // --- B11 / L11.1-L11.6 Authoritative C++20 6DOF Stage-2 UPFG + SPOUA Deorbit ---
+    m.def(
+        "evaluate_stage2_6dof_upfg",
+        [](nb::handle pos_sep, nb::handle vel_sep, nb::dict cfg_dict) {
+            orbit::Stage2UpfgConfigCpp cfg{};
+            auto get_d = [&](const char* key, double& dst) {
+                if (cfg_dict.contains(key)) dst = nb::cast<double>(cfg_dict[key]);
+            };
+            auto get_b = [&](const char* key, bool& dst) {
+                if (cfg_dict.contains(key)) dst = nb::cast<bool>(cfg_dict[key]);
+            };
+            get_d("dry_mass_kg", cfg.dry_mass_kg);
+            get_d("propellant_mass_kg", cfg.propellant_mass_kg);
+            get_d("payload_mass_kg", cfg.payload_mass_kg);
+            get_d("fairing_mass_kg", cfg.fairing_mass_kg);
+            get_d("fairing_jettison_min_alt_m", cfg.fairing_jettison_min_alt_m);
+            get_d("fairing_max_heat_flux_w_m2", cfg.fairing_max_heat_flux_w_m2);
+            get_d("fairing_max_q_pa", cfg.fairing_max_q_pa);
+            get_d("vacuum_thrust_n", cfg.vacuum_thrust_n);
+            get_d("vacuum_isp_s", cfg.vacuum_isp_s);
+            get_d("nozzle_exit_area_m2", cfg.nozzle_exit_area_m2);
+            get_d("body_radius_m", cfg.body_radius_m);
+            get_d("body_length_m", cfg.body_length_m);
+            get_d("target_altitude_m", cfg.target_altitude_m);
+            get_d("altitude_tolerance_m", cfg.altitude_tolerance_m);
+            get_d("target_inclination_deg", cfg.target_inclination_deg);
+            get_d("ignition_coast_s", cfg.ignition_coast_s);
+            get_d("max_axial_g", cfg.max_axial_g);
+            get_d("chilldown_mass_per_burn_kg", cfg.chilldown_mass_per_burn_kg);
+            get_d("mli_boiloff_kg_s", cfg.mli_boiloff_kg_s);
+            get_d("unusable_fpr_kg", cfg.unusable_fpr_kg);
+            get_d("passivation_vent_dv_m_s", cfg.passivation_vent_dv_m_s);
+            get_d("payload_sep_dv_m_s", cfg.payload_sep_dv_m_s);
+            get_d("deorbit_target_perigee_m", cfg.deorbit_target_perigee_m);
+            get_d("f107_sfu", cfg.f107_sfu);
+            get_d("ap_index", cfg.ap_index);
+            get_d("launch_latitude_deg", cfg.launch_latitude_deg);
+            get_d("launch_longitude_deg", cfg.launch_longitude_deg);
+            get_d("epoch_gmst_rad", cfg.epoch_gmst_rad);
+            get_b("execute_controlled_deorbit", cfg.execute_controlled_deorbit);
+            get_d("replay_post_sep_duration_s", cfg.replay_post_sep_duration_s);
+            get_d("replay_hz", cfg.replay_hz);
+
+            const auto r = orbit::evaluate_stage2_6dof_upfg_cpp(
+                read_vec<3>(pos_sep), read_vec<3>(vel_sep), cfg
+            );
+            nb::dict out;
+            out["orbit_inserted"] = r.orbit_inserted;
+            out["target_altitude_km"] = r.target_altitude_km;
+            out["payload_mass_kg"] = r.payload_mass_kg;
+            out["burn1_duration_s"] = r.burn1_duration_s;
+            out["burn2_duration_s"] = r.burn2_duration_s;
+            out["coast_duration_s"] = r.coast_duration_s;
+            out["transfer_perigee_km"] = r.transfer_perigee_km;
+            out["transfer_apogee_km"] = r.transfer_apogee_km;
+            out["final_perigee_km"] = r.final_perigee_km;
+            out["final_apogee_km"] = r.final_apogee_km;
+            out["mean_radius_altitude_km"] = r.mean_radius_altitude_km;
+            out["mean_eccentricity"] = r.mean_eccentricity;
+            out["inclination_deg"] = r.inclination_deg;
+            out["inclination_error_deg"] = r.inclination_error_deg;
+            out["nodal_period_s"] = r.nodal_period_s;
+            out["circular_speed_m_s"] = r.circular_speed_m_s;
+            out["circularization_dv_m_s"] = r.circularization_dv_m_s;
+            out["upper_propellant_remaining_kg"] = r.upper_propellant_remaining_kg;
+            out["peak_axial_g"] = r.peak_axial_g;
+            out["max_tvc_gimbal_deg"] = r.max_tvc_gimbal_deg;
+            out["max_attitude_err_deg"] = r.max_attitude_err_deg;
+            out["boiloff_lost_kg"] = r.boiloff_lost_kg;
+            out["chilldown_used_kg"] = r.chilldown_used_kg;
+            out["drag_dv_loss_m_s"] = r.drag_dv_loss_m_s;
+            out["backpressure_dv_loss_m_s"] = r.backpressure_dv_loss_m_s;
+            out["fairing_jettisoned"] = r.fairing_jettisoned;
+            out["fairing_jettison_alt_km"] = r.fairing_jettison_alt_km;
+            out["fairing_jettison_heat_flux_w_m2"] = r.fairing_jettison_heat_flux_w_m2;
+            out["fairing_jettison_q_pa"] = r.fairing_jettison_q_pa;
+            out["min_fairing_payload_clearance_m"] = r.min_fairing_payload_clearance_m;
+            out["deorbit_completed"] = r.deorbit_completed;
+            out["deorbit_burn_duration_s"] = r.deorbit_burn_duration_s;
+            out["deorbit_propellant_kg"] = r.deorbit_propellant_kg;
+            out["deorbit_dv_m_s"] = r.deorbit_dv_m_s;
+            out["entry_interface_120km_fpa_deg"] = r.entry_interface_120km_fpa_deg;
+            out["entry_interface_speed_m_s"] = r.entry_interface_speed_m_s;
+            out["spoua_splashdown_lat_deg"] = r.spoua_splashdown_lat_deg;
+            out["spoua_splashdown_lon_deg"] = r.spoua_splashdown_lon_deg;
+            out["spoua_footprint_3sigma_km"] = r.spoua_footprint_3sigma_km;
+            out["casualty_expectation_ec"] = r.casualty_expectation_ec;
+            nb::list samps;
+            for (std::size_t i = 0; i < r.n_replay_samples; ++i) {
+                const auto& sp = r.replay_samples[i];
+                samps.append(std::make_tuple(
+                    sp.time_since_sep_s,
+                    std::make_tuple(sp.pos_enu_m[0], sp.pos_enu_m[1], sp.pos_enu_m[2]),
+                    std::make_tuple(
+                        sp.quat_wxyz[0], sp.quat_wxyz[1], sp.quat_wxyz[2], sp.quat_wxyz[3]
+                    ),
+                    sp.engine_lit
+                ));
+            }
+            out["replay_samples"] = samps;
+            return out;
+        },
+        nb::arg("pos_sep_enu_m"),
+        nb::arg("vel_sep_enu_m_s"),
+        nb::arg("config") = nb::dict()
+    );
 
     // --- Atmosphere & Wind LUTs ---
     nb::class_<atmo::AtmosphereLUTCORE>(m, "AtmosphereLUTCORE")
         .def(
-            nb::init<double, double, double, double, double>(),
+            nb::init<double, double, double, double, double, bool, double, double>(),
             nb::arg("sea_level_temperature_k") = 288.15,
             nb::arg("sea_level_pressure_pa") = 101325.0,
             nb::arg("density_scale") = 1.0,
             nb::arg("upper_air_density_scale") = 1.0,
-            nb::arg("step_m") = 100.0
+            nb::arg("step_m") = 100.0,
+            nb::arg("use_v70_nrlmsise00") = false,
+            nb::arg("f107_sfu") = 150.0,
+            nb::arg("ap_index") = 15.0
         )
         .def("at", [](const atmo::AtmosphereLUTCORE& self, double h) {
             const Vec3 v = self.at(h);
@@ -204,6 +437,21 @@ NB_MODULE(_dm100_cpp, m) {
              double>())
         .def("at", [](const atmo::Wind3DLUTCORE& self, double h, double t) {
             const Vec3 v = self.at(h, t);
+            return std::make_tuple(v[0], v[1], v[2]);
+        })
+        .def(
+            "set_spatial_site2",
+            &atmo::Wind3DLUTCORE::set_spatial_site2,
+            nb::arg("enabled"),
+            nb::arg("site2_x_m"),
+            nb::arg("site2_y_m"),
+            nb::arg("site2_surface_wx_m_s"),
+            nb::arg("site2_surface_wy_m_s"),
+            nb::arg("use_monin_obukhov_bl") = false,
+            nb::arg("surface_roughness_z0_m") = 0.03
+        )
+        .def("at_spatial", [](const atmo::Wind3DLUTCORE& self, nb::handle p, double t) {
+            const Vec3 v = self.at_spatial(read_vec<3>(p), t);
             return std::make_tuple(v[0], v[1], v[2]);
         });
 

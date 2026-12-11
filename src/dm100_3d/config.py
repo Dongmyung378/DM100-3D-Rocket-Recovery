@@ -190,6 +190,12 @@ class UpperStageConfig:
     use_peg_guidance: bool = False
     max_axial_g: float = 4.5
     deorbit_dv_m_s: float = 0.0
+    # Milestone v7.0 Batch 7.0-A (B11, L11.1-L11.6) authoritative C++20 6DOF UPFG & SPOUA deorbit
+    use_v70_6dof_upfg: bool = False
+    target_inclination_deg: float = -1.0
+    execute_controlled_deorbit: bool = True
+    launch_longitude_deg: float = 0.0
+    epoch_gmst_rad: float = 0.0
 
     @property
     def total_mass_kg(self) -> float:
@@ -454,6 +460,30 @@ class DM100VehicleConfig:
             ),
         )
 
+    @classmethod
+    def dm100_r_v70(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v7.0.0 RTLS with 6DOF Stage-2 UPFG, Fairing Heat-Flux Gate & SPOUA Deorbit."""
+        base = cls.dm100_r()
+        up_kw: dict[str, object] = {"use_v70_6dof_upfg": True}
+        up_kw.update(upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v70",
+            upper_stage=replace(base.upper_stage, **up_kw),  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100_r_asds_v70(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v7.0.0 Ocean ASDS (`2,100 kg`) with 6DOF Stage-2 UPFG & SPOUA Deorbit."""
+        base = cls.dm100_r_asds()
+        up_kw: dict[str, object] = {"use_v70_6dof_upfg": True}
+        up_kw.update(upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v70",
+            upper_stage=replace(base.upper_stage, **up_kw),  # type: ignore[arg-type]
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DualTankGeometry:
@@ -644,6 +674,13 @@ class PhysicsV2Config:
     chopstick_capture_radius_m: float = 2.40
     # v6.5.0 Batch 6.5-C Hardware Gear Deployment Fault Injection (plant-only; B09 wave-off)
     gear_deploy_fail: bool = False
+    # v7.0.0 Batch 7.0-A Global Geodesy, NRLMSISE-00, Wind-Frame Dryden, 24m Pusher & Philox RNG
+    use_v70_global_env: bool = False
+    launch_longitude_deg: float = 0.0
+    epoch_gmst_rad: float = 0.0
+    f107_sfu: float = 150.0
+    ap_index: float = 15.0
+    use_philox_rng: bool = False
 
     def any_enabled(self) -> bool:
         return any(
@@ -668,6 +705,7 @@ class PhysicsV2Config:
                 self.tps_thermal_enabled,
                 self.fts_corridor_enabled,
                 self.chopstick_catch_enabled,
+                self.use_v70_global_env,
             )
         )
 
@@ -906,6 +944,36 @@ class PhysicsV2Config:
             use_crush_core_gear=False,
             use_hydraulic_lockout=False,
             chopstick_catch_enabled=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100r_v70(cls, **overrides: object) -> PhysicsV2Config:
+        """v7.0.0 Batch 7.0-A: Global WGS-84 J2-J4, NRLMSISE-00, Wind-Frame Dryden & Philox."""
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            cls.full_v32(),
+            use_v70_global_env=True,
+            use_philox_rng=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100r_asds_wet_v70(
+        cls,
+        *,
+        sea_state: int = 3,
+        wave_seed: int = 31001,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v7.0.0 Batch 7.0-A Wet ASDS with Global ECEF J2-J4, NRLMSISE-00 & Wind-Frame Dryden."""
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            cls.dm100r_asds_wet_v60(sea_state=sea_state, wave_seed=wave_seed),
+            use_v70_global_env=True,
+            use_philox_rng=True,
             **overrides,  # type: ignore[arg-type]
         )
 

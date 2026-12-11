@@ -193,6 +193,13 @@ struct PlantPhysicsFlagsCpp {
     bool use_v65_thermo_prop{false};
     // v6.5.0 Batch 6.5-C Hardware Gear Deployment Fault Injection (B09 wave-off testing)
     bool gear_deploy_fail{false};
+    // v7.0.0 Batch 7.0-A Global Geodesy, NRLMSISE-00, Wind-Frame Dryden, 24m Pusher & Philox RNG
+    bool use_v70_global_env{false};
+    double launch_longitude_deg{0.0};
+    double epoch_gmst_rad{0.0};
+    double f107_sfu{150.0};
+    double ap_index{15.0};
+    bool use_philox_rng{false};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
@@ -200,7 +207,7 @@ struct PlantPhysicsFlagsCpp {
                asds_enabled || use_crush_core_gear || use_hydraulic_lockout ||
                hold_down_enabled || tower_clearance_enabled || ullage_enabled ||
                pogo_enabled || transonic_cp_jump_enabled || tps_thermal_enabled ||
-               fts_corridor_enabled || chopstick_catch_enabled;
+               fts_corridor_enabled || chopstick_catch_enabled || use_v70_global_env;
     }
 
     [[nodiscard]] bool any_v32_sensor_channels() const noexcept {
@@ -1318,7 +1325,8 @@ private:
             mp_b.cg_station_m,
             vehicle.upper_station_m,
             mp_b.inertia_diag_kg_m2,
-            vehicle.upper_sep_rel_speed_m_s
+            vehicle.upper_sep_rel_speed_m_s,
+            flags.use_v70_global_env ? 24.0 : 20.0
         );
 
         upper_attached = false;
@@ -1801,7 +1809,15 @@ private:
             last_applied_rcs_nm_ = rcs_cmd;
 
             Vec3 extra_wind{0.0, 0.0, 0.0};
-            if (has_dryden) {
+            if (flags.use_v70_global_env) {
+                const Vec3 w_sp = plant_wind->at_spatial(p_com, time_s);
+                const Vec3 w_base = plant_wind->at(p_com[2], time_s);
+                extra_wind = w_sp - w_base;
+                if (has_dryden) {
+                    const Vec3 v_rel0 = v_com - w_sp;
+                    extra_wind = extra_wind + dryden.step(p_com[2], norm3(v_rel0), dt, &v_rel0);
+                }
+            } else if (has_dryden) {
                 const Vec3 w0 = plant_wind->at(p_com[2], time_s);
                 const double v_air0 = norm3(v_com - w0);
                 extra_wind = dryden.step(p_com[2], v_air0, dt);
@@ -2540,7 +2556,19 @@ private:
             Vec3 a_cor{};
             bool has_g_step = false;
             double g_step = 0.0;
-            if (flags.earth_wgs84_j2) {
+            if (flags.use_v70_global_env) {
+                const auto lv = earth::wgs84_local_vertical_j2_j4_and_transport(
+                    p_com,
+                    v_com,
+                    timing.latitude_deg,
+                    flags.launch_longitude_deg,
+                    timing.coriolis_enabled,
+                    timing.planar_coriolis_only
+                );
+                a_cor = lv.transport_coriolis_enu_m_s2;
+                has_g_step = true;
+                g_step = lv.gravity_down_m_s2;
+            } else if (flags.earth_wgs84_j2) {
                 a_cor = earth::wgs84_coriolis_and_transport_enu(
                     p_com[2], v_com, timing.latitude_deg, timing.coriolis_enabled, timing.planar_coriolis_only
                 );

@@ -403,12 +403,13 @@ void bind_body_bridge_from_python(
     br.upper_vis_gid = nb::cast<int>(body_obj.attr("upper_vis_gid"));
 
     nb::object hull_set = body_obj.attr("hull_gids");
-    int hi = 0;
+    std::vector<int> hull_sorted;
     for (nb::handle item : hull_set) {
-        if (hi == 0) br.hull_gid_0 = nb::cast<int>(item);
-        else if (hi == 1) br.hull_gid_1 = nb::cast<int>(item);
-        ++hi;
+        hull_sorted.push_back(nb::cast<int>(item));
     }
+    std::sort(hull_sorted.begin(), hull_sorted.end());
+    if (hull_sorted.size() > 0) br.hull_gid_0 = hull_sorted[0];
+    if (hull_sorted.size() > 1) br.hull_gid_1 = hull_sorted[1];
     auto read_i4 = [](nb::handle obj) {
         nb::sequence seq = nb::cast<nb::sequence>(obj);
         return std::array<int, 4>{
@@ -640,13 +641,18 @@ public:
     void on_separation(
         double sep_time_s, const Vec3& up_pos, const Vec3& up_vel
     ) override {
+        nb::object pv2 = plant_.attr("physics_v2");
         nb::object orb = phys_mod_.attr("evaluate_upper_stage_orbit_3d")(
             nb::arg("pos_sep_enu_m") = std::make_tuple(up_pos[0], up_pos[1], up_pos[2]),
             nb::arg("vel_sep_enu_m_s") = std::make_tuple(up_vel[0], up_vel[1], up_vel[2]),
             nb::arg("latitude_deg") = plant_.attr("scenario").attr("atmosphere").attr("latitude_deg"),
             nb::arg("settings") = plant_.attr("vehicle").attr("upper_stage"),
             nb::arg("replay_hz") = plant_.attr("config").attr("replay_hz"),
-            nb::arg("use_wgs84_j2") = plant_.attr("physics_v2").attr("earth_wgs84_j2")
+            nb::arg("use_wgs84_j2") = pv2.attr("earth_wgs84_j2"),
+            nb::arg("launch_longitude_deg") = pv2.attr("launch_longitude_deg"),
+            nb::arg("epoch_gmst_rad") = pv2.attr("epoch_gmst_rad"),
+            nb::arg("f107_sfu") = pv2.attr("f107_sfu"),
+            nb::arg("ap_index") = pv2.attr("ap_index")
         );
         plant_.attr("separation_time_s") = sep_time_s;
         plant_.attr("upper_orbit_result") = orb;
@@ -826,6 +832,12 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.use_v65_numerical_hardening = gnc_v2.use_v65_numerical_hardening;
     runner.flags.use_v65_thermo_prop = gnc_v2.use_v65_thermo_prop;
     runner.flags.gear_deploy_fail = nb::cast<bool>(pv2.attr("gear_deploy_fail"));
+    runner.flags.use_v70_global_env = nb::cast<bool>(pv2.attr("use_v70_global_env"));
+    runner.flags.launch_longitude_deg = nb::cast<double>(pv2.attr("launch_longitude_deg"));
+    runner.flags.epoch_gmst_rad = nb::cast<double>(pv2.attr("epoch_gmst_rad"));
+    runner.flags.f107_sfu = nb::cast<double>(pv2.attr("f107_sfu"));
+    runner.flags.ap_index = nb::cast<double>(pv2.attr("ap_index"));
+    runner.flags.use_philox_rng = nb::cast<bool>(pv2.attr("use_philox_rng"));
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1053,16 +1065,31 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         runner.flex_settings.sep_proj_33_to_24 = {pp[0], pp[1], pp[2], pp[3]};
     }
 
-    // Bind chunked NumPy PCG64 RNG streams
+    // Bind RNG streams (L15.5 pure C++20 Philox4x64-10 when use_philox_rng=True; else chunked NumPy PCG64)
+    const bool use_philox = runner.flags.use_philox_rng;
+    const auto plant_seed_u64 =
+        static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("seed")));
+    const auto sensor_seed_u64 =
+        static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed")));
     const bool v1_mixed = (!runner.flags.sensors_v2) && (runner.plant_sensor_cfg.dropout_rate > 0.0);
-    ChunkedNumpyRng sensor_rng_stream(plant_obj.attr("sensor_rng"), v1_mixed);
-    runner.sensor_rng = &sensor_rng_stream;
+    std::unique_ptr<plant::IRngStream> sensor_rng_stream;
+    if (use_philox) {
+        sensor_rng_stream = std::make_unique<plant::PhiloxRngStream>(sensor_seed_u64, 1ULL);
+    } else {
+        sensor_rng_stream =
+            std::make_unique<ChunkedNumpyRng>(plant_obj.attr("sensor_rng"), v1_mixed);
+    }
+    runner.sensor_rng = sensor_rng_stream.get();
 
-    std::unique_ptr<ChunkedNumpyRng> dryden_rng_stream;
+    std::unique_ptr<plant::IRngStream> dryden_rng_stream;
     nb::object dry_obj = plant_obj.attr("dryden_turbulence");
     if (!dry_obj.is_none()) {
         runner.has_dryden = true;
-        dryden_rng_stream = std::make_unique<ChunkedNumpyRng>(dry_obj.attr("_rng"), false);
+        if (use_philox) {
+            dryden_rng_stream = std::make_unique<plant::PhiloxRngStream>(plant_seed_u64, 2ULL);
+        } else {
+            dryden_rng_stream = std::make_unique<ChunkedNumpyRng>(dry_obj.attr("_rng"), false);
+        }
         nb::object ds = dry_obj.attr("settings");
         plant::DrydenSettingsCpp dsc{};
         dsc.sigma_m_s = nb::cast<double>(ds.attr("sigma_m_s"));
@@ -1075,14 +1102,21 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         dsc.jet_shear_azimuth_deg = nb::cast<double>(ds.attr("jet_shear_azimuth_deg"));
         dsc.jet_shear_alt_m = nb::cast<double>(ds.attr("jet_shear_alt_m"));
         dsc.jet_shear_thickness_m = nb::cast<double>(ds.attr("jet_shear_thickness_m"));
+        dsc.use_wind_frame_v70 =
+            runner.flags.use_v70_global_env || nb::cast<bool>(ds.attr("use_wind_frame_v70"));
+        dsc.ref_span_m = nb::cast<double>(ds.attr("ref_span_m"));
         runner.dryden.init(dsc, dryden_rng_stream.get());
     }
 
-    std::unique_ptr<ChunkedNumpyRng> srp_rng_stream;
+    std::unique_ptr<plant::IRngStream> srp_rng_stream;
     nb::object srp_buf_obj = plant_obj.attr("srp_buffet_filter");
     if (!srp_buf_obj.is_none()) {
         runner.has_srp_buffet = true;
-        srp_rng_stream = std::make_unique<ChunkedNumpyRng>(srp_buf_obj.attr("_rng"), false);
+        if (use_philox) {
+            srp_rng_stream = std::make_unique<plant::PhiloxRngStream>(plant_seed_u64, 3ULL);
+        } else {
+            srp_rng_stream = std::make_unique<ChunkedNumpyRng>(srp_buf_obj.attr("_rng"), false);
+        }
         runner.srp_buffet.init(
             srp_rng_stream.get(),
             runner.srp_settings.buffet_f_low_hz,
@@ -1132,11 +1166,15 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         runner.fault_model.init(veh, fsc, az7);
     }
 
-    std::unique_ptr<ChunkedNumpyRng> sv2_rng_stream;
+    std::unique_ptr<plant::IRngStream> sv2_rng_stream;
     nb::object sv2_obj = plant_obj.attr("sensors_v2");
     if (!sv2_obj.is_none()) {
         runner.has_sensors_v2 = true;
-        sv2_rng_stream = std::make_unique<ChunkedNumpyRng>(sv2_obj.attr("_rng"), false);
+        if (use_philox) {
+            sv2_rng_stream = std::make_unique<plant::PhiloxRngStream>(sensor_seed_u64, 4ULL);
+        } else {
+            sv2_rng_stream = std::make_unique<ChunkedNumpyRng>(sv2_obj.attr("_rng"), false);
+        }
         nb::object ss = sv2_obj.attr("settings");
         plant::SensorV2SettingsCpp svs{};
         svs.imu_rate_hz = nb::cast<double>(ss.attr("imu_rate_hz"));

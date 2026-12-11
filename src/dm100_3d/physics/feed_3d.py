@@ -407,10 +407,26 @@ def separation_event_3d(
     om_b_post = om_b + d_om_b
     om_u_post = om_b + d_om_u
 
-    # Audit linear momentum conservation
+    # Audit linear & angular momentum conservation (L11.6)
     p_lin_pre = m_tot * v_stack
     p_lin_post = booster_mass_kg * v_b_post + upper_mass_kg * v_u_post
     lin_res = float(np.linalg.norm(p_lin_post - p_lin_pre))
+    v_b_rel_pre_b = np.cross(om_b, r_b_rel)
+    v_u_rel_pre_b = np.cross(om_b, r_u_rel)
+    v_b_rel_post_b = v_b_rel_pre_b - j_body_on_upper / booster_mass_kg
+    v_u_rel_post_b = v_u_rel_pre_b + j_body_on_upper / upper_mass_kg
+    l_pre = (
+        (ib + iu) * om_b
+        + np.cross(r_b_rel, booster_mass_kg * v_b_rel_pre_b)
+        + np.cross(r_u_rel, upper_mass_kg * v_u_rel_pre_b)
+    )
+    l_post = (
+        ib * om_b_post
+        + iu * om_u_post
+        + np.cross(r_b_rel, booster_mass_kg * v_b_rel_post_b)
+        + np.cross(r_u_rel, upper_mass_kg * v_u_rel_post_b)
+    )
+    ang_res = float(np.linalg.norm(l_post - l_pre))
 
     return {
         "booster_pos_enu_m": p_b,
@@ -420,6 +436,7 @@ def separation_event_3d(
         "upper_vel_enu_m_s": v_u_post,
         "upper_omega_body_rad_s": om_u_post,
         "linear_momentum_residual_kg_m_s": lin_res,
+        "angular_momentum_residual_nm_s": ang_res,
         "pulse_accel_rad_s2": float(np.linalg.norm(d_om_b) / settings.effective_duration_s),
     }
 

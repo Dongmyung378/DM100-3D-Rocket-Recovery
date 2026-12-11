@@ -119,6 +119,7 @@ from dm100_3d.physics import (
     step_flex_body_3d,
     step_stage2_plume_impingement_3d,
     wgs84_coriolis_and_transport_enu,
+    wgs84_local_vertical_j2_j4_and_transport,
     wgs84_normal_gravity,
 )
 from dm100_3d.physics.faults_3d import default_engine_mask_for_count
@@ -193,7 +194,17 @@ class MuJoCoPlant3D:
         self.physics_v2 = self.config.physics_v2
         pv2 = self.physics_v2
 
-        self.atmo_lut = AtmosphereLUT(self.scenario.atmosphere, step_m=100.0)
+        atmo_cfg = (
+            replace(
+                self.scenario.atmosphere,
+                use_v70_nrlmsise00=True,
+                f107_sfu=pv2.f107_sfu,
+                ap_index=pv2.ap_index,
+            )
+            if pv2.use_v70_global_env
+            else self.scenario.atmosphere
+        )
+        self.atmo_lut = AtmosphereLUT(atmo_cfg, step_m=100.0)
         self.wind_lut = Wind3DLUT(self.scenario.wind, forecast=False)
         self.feed_settings = (
             FeedSettings.dual_tank_v2(pv2.dual_tank_geometry)
@@ -234,6 +245,7 @@ class MuJoCoPlant3D:
             jet_shear_azimuth_deg=pv2.jet_shear_azimuth_deg,
             jet_shear_alt_m=pv2.jet_shear_alt_m,
             jet_shear_thickness_m=pv2.jet_shear_thickness_m,
+            use_wind_frame_v70=pv2.use_v70_global_env,
         )
         self.dryden_turbulence = (
             DrydenTurbulence3D(seed=self.config.seed, settings=self.dryden_settings)
@@ -265,7 +277,8 @@ class MuJoCoPlant3D:
             else None
         )
         self.separation_settings = Separation3DSettings(
-            relative_axial_speed_m_s=self.vehicle.upper_stage.separation_rel_speed_m_s
+            relative_axial_speed_m_s=self.vehicle.upper_stage.separation_rel_speed_m_s,
+            application_station_m=24.0 if pv2.use_v70_global_env else 20.0,
         )
         self._stage2_plume_state: Stage2PlumeState3D = Stage2PlumeState3D()
         self.sep_clearance_at_s2_ignition_m: float = 0.0
@@ -1305,6 +1318,10 @@ class MuJoCoPlant3D:
             settings=self.vehicle.upper_stage,
             replay_hz=self.config.replay_hz,
             use_wgs84_j2=pv2.earth_wgs84_j2,
+            launch_longitude_deg=pv2.launch_longitude_deg,
+            epoch_gmst_rad=pv2.epoch_gmst_rad,
+            f107_sfu=pv2.f107_sfu,
+            ap_index=pv2.ap_index,
         )
         self.separation_record = {
             "time_s": self.time_s,
@@ -1801,7 +1818,28 @@ class MuJoCoPlant3D:
             self._last_applied_rcs_nm = (float(rcs_cmd[0]), float(rcs_cmd[1]), float(rcs_cmd[2]))
 
             extra_wind = (0.0, 0.0, 0.0)
-            if self.dryden_turbulence is not None:
+            if pv2.use_v70_global_env:
+                wx_sp, wy_sp, wz_sp = self.wind_lut.at_spatial(
+                    (float(p_com[0]), float(p_com[1]), float(p_com[2])), self.time_s
+                )
+                wx_b, wy_b, wz_b = self.wind_lut.at(float(p_com[2]), self.time_s)
+                ex_x, ex_y, ex_z = wx_sp - wx_b, wy_sp - wy_b, wz_sp - wz_b
+                if self.dryden_turbulence is not None:
+                    dvx0 = float(v_com[0]) - wx_sp
+                    dvy0 = float(v_com[1]) - wy_sp
+                    dvz0 = float(v_com[2]) - wz_sp
+                    v_air0 = sqrt(dvx0 * dvx0 + dvy0 * dvy0 + dvz0 * dvz0)
+                    dg = self.dryden_turbulence.step(
+                        altitude_m=float(p_com[2]),
+                        airspeed_m_s=v_air0,
+                        dt_s=dt,
+                        vel_rel_enu_m_s=(dvx0, dvy0, dvz0),
+                    )
+                    ex_x += dg[0]
+                    ex_y += dg[1]
+                    ex_z += dg[2]
+                extra_wind = (ex_x, ex_y, ex_z)
+            elif self.dryden_turbulence is not None:
                 wx0, wy0, wz0 = self.wind_lut.at(float(p_com[2]), self.time_s)
                 dvx0 = float(v_com[0]) - wx0
                 dvy0 = float(v_com[1]) - wy0
@@ -2762,7 +2800,16 @@ class MuJoCoPlant3D:
                 )
 
             # Pad hold-down before TWR > 1 & Coriolis / gravity
-            if pv2.earth_wgs84_j2:
+            if pv2.use_v70_global_env:
+                g_step, a_cor, _, _ = wgs84_local_vertical_j2_j4_and_transport(
+                    pos_enu_m=p_com,
+                    vel_enu_m_s=v_com,
+                    launch_latitude_deg=self.scenario.atmosphere.latitude_deg,
+                    launch_longitude_deg=pv2.launch_longitude_deg,
+                    coriolis_enabled=self.scenario.atmosphere.coriolis_enabled,
+                    planar_coriolis_only=self.scenario.atmosphere.planar_coriolis_only,
+                )
+            elif pv2.earth_wgs84_j2:
                 a_cor = wgs84_coriolis_and_transport_enu(
                     altitude_m=float(p_com[2]),
                     vel_enu_m_s=v_com,
@@ -4021,6 +4068,46 @@ class MuJoCoPlant3D:
                     "deorbit_propellant_kg": self.upper_orbit_result.deorbit_propellant_kg,
                     "peak_axial_g": self.upper_orbit_result.peak_axial_g,
                     "replay_samples_count": len(self.upper_orbit_result.replay_samples),
+                    **(
+                        {
+                            "payload_mass_kg": self.upper_orbit_result.payload_mass_kg,
+                            "burn2_duration_s": self.upper_orbit_result.burn2_duration_s,
+                            "coast_duration_s": self.upper_orbit_result.coast_duration_s,
+                            "nodal_period_s": self.upper_orbit_result.nodal_period_s,
+                            "inclination_error_deg": self.upper_orbit_result.inclination_error_deg,
+                            "boiloff_lost_kg": self.upper_orbit_result.boiloff_lost_kg,
+                            "chilldown_used_kg": self.upper_orbit_result.chilldown_used_kg,
+                            "drag_dv_loss_m_s": self.upper_orbit_result.drag_dv_loss_m_s,
+                            "backpressure_dv_loss_m_s": (
+                                self.upper_orbit_result.backpressure_dv_loss_m_s
+                            ),
+                            "fairing_jettison_alt_km": (
+                                self.upper_orbit_result.fairing_jettison_alt_km
+                            ),
+                            "fairing_jettison_heat_flux_w_m2": (
+                                self.upper_orbit_result.fairing_jettison_heat_flux_w_m2
+                            ),
+                            "min_fairing_payload_clearance_m": (
+                                self.upper_orbit_result.min_fairing_payload_clearance_m
+                            ),
+                            "deorbit_completed": self.upper_orbit_result.deorbit_completed,
+                            "deorbit_burn_duration_s": (
+                                self.upper_orbit_result.deorbit_burn_duration_s
+                            ),
+                            "deorbit_dv_m_s": self.upper_orbit_result.deorbit_dv_m_s,
+                            "entry_interface_120km_fpa_deg": (
+                                self.upper_orbit_result.entry_interface_120km_fpa_deg
+                            ),
+                            "spoua_footprint_3sigma_km": (
+                                self.upper_orbit_result.spoua_footprint_3sigma_km
+                            ),
+                            "casualty_expectation_ec": (
+                                self.upper_orbit_result.casualty_expectation_ec
+                            ),
+                        }
+                        if self.vehicle.upper_stage.use_v70_6dof_upfg
+                        else {}
+                    ),
                 }
                 if self.upper_orbit_result is not None
                 else None
