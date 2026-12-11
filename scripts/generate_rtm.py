@@ -197,8 +197,8 @@ def main(argv: list[str] | None = None) -> int:
 
     summary, md = build_rtm(args.req_yaml, args.tests_dir)
     args.out_md.parent.mkdir(parents=True, exist_ok=True)
-    args.out_md.write_text(md, encoding="utf-8")
-    args.out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    args.out_md.write_text(md, encoding="utf-8", newline="\n")
+    args.out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(
         f"[RTM] {summary['covered_requirements']}/{summary['total_requirements']} "
         f"({summary['coverage_pct']:.1f}%) -> {args.out_md}"

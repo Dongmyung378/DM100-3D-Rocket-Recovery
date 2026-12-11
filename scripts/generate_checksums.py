@@ -10,8 +10,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+_TEXT_SUFFIXES = {".md", ".json", ".yaml", ".yml", ".txt", ".tex", ".py", ".cff", ".csv"}
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
+    if path.suffix.lower() in _TEXT_SUFFIXES:
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        h.update(data)
+        return h.hexdigest()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65_536), b""):
             h.update(chunk)
@@ -31,7 +38,7 @@ def generate_manifest(targets: list[Path], out_file: Path, *, root: Path = REPO_
             rel = f.resolve().relative_to(root.resolve()).as_posix()
             entries.append(f"{sha256_file(f)}  {rel}")
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("\n".join(entries) + "\n", encoding="utf-8")
+    out_file.write_text("\n".join(entries) + "\n", encoding="utf-8", newline="\n")
     print(f"[CHECKSUMS] Wrote {len(entries)} entries to {out_file}")
     return len(entries)
 
