@@ -729,6 +729,10 @@ public:
     static constexpr double kStefanBoltzmann = 5.670374419e-8;
     double temp_base_k{288.15};
     double temp_nozzle_k{288.15};
+    double temp_nozzle_center_k{288.15};
+    double temp_nozzle_outer_k{288.15};
+    double temp_chamber_center_k{288.15};
+    double temp_chamber_outer_k{288.15};
     double temp_fin_le_k{288.15};
     double temp_interstage_k{288.15};
     double temp_tank_wall_k{288.15};
@@ -738,12 +742,17 @@ public:
     double peak_interstage_k{288.15};
     double peak_tank_wall_k{288.15};
     double total_heat_load_j_m2{0.0};
+    double last_regen_cool_w_m2{0.0};
     double meco_soak_timer_s{1e6};
     bool engine_was_hot{false};
 
     void reset(double t_init_k = 288.15) noexcept {
         temp_base_k = t_init_k;
         temp_nozzle_k = t_init_k;
+        temp_nozzle_center_k = t_init_k;
+        temp_nozzle_outer_k = t_init_k;
+        temp_chamber_center_k = t_init_k;
+        temp_chamber_outer_k = t_init_k;
         temp_fin_le_k = t_init_k;
         temp_interstage_k = t_init_k;
         temp_tank_wall_k = t_init_k;
@@ -753,6 +762,7 @@ public:
         peak_interstage_k = t_init_k;
         peak_tank_wall_k = t_init_k;
         total_heat_load_j_m2 = 0.0;
+        last_regen_cool_w_m2 = 0.0;
         meco_soak_timer_s = 1e6;
         engine_was_hot = false;
     }
@@ -768,7 +778,10 @@ public:
         bool upper_attached,
         double fin_extension,
         double h_noz_m,
-        double s2_plume_heat_w_m2
+        double s2_plume_heat_w_m2,
+        double alpha_deg = 0.0,
+        double fin_defl_max_rad = 0.0,
+        int active_engines = 7
     ) noexcept {
         const auto sstep = [](double x) noexcept -> double {
             const double u = clamp_val(x, 0.0, 1.0);
@@ -778,12 +791,21 @@ public:
         const double m = std::max(0.0, mach);
         const double q_dyn = std::max(0.0, q_pa);
         const double thr = clamp_val(throttle_total, 0.0, 1.0);
+        const double alpha_abs = clamp_val(std::abs(alpha_deg), 0.0, 45.0);
+        const double fin_defl = clamp_val(std::abs(fin_defl_max_rad), 0.0, 0.60);
+        const int n_act = (thr > 0.02) ? std::clamp(active_engines, 1, 7) : 0;
+
         const auto rg = compute_real_gas_stagnation(m, t_a, p_amb_pa);
         const double t_aw = clamp_val(t_a * (1.0 + 0.445 * (rg.gamma_eff - 1.0) * m * m), 180.0, 3'500.0);
         const double ta4 = t_a * t_a * t_a * t_a;
-        const double h_conv = 0.11 * std::sqrt(q_dyn);
+        const double h_turb = 0.11 * std::sqrt(q_dyn);
 
-        const double q_aero = std::max(0.0, heat_flux_w_m2) * (1.0 + 1.5 * sstep((m - 0.8) / 1.2));
+        // L4.1: Unified hot-wall Stanton/Eckert convective film coefficient (zero double-counting,
+        // strict 2nd-law compliance: q_aero_i = h_eff_i * (t_aw - t_i) vanishes at t_i == t_aw).
+        const double dt_aw_ref = std::max(t_aw - 288.15, 280.0);
+        const double h_stag =
+            (std::max(0.0, heat_flux_w_m2) / dt_aw_ref) * sstep((t_aw - t_a) / 120.0);
+
         const double q_plume_rad = 42'000.0 * thr;
         double q_srp_recirc = 0.0;
         if ((!upper_attached) && thr > 0.01 && m > 0.8 && q_dyn > 1.0) {
@@ -796,64 +818,102 @@ public:
                 165'000.0 * std::min(1.0, thr / 0.14) * std::exp(-std::max(0.0, h_noz_m) / 4.2);
         }
 
-        // Zone 1: Base Heat Shield
-        const double q_in_base = q_aero + q_plume_rad + q_srp_recirc + q_ge_recirc;
-        total_heat_load_j_m2 += q_in_base * dt_s;
+        // Zone 1: Base Heat Shield / Aft Skirt
+        const double phi_base = 1.0 + 1.5 * sstep((m - 0.8) / 1.2);
         const double t1 = temp_base_k;
+        const double q_aero_1 = (h_turb + phi_base * h_stag) * (t_aw - t1);
+        const double q_ext_1 =
+            (q_plume_rad + q_srp_recirc + q_ge_recirc) * clamp_val((3'350.0 - t1) / 3'060.0, 0.0, 1.0);
+        total_heat_load_j_m2 += (std::max(0.0, q_aero_1) + q_ext_1) * dt_s;
         const double q_rad1 = 0.85 * kStefanBoltzmann * (t1 * t1 * t1 * t1 - ta4);
-        const double q_conv1 = h_conv * (t1 - t_aw);
-        temp_base_k = clamp_val(t1 + ((q_in_base - q_rad1 - q_conv1) / 18'500.0) * dt_s, 180.0, 3'500.0);
+        temp_base_k = clamp_val(t1 + ((q_aero_1 + q_ext_1 - q_rad1) / 18'500.0) * dt_s, 180.0, 3'500.0);
         if (temp_base_k > peak_base_k) peak_base_k = temp_base_k;
 
-        // Zone 2: Regenerative Nozzle Rim + Post-MECO Soakback
-        if (thr > 0.02) {
+        // Zone 2 (L4.2): Coupled Bartz inner chamber wall + active CH4 regen channel +
+        // separate center vs outer-ring exterior nozzle nodes + energy-conserving soakback.
+        if (n_act > 0) {
             engine_was_hot = true;
             meco_soak_timer_s = 0.0;
         } else if (engine_was_hot) {
             meco_soak_timer_s += dt_s;
         }
-        const double q_soak =
-            (engine_was_hot && thr <= 0.02) ? (38'000.0 * std::exp(-meco_soak_timer_s / 18.0)) : 0.0;
-        const double q_regen_cool = (thr > 0.02) ? (95.0 * (temp_nozzle_k - 780.0)) : 0.0;
-        const double q_in_noz = 1.18 * q_aero + 0.65 * q_srp_recirc + 1.10 * q_ge_recirc + q_soak;
-        const double t2 = temp_nozzle_k;
-        const double q_rad2 = 0.82 * kStefanBoltzmann * (t2 * t2 * t2 * t2 - ta4);
-        const double q_conv2 = 0.90 * h_conv * (t2 - t_aw);
-        temp_nozzle_k = clamp_val(
-            t2 + ((q_in_noz - q_rad2 - q_conv2 - q_regen_cool) / 21'000.0) * dt_s, 180.0, 3'500.0
-        );
+        const double per_eng_thr =
+            (n_act > 0) ? clamp_val(thr * 7.0 / static_cast<double>(n_act), 0.0, 1.0) : 0.0;
+        const double th_center = (n_act > 0) ? per_eng_thr : 0.0;
+        const double th_outer = (n_act >= 2) ? per_eng_thr : 0.0;
+
+        auto step_nozzle_pair = [&](double& t_ch, double& t_ext, double th_eng) noexcept -> double {
+            double h_bartz = 0.0;
+            double h_regen = 0.0;
+            double q_ext_cool = 0.0;
+            if (th_eng > 0.02) {
+                const double p_pow = std::pow(th_eng, 0.80);
+                h_bartz = (1'850'000.0 / 2'600.0) * p_pow;
+                h_regen = 2'650.0 * p_pow;
+                q_ext_cool = 45.0 * std::pow(th_eng, 0.60) * std::max(0.0, t_ext - 220.0);
+            }
+            constexpr double kCondCh = 90.0;
+            const double a_ch = (h_bartz + h_regen + kCondCh) / 28'000.0;
+            const double b_ch = (h_bartz * 3'350.0 + h_regen * 125.0 + kCondCh * t_ext) / 28'000.0;
+            const double t_ch_next =
+                clamp_val((t_ch + dt_s * b_ch) / (1.0 + dt_s * a_ch), 180.0, 3'500.0);
+            const double q_regen_now = h_regen * std::max(0.0, t_ch_next - 125.0);
+            const double q_cond_ext = kCondCh * (t_ch_next - t_ext);
+
+            const double q_aero_n = (0.90 * h_turb + 1.18 * phi_base * h_stag) * (t_aw - t_ext);
+            const double q_ext_n =
+                (0.65 * q_srp_recirc + 1.10 * q_ge_recirc) *
+                clamp_val((3'350.0 - t_ext) / 3'060.0, 0.0, 1.0);
+            const double q_rad_n =
+                0.82 * kStefanBoltzmann * (t_ext * t_ext * t_ext * t_ext - ta4);
+            t_ch = t_ch_next;
+            t_ext = clamp_val(
+                t_ext + ((q_aero_n + q_ext_n + q_cond_ext - q_rad_n - q_ext_cool) / 21'000.0) * dt_s,
+                180.0,
+                3'500.0
+            );
+            return q_regen_now + q_ext_cool;
+        };
+
+        const double q_reg_c = step_nozzle_pair(temp_chamber_center_k, temp_nozzle_center_k, th_center);
+        const double q_reg_o = step_nozzle_pair(temp_chamber_outer_k, temp_nozzle_outer_k, th_outer);
+        last_regen_cool_w_m2 = std::max(q_reg_c, q_reg_o);
+        temp_nozzle_k = std::max(temp_nozzle_center_k, temp_nozzle_outer_k);
         if (temp_nozzle_k > peak_nozzle_k) peak_nozzle_k = temp_nozzle_k;
 
-        // Zone 3: Forged Ti-6Al-4V Grid-Fin Leading Edge
+        // Zone 3: Forged Ti-6Al-4V Grid-Fin Leading Edge (thin-LE intensification + AoA/deflection)
         const double f_dep = (!upper_attached) ? clamp_val(fin_extension, 0.0, 1.0) : 0.0;
-        const double q_in_fin =
-            (1.65 * std::max(0.0, heat_flux_w_m2) * (1.0 + 0.9 * sstep((m - 0.8) / 1.4))) * f_dep;
+        const double phi_fin =
+            f_dep * (2.60 + 0.90 * sstep((m - 0.8) / 1.4)) *
+            (1.0 + 0.012 * std::min(alpha_abs, 30.0) + 0.35 * std::min(fin_defl, 0.45));
+        const double h_turb_fin = 0.14 * std::sqrt(q_dyn) * (0.25 + 0.75 * f_dep);
         const double t3 = temp_fin_le_k;
+        const double q_aero_3 = (h_turb_fin + phi_fin * h_stag) * (t_aw - t3);
         const double q_rad3 = 0.78 * kStefanBoltzmann * (t3 * t3 * t3 * t3 - ta4);
-        const double q_conv3 = (0.14 * std::sqrt(q_dyn) * (0.25 + 0.75 * f_dep)) * (t3 - t_aw);
-        temp_fin_le_k =
-            clamp_val(t3 + ((q_in_fin - q_rad3 - q_conv3) / 22'000.0) * dt_s, 180.0, 3'500.0);
+        temp_fin_le_k = clamp_val(t3 + ((q_aero_3 - q_rad3) / 22'000.0) * dt_s, 180.0, 3'500.0);
         if (temp_fin_le_k > peak_fin_le_k) peak_fin_le_k = temp_fin_le_k;
 
         // Zone 4: Stage 1 Upper Interstage Rim + Stage 2 Plume Heating
-        const double q_in_is =
-            ((!upper_attached) ? 0.32 : 0.25) * std::max(0.0, heat_flux_w_m2) +
-            std::max(0.0, s2_plume_heat_w_m2);
+        const double phi_is =
+            ((!upper_attached) ? 0.32 : 0.25) * (1.0 + 0.010 * std::min(alpha_abs, 30.0));
         const double t4_n = temp_interstage_k;
+        const double q_aero_4 = (0.65 * h_turb + phi_is * h_stag) * (t_aw - t4_n);
+        const double q_s2_in =
+            std::max(0.0, s2_plume_heat_w_m2) * clamp_val((3'350.0 - t4_n) / 3'060.0, 0.0, 1.0);
         const double q_rad4 = 0.85 * kStefanBoltzmann * (t4_n * t4_n * t4_n * t4_n - ta4);
-        const double q_conv4 = 0.65 * h_conv * (t4_n - t_aw);
         temp_interstage_k =
-            clamp_val(t4_n + ((q_in_is - q_rad4 - q_conv4) / 14'000.0) * dt_s, 180.0, 3'500.0);
+            clamp_val(t4_n + ((q_aero_4 + q_s2_in - q_rad4) / 14'000.0) * dt_s, 180.0, 3'500.0);
         if (temp_interstage_k > peak_interstage_k) peak_interstage_k = temp_interstage_k;
 
-        // Zone 5: Forward Tank Wall / Ascent Fairing Skin
-        const double q_in_tw = (upper_attached ? 0.55 : 0.42) * std::max(0.0, heat_flux_w_m2);
+        // Zone 5: Forward Tank Wall / Ascent Fairing Skin (cryogenic internal sink)
+        const double phi_tw =
+            (upper_attached ? 0.55 : 0.42) * (1.0 + 0.015 * std::min(alpha_abs, 30.0));
         const double t5 = temp_tank_wall_k;
+        const double q_aero_5 = (0.80 * h_turb + phi_tw * h_stag) * (t_aw - t5);
         const double q_rad5 = 0.80 * kStefanBoltzmann * (t5 * t5 * t5 * t5 - ta4);
-        const double q_conv5 = 0.80 * h_conv * (t5 - t_aw);
-        const double q_cryo5 = 1.65 * (t5 - 102.0);
+        const double q_cryo5 = 1.65 * std::max(0.0, t5 - 102.0);
         temp_tank_wall_k = clamp_val(
-            t5 + ((q_in_tw - q_rad5 - q_conv5 - q_cryo5) / 16'000.0) * dt_s, 180.0, 3'500.0
+            t5 + ((q_aero_5 - q_rad5 - q_cryo5) / 16'000.0) * dt_s, 180.0, 3'500.0
         );
         if (temp_tank_wall_k > peak_tank_wall_k) peak_tank_wall_k = temp_tank_wall_k;
 

@@ -20,6 +20,7 @@
 #include "dm100/abi/wire_types.hpp"
 #include "dm100/coords.hpp"
 #include "dm100/earth_wgs84.hpp"
+#include "dm100/forces_3d.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/srp_ge_feed.hpp"
 
@@ -515,9 +516,26 @@ public:
         for (std::size_t i = 0; i < 7; ++i) {
             const double eff_i = engine_throttles[i] * s.engine_thrust_bias_7[i];
             eff_thr_sum += eff_i;
-            const double t_i = eff_i * t_one_full;
+            double t_i = 0.0;
+            double fl_i = 0.0;
+            if (vehicle.use_v60_core_physics) {
+                const auto eng_o = forces::compute_single_engine_thrust_v60(
+                    eff_i,
+                    ambient_pressure_pa,
+                    vehicle.sea_level_thrust_n,
+                    vehicle.nozzle_exit_area_m2,
+                    vehicle.sea_level_isp_s,
+                    thrust_scale,
+                    delivered_ratio
+                );
+                t_i = eng_o.thrust_n;
+                fl_i = eng_o.flow_kg_s;
+            } else {
+                t_i = eff_i * t_one_full;
+                fl_i = eff_i * flow_one_full;
+            }
             total_thrust += t_i;
-            total_flow += eff_i * flow_one_full;
+            total_flow += fl_i;
             ratios_7[i] = std::max(0.0, eff_i * delivered_ratio);
 
             const double nx_i = abi::kEngineNozzleXyM[i][0];

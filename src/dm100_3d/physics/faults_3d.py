@@ -21,7 +21,7 @@ from math import cos, exp, hypot, pi, radians, sin
 import numpy as np
 
 from dm100_3d.config import DM100VehicleConfig
-from dm100_3d.physics.forces_3d import compute_engine_thrust_3d
+from dm100_3d.physics.forces_3d import compute_engine_thrust_3d, compute_single_engine_thrust_v60
 
 ENGINE_RING_RADIUS_M: float = 0.92
 ENGINE_OUTER_RIM_RADIUS_M: float = 1.173
@@ -321,9 +321,22 @@ class EngineClusterFaultModel3D:
             thr_i = float(self.engine_throttles[i])
             eff_i = thr_i * bias_i
             eff_thr_sum += eff_i
-            t_i = eff_i * t_one_full
+            if self.vehicle.use_v60_core_physics:
+                pr = self.vehicle.propulsion
+                t_i, fl_i = compute_single_engine_thrust_v60(
+                    eff_i,
+                    ambient_pressure_pa,
+                    pr.sea_level_thrust_n,
+                    pr.nozzle_exit_area_m2,
+                    pr.sea_level_isp_s,
+                    thrust_scale,
+                    delivered_ratio,
+                )
+            else:
+                t_i = eff_i * t_one_full
+                fl_i = eff_i * flow_one_full
             total_thrust += t_i
-            total_flow += eff_i * flow_one_full
+            total_flow += fl_i
             # Normalized chamber pressure ratio P_c,i / P_c,full (with thrust bias & spindown)
             ratios_7.append(max(0.0, eff_i * delivered_ratio))
 

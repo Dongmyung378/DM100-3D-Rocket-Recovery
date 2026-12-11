@@ -45,6 +45,7 @@ struct TrajectoryPredParams {
     bool use_srp_iip_feedforward;
     double srp_nominal_eta;
     bool use_structural_filter;
+    bool use_v60_core_physics{false};
 };
 
 [[nodiscard]] inline double quantize_throttle_cpp(
@@ -217,8 +218,17 @@ struct TrajectoryPredParams {
                     p.engine_count,
                     p.min_engine_throttle
                 );
-                const double thrust = bb_thr * full_t;
+                double thrust = bb_thr * full_t;
                 flow = bb_thr * p.sea_level_thrust_n / (p.sea_level_isp_s * kG0);
+                if (p.use_v60_core_physics && bb_thr > 0.0) {
+                    const double th_per = clamp_val(bb_thr * (7.0 / 3.0), 0.0, 1.2);
+                    const auto eo = forces::compute_single_engine_thrust_v60(
+                        th_per, p_pa, p.sea_level_thrust_n, p.nozzle_exit_area_m2,
+                        p.sea_level_isp_s, 1.0, 1.0
+                    );
+                    thrust = 3.0 * eo.thrust_n;
+                    flow = 3.0 * eo.flow_kg_s;
+                }
                 fx += boost_dir_xy[0] * thrust;
                 fy += boost_dir_xy[1] * thrust;
                 fz += b_dir_z * thrust;
@@ -251,8 +261,18 @@ struct TrajectoryPredParams {
                 const int eb_eng = (q > 12'000.0 && raw_thr < lo3) ? 1 : 3;
                 const double e_thr =
                     quantize_throttle_cpp(raw_thr, eb_eng, p.engine_count, p.min_engine_throttle);
-                const double thrust = e_thr > 0.0 ? (e_thr * full_t) : 0.0;
+                double thrust = e_thr > 0.0 ? (e_thr * full_t) : 0.0;
                 flow = e_thr > 0.0 ? (e_thr * p.sea_level_thrust_n / (p.sea_level_isp_s * kG0)) : 0.0;
+                if (p.use_v60_core_physics && e_thr > 0.0) {
+                    const int n_e = std::clamp(eb_eng, 1, 7);
+                    const double th_per = clamp_val(e_thr * (7.0 / static_cast<double>(n_e)), 0.0, 1.2);
+                    const auto eo = forces::compute_single_engine_thrust_v60(
+                        th_per, p_pa, p.sea_level_thrust_n, p.nozzle_exit_area_m2,
+                        p.sea_level_isp_s, 1.0, 1.0
+                    );
+                    thrust = static_cast<double>(n_e) * eo.thrust_n;
+                    flow = static_cast<double>(n_e) * eo.flow_kg_s;
+                }
                 if (p.use_srp_iip_feedforward) {
                     const double body_drag_only = drag_scale_est * q * corr * p.axial_cd_descent * ax_area;
                     const double srp_mult = sys::srp_nominal_drag_multiplier(

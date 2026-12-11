@@ -98,6 +98,22 @@ def _compute_stage_sep_projection(
 
 
 _SEP_PROJ_33_TO_24: NDArray[np.float64] = _compute_stage_sep_projection(33.0, 24.0)
+_SEP_PROJ_CACHE: dict[tuple[float, float], NDArray[np.float64]] = {
+    (33.0, 24.0): _SEP_PROJ_33_TO_24,
+}
+
+
+def get_stage_sep_projection(
+    l_stack: float = 33.0, l_booster: float = 24.0
+) -> NDArray[np.float64]:
+    """Return cached exact 2x2 L2 modal projection matrix for arbitrary stack -> booster lengths."""
+    key = (round(float(l_stack), 4), round(float(l_booster), 4))
+    cached = _SEP_PROJ_CACHE.get(key)
+    if cached is not None:
+        return cached
+    p_mat = _compute_stage_sep_projection(float(l_stack), float(l_booster))
+    _SEP_PROJ_CACHE[key] = p_mat
+    return p_mat
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +194,12 @@ def compute_flex_modal_properties(
     s_cfg = settings or FlexBodySettings()
     dtg = dual_tank_geom or DualTankGeometry()
     g = vehicle.geometry
+    full_prop_ref = (
+        float(vehicle.propellant.main_propellant_kg)
+        if vehicle.use_v60_core_physics
+        else 69_500.0
+    )
+    meco_prop_ref = 0.177 * full_prop_ref if vehicle.use_v60_core_physics else 12_300.0
     cpp = get_cpp_backend()
     if cpp is not None:
         length_m, freq_hz, zeta, gen_m, ei_eff = cpp.compute_flex_modal_properties(
@@ -219,6 +241,8 @@ def compute_flex_modal_properties(
             float(s_cfg.booster_f2_empty_hz),
             float(s_cfg.booster_zeta1),
             float(s_cfg.booster_zeta2),
+            float(full_prop_ref),
+            float(meco_prop_ref),
         )
         return FlexModalProperties(
             length_m=float(length_m),
@@ -231,9 +255,11 @@ def compute_flex_modal_properties(
     m_main = max(0.0, float(main_propellant_kg))
     m_rcs = max(0.0, float(rcs_propellant_kg))
     m_tot = max(float(total_mass_kg), 1.0)
+    m_full = max(full_prop_ref, 1_000.0)
+    m_meco = max(500.0, min(m_full - 500.0, meco_prop_ref))
 
     if upper_attached:
-        s_fill = max(0.0, min(1.0, (m_main - 12_300.0) / max(69_500.0 - 12_300.0, 1.0)))
+        s_fill = max(0.0, min(1.0, (m_main - m_meco) / max(m_full - m_meco, 1.0)))
         f1 = (
             s_cfg.ascent_f1_meco_hz + s_fill * (s_cfg.ascent_f1_full_hz - s_cfg.ascent_f1_meco_hz)
         ) * s_cfg.freq_mode1_scale
@@ -243,7 +269,7 @@ def compute_flex_modal_properties(
         z1 = s_cfg.ascent_zeta1 * s_cfg.damping_scale
         z2 = s_cfg.ascent_zeta2 * s_cfg.damping_scale
     else:
-        s_fill = max(0.0, min(1.0, m_main / 12_300.0))
+        s_fill = max(0.0, min(1.0, m_main / max(m_meco, 1.0)))
         f1 = (
             s_cfg.booster_f1_empty_hz
             + s_fill * (s_cfg.booster_f1_sep_hz - s_cfg.booster_f1_empty_hz)
@@ -313,12 +339,18 @@ def compute_flex_modal_properties(
     )
 
 
-def project_flex_state_at_separation(state: FlexBodyState) -> FlexBodyState:
-    """Project 33 m ascent-stack modal state onto 24 m booster basis via exact L2 inner product."""
-    ex = _SEP_PROJ_33_TO_24 @ np.asarray(state.eta_x, dtype=np.float64)
-    edx = _SEP_PROJ_33_TO_24 @ np.asarray(state.etad_x, dtype=np.float64)
-    ey = _SEP_PROJ_33_TO_24 @ np.asarray(state.eta_y, dtype=np.float64)
-    edy = _SEP_PROJ_33_TO_24 @ np.asarray(state.etad_y, dtype=np.float64)
+def project_flex_state_at_separation(
+    state: FlexBodyState,
+    *,
+    l_stack: float = 33.0,
+    l_booster: float = 24.0,
+) -> FlexBodyState:
+    """Project ascent-stack modal state onto booster basis via exact L2 inner product."""
+    p_mat = get_stage_sep_projection(l_stack, l_booster)
+    ex = p_mat @ np.asarray(state.eta_x, dtype=np.float64)
+    edx = p_mat @ np.asarray(state.etad_x, dtype=np.float64)
+    ey = p_mat @ np.asarray(state.eta_y, dtype=np.float64)
+    edy = p_mat @ np.asarray(state.etad_y, dtype=np.float64)
     return FlexBodyState(
         eta_x=(float(ex[0]), float(ex[1])),
         etad_x=(float(edx[0]), float(edx[1])),
@@ -363,6 +395,7 @@ def step_flex_body_3d(
     engine_out_torque_body_xy_nm: tuple[float, float] = (0.0, 0.0),
     buffet_torque_body_xy_nm: tuple[float, float] = (0.0, 0.0),
     settings: FlexBodySettings = FlexBodySettings(),
+    slosh_force_body_xy_n: tuple[float, float] = (0.0, 0.0),
 ) -> list[FlexStepSample]:
     """Advance flex-body ODE over `dt_s` using exact internal `dt_flex_s = 0.002 s` sub-steps.
 
@@ -397,6 +430,7 @@ def step_flex_body_3d(
             float(g.rcs_station_m),
             engine_out_torque_body_xy_nm,
             buffet_torque_body_xy_nm,
+            slosh_force_body_xy_n,
         )
         return [
             FlexStepSample(
@@ -421,6 +455,7 @@ def step_flex_body_3d(
     z_rcs = g.rcs_station_m
     z_imu = min(settings.imu_station_m, length_m)
     z_cp = max(0.0, min(length_m, float(cp_station_m)))
+    z_cg_c = max(0.0, min(length_m, float(cg_station_m)))
 
     # Equivalent lateral RCS force injecting pure couple at z_rcs (CDR §2.1)
     rcs_arm = max(z_rcs - cg_station_m, 2.0)
@@ -442,6 +477,7 @@ def step_flex_body_3d(
         p_fin, _, _ = free_free_mode_eval(z_fin, length_m, k)
         p_rcs, _, _ = free_free_mode_eval(z_rcs, length_m, k)
         p_cp, s_cp, _ = free_free_mode_eval(z_cp, length_m, k)
+        p_cg, _, _ = free_free_mode_eval(z_cg_c, length_m, k)
         p_imu, s_imu, _ = free_free_mode_eval(z_imu, length_m, k)
         p_tip, _, _ = free_free_mode_eval(length_m, length_m, k)
         # Peak curvature occurs near mid-span (0.5*L for mode 1, 0.31*L for mode 2)
@@ -462,6 +498,7 @@ def step_flex_body_3d(
             + p_fin * float(fin_force_body_xy_n[0])
             + p_rcs * f_rcs_x
             + p_cp * float(aero_force_body_xy_n[0])
+            + p_cg * float(slosh_force_body_xy_n[0])
             + s_noz * float(engine_out_torque_body_xy_nm[1])
             + s_cp * float(buffet_torque_body_xy_nm[1])
         )
@@ -470,6 +507,7 @@ def step_flex_body_3d(
             + p_fin * float(fin_force_body_xy_n[1])
             + p_rcs * f_rcs_y
             + p_cp * float(aero_force_body_xy_n[1])
+            + p_cg * float(slosh_force_body_xy_n[1])
             - s_noz * float(engine_out_torque_body_xy_nm[0])
             - s_cp * float(buffet_torque_body_xy_nm[0])
         )
@@ -546,3 +584,252 @@ def step_flex_body_3d(
             )
         )
     return samples
+
+
+@dataclass(frozen=True, slots=True)
+class Sp8007BucklingEnvelope:
+    """L5.1 16-station mode-acceleration (N, V, M) & NASA SP-8007 Al-Li shell buckling MS."""
+
+    max_axial_comp_n: float
+    max_shear_n: float
+    max_bending_nm: float
+    worst_station_m: float
+    max_utilization: float
+    min_buckling_ms: float
+
+
+def compute_sp8007_buckling_envelope(
+    *,
+    length_m: float,
+    body_length_m: float,
+    body_radius_m: float,
+    ei_eff_nm2: float,
+    freq_hz: tuple[float, float],
+    gen_mass_kg: tuple[float, float],
+    eta_x: tuple[float, float],
+    eta_y: tuple[float, float],
+    cg_station_m: float,
+    thrust_axial_n: float,
+    aero_axial_comp_n: float,
+    tvc_lat_xy: tuple[float, float],
+    fin_f_xy: tuple[float, float],
+    aero_f_xy: tuple[float, float],
+    rcs_tau_xy: tuple[float, float],
+    slosh_f_xy: tuple[float, float],
+    eo_tau_xy: tuple[float, float],
+    buf_tau_xy: tuple[float, float],
+    cp_station_m: float,
+    z_noz: float,
+    z_fin: float,
+    z_rcs: float,
+    tank_ullage_gauge_pa: float,
+    tank_wall_temp_k: float,
+    engine_mass_frac: float = 0.08,
+    skin_eq_thickness_m: float = 0.0052,
+) -> Sp8007BucklingEnvelope:
+    """Compute 16-station mode-acceleration (N, V, M) and NASA SP-8007 pressurized buckling MS."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        r = cpp.compute_sp8007_buckling_envelope(
+            float(length_m),
+            float(body_length_m),
+            float(body_radius_m),
+            float(ei_eff_nm2),
+            freq_hz,
+            gen_mass_kg,
+            eta_x,
+            eta_y,
+            float(cg_station_m),
+            float(thrust_axial_n),
+            float(aero_axial_comp_n),
+            tvc_lat_xy,
+            fin_f_xy,
+            aero_f_xy,
+            rcs_tau_xy,
+            slosh_f_xy,
+            eo_tau_xy,
+            buf_tau_xy,
+            float(cp_station_m),
+            float(z_noz),
+            float(z_fin),
+            float(z_rcs),
+            float(tank_ullage_gauge_pa),
+            float(tank_wall_temp_k),
+            float(engine_mass_frac),
+            float(skin_eq_thickness_m),
+        )
+        return Sp8007BucklingEnvelope(
+            max_axial_comp_n=float(r[0]),
+            max_shear_n=float(r[1]),
+            max_bending_nm=float(r[2]),
+            worst_station_m=float(r[3]),
+            max_utilization=float(r[4]),
+            min_buckling_ms=float(r[5]),
+        )
+
+    l_beam = max(float(length_m), 1.0)
+    l_b = max(1.0, min(l_beam, float(body_length_m)))
+    r_sh = max(float(body_radius_m), 0.2)
+    t_sh = max(float(skin_eq_thickness_m), 0.001)
+    r_over_t = r_sh / t_sh
+
+    def _sstep(x: float) -> float:
+        u = 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+        return u * u * (3.0 - 2.0 * u)
+
+    k_e = 1.0 - 0.30 * _sstep((float(tank_wall_temp_k) - 420.0) / 380.0)
+    k_y = 1.0 - 0.45 * _sstep((float(tank_wall_temp_k) - 400.0) / 350.0)
+    e_mod = 76.0e9 * k_e
+    sigma_y = 480.0e6 * k_y
+    nu = 0.33
+
+    exp_rt = exp(-(1.0 / 16.0) * sqrt(r_over_t))
+    gamma_c = 1.0 - 0.901 * (1.0 - exp_rt)
+    gamma_b = 1.0 - 0.731 * (1.0 - exp_rt)
+    p_ull = max(0.0, float(tank_ullage_gauge_pa))
+    p_bar = (p_ull / max(e_mod, 1e6)) * (r_over_t * r_over_t)
+    d_gamma = min(0.28, 0.28 * (1.0 - exp(-2.5 * p_bar)))
+
+    sigma_cl = (e_mod / r_over_t) / sqrt(3.0 * (1.0 - nu * nu))
+    area_sh = 2.0 * pi * r_sh * t_sh
+    z_sec = pi * r_sh * r_sh * t_sh
+    n_cr = max(1.0, area_sh * (gamma_c + d_gamma) * sigma_cl)
+    m_cr = max(1.0, z_sec * (gamma_b + d_gamma) * sigma_cl)
+    p_tension_relief = pi * r_sh * r_sh * p_ull
+    sigma_hoop = p_ull * r_over_t
+
+    z_cp_c = max(0.0, min(l_beam, float(cp_station_m)))
+    z_cg_c = max(0.0, min(l_beam, float(cg_station_m)))
+    z_noz_c = max(0.0, min(l_beam, float(z_noz)))
+    z_fin_c = max(0.0, min(l_beam, float(z_fin)))
+    z_rcs_c = max(0.0, min(l_beam, float(z_rcs)))
+    rcs_arm = max(float(z_rcs) - float(cg_station_m), 2.0)
+    f_rcs_x = float(rcs_tau_xy[1]) / rcs_arm
+    f_rcs_y = -float(rcs_tau_xy[0]) / rcs_arm
+
+    d_eta_x = [0.0, 0.0]
+    d_eta_y = [0.0, 0.0]
+    for k in range(2):
+        m_noz = free_free_mode_eval(float(z_noz), l_beam, k)
+        m_fin = free_free_mode_eval(float(z_fin), l_beam, k)
+        m_rcs = free_free_mode_eval(float(z_rcs), l_beam, k)
+        m_cp = free_free_mode_eval(z_cp_c, l_beam, k)
+        m_cg = free_free_mode_eval(z_cg_c, l_beam, k)
+        mk = max(float(gen_mass_kg[k]), 1.0)
+        om_k = 2.0 * pi * max(float(freq_hz[k]), 0.5)
+        w2_k = om_k * om_k
+        qx = (
+            m_noz[0] * float(tvc_lat_xy[0])
+            + m_fin[0] * float(fin_f_xy[0])
+            + m_rcs[0] * f_rcs_x
+            + m_cp[0] * float(aero_f_xy[0])
+            + m_cg[0] * float(slosh_f_xy[0])
+            + m_noz[1] * float(eo_tau_xy[1])
+            + m_cp[1] * float(buf_tau_xy[1])
+        )
+        qy = (
+            m_noz[0] * float(tvc_lat_xy[1])
+            + m_fin[0] * float(fin_f_xy[1])
+            + m_rcs[0] * f_rcs_y
+            + m_cp[0] * float(aero_f_xy[1])
+            + m_cg[0] * float(slosh_f_xy[1])
+            - m_noz[1] * float(eo_tau_xy[0])
+            - m_cp[1] * float(buf_tau_xy[0])
+        )
+        d_eta_x[k] = float(eta_x[k]) - (qx / mk) / w2_k
+        d_eta_y[k] = float(eta_y[k]) - (qy / mk) / w2_k
+
+    f_z = (z_noz_c, z_cg_c, z_cp_c, z_fin_c, z_rcs_c)
+    f_x = (
+        float(tvc_lat_xy[0]),
+        float(slosh_f_xy[0]),
+        float(aero_f_xy[0]),
+        float(fin_f_xy[0]),
+        f_rcs_x,
+    )
+    f_y = (
+        float(tvc_lat_xy[1]),
+        float(slosh_f_xy[1]),
+        float(aero_f_xy[1]),
+        float(fin_f_xy[1]),
+        f_rcs_y,
+    )
+    z_mid = 0.5 * l_beam
+    fx_tot = sum(f_x)
+    fy_tot = sum(f_y)
+    tx_mid = float(eo_tau_xy[1]) + float(buf_tau_xy[1]) + sum(
+        f_x[i] * (f_z[i] - z_mid) for i in range(5)
+    )
+    ty_mid = -float(eo_tau_xy[0]) - float(buf_tau_xy[0]) + sum(
+        f_y[i] * (f_z[i] - z_mid) for i in range(5)
+    )
+
+    t_ax = max(0.0, float(thrust_axial_n))
+    d_ax = max(0.0, float(aero_axial_comp_n))
+    f_eng = max(0.02, min(0.45, float(engine_mass_frac)))
+    inv_l = 1.0 / l_beam
+    inv_l3 = inv_l * inv_l * inv_l
+
+    max_n = 0.0
+    max_v = 0.0
+    max_m = 0.0
+    max_u = 0.0
+    worst_z = 0.0
+
+    for j in range(16):
+        z = l_b * (float(j) + 0.5) / 16.0
+        f_below = max(0.0, min(1.0, f_eng + (1.0 - f_eng) * (z * inv_l)))
+        n_comp = max(0.0, t_ax * (1.0 - f_below) + d_ax * f_below)
+
+        vx = -fx_tot * (z * inv_l) - 6.0 * tx_mid * inv_l3 * z * (z - l_beam)
+        vy = -fy_tot * (z * inv_l) - 6.0 * ty_mid * inv_l3 * z * (z - l_beam)
+        mx = -fx_tot * (0.5 * z * z * inv_l) - tx_mid * inv_l3 * z * z * (2.0 * z - 3.0 * l_beam)
+        my = -fy_tot * (0.5 * z * z * inv_l) - ty_mid * inv_l3 * z * z * (2.0 * z - 3.0 * l_beam)
+        for i in range(5):
+            if f_z[i] <= z:
+                vx += f_x[i]
+                vy += f_y[i]
+                mx += f_x[i] * (z - f_z[i])
+                my += f_y[i] * (z - f_z[i])
+        if z_noz_c <= z:
+            mx += float(eo_tau_xy[1])
+            my -= float(eo_tau_xy[0])
+        if z_cp_c <= z:
+            mx += float(buf_tau_xy[1])
+            my -= float(buf_tau_xy[0])
+
+        k0 = free_free_mode_eval(z, l_beam, 0)[2]
+        k1 = free_free_mode_eval(z, l_beam, 1)[2]
+        mx += float(ei_eff_nm2) * (k0 * d_eta_x[0] + k1 * d_eta_x[1])
+        my += float(ei_eff_nm2) * (k0 * d_eta_y[0] + k1 * d_eta_y[1])
+
+        v_mag = hypot(vx, vy)
+        m_mag = hypot(mx, my)
+        in_tank = 2.5 <= z <= 0.88 * l_b
+        n_eff = max(0.0, n_comp - (p_tension_relief if in_tank else 0.0))
+        u_buck = (n_eff / n_cr) + (m_mag / m_cr)
+        sig_ax = (n_eff / area_sh) + (m_mag / z_sec)
+        sig_h = sigma_hoop if in_tank else 0.0
+        sig_vm = sqrt(max(0.0, sig_ax * sig_ax + sig_ax * sig_h + sig_h * sig_h))
+        u_yield = sig_vm / max(sigma_y, 1e6)
+        u_tot = max(u_buck, u_yield)
+
+        if n_comp > max_n:
+            max_n = n_comp
+        if v_mag > max_v:
+            max_v = v_mag
+        if m_mag > max_m:
+            max_m = m_mag
+        if u_tot > max_u:
+            max_u = u_tot
+            worst_z = z
+
+    min_ms = (1.0 / (1.25 * max(max_u, 1e-6))) - 1.0
+    return Sp8007BucklingEnvelope(
+        max_axial_comp_n=max_n,
+        max_shear_n=max_v,
+        max_bending_nm=max_m,
+        worst_station_m=worst_z,
+        max_utilization=max_u,
+        min_buckling_ms=min_ms,
+    )

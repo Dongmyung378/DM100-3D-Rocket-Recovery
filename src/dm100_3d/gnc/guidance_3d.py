@@ -407,6 +407,7 @@ class RtlsController3D:
         p.use_srp_iip_feedforward = bool(self.gnc_v2.use_srp_iip_feedforward)
         p.srp_nominal_eta = float(self.gnc_v2.srp_nominal_eta)
         p.use_structural_filter = bool(self.gnc_v2.use_structural_filter)
+        p.use_v60_core_physics = bool(v.use_v60_core_physics)
         return p
 
     def _effective_mission_mode(self) -> str:
@@ -784,7 +785,9 @@ class RtlsController3D:
                     bb_thr = self.vehicle.propulsion.quantize_throttle(
                         min(bb_req, max_bb_t / max(full_t, 1.0)), 3
                     )
-                    thrust, flow = compute_engine_thrust_3d(bb_thr, p_pa, self.vehicle)
+                    thrust, flow = compute_engine_thrust_3d(
+                        bb_thr, p_pa, self.vehicle, active_engines=3
+                    )
                     fx += float(boost_dir_xy[0]) * thrust
                     fy += float(boost_dir_xy[1]) * thrust
                     fz += b_dir_z * thrust
@@ -821,7 +824,9 @@ class RtlsController3D:
                     lo3, _ = self.vehicle.propulsion.throttle_bounds(3)
                     eb_eng = 1 if (q > 12_000.0 and raw_thr < lo3) else 3
                     e_thr = self.vehicle.propulsion.quantize_throttle(raw_thr, eb_eng)
-                    thrust, flow = compute_engine_thrust_3d(e_thr, p_pa, self.vehicle)
+                    thrust, flow = compute_engine_thrust_3d(
+                        e_thr, p_pa, self.vehicle, active_engines=eb_eng
+                    )
                     if self.gnc_v2.use_srp_iip_feedforward:
                         body_drag_only = drag_scale_est * q * corr * cd_desc * ax_area
                         srp_mult = srp_nominal_drag_multiplier(
@@ -1102,8 +1107,18 @@ class RtlsController3D:
         om_b = np.asarray(est.omega_body_rad_s, dtype=np.float64)
 
         t_k_a, p_pa_a, rho_a = self.forecast_atmo.at(est.pos_enu_m[2])
-        cur_t, _ = compute_engine_thrust_3d(est.engine_throttle, p_pa_a, self.vehicle)
-        cmd_t, _ = compute_engine_thrust_3d(throttle_cmd, p_pa_a, self.vehicle)
+        cur_eng_a = est.active_engines if est.active_engines > 0 else 7
+        cmd_eng_a = cur_eng_a
+        if engine_mask_7 is not None:
+            cnt_e = sum(1 for b in engine_mask_7 if b)
+            if cnt_e > 0:
+                cmd_eng_a = cnt_e
+        cur_t, _ = compute_engine_thrust_3d(
+            est.engine_throttle, p_pa_a, self.vehicle, active_engines=cur_eng_a
+        )
+        cmd_t, _ = compute_engine_thrust_3d(
+            throttle_cmd, p_pa_a, self.vehicle, active_engines=cmd_eng_a
+        )
         fut_t = cmd_t + (cur_t - cmd_t) * exp(
             -s.control_dt_s / self.vehicle.propulsion.nominal_engine_tau_s
         )
@@ -1599,10 +1614,10 @@ class RtlsController3D:
         thr_3 = self.vehicle.propulsion.quantize_throttle(
             min(hi3, 3.75 * G0 * m / max(full_t, 1.0)), 3
         )
-        t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
+        t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle, active_engines=3)
         lo1, hi1 = self.vehicle.propulsion.throttle_bounds(1)
-        t_min_1, _ = compute_engine_thrust_3d(lo1, p_pa, self.vehicle)
-        t_max_1, _ = compute_engine_thrust_3d(hi1, p_pa, self.vehicle)
+        t_min_1, _ = compute_engine_thrust_3d(lo1, p_pa, self.vehicle, active_engines=1)
+        t_max_1, _ = compute_engine_thrust_3d(hi1, p_pa, self.vehicle, active_engines=1)
 
         m_b = max(self.vehicle.booster_dry_mass_kg, m - 700.0)
         m_light = max(self.vehicle.booster_dry_mass_kg, m_b - 0.011 * self.vehicle.launch_mass_kg)
@@ -1635,7 +1650,7 @@ class RtlsController3D:
             thr_3 = self.vehicle.propulsion.quantize_throttle(
                 min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), 3
             )
-            t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
+            t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle, active_engines=3)
             a_lo_fast = a_lo_safe
             a_hi_fast = min(
                 a_max_1 - 1.55,
@@ -2283,10 +2298,10 @@ class RtlsController3D:
         self._land_bz_smooth += (1.0 - exp(-s.control_dt_s / 0.50)) * (b_z - self._land_bz_smooth)
 
         t_min_1, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(1)[0], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(1)[0], p_pa, self.vehicle, active_engines=1
         )
         t_max_1, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle, active_engines=1
         )
         m_light = max(self.vehicle.booster_dry_mass_kg, mass - 0.01 * self.vehicle.launch_mass_kg)
         a_min_1_chk = max(1.35 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
@@ -2528,12 +2543,18 @@ class RtlsController3D:
         else:
             active_engines = 1 if self.landing_single_engine else 3
         t_min, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(active_engines)[0], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(active_engines)[0],
+            p_pa,
+            self.vehicle,
+            active_engines=active_engines,
         )
         t_max, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(active_engines)[1], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(active_engines)[1],
+            p_pa,
+            self.vehicle,
+            active_engines=active_engines,
         )
-        full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
+        full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle, active_engines=7)
 
         r_wb = quat_to_rotmat(est.quat_wxyz)
         bf_w, btau_b_now, _, _, _, _, _ = compute_body_aero_3d(
@@ -2805,7 +2826,11 @@ class RtlsController3D:
                             * (1.0 - _smoothstep((v_xy_h - 0.88) / 0.40))
                             * (1.0 - _smoothstep((tilt_h_deg - 1.8) / 1.1))
                         )
-                        v_hc_lo = 3.5 if self._asds_mode_active else 3.8
+                        v_hc_lo = (
+                            (2.75 if self.vehicle.use_v60_core_physics else 3.5)
+                            if self._asds_mode_active
+                            else 3.8
+                        )
                         v_hc_hi = 5.8 if self._asds_mode_active else 7.8
                         v_hc_base = (1.0 - w_crisp_hc) * v_hc_lo + w_crisp_hc * v_hc_hi
                         v_hc_slp = (1.0 - w_crisp_hc) * 0.14 + w_crisp_hc * 0.22
@@ -2814,13 +2839,20 @@ class RtlsController3D:
                             max(v_down_floor, v_hc_base + v_hc_slp * max(0.0, h_vref - 18.0)),
                         )
                         h_latch_top = 43.0 if self._asds_mode_active else 35.0
-                        r_latch_c = 3.4 if self._asds_mode_active else 4.3
+                        r_latch_c = (
+                            (4.6 if self.vehicle.use_v60_core_physics else 3.4)
+                            if self._asds_mode_active
+                            else 4.3
+                        )
                         tl_latch_c = 4.4 if self._asds_mode_active else 4.7
                         benign_pass_asds = (
                             self._asds_mode_active
                             and h_vref > 30.0
-                            and r_xy_h < 1.3
                             and tilt_h_deg < 3.0
+                            and (
+                                r_xy_h < 1.3
+                                or (self.vehicle.use_v60_core_physics and r_stop_h < 2.6)
+                            )
                         )
                         if (
                             w_hold > 0.20
@@ -2829,9 +2861,22 @@ class RtlsController3D:
                             and (r_cap_h > r_latch_c or tilt_h_deg > tl_latch_c)
                         ):
                             self._hc_rescue_latched = True
-                        h_low_c = 22.5 if self._asds_mode_active else 21.0
-                        err_low_c = 1.75 if self._asds_mode_active else 1.80
-                        w_r_h = _smoothstep((r_cap_h - 4.2) / 2.2)
+                        h_low_c = (
+                            15.5
+                            if self.vehicle.use_v60_core_physics
+                            else (22.5 if self._asds_mode_active else 21.0)
+                        )
+                        err_low_c = (
+                            (2.80 if self.vehicle.use_v60_core_physics else 1.75)
+                            if self._asds_mode_active
+                            else (2.40 if self.vehicle.use_v60_core_physics else 1.80)
+                        )
+                        r_wr_c = (
+                            4.8
+                            if (self._asds_mode_active and self.vehicle.use_v60_core_physics)
+                            else 4.2
+                        )
+                        w_r_h = _smoothstep((r_cap_h - r_wr_c) / 2.2)
                         w_low_h = _smoothstep((h_low_c - h_vref) / 4.0) * _smoothstep(
                             (align_err_h - err_low_c) / 1.5
                         )
@@ -3999,9 +4044,34 @@ class RtlsController3D:
             )
 
         f_mag = sqrt(float(f_xy_req[0]) ** 2 + float(f_xy_req[1]) ** 2 + fz_req * fz_req)
-        throttle = self.vehicle.propulsion.quantize_throttle(
-            f_mag / max(full_t, 1.0), active_engines
-        )
+        if self.vehicle.use_v60_core_physics and active_engines > 0 and f_mag > 0.0:
+            lo_i, hi_i = self.vehicle.propulsion.throttle_bounds(active_engines)
+            t_lo_i, _ = compute_engine_thrust_3d(
+                lo_i, p_pa, self.vehicle, active_engines=active_engines
+            )
+            t_hi_i, _ = compute_engine_thrust_3d(
+                hi_i, p_pa, self.vehicle, active_engines=active_engines
+            )
+            if f_mag <= t_lo_i:
+                throttle = lo_i
+            elif f_mag >= t_hi_i:
+                throttle = hi_i
+            else:
+                a_i, b_i = lo_i, hi_i
+                for _ in range(20):
+                    mid_i = 0.5 * (a_i + b_i)
+                    t_mid_i, _ = compute_engine_thrust_3d(
+                        mid_i, p_pa, self.vehicle, active_engines=active_engines
+                    )
+                    if t_mid_i < f_mag:
+                        a_i = mid_i
+                    else:
+                        b_i = mid_i
+                throttle = 0.5 * (a_i + b_i)
+        else:
+            throttle = self.vehicle.propulsion.quantize_throttle(
+                f_mag / max(full_t, 1.0), active_engines
+            )
         if (
             self.vehicle.use_v43_hoverslam_sep
             and self.landing_single_engine
@@ -4348,11 +4418,20 @@ class RtlsController3D:
         self._last_step_mpc_traj_enu = None
         # Cleanly reset MEKF linear bias across stage-separation COM shift
         if self._was_upper_attached and not telemetry.upper_attached:
-            self.estimator.reset_for_separation(
-                np.asarray(telemetry.pos_enu_m, dtype=np.float64),
-                np.asarray(telemetry.vel_enu_m_s, dtype=np.float64),
-                time_s=telemetry.time_s,
-            )
+            if self.vehicle.use_v60_core_physics:
+                # L15.1: Never teleport MEKF to raw packet pos during GPS blackout/drop
+                if telemetry.gps_valid and (not telemetry.packet_dropped):
+                    self.estimator.reset_for_separation(
+                        np.asarray(telemetry.gps_pos_enu_m, dtype=np.float64),
+                        np.asarray(telemetry.gps_vel_enu_m_s, dtype=np.float64),
+                        time_s=telemetry.time_s,
+                    )
+            else:
+                self.estimator.reset_for_separation(
+                    np.asarray(telemetry.pos_enu_m, dtype=np.float64),
+                    np.asarray(telemetry.vel_enu_m_s, dtype=np.float64),
+                    time_s=telemetry.time_s,
+                )
             self._was_upper_attached = False
             if self.gnc_v2.use_asds_landing and (not self._asds_mode_selected):
                 self._asds_mode_selected = True

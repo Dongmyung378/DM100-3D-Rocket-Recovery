@@ -230,7 +230,9 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("fin_lift_slope_rad_inv", &forces::VehicleForceParams::fin_lift_slope_rad_inv)
         .def_rw("fin_max_lift_coeff", &forces::VehicleForceParams::fin_max_lift_coeff)
         .def_rw("fin_induced_drag_factor", &forces::VehicleForceParams::fin_induced_drag_factor)
-        .def_rw("fin_hinge_arm_m", &forces::VehicleForceParams::fin_hinge_arm_m);
+        .def_rw("fin_hinge_arm_m", &forces::VehicleForceParams::fin_hinge_arm_m)
+        .def_rw("fin_hinge_limit_nm", &forces::VehicleForceParams::fin_hinge_limit_nm)
+        .def_rw("use_v60_core_physics", &forces::VehicleForceParams::use_v60_core_physics);
 
     m.def(
         "compute_body_aero_3d",
@@ -248,7 +250,8 @@ NB_MODULE(_dm100_cpp, m) {
            nb::handle body_off,
            double ax_mult,
            double cp_shift,
-           nb::handle extra_w) {
+           nb::handle extra_w,
+           double thr_base) {
             const auto out = forces::compute_body_aero_3d(
                 alt,
                 read_vec<3>(vel),
@@ -264,7 +267,8 @@ NB_MODULE(_dm100_cpp, m) {
                 read_vec<3>(body_off),
                 ax_mult,
                 cp_shift,
-                read_vec<3>(extra_w)
+                read_vec<3>(extra_w),
+                thr_base
             );
             return std::make_tuple(
                 to_np3(out.f_world_n),
@@ -275,7 +279,23 @@ NB_MODULE(_dm100_cpp, m) {
                 out.alpha_deg,
                 out.aero_roll_deg
             );
-        }
+        },
+        nb::arg("alt"),
+        nb::arg("vel"),
+        nb::arg("rot_wb"),
+        nb::arg("omega"),
+        nb::arg("cg"),
+        nb::arg("atmo_lut"),
+        nb::arg("wind_lut"),
+        nb::arg("time_s"),
+        nb::arg("p"),
+        nb::arg("drag_scale"),
+        nb::arg("upper_attached"),
+        nb::arg("body_off"),
+        nb::arg("ax_mult"),
+        nb::arg("cp_shift"),
+        nb::arg("extra_w"),
+        nb::arg("thr_base") = 0.0
     );
 
     m.def(
@@ -354,7 +374,8 @@ NB_MODULE(_dm100_cpp, m) {
            nb::handle body_off,
            double ax_mult,
            double cp_shift,
-           nb::handle extra_w) {
+           nb::handle extra_w,
+           int active_engines) {
             const auto out = forces::compute_forces_and_torques_3d(
                 alt,
                 read_vec<3>(vel),
@@ -377,7 +398,8 @@ NB_MODULE(_dm100_cpp, m) {
                 read_vec<3>(body_off),
                 ax_mult,
                 cp_shift,
-                read_vec<3>(extra_w)
+                read_vec<3>(extra_w),
+                active_engines
             );
             return std::make_tuple(
                 std::make_tuple(out.force_world_n[0], out.force_world_n[1], out.force_world_n[2]),
@@ -408,7 +430,30 @@ NB_MODULE(_dm100_cpp, m) {
                 out.total_alpha_deg,
                 out.aero_roll_deg
             );
-        }
+        },
+        nb::arg("alt"),
+        nb::arg("vel"),
+        nb::arg("quat"),
+        nb::arg("omega"),
+        nb::arg("cg"),
+        nb::arg("thr"),
+        nb::arg("gim"),
+        nb::arg("rcs"),
+        nb::arg("fin_def"),
+        nb::arg("fin_ext"),
+        nb::arg("atmo_lut"),
+        nb::arg("wind_lut"),
+        nb::arg("time_s"),
+        nb::arg("p"),
+        nb::arg("upper_attached"),
+        nb::arg("thrust_scale"),
+        nb::arg("drag_scale"),
+        nb::arg("deliv_ratio"),
+        nb::arg("body_off"),
+        nb::arg("ax_mult"),
+        nb::arg("cp_shift"),
+        nb::arg("extra_w"),
+        nb::arg("active_engines") = 7
     );
 
     // --- Flex Body 3D (500 Hz NASA SP-8003) ---
@@ -455,7 +500,9 @@ NB_MODULE(_dm100_cpp, m) {
            double booster_f2_sep_hz,
            double booster_f2_empty_hz,
            double booster_zeta1,
-           double booster_zeta2) {
+           double booster_zeta2,
+           double full_main_prop_kg,
+           double meco_main_prop_kg) {
             const auto out = flex::compute_flex_modal_properties(
                 total_mass_kg,
                 main_propellant_kg,
@@ -494,7 +541,9 @@ NB_MODULE(_dm100_cpp, m) {
                 booster_f2_sep_hz,
                 booster_f2_empty_hz,
                 booster_zeta1,
-                booster_zeta2
+                booster_zeta2,
+                full_main_prop_kg,
+                meco_main_prop_kg
             );
             return std::make_tuple(
                 out.length_m,
@@ -503,7 +552,47 @@ NB_MODULE(_dm100_cpp, m) {
                 std::make_tuple(out.gen_mass_kg[0], out.gen_mass_kg[1]),
                 out.ei_eff_nm2
             );
-        }
+        },
+        nb::arg("total_mass_kg"),
+        nb::arg("main_propellant_kg"),
+        nb::arg("rcs_propellant_kg"),
+        nb::arg("gear_extension"),
+        nb::arg("upper_attached"),
+        nb::arg("body_length_m"),
+        nb::arg("upper_length_m"),
+        nb::arg("engine_mass_kg"),
+        nb::arg("engine_station_m"),
+        nb::arg("airframe_mass_kg"),
+        nb::arg("gear_mass_kg"),
+        nb::arg("gear_retracted_station_m"),
+        nb::arg("gear_deployed_station_m"),
+        nb::arg("fin_mass_kg"),
+        nb::arg("fin_station_m"),
+        nb::arg("rcs_station_m"),
+        nb::arg("upper_total_mass_kg"),
+        nb::arg("tank_inner_radius_m"),
+        nb::arg("lox_mass_fraction"),
+        nb::arg("lox_density_kg_m3"),
+        nb::arg("ch4_density_kg_m3"),
+        nb::arg("lox_bottom_m"),
+        nb::arg("ch4_bottom_m"),
+        nb::arg("freq_mode1_scale"),
+        nb::arg("freq_mode2_scale"),
+        nb::arg("damping_scale"),
+        nb::arg("ascent_f1_full_hz"),
+        nb::arg("ascent_f1_meco_hz"),
+        nb::arg("ascent_f2_full_hz"),
+        nb::arg("ascent_f2_meco_hz"),
+        nb::arg("ascent_zeta1"),
+        nb::arg("ascent_zeta2"),
+        nb::arg("booster_f1_sep_hz"),
+        nb::arg("booster_f1_empty_hz"),
+        nb::arg("booster_f2_sep_hz"),
+        nb::arg("booster_f2_empty_hz"),
+        nb::arg("booster_zeta1"),
+        nb::arg("booster_zeta2"),
+        nb::arg("full_main_prop_kg") = 69'500.0,
+        nb::arg("meco_main_prop_kg") = 12'300.0
     );
     m.def(
         "step_flex_body_3d",
@@ -530,7 +619,9 @@ NB_MODULE(_dm100_cpp, m) {
            double z_fin,
            double z_rcs,
            nb::handle eo_tau_xy,
-           nb::handle buf_tau_xy) {
+           nb::handle buf_tau_xy,
+           nb::handle slosh_f_xy) {
+            const Vec2 sl_xy = slosh_f_xy.is_none() ? Vec2{0.0, 0.0} : read_vec<2>(slosh_f_xy);
             const auto vec = flex::step_flex_body_3d(
                 read_vec<2>(eta_x0),
                 read_vec<2>(etad_x0),
@@ -555,7 +646,8 @@ NB_MODULE(_dm100_cpp, m) {
                 z_fin,
                 z_rcs,
                 read_vec<2>(eo_tau_xy),
-                read_vec<2>(buf_tau_xy)
+                read_vec<2>(buf_tau_xy),
+                sl_xy
             );
             nb::list out;
             for (const auto& s : vec) {
@@ -592,7 +684,124 @@ NB_MODULE(_dm100_cpp, m) {
                 );
             }
             return out;
-        }
+        },
+        nb::arg("eta_x0"),
+        nb::arg("etad_x0"),
+        nb::arg("eta_y0"),
+        nb::arg("etad_y0"),
+        nb::arg("dt_s"),
+        nb::arg("dt_flex_s"),
+        nb::arg("imu_station_m"),
+        nb::arg("length_m"),
+        nb::arg("freq_hz"),
+        nb::arg("zeta"),
+        nb::arg("gen_mass_kg"),
+        nb::arg("ei_eff_nm2"),
+        nb::arg("cg_station_m"),
+        nb::arg("thrust_axial_n"),
+        nb::arg("tvc_lat_xy"),
+        nb::arg("fin_f_xy"),
+        nb::arg("aero_f_xy"),
+        nb::arg("rcs_tau_xy"),
+        nb::arg("cp_station_m"),
+        nb::arg("z_noz"),
+        nb::arg("z_fin"),
+        nb::arg("z_rcs"),
+        nb::arg("eo_tau_xy"),
+        nb::arg("buf_tau_xy"),
+        nb::arg("slosh_f_xy") = nb::none()
+    );
+    m.def(
+        "compute_sp8007_buckling_envelope",
+        [](double length_m,
+           double body_length_m,
+           double body_radius_m,
+           double ei_eff_nm2,
+           nb::handle freq_hz,
+           nb::handle gen_mass_kg,
+           nb::handle eta_x,
+           nb::handle eta_y,
+           double cg_station_m,
+           double thrust_axial_n,
+           double aero_axial_comp_n,
+           nb::handle tvc_lat_xy,
+           nb::handle fin_f_xy,
+           nb::handle aero_f_xy,
+           nb::handle rcs_tau_xy,
+           nb::handle slosh_f_xy,
+           nb::handle eo_tau_xy,
+           nb::handle buf_tau_xy,
+           double cp_station_m,
+           double z_noz,
+           double z_fin,
+           double z_rcs,
+           double tank_ullage_gauge_pa,
+           double tank_wall_temp_k,
+           double engine_mass_frac,
+           double skin_eq_thickness_m) {
+            const auto out = flex::compute_sp8007_buckling_envelope(
+                length_m,
+                body_length_m,
+                body_radius_m,
+                ei_eff_nm2,
+                read_vec<2>(freq_hz),
+                read_vec<2>(gen_mass_kg),
+                read_vec<2>(eta_x),
+                read_vec<2>(eta_y),
+                cg_station_m,
+                thrust_axial_n,
+                aero_axial_comp_n,
+                read_vec<2>(tvc_lat_xy),
+                read_vec<2>(fin_f_xy),
+                read_vec<2>(aero_f_xy),
+                read_vec<2>(rcs_tau_xy),
+                read_vec<2>(slosh_f_xy),
+                read_vec<2>(eo_tau_xy),
+                read_vec<2>(buf_tau_xy),
+                cp_station_m,
+                z_noz,
+                z_fin,
+                z_rcs,
+                tank_ullage_gauge_pa,
+                tank_wall_temp_k,
+                engine_mass_frac,
+                skin_eq_thickness_m
+            );
+            return std::make_tuple(
+                out.max_axial_comp_n,
+                out.max_shear_n,
+                out.max_bending_nm,
+                out.worst_station_m,
+                out.max_utilization,
+                out.min_buckling_ms
+            );
+        },
+        nb::arg("length_m"),
+        nb::arg("body_length_m"),
+        nb::arg("body_radius_m"),
+        nb::arg("ei_eff_nm2"),
+        nb::arg("freq_hz"),
+        nb::arg("gen_mass_kg"),
+        nb::arg("eta_x"),
+        nb::arg("eta_y"),
+        nb::arg("cg_station_m"),
+        nb::arg("thrust_axial_n"),
+        nb::arg("aero_axial_comp_n"),
+        nb::arg("tvc_lat_xy"),
+        nb::arg("fin_f_xy"),
+        nb::arg("aero_f_xy"),
+        nb::arg("rcs_tau_xy"),
+        nb::arg("slosh_f_xy"),
+        nb::arg("eo_tau_xy"),
+        nb::arg("buf_tau_xy"),
+        nb::arg("cp_station_m"),
+        nb::arg("z_noz"),
+        nb::arg("z_fin"),
+        nb::arg("z_rcs"),
+        nb::arg("tank_ullage_gauge_pa"),
+        nb::arg("tank_wall_temp_k"),
+        nb::arg("engine_mass_frac") = 0.08,
+        nb::arg("skin_eq_thickness_m") = 0.0052
     );
 
     // --- Slosh 3D (single & dual-tank 3x3 coupled) ---
@@ -679,7 +888,8 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("wall_ramp_width_m", &slosh::DualSloshParams::wall_ramp_width_m)
         .def_rw("maximum_mode_force_n", &slosh::DualSloshParams::maximum_mode_force_n)
         .def_rw("min_pendulum_length_m", &slosh::DualSloshParams::min_pendulum_length_m)
-        .def_rw("max_pendulum_length_m", &slosh::DualSloshParams::max_pendulum_length_m);
+        .def_rw("max_pendulum_length_m", &slosh::DualSloshParams::max_pendulum_length_m)
+        .def_rw("dome_depth_m", &slosh::DualSloshParams::dome_depth_m);
 
     m.def(
         "dual_slosh_body_offset_3d",
@@ -1116,7 +1326,8 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("use_wgs84_gravity", &gnc::TrajectoryPredParams::use_wgs84_gravity)
         .def_rw("use_srp_iip_feedforward", &gnc::TrajectoryPredParams::use_srp_iip_feedforward)
         .def_rw("srp_nominal_eta", &gnc::TrajectoryPredParams::srp_nominal_eta)
-        .def_rw("use_structural_filter", &gnc::TrajectoryPredParams::use_structural_filter);
+        .def_rw("use_structural_filter", &gnc::TrajectoryPredParams::use_structural_filter)
+        .def_rw("use_v60_core_physics", &gnc::TrajectoryPredParams::use_v60_core_physics);
 
     m.def(
         "predict_unpowered_peak_q_3d",

@@ -214,7 +214,41 @@ struct DualSloshParams {
     double maximum_mode_force_n;
     double min_pendulum_length_m;
     double max_pendulum_length_m;
+    double dome_depth_m{0.0};
 };
+
+struct DomeFillSloshGeom {
+    double h_surf_m;
+    double h_eq_m;
+    double r_eff_m;
+};
+
+[[nodiscard]] inline DomeFillSloshGeom compute_dome_slosh_geom(
+    double liquid_mass_kg, double density_kg_m3, double r_in, double dome_depth_m
+) noexcept {
+    const double area = kPi * r_in * r_in;
+    if (dome_depth_m <= 1e-9 || liquid_mass_kg <= 1e-12) {
+        const double h = std::max(0.0, liquid_mass_kg) / (std::max(1.0, density_kg_m3) * area);
+        return {h, h, r_in};
+    }
+    const double v_liq = liquid_mass_kg / std::max(1.0, density_kg_m3);
+    const double v_dome = (2.0 / 3.0) * area * dome_depth_m;
+    if (v_liq <= v_dome) {
+        const double w = clamp_val(v_liq / v_dome, 0.0, 1.0);
+        const double eta = clamp_val(
+            1.0 + 2.0 * std::cos((2.0 * kPi - std::acos(clamp_val(1.0 - w, -1.0, 1.0))) / 3.0),
+            0.0,
+            1.0
+        );
+        const double h_surf = eta * dome_depth_m;
+        const double r_eff = r_in * std::sqrt(std::max(0.08, 2.0 * eta - eta * eta));
+        const double h_eq = v_liq / (kPi * r_eff * r_eff);
+        return {h_surf, h_eq, r_eff};
+    }
+    const double h_surf = dome_depth_m + (v_liq - v_dome) / area;
+    const double h_eq = v_liq / area;
+    return {h_surf, h_eq, r_in};
+}
 
 [[nodiscard]] inline Vec3 dual_slosh_body_offset_3d(
     double total_mass_kg,
@@ -229,17 +263,18 @@ struct DualSloshParams {
         return {0.0, 0.0, 0.0};
     }
     const double main = std::max(0.0, main_propellant_kg);
-    const double area = kPi * p.tank_inner_radius_m * p.tank_inner_radius_m;
     const double m_lox_liq = main * p.lox_mass_fraction;
     const double m_ch4_liq = main - m_lox_liq;
-    const double h_lox = m_lox_liq / (p.lox_density_kg_m3 * area);
-    const double h_ch4 = m_ch4_liq / (p.ch4_density_kg_m3 * area);
+    const auto g_lox = compute_dome_slosh_geom(m_lox_liq, p.lox_density_kg_m3, p.tank_inner_radius_m, p.dome_depth_m);
+    const auto g_ch4 = compute_dome_slosh_geom(m_ch4_liq, p.ch4_density_kg_m3, p.tank_inner_radius_m, p.dome_depth_m);
 
     const auto tp1 = tank_modal_params(
-        m_lox_liq, h_lox, p.lox_bottom_m, p.tank_inner_radius_m, p.min_pendulum_length_m, p.max_pendulum_length_m
+        m_lox_liq, g_lox.h_eq_m, p.lox_bottom_m + (g_lox.h_surf_m - g_lox.h_eq_m), g_lox.r_eff_m,
+        p.min_pendulum_length_m, p.max_pendulum_length_m
     );
     const auto tp2 = tank_modal_params(
-        m_ch4_liq, h_ch4, p.ch4_bottom_m, p.tank_inner_radius_m, p.min_pendulum_length_m, p.max_pendulum_length_m
+        m_ch4_liq, g_ch4.h_eq_m, p.ch4_bottom_m + (g_ch4.h_surf_m - g_ch4.h_eq_m), g_ch4.r_eff_m,
+        p.min_pendulum_length_m, p.max_pendulum_length_m
     );
     const auto k1 = pendulum_kinematics(lox_qx, lox_qy, tp1.l_p);
     const auto k2 = pendulum_kinematics(ch4_qx, ch4_qy, tp2.l_p);
@@ -280,17 +315,20 @@ struct DualSlosh3DOut {
     }
     const double main = std::max(0.0, main_propellant_kg);
     const double r_in = p.tank_inner_radius_m;
-    const double area = kPi * r_in * r_in;
     const double m_lox_liq = main * p.lox_mass_fraction;
     const double m_ch4_liq = main - m_lox_liq;
-    const double h_lox = m_lox_liq / (p.lox_density_kg_m3 * area);
-    const double h_ch4 = m_ch4_liq / (p.ch4_density_kg_m3 * area);
+    const auto g_lox = compute_dome_slosh_geom(m_lox_liq, p.lox_density_kg_m3, r_in, p.dome_depth_m);
+    const auto g_ch4 = compute_dome_slosh_geom(m_ch4_liq, p.ch4_density_kg_m3, r_in, p.dome_depth_m);
+    const double h_lox = g_lox.h_eq_m;
+    const double h_ch4 = g_ch4.h_eq_m;
 
     const auto tp1 = tank_modal_params(
-        m_lox_liq, h_lox, p.lox_bottom_m, r_in, p.min_pendulum_length_m, p.max_pendulum_length_m
+        m_lox_liq, g_lox.h_eq_m, p.lox_bottom_m + (g_lox.h_surf_m - g_lox.h_eq_m), g_lox.r_eff_m,
+        p.min_pendulum_length_m, p.max_pendulum_length_m
     );
     const auto tp2 = tank_modal_params(
-        m_ch4_liq, h_ch4, p.ch4_bottom_m, r_in, p.min_pendulum_length_m, p.max_pendulum_length_m
+        m_ch4_liq, g_ch4.h_eq_m, p.ch4_bottom_m + (g_ch4.h_surf_m - g_ch4.h_eq_m), g_ch4.r_eff_m,
+        p.min_pendulum_length_m, p.max_pendulum_length_m
     );
     const double m1 = tp1.m_mode, lp1 = tp1.l_p, z1 = tp1.z_act;
     const double m2 = tp2.m_mode, lp2 = tp2.l_p, z2 = tp2.z_act;
@@ -299,8 +337,8 @@ struct DualSlosh3DOut {
     }
 
     const double axial = a_b[2];
-    const double k_wave = kXi1Cyl / r_in;
-    const double kw3 = k_wave * k_wave * k_wave;
+    const double k_wave1 = kXi1Cyl / g_lox.r_eff_m;
+    const double k_wave2 = kXi1Cyl / g_ch4.r_eff_m;
 
     const auto k1 = pendulum_kinematics(lox_st[0], lox_st[1], lp1);
     const auto k2 = pendulum_kinematics(ch4_st[0], ch4_st[1], lp2);
@@ -310,9 +348,11 @@ struct DualSlosh3DOut {
     const double mu2 = m2 * (1.0 - m2 / total_mass_kg);
 
     const double om_cap1_sq =
-        (p.surface_tension_lox_n_m / p.lox_density_kg_m3) * kw3 * std::tanh(k_wave * std::max(h_lox, 1e-4));
+        (p.surface_tension_lox_n_m / p.lox_density_kg_m3) * (k_wave1 * k_wave1 * k_wave1) *
+        std::tanh(k_wave1 * std::max(h_lox, 1e-4));
     const double om_cap2_sq =
-        (p.surface_tension_ch4_n_m / p.ch4_density_kg_m3) * kw3 * std::tanh(k_wave * std::max(h_ch4, 1e-4));
+        (p.surface_tension_ch4_n_m / p.ch4_density_kg_m3) * (k_wave2 * k_wave2 * k_wave2) *
+        std::tanh(k_wave2 * std::max(h_ch4, 1e-4));
     const double freq1_sq = axial / lp1 + om_cap1_sq;
     const double freq2_sq = axial / lp2 + om_cap2_sq;
 

@@ -35,6 +35,9 @@ struct AsdsWaveConfigCpp {
     double directional_spread_deg{0.0};
     double dp_drift_amp_m{0.0};
     double dp_drift_period_s{65.0};
+    // v6.0.0 L13.2: 4.0 m freeboard lever-arm kinematics & dynamic yaw rotation
+    double freeboard_z_m{0.0};
+    bool use_dynamic_yaw{false};
 };
 
 struct DeckStateCpp {
@@ -313,16 +316,39 @@ public:
             accum(a_yaw_[ui], ph_yaw_[ui], psi, psi_d, psi_dd);
         }
 
+        // Exact ZYX Euler (yaw_tot = barge_heading + psi, pitch = th, roll = phi)
+        const double yaw_tot = deg2rad(cfg.barge_heading_deg) + psi;
+        const double cy = std::cos(yaw_tot), syaw = std::sin(yaw_tot);
+        const double cp = std::cos(th), sp = std::sin(th);
+        const double cr = std::cos(phi), sr = std::sin(phi);
+
         // Rotate surge/sway from barge-heading frame into ENU world frame
-        double ex = cfg.anchor_xy_m[0] + cos_barge_ * sx - sin_barge_ * sy;
-        double ey = cfg.anchor_xy_m[1] + sin_barge_ * sx + cos_barge_ * sy;
-        const double ez = cfg.deck_mean_z_m + sz;
-        double vx = cos_barge_ * sx_d - sin_barge_ * sy_d;
-        double vy = sin_barge_ * sx_d + cos_barge_ * sy_d;
-        const double vz = sz_d;
-        double ax = cos_barge_ * sx_dd - sin_barge_ * sy_dd;
-        double ay = sin_barge_ * sx_dd + cos_barge_ * sy_dd;
-        const double az = sz_dd;
+        double ex = 0.0, ey = 0.0, vx = 0.0, vy = 0.0, ax = 0.0, ay = 0.0;
+        if (cfg.use_dynamic_yaw) {
+            // L13.2: Exact dynamic yaw rotation R_z(heading + psi(t)) with 1st & 2nd derivatives
+            const double cyaw_d = -syaw * psi_d;
+            const double syaw_d = cy * psi_d;
+            const double cyaw_dd = -cy * (psi_d * psi_d) - syaw * psi_dd;
+            const double syaw_dd = -syaw * (psi_d * psi_d) + cy * psi_dd;
+            ex = cfg.anchor_xy_m[0] + cy * sx - syaw * sy;
+            ey = cfg.anchor_xy_m[1] + syaw * sx + cy * sy;
+            vx = (cyaw_d * sx + cy * sx_d) - (syaw_d * sy + syaw * sy_d);
+            vy = (syaw_d * sx + syaw * sx_d) + (cyaw_d * sy + cy * sy_d);
+            ax = (cyaw_dd * sx + 2.0 * cyaw_d * sx_d + cy * sx_dd) -
+                 (syaw_dd * sy + 2.0 * syaw_d * sy_d + syaw * sy_dd);
+            ay = (syaw_dd * sx + 2.0 * syaw_d * sx_d + syaw * sx_dd) +
+                 (cyaw_dd * sy + 2.0 * cyaw_d * sy_d + cy * sy_dd);
+        } else {
+            ex = cfg.anchor_xy_m[0] + cos_barge_ * sx - sin_barge_ * sy;
+            ey = cfg.anchor_xy_m[1] + sin_barge_ * sx + cos_barge_ * sy;
+            vx = cos_barge_ * sx_d - sin_barge_ * sy_d;
+            vy = sin_barge_ * sx_d + cos_barge_ * sy_d;
+            ax = cos_barge_ * sx_dd - sin_barge_ * sy_dd;
+            ay = sin_barge_ * sx_dd + cos_barge_ * sy_dd;
+        }
+        double ez = (cfg.deck_mean_z_m - cfg.freeboard_z_m) + sz;
+        double vz = sz_d;
+        double az = sz_dd;
 
         // v3.1.0 low-frequency DP station-keeping drift (0.0 when disabled -> bit-exact v2.3.0)
         if (dp_amp_x_ > 0.0) {
@@ -337,12 +363,6 @@ public:
             vy -= dp_amp_y_ * dp_w_y_ * sy_dp;
             ay -= dp_amp_y_ * dp_w_y_ * dp_w_y_ * cy_dp;
         }
-
-        // Exact ZYX Euler (yaw_tot = barge_heading + psi, pitch = th, roll = phi)
-        const double yaw_tot = deg2rad(cfg.barge_heading_deg) + psi;
-        const double cy = std::cos(yaw_tot), syaw = std::sin(yaw_tot);
-        const double cp = std::cos(th), sp = std::sin(th);
-        const double cr = std::cos(phi), sr = std::sin(phi);
 
         // R_wb = Rz(yaw_tot) * Ry(th) * Rx(phi)
         const Mat3 r_wb{
@@ -381,6 +401,27 @@ public:
             psi_dd - cp * th_d * phi_d - sp * phi_dd,
         };
 
+        // L13.2: Exact 4 m freeboard lever-arm kinematics from waterline CoG to top deck surface
+        const Vec3 n_enu{r_wb[2], r_wb[5], r_wb[8]};
+        if (cfg.freeboard_z_m != 0.0) {
+            const Vec3 r_fb{
+                cfg.freeboard_z_m * n_enu[0],
+                cfg.freeboard_z_m * n_enu[1],
+                cfg.freeboard_z_m * n_enu[2],
+            };
+            const Vec3 v_fb = cross3(om_w, r_fb);
+            const Vec3 a_fb = cross3(al_w, r_fb) + cross3(om_w, v_fb);
+            ex += r_fb[0];
+            ey += r_fb[1];
+            ez += r_fb[2];
+            vx += v_fb[0];
+            vy += v_fb[1];
+            vz += v_fb[2];
+            ax += a_fb[0];
+            ay += a_fb[1];
+            az += a_fb[2];
+        }
+
         out.pos_enu_m = {ex, ey, ez};
         out.vel_enu_m_s = {vx, vy, vz};
         out.accel_enu_m_s2 = {ax, ay, az};
@@ -388,7 +429,7 @@ public:
         out.omega_world_rad_s = om_w;
         out.alpha_world_rad_s2 = al_w;
         out.rot_wb = r_wb;
-        out.normal_enu = {r_wb[2], r_wb[5], r_wb[8]};
+        out.normal_enu = n_enu;
         out.roll_rad = phi;
         out.pitch_rad = th;
         out.yaw_rad = psi;

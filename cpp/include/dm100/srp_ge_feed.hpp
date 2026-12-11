@@ -104,6 +104,89 @@ struct FeedRatesOut {
     };
 }
 
+// --- L1.2: Independent LOX/CH4 Propellant Utilization (PU) & Head-Driven O/F Shift ---
+struct PropellantUtilizationOut {
+    double m_lox_next_kg{0.0};
+    double m_ch4_next_kg{0.0};
+    double of_actual{3.6};
+    double cstar_eff{1.0};
+    double pu_trim{1.0};
+    bool single_prop_dryout{false};
+};
+
+[[nodiscard]] inline PropellantUtilizationOut step_propellant_utilization(
+    double m_lox_kg,
+    double m_ch4_kg,
+    double delivered_flow_kg_s,
+    double tank_pressure_pa,
+    double axial_accel_m_s2,
+    double dt_s,
+    double of_nom,
+    double lox_density_kg_m3,
+    double ch4_density_kg_m3,
+    double tank_inner_radius_m,
+    double dome_depth_m
+) noexcept {
+    const double m_l = std::max(0.0, m_lox_kg);
+    const double m_c = std::max(0.0, m_ch4_kg);
+    const double area = kPi * tank_inner_radius_m * tank_inner_radius_m;
+    const double v_dome = (2.0 / 3.0) * area * std::max(0.0, dome_depth_m);
+    auto fill_h = [&](double m_kg, double rho) noexcept -> double {
+        const double v = m_kg / std::max(1.0, rho);
+        if (dome_depth_m <= 1e-9) return v / area;
+        if (v <= v_dome) {
+            const double w = clamp_val(v / v_dome, 0.0, 1.0);
+            const double eta = clamp_val(
+                1.0 + 2.0 * std::cos((2.0 * kPi - std::acos(clamp_val(1.0 - w, -1.0, 1.0))) / 3.0),
+                0.0,
+                1.0
+            );
+            return eta * dome_depth_m;
+        }
+        return dome_depth_m + (v - v_dome) / area;
+    };
+    const double h_l = fill_h(m_l, lox_density_kg_m3);
+    const double h_c = fill_h(m_c, ch4_density_kg_m3);
+    const double a_ax = std::max(0.0, axial_accel_m_s2);
+    const double p_ull = std::max(100'000.0, tank_pressure_pa);
+    const double f_l_nom = of_nom / (1.0 + of_nom);
+    const double mdot_l_nom = std::max(0.0, delivered_flow_kg_s) * f_l_nom;
+    const double mdot_c_nom = std::max(0.0, delivered_flow_kg_s) - mdot_l_nom;
+    // Feedline inlet pressures: ullage + hydrostatic head - quadratic line friction
+    const double p_in_l = p_ull + lox_density_kg_m3 * a_ax * h_l - 0.12 * mdot_l_nom * mdot_l_nom;
+    const double p_in_c = p_ull + ch4_density_kg_m3 * a_ax * h_c - 0.95 * mdot_c_nom * mdot_c_nom;
+    // Reference 1g full-load hydrostatic baseline (h_l_ref ~ 6.7 m, h_c_ref ~ 5.0 m)
+    constexpr double kPInLRef = 350'000.0 + 1'141.0 * 9.80665 * 6.7 - 0.12 * 370.0 * 370.0;
+    constexpr double kPInCRef = 350'000.0 + 422.0 * 9.80665 * 5.0 - 0.95 * 103.0 * 103.0;
+    const double head_ratio = std::sqrt(
+        (std::max(p_in_l, 80'000.0) / kPInLRef) / (std::max(p_in_c, 80'000.0) / kPInCRef)
+    );
+    const double of_open = clamp_val(of_nom * head_ratio, 3.20, 4.00);
+    // Closed-loop PU trim valve (+/-4% O/F authority) targeting synchronized depletion
+    double pu_trim = 1.0;
+    if (m_l > 5.0 && m_c > 2.0) {
+        const double ratio_err = (m_l / m_c) / of_nom - 1.0;
+        pu_trim = clamp_val(1.0 + 1.8 * ratio_err, 0.96, 1.04);
+    }
+    const double of_act = clamp_val(of_open * pu_trim, 3.15, 4.05);
+    // Methalox c*(O/F) combustion efficiency curve peaking at O/F = 3.55
+    const double d_of = of_act - 3.55;
+    const double cstar_eff = clamp_val(1.0 - 0.045 * d_of * d_of, 0.94, 1.0);
+
+    const double dm_tot = std::max(0.0, delivered_flow_kg_s) * std::max(0.0, dt_s);
+    const double dm_l = dm_tot * (of_act / (1.0 + of_act));
+    const double dm_c = dm_tot - dm_l;
+    const bool dryout = (dm_tot > 1e-9) && ((dm_l > m_l + 1e-9) || (dm_c > m_c + 1e-9));
+    return {
+        std::max(0.0, m_l - dm_l),
+        std::max(0.0, m_c - dm_c),
+        of_act,
+        cstar_eff,
+        pu_trim,
+        dryout,
+    };
+}
+
 // --- Ground Effect 3D ---
 struct GroundEffectOut {
     Vec3 force_world_n;

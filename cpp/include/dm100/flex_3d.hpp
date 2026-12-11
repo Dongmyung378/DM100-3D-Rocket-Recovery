@@ -107,22 +107,26 @@ struct FlexModalPropsOut {
     double booster_f2_sep_hz,
     double booster_f2_empty_hz,
     double booster_zeta1,
-    double booster_zeta2
+    double booster_zeta2,
+    double full_main_prop_kg = 69'500.0,
+    double meco_main_prop_kg = 12'300.0
 ) noexcept {
     const double length_m = upper_attached ? (body_length_m + upper_length_m) : body_length_m;
     const double m_main = std::max(0.0, main_propellant_kg);
     const double m_rcs = std::max(0.0, rcs_propellant_kg);
     const double m_tot = std::max(total_mass_kg, 1.0);
+    const double m_full = std::max(full_main_prop_kg, 1'000.0);
+    const double m_meco = clamp_val(meco_main_prop_kg, 500.0, m_full - 500.0);
 
     double f1 = 0.0, f2 = 0.0, z1 = 0.0, z2 = 0.0;
     if (upper_attached) {
-        const double s_fill = clamp_val((m_main - 12'300.0) / (69'500.0 - 12'300.0), 0.0, 1.0);
+        const double s_fill = clamp_val((m_main - m_meco) / std::max(m_full - m_meco, 1.0), 0.0, 1.0);
         f1 = (ascent_f1_meco_hz + s_fill * (ascent_f1_full_hz - ascent_f1_meco_hz)) * freq_mode1_scale;
         f2 = (ascent_f2_meco_hz + s_fill * (ascent_f2_full_hz - ascent_f2_meco_hz)) * freq_mode2_scale;
         z1 = ascent_zeta1 * damping_scale;
         z2 = ascent_zeta2 * damping_scale;
     } else {
-        const double s_fill = clamp_val(m_main / 12'300.0, 0.0, 1.0);
+        const double s_fill = clamp_val(m_main / std::max(m_meco, 1.0), 0.0, 1.0);
         f1 = (booster_f1_empty_hz + s_fill * (booster_f1_sep_hz - booster_f1_empty_hz)) *
              freq_mode1_scale;
         f2 = (booster_f2_empty_hz + s_fill * (booster_f2_sep_hz - booster_f2_empty_hz)) *
@@ -229,12 +233,14 @@ struct FlexSubSample {
     double z_fin,
     double z_rcs,
     const Vec2& eo_tau_xy,
-    const Vec2& buf_tau_xy
+    const Vec2& buf_tau_xy,
+    const Vec2& slosh_f_xy = {0.0, 0.0}
 ) {
     const int n_sub = std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
     const double h = dt_s / static_cast<double>(n_sub);
     const double z_imu = std::min(imu_station_m, length_m);
     const double z_cp = clamp_val(cp_station_m, 0.0, length_m);
+    const double z_cg_c = clamp_val(cg_station_m, 0.0, length_m);
 
     const double rcs_arm = std::max(z_rcs - cg_station_m, 2.0);
     const double f_rcs_x = rcs_tau_xy[1] / rcs_arm;
@@ -246,6 +252,7 @@ struct FlexSubSample {
         const auto m_fin = free_free_mode_eval(z_fin, length_m, k);
         const auto m_rcs = free_free_mode_eval(z_rcs, length_m, k);
         const auto m_cp = free_free_mode_eval(z_cp, length_m, k);
+        const auto m_cg = free_free_mode_eval(z_cg_c, length_m, k);
         const auto m_imu = free_free_mode_eval(z_imu, length_m, k);
         const auto m_tip = free_free_mode_eval(length_m, length_m, k);
         const double z_peak = (k == 0) ? (0.50 * length_m) : (0.31 * length_m);
@@ -261,11 +268,11 @@ struct FlexSubSample {
 
         const double mk = gen_mass_kg[idx];
         const double qx = m_noz[0] * tvc_lat_xy[0] + m_fin[0] * fin_f_xy[0] + m_rcs[0] * f_rcs_x +
-                          m_cp[0] * aero_f_xy[0] + m_noz[1] * eo_tau_xy[1] +
-                          m_cp[1] * buf_tau_xy[1];
+                          m_cp[0] * aero_f_xy[0] + m_cg[0] * slosh_f_xy[0] +
+                          m_noz[1] * eo_tau_xy[1] + m_cp[1] * buf_tau_xy[1];
         const double qy = m_noz[0] * tvc_lat_xy[1] + m_fin[0] * fin_f_xy[1] + m_rcs[0] * f_rcs_y +
-                          m_cp[0] * aero_f_xy[1] - m_noz[1] * eo_tau_xy[0] -
-                          m_cp[1] * buf_tau_xy[0];
+                          m_cp[0] * aero_f_xy[1] + m_cg[0] * slosh_f_xy[1] -
+                          m_noz[1] * eo_tau_xy[0] - m_cp[1] * buf_tau_xy[0];
         u_x[idx] = qx / mk;
         u_y[idx] = qy / mk;
     }
@@ -356,6 +363,192 @@ struct FlexSubSample {
             m_bend_max,
         });
     }
+    return out;
+}
+
+/// L5.1: 16-station Craig-Bampton mode-acceleration (N(z), V(z), M(z)) & NASA SP-8007
+/// pressurized Al-Li 2195 cylindrical shell buckling Margin of Safety envelope.
+struct Sp8007BucklingOut {
+    double max_axial_comp_n{0.0};
+    double max_shear_n{0.0};
+    double max_bending_nm{0.0};
+    double worst_station_m{0.0};
+    double max_utilization{0.0};
+    double min_buckling_ms{10.0};
+};
+
+[[nodiscard]] inline Sp8007BucklingOut compute_sp8007_buckling_envelope(
+    double length_m,
+    double body_length_m,
+    double body_radius_m,
+    double ei_eff_nm2,
+    const Vec2& freq_hz,
+    const Vec2& gen_mass_kg,
+    const Vec2& eta_x,
+    const Vec2& eta_y,
+    double cg_station_m,
+    double thrust_axial_n,
+    double aero_axial_comp_n,
+    const Vec2& tvc_lat_xy,
+    const Vec2& fin_f_xy,
+    const Vec2& aero_f_xy,
+    const Vec2& rcs_tau_xy,
+    const Vec2& slosh_f_xy,
+    const Vec2& eo_tau_xy,
+    const Vec2& buf_tau_xy,
+    double cp_station_m,
+    double z_noz,
+    double z_fin,
+    double z_rcs,
+    double tank_ullage_gauge_pa,
+    double tank_wall_temp_k,
+    double engine_mass_frac = 0.08,
+    double skin_eq_thickness_m = 0.0052
+) noexcept {
+    const double l_beam = std::max(length_m, 1.0);
+    const double l_b = clamp_val(body_length_m, 1.0, l_beam);
+    const double r_sh = std::max(body_radius_m, 0.2);
+    const double t_sh = std::max(skin_eq_thickness_m, 0.001);
+    const double r_over_t = r_sh / t_sh;
+
+    // Al-Li 2195-T8 temperature-derated stiffness & yield strength
+    auto sstep = [](double x) noexcept {
+        const double u = clamp_val(x, 0.0, 1.0);
+        return u * u * (3.0 - 2.0 * u);
+    };
+    const double k_e = 1.0 - 0.30 * sstep((tank_wall_temp_k - 420.0) / 380.0);
+    const double k_y = 1.0 - 0.45 * sstep((tank_wall_temp_k - 400.0) / 350.0);
+    const double e_mod = 76.0e9 * k_e;
+    const double sigma_y = 480.0e6 * k_y;
+    constexpr double kNu = 0.33;
+
+    // Exact NASA SP-8007 Eq. 12 & Eq. 20 knockdown factors + internal pressure stabilization
+    const double exp_rt = std::exp(-(1.0 / 16.0) * std::sqrt(r_over_t));
+    const double gamma_c = 1.0 - 0.901 * (1.0 - exp_rt);
+    const double gamma_b = 1.0 - 0.731 * (1.0 - exp_rt);
+    const double p_ull = std::max(0.0, tank_ullage_gauge_pa);
+    const double p_bar = (p_ull / std::max(e_mod, 1e6)) * (r_over_t * r_over_t);
+    const double d_gamma = std::min(0.28, 0.28 * (1.0 - std::exp(-2.5 * p_bar)));
+
+    const double sigma_cl = (e_mod / r_over_t) / std::sqrt(3.0 * (1.0 - kNu * kNu));
+    const double area_sh = 2.0 * kPi * r_sh * t_sh;
+    const double z_sec = kPi * r_sh * r_sh * t_sh;
+    const double n_cr = std::max(1.0, area_sh * (gamma_c + d_gamma) * sigma_cl);
+    const double m_cr = std::max(1.0, z_sec * (gamma_b + d_gamma) * sigma_cl);
+    const double p_tension_relief = kPi * r_sh * r_sh * p_ull;
+    const double sigma_hoop = p_ull * r_over_t;
+
+    // Quasi-static lateral forces & static modal equilibrium eta_stat = u / omega^2
+    const double z_cp_c = clamp_val(cp_station_m, 0.0, l_beam);
+    const double z_cg_c = clamp_val(cg_station_m, 0.0, l_beam);
+    const double z_noz_c = clamp_val(z_noz, 0.0, l_beam);
+    const double z_fin_c = clamp_val(z_fin, 0.0, l_beam);
+    const double z_rcs_c = clamp_val(z_rcs, 0.0, l_beam);
+    const double rcs_arm = std::max(z_rcs - cg_station_m, 2.0);
+    const double f_rcs_x = rcs_tau_xy[1] / rcs_arm;
+    const double f_rcs_y = -rcs_tau_xy[0] / rcs_arm;
+
+    Vec2 d_eta_x{}, d_eta_y{};
+    for (int k = 0; k < 2; ++k) {
+        const auto m_noz = free_free_mode_eval(z_noz, l_beam, k);
+        const auto m_fin = free_free_mode_eval(z_fin, l_beam, k);
+        const auto m_rcs = free_free_mode_eval(z_rcs, l_beam, k);
+        const auto m_cp = free_free_mode_eval(z_cp_c, l_beam, k);
+        const auto m_cg = free_free_mode_eval(z_cg_c, l_beam, k);
+        const auto idx = static_cast<std::size_t>(k);
+        const double mk = std::max(gen_mass_kg[idx], 1.0);
+        const double om_k = 2.0 * kPi * std::max(freq_hz[idx], 0.5);
+        const double w2_k = om_k * om_k;
+        const double qx = m_noz[0] * tvc_lat_xy[0] + m_fin[0] * fin_f_xy[0] + m_rcs[0] * f_rcs_x +
+                          m_cp[0] * aero_f_xy[0] + m_cg[0] * slosh_f_xy[0] +
+                          m_noz[1] * eo_tau_xy[1] + m_cp[1] * buf_tau_xy[1];
+        const double qy = m_noz[0] * tvc_lat_xy[1] + m_fin[0] * fin_f_xy[1] + m_rcs[0] * f_rcs_y +
+                          m_cp[0] * aero_f_xy[1] + m_cg[0] * slosh_f_xy[1] -
+                          m_noz[1] * eo_tau_xy[0] - m_cp[1] * buf_tau_xy[0];
+        d_eta_x[idx] = eta_x[idx] - (qx / mk) / w2_k;
+        d_eta_y[idx] = eta_y[idx] - (qy / mk) / w2_k;
+    }
+
+    const std::array<double, 5> f_z = {z_noz_c, z_cg_c, z_cp_c, z_fin_c, z_rcs_c};
+    const std::array<double, 5> f_x = {
+        tvc_lat_xy[0], slosh_f_xy[0], aero_f_xy[0], fin_f_xy[0], f_rcs_x
+    };
+    const std::array<double, 5> f_y = {
+        tvc_lat_xy[1], slosh_f_xy[1], aero_f_xy[1], fin_f_xy[1], f_rcs_y
+    };
+    const double z_mid = 0.5 * l_beam;
+    double fx_tot = 0.0, fy_tot = 0.0;
+    double tx_mid = eo_tau_xy[1] + buf_tau_xy[1];
+    double ty_mid = -eo_tau_xy[0] - buf_tau_xy[0];
+    for (std::size_t i = 0; i < 5; ++i) {
+        fx_tot += f_x[i];
+        fy_tot += f_y[i];
+        tx_mid += f_x[i] * (f_z[i] - z_mid);
+        ty_mid += f_y[i] * (f_z[i] - z_mid);
+    }
+
+    const double t_ax = std::max(0.0, thrust_axial_n);
+    const double d_ax = std::max(0.0, aero_axial_comp_n);
+    const double f_eng = clamp_val(engine_mass_frac, 0.02, 0.45);
+    const double inv_l = 1.0 / l_beam;
+    const double inv_l3 = inv_l * inv_l * inv_l;
+
+    Sp8007BucklingOut out{};
+    out.min_buckling_ms = 10.0;
+
+    for (int j = 0; j < 16; ++j) {
+        const double z = l_b * (static_cast<double>(j) + 0.5) / 16.0;
+        const double f_below = clamp_val(f_eng + (1.0 - f_eng) * (z * inv_l), 0.0, 1.0);
+        const double n_comp = std::max(0.0, t_ax * (1.0 - f_below) + d_ax * f_below);
+
+        // Exact free-free static shear & bending diagram + dynamic modal curvature delta
+        double vx = -fx_tot * (z * inv_l) - 6.0 * tx_mid * inv_l3 * z * (z - l_beam);
+        double vy = -fy_tot * (z * inv_l) - 6.0 * ty_mid * inv_l3 * z * (z - l_beam);
+        double mx = -fx_tot * (0.5 * z * z * inv_l) - tx_mid * inv_l3 * z * z * (2.0 * z - 3.0 * l_beam);
+        double my = -fy_tot * (0.5 * z * z * inv_l) - ty_mid * inv_l3 * z * z * (2.0 * z - 3.0 * l_beam);
+        for (std::size_t i = 0; i < 5; ++i) {
+            if (f_z[i] <= z) {
+                vx += f_x[i];
+                vy += f_y[i];
+                mx += f_x[i] * (z - f_z[i]);
+                my += f_y[i] * (z - f_z[i]);
+            }
+        }
+        if (z_noz_c <= z) {
+            mx += eo_tau_xy[1];
+            my -= eo_tau_xy[0];
+        }
+        if (z_cp_c <= z) {
+            mx += buf_tau_xy[1];
+            my -= buf_tau_xy[0];
+        }
+        const double k0 = free_free_mode_eval(z, l_beam, 0)[2];
+        const double k1 = free_free_mode_eval(z, l_beam, 1)[2];
+        mx += ei_eff_nm2 * (k0 * d_eta_x[0] + k1 * d_eta_x[1]);
+        my += ei_eff_nm2 * (k0 * d_eta_y[0] + k1 * d_eta_y[1]);
+
+        const double v_mag = std::hypot(vx, vy);
+        const double m_mag = std::hypot(mx, my);
+        // Tank zone [2.5 m, 0.88 * L_b] receives internal ullage pressure axial tension relief
+        const bool in_tank = (z >= 2.5 && z <= 0.88 * l_b);
+        const double n_eff = std::max(0.0, n_comp - (in_tank ? p_tension_relief : 0.0));
+        const double u_buck = (n_eff / n_cr) + (m_mag / m_cr);
+        const double sig_ax = (n_eff / area_sh) + (m_mag / z_sec);
+        const double sig_h = in_tank ? sigma_hoop : 0.0;
+        const double sig_vm =
+            std::sqrt(std::max(0.0, sig_ax * sig_ax + sig_ax * sig_h + sig_h * sig_h));
+        const double u_yield = sig_vm / std::max(sigma_y, 1e6);
+        const double u_tot = std::max(u_buck, u_yield);
+
+        if (n_comp > out.max_axial_comp_n) out.max_axial_comp_n = n_comp;
+        if (v_mag > out.max_shear_n) out.max_shear_n = v_mag;
+        if (m_mag > out.max_bending_nm) out.max_bending_nm = m_mag;
+        if (u_tot > out.max_utilization) {
+            out.max_utilization = u_tot;
+            out.worst_station_m = z;
+        }
+    }
+    out.min_buckling_ms = (1.0 / (1.25 * std::max(out.max_utilization, 1e-6))) - 1.0;
     return out;
 }
 

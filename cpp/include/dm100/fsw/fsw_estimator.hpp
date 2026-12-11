@@ -57,6 +57,8 @@ namespace dm100::fsw {
     p.fin_max_lift_coeff = v.fin_max_cl;
     p.fin_induced_drag_factor = v.fin_induced_drag_factor;
     p.fin_hinge_arm_m = v.fin_hinge_arm_m;
+    p.fin_hinge_limit_nm = v.fin_per_hinge_limit_nm;
+    p.use_v60_core_physics = v.use_v60_core_physics;
     return p;
 }
 
@@ -371,11 +373,24 @@ private:
         const double mach = spd / std::sqrt(1.4 * kRAir * t_k);
         const Mat3 r_wb = coords::quat_to_rotmat(q_wxyz);
         const double vz_b = r_wb[2] * v_rel[0] + r_wb[5] * v_rel[1] + r_wb[8] * v_rel[2];
-        const double t_nom =
-            throttle > 0.0
-                ? throttle * (vehicle.sea_level_thrust_n +
-                              vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa))
-                : 0.0;
+        double t_nom = 0.0;
+        if (throttle > 0.0) {
+            if (vehicle.use_v60_core_physics) {
+                const auto eo = forces::compute_single_engine_thrust_v60(
+                    clamp_val(throttle, 0.0, 1.2),
+                    p_pa,
+                    vehicle.sea_level_thrust_n,
+                    vehicle.nozzle_exit_area_m2,
+                    vehicle.sea_level_isp_s,
+                    1.0,
+                    1.0
+                );
+                t_nom = 7.0 * eo.thrust_n;
+            } else {
+                t_nom = throttle * (vehicle.sea_level_thrust_n +
+                                    vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa));
+            }
+        }
         const double r_body = vehicle.body_radius_m;
         const double drag_mult = sys::srp_nominal_drag_multiplier(
             mach, vz_b, t_nom, q_pa, r_body, gnc_v2.srp_nominal_eta, false

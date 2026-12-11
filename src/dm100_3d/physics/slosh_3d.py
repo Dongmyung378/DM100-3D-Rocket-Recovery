@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from dm100_3d._backend import _CPP_MOD, get_cpp_backend
-from dm100_3d.config import DualTankGeometry, dual_tank_propellant_levels
+from dm100_3d.config import DualTankGeometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +291,7 @@ class DualTankSloshSettings:
     maximum_mode_force_n: float = 300_000.0
     min_pendulum_length_m: float = 0.40
     max_pendulum_length_m: float = 8.00
+    use_dome_slosh: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,10 +414,37 @@ def _dual_slosh_params_cpp(settings: DualTankSloshSettings) -> Any:
     p.maximum_mode_force_n = float(settings.maximum_mode_force_n)
     p.min_pendulum_length_m = float(settings.min_pendulum_length_m)
     p.max_pendulum_length_m = float(settings.max_pendulum_length_m)
+    p.dome_depth_m = (
+        float(dtg.common_bulkhead_dome_depth_m) if settings.use_dome_slosh else 0.0
+    )
     if len(_DUAL_SLOSH_CACHE) > 64:
         _DUAL_SLOSH_CACHE.clear()
     _DUAL_SLOSH_CACHE[key] = (settings, p)
     return p
+
+
+def _compute_dome_slosh_geom(
+    liquid_mass_kg: float, density_kg_m3: float, r_in: float, dome_depth_m: float
+) -> tuple[float, float, float]:
+    area = pi * r_in * r_in
+    if dome_depth_m <= 1e-9 or liquid_mass_kg <= 1e-12:
+        h = max(0.0, liquid_mass_kg) / (max(1.0, density_kg_m3) * area)
+        return (h, h, r_in)
+    v_liq = liquid_mass_kg / max(1.0, density_kg_m3)
+    v_dome = (2.0 / 3.0) * area * dome_depth_m
+    if v_liq <= v_dome:
+        w = max(0.0, min(1.0, v_liq / v_dome))
+        from math import acos
+
+        ang = (2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0
+        eta = max(0.0, min(1.0, 1.0 + 2.0 * cos(ang)))
+        h_surf = eta * dome_depth_m
+        r_eff = r_in * sqrt(max(0.08, 2.0 * eta - eta * eta))
+        h_eq = v_liq / (pi * r_eff * r_eff)
+        return (h_surf, h_eq, r_eff)
+    h_surf = dome_depth_m + (v_liq - v_dome) / area
+    h_eq = v_liq / area
+    return (h_surf, h_eq, r_in)
 
 
 def dual_slosh_body_offset_3d(
@@ -440,12 +468,21 @@ def dual_slosh_body_offset_3d(
     if total_mass_kg <= 0.0 or main_propellant_kg <= 0.0:
         return (0.0, 0.0, 0.0)
     dtg = settings.geometry
-    m_lox_liq, h_lox, _, m_ch4_liq, h_ch4, _ = dual_tank_propellant_levels(main_propellant_kg, dtg)
+    dome_d = dtg.common_bulkhead_dome_depth_m if settings.use_dome_slosh else 0.0
+    main = max(0.0, float(main_propellant_kg))
+    m_lox_liq = main * dtg.lox_mass_fraction
+    m_ch4_liq = main - m_lox_liq
+    h1_s, h1_eq, r1_eff = _compute_dome_slosh_geom(
+        m_lox_liq, dtg.lox_density_kg_m3, dtg.tank_inner_radius_m, dome_d
+    )
+    h2_s, h2_eq, r2_eff = _compute_dome_slosh_geom(
+        m_ch4_liq, dtg.ch4_density_kg_m3, dtg.tank_inner_radius_m, dome_d
+    )
     m1, lp1, _ = _tank_modal_params(
-        m_lox_liq, h_lox, dtg.lox_bottom_m, dtg.tank_inner_radius_m, settings
+        m_lox_liq, h1_eq, dtg.lox_bottom_m + (h1_s - h1_eq), r1_eff, settings
     )
     m2, lp2, _ = _tank_modal_params(
-        m_ch4_liq, h_ch4, dtg.ch4_bottom_m, dtg.tank_inner_radius_m, settings
+        m_ch4_liq, h2_eq, dtg.ch4_bottom_m + (h2_s - h2_eq), r2_eff, settings
     )
     u1, _, _, _ = _pendulum_kinematics(state.lox, lp1)
     u2, _, _, _ = _pendulum_kinematics(state.ch4, lp2)
@@ -505,12 +542,22 @@ def dual_slosh_3d_response(
         )
 
     dtg = settings.geometry
-    m_lox_liq, h_lox, _, m_ch4_liq, h_ch4, _ = dual_tank_propellant_levels(main_propellant_kg, dtg)
+    dome_d = dtg.common_bulkhead_dome_depth_m if settings.use_dome_slosh else 0.0
+    main = max(0.0, float(main_propellant_kg))
+    r_in = dtg.tank_inner_radius_m
+    m_lox_liq = main * dtg.lox_mass_fraction
+    m_ch4_liq = main - m_lox_liq
+    h1_s, h_lox, r1_eff = _compute_dome_slosh_geom(
+        m_lox_liq, dtg.lox_density_kg_m3, r_in, dome_d
+    )
+    h2_s, h_ch4, r2_eff = _compute_dome_slosh_geom(
+        m_ch4_liq, dtg.ch4_density_kg_m3, r_in, dome_d
+    )
     m1, lp1, z1 = _tank_modal_params(
-        m_lox_liq, h_lox, dtg.lox_bottom_m, dtg.tank_inner_radius_m, settings
+        m_lox_liq, h_lox, dtg.lox_bottom_m + (h1_s - h_lox), r1_eff, settings
     )
     m2, lp2, z2 = _tank_modal_params(
-        m_ch4_liq, h_ch4, dtg.ch4_bottom_m, dtg.tank_inner_radius_m, settings
+        m_ch4_liq, h_ch4, dtg.ch4_bottom_m + (h2_s - h_ch4), r2_eff, settings
     )
     if m1 <= 1e-9 and m2 <= 1e-9:
         return DualTankSloshResponse(
@@ -530,8 +577,8 @@ def dual_slosh_3d_response(
     om = np.asarray(omega_body_rad_s, dtype=np.float64).reshape(3)
     ixx, iyy, _ = rigid_inertia_diag_kg_m2
     axial = float(a_b[2])
-    r_in = dtg.tank_inner_radius_m
-    k_wave = _XI1_CYL / r_in
+    k_wave1 = _XI1_CYL / r1_eff
+    k_wave2 = _XI1_CYL / r2_eff
 
     u1, t1x, t1y, th1 = _pendulum_kinematics(state.lox, lp1)
     u2, t2x, t2y, th2 = _pendulum_kinematics(state.ch4, lp2)
@@ -543,13 +590,13 @@ def dual_slosh_3d_response(
 
     om_cap1_sq = (
         (settings.surface_tension_lox_n_m / dtg.lox_density_kg_m3)
-        * (k_wave**3)
-        * tanh(k_wave * max(h_lox, 1e-4))
+        * (k_wave1**3)
+        * tanh(k_wave1 * max(h_lox, 1e-4))
     )
     om_cap2_sq = (
         (settings.surface_tension_ch4_n_m / dtg.ch4_density_kg_m3)
-        * (k_wave**3)
-        * tanh(k_wave * max(h_ch4, 1e-4))
+        * (k_wave2**3)
+        * tanh(k_wave2 * max(h_ch4, 1e-4))
     )
     freq1_sq = axial / lp1 + om_cap1_sq
     freq2_sq = axial / lp2 + om_cap2_sq

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import degrees, hypot, isfinite
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -128,6 +129,12 @@ class MuJoCoRocketBody:
         self.gear_lockout_damping_mult = float(gear_lockout_damping_mult)
         self.leg_plastic_crush_m: list[float] = [0.0, 0.0, 0.0, 0.0]
         self.lockout_blend: float = 0.0
+        # v6.0.0 L5.2 / B22 per-leg bumpless collet latch state (zero 2.8x bounce kick)
+        self.leg_collet_latched: list[bool] = [False, False, False, False]
+        self.leg_latch_time_s: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self.leg_latch_stroke_m: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self.leg_latch_q0_m: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self.leg_lockout_blend: list[float] = [0.0, 0.0, 0.0, 0.0]
         pad_n, pad_q = compute_pad_orientation(self.pad_slope_deg, self.pad_slope_azimuth_deg)
         self.pad_normal_enu = np.asarray(pad_n, dtype=np.float64)
         self.pad_quat_wxyz = np.asarray(pad_q, dtype=np.float64)
@@ -267,6 +274,8 @@ class MuJoCoRocketBody:
         rcs_propellant_kg: float | None = None,
         dual_tank_geom: DualTankGeometry | None = None,
         struts_active: bool | None = None,
+        m_lox_override_kg: float | None = None,
+        m_ch4_override_kg: float | None = None,
     ) -> MassProperties3D:
         """Update booster mass, COM, 3-axis inertia, and leg deployment via `mj_setConst`.
 
@@ -292,6 +301,8 @@ class MuJoCoRocketBody:
             dual_tank=dual_tank,
             rcs_propellant_kg=rcs_propellant_kg,
             dual_tank_geom=dual_tank_geom,
+            m_lox_override_kg=m_lox_override_kg,
+            m_ch4_override_kg=m_ch4_override_kg,
         )
 
         # Update leg mount positions and contact/spring activation
@@ -324,13 +335,27 @@ class MuJoCoRocketBody:
             self.model.geom_contype[gid] = 4 if active else 0
             self.model.geom_conaffinity[gid] = 1 if active else 0
             self.model.jnt_range[jid] = (0.0, gear.max_leg_stroke_m if active else 1e-6)
+            k_m_i = (
+                1.0 + (self.gear_lockout_stiffness_mult - 1.0) * self.leg_lockout_blend[i]
+                if (cfg.use_v60_core_physics and self.leg_collet_latched[i])
+                else k_mult
+            )
+            c_m_i = (
+                1.0 + (self.gear_lockout_damping_mult - 1.0) * self.leg_lockout_blend[i]
+                if (cfg.use_v60_core_physics and self.leg_collet_latched[i])
+                else c_mult
+            )
             self.model.jnt_stiffness[jid] = (
-                gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_mult
+                gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_m_i
                 if active
                 else 0.0
             )
-            self.model.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m * c_mult if active else 0.0
-            if active and self.use_crush_core_gear:
+            self.model.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m * c_m_i if active else 0.0
+            if active and cfg.use_v60_core_physics and self.leg_collet_latched[i]:
+                self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_latch_stroke_m[i] - (
+                    self.leg_latch_stroke_m[i] - self.leg_latch_q0_m[i]
+                ) / max(k_m_i, 1.0)
+            elif active and self.use_crush_core_gear:
                 self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
 
             dz = lz - cg_tot
@@ -749,13 +774,145 @@ class MuJoCoRocketBody:
         mujoco.mj_step(self.model, self.data)
         self.lock_stowed_legs()
 
+    def step_physics_rk4_passive(
+        self,
+        *,
+        dt_s: float,
+        eval_com_wrench_fn: Any,
+        altitude_for_gravity_m: float = 0.0,
+        gravity_m_s2: float | None = None,
+    ) -> int:
+        """v6.0.0 L15.2: Step MuJoCo RK4 with state-dependent wrenches evaluated at k1..k4."""
+        self.model.opt.timestep = float(dt_s)
+        g_mag = (
+            float(gravity_m_s2)
+            if gravity_m_s2 is not None
+            else fast_gravity(altitude_for_gravity_m)
+        )
+        self.model.opt.gravity[0] = 0.0
+        self.model.opt.gravity[1] = 0.0
+        self.model.opt.gravity[2] = -g_mag
+
+        self.data.xfrc_applied[:] = 0.0
+        if self.asds_enabled and self.asds_bid >= 0:
+            aqa = self.asds_qpos_adr
+            ada = self.asds_dof_adr
+            self.data.qpos[aqa : aqa + 3] = self.asds_pos_enu
+            self.data.qpos[aqa + 3 : aqa + 7] = self.asds_quat_wxyz
+            r_wb = self.asds_rot_wb
+            om_b = r_wb.T @ self.asds_omega_world
+            al_b = r_wb.T @ self.asds_alpha_world
+            self.data.qvel[ada : ada + 3] = self.asds_vel_enu
+            self.data.qvel[ada + 3 : ada + 6] = om_b
+            axfrc = self.data.xfrc_applied[self.asds_bid]
+            axfrc[0] = ASDS_BARGE_MASS_KG * self.asds_accel_enu[0]
+            axfrc[1] = ASDS_BARGE_MASS_KG * self.asds_accel_enu[1]
+            axfrc[2] = ASDS_BARGE_MASS_KG * (self.asds_accel_enu[2] + g_mag)
+            i_diag = np.asarray(ASDS_BARGE_INERTIA_DIAG, dtype=np.float64)
+            tau_b_barge = i_diag * al_b + np.cross(om_b, i_diag * om_b)
+            tau_w_barge = r_wb @ tau_b_barge
+            axfrc[3] = tau_w_barge[0]
+            axfrc[4] = tau_w_barge[1]
+            axfrc[5] = tau_w_barge[2]
+
+        qa = self.booster_qpos_adr
+        da = self.booster_dof_adr
+        cg_m = float(self.current_mass_props.cg_station_m)
+        mj_time0 = float(self.data.time)
+        eval_count = [0]
+        target_model = self.model
+        target_data = self.data
+
+        def _passive_cb(m_cb: mujoco.MjModel, d_cb: mujoco.MjData) -> None:
+            if m_cb is not target_model or d_cb is not target_data:
+                return
+            p_base = np.array(d_cb.qpos[qa : qa + 3], dtype=np.float64)
+            q_canon = normalize_quat_wxyz(d_cb.qpos[qa + 3 : qa + 7], canonical=True)
+            v_base = np.array(d_cb.qvel[da : da + 3], dtype=np.float64)
+            om_b_s = np.array(d_cb.qvel[da + 3 : da + 6], dtype=np.float64)
+            r_wb_s = quat_to_rotmat(q_canon)
+            p_com_s = base_to_com_pos_enu(p_base, q_canon, cg_m)
+            r_cg_b = np.array([0.0, 0.0, cg_m], dtype=np.float64)
+            v_com_s = v_base + r_wb_s @ np.cross(om_b_s, r_cg_b)
+            dt_stage = float(d_cb.time) - mj_time0
+            f_w_s, tau_b_s = eval_com_wrench_fn(p_com_s, v_com_s, q_canon, om_b_s, dt_stage, g_mag)
+            f_b_s = r_wb_s.T @ f_w_s
+            d_cb.qfrc_passive[da + 0] += float(f_w_s[0])
+            d_cb.qfrc_passive[da + 1] += float(f_w_s[1])
+            d_cb.qfrc_passive[da + 2] += float(f_w_s[2])
+            d_cb.qfrc_passive[da + 3] += float(tau_b_s[0]) - cg_m * float(f_b_s[1])
+            d_cb.qfrc_passive[da + 4] += float(tau_b_s[1]) + cg_m * float(f_b_s[0])
+            d_cb.qfrc_passive[da + 5] += float(tau_b_s[2])
+            eval_count[0] += 1
+
+        mujoco.set_mjcb_passive(_passive_cb)
+        try:
+            mujoco.mj_step(self.model, self.data)
+        finally:
+            mujoco.set_mjcb_passive(None)
+        self.lock_stowed_legs()
+        return eval_count[0]
+
     def step_block2_gear_mechanics(self, has_touchdown: bool, t_since_td_s: float) -> None:
-        """Update v3.1.0 Block 2 honeycomb plastic crush-core & hydraulic collet lockout."""
-        if not self.struts_active or (
-            not self.use_crush_core_gear and not self.use_hydraulic_lockout
-        ):
+        """Update honeycomb crush-core, 4x oleo rebound damping, and bumpless hydraulic lockout."""
+        if not self.struts_active:
             return
         gear = self.vehicle.landing_gear
+        if self.vehicle.use_v60_core_physics:
+            y_m = self.gear_crush_yield_m
+            p_max = self.gear_crush_max_plastic_m
+            max_blend = 0.0
+            for i in range(4):
+                s_i = float(self.data.qpos[self.leg_qpos_adrs[i]])
+                sd_i = float(self.data.qvel[self.leg_dof_adrs[i]])
+                if self.use_crush_core_gear and (not self.leg_collet_latched[i]):
+                    if sd_i > 0.0 and (s_i - self.leg_plastic_crush_m[i]) > y_m:
+                        new_p = min(s_i - y_m, p_max)
+                        if new_p > self.leg_plastic_crush_m[i]:
+                            self.leg_plastic_crush_m[i] = new_p
+                    self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
+                if (
+                    self.use_hydraulic_lockout
+                    and has_touchdown
+                    and t_since_td_s >= self.gear_lockout_delay_s
+                ):
+                    if (not self.leg_collet_latched[i]) and s_i > 0.02 and sd_i <= 0.05:
+                        self.leg_collet_latched[i] = True
+                        self.leg_latch_time_s[i] = t_since_td_s
+                        self.leg_latch_stroke_m[i] = s_i
+                        self.leg_latch_q0_m[i] = (
+                            self.leg_plastic_crush_m[i] if self.use_crush_core_gear else 0.0
+                        )
+                    if self.leg_collet_latched[i]:
+                        u = max(0.0, min(1.0, (t_since_td_s - self.leg_latch_time_s[i]) / 0.40))
+                        self.leg_lockout_blend[i] = u * u * (3.0 - 2.0 * u)
+                elif not has_touchdown:
+                    self.leg_collet_latched[i] = False
+                    self.leg_lockout_blend[i] = 0.0
+                b_i = self.leg_lockout_blend[i]
+                if b_i > max_blend:
+                    max_blend = b_i
+                k_mult_i = 1.0 + (self.gear_lockout_stiffness_mult - 1.0) * b_i
+                c_mult_i = 1.0 + (self.gear_lockout_damping_mult - 1.0) * b_i
+                self.model.jnt_stiffness[self.leg_jids[i]] = (
+                    gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_mult_i
+                )
+                if self.leg_collet_latched[i]:
+                    self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_latch_stroke_m[i] - (
+                        self.leg_latch_stroke_m[i] - self.leg_latch_q0_m[i]
+                    ) / max(k_mult_i, 1.0)
+                oleo_fac = (
+                    1.0 + min(0.80, 0.35 * sd_i)
+                    if sd_i >= 0.0
+                    else 4.0 + min(2.00, 0.70 * (-sd_i))
+                )
+                self.model.dof_damping[self.leg_dof_adrs[i]] = (
+                    gear.per_leg_damping_n_s_m * c_mult_i * oleo_fac
+                )
+            self.lockout_blend = max_blend
+            return
+        if not self.use_crush_core_gear and not self.use_hydraulic_lockout:
+            return
         if self.use_crush_core_gear:
             y_m = self.gear_crush_yield_m
             p_max = self.gear_crush_max_plastic_m

@@ -272,6 +272,7 @@ int main(int argc, char** argv) {
             veh.ascent_separation_min_main_propellant_kg = req.sep_min_main_prop_kg;
             veh.use_v43_hoverslam_sep = (req.bool_flags & abi::kInitUseV43HoverslamSep) != 0u;
             veh.use_v50_full_thermo_tvc = (req.bool_flags & abi::kInitUseV50FullThermoTvc) != 0u;
+            veh.use_v60_core_physics = (req.bool_flags & abi::kInitUseV60CorePhysics) != 0u;
 
             atmo_lut = std::make_unique<atmo::AtmosphereLUTCORE>(
                 req.sea_level_temp_k,

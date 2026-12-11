@@ -153,6 +153,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.upper_plume_impingement_enabled = nb::cast<bool>(up.attr("stage2_plume_impingement_enabled"));
     v.use_v43_hoverslam_sep = nb::cast<bool>(v_obj.attr("use_v43_hoverslam_sep"));
     v.use_v50_full_thermo_tvc = nb::cast<bool>(v_obj.attr("use_v50_full_thermo_tvc"));
+    v.use_v60_core_physics = nb::cast<bool>(v_obj.attr("use_v60_core_physics"));
 
     nb::object eng = v_obj.attr("propulsion");
     v.total_engines = nb::cast<int>(eng.attr("engine_count"));
@@ -823,6 +824,12 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         wc.directional_spread_deg = nb::cast<double>(pv2.attr("asds_directional_spread_deg"));
         wc.dp_drift_amp_m = nb::cast<double>(pv2.attr("asds_dp_drift_amp_m"));
         wc.dp_drift_period_s = nb::cast<double>(pv2.attr("asds_dp_drift_period_s"));
+        if (runner.vehicle.use_v60_core_physics) {
+            wc.freeboard_z_m = wc.deck_mean_z_m;
+            wc.use_dynamic_yaw = true;
+        }
+        runner.flags.asds_deck_friction_mu =
+            nb::cast<double>(plant_obj.attr("body").attr("asds_deck_friction_mu"));
         runner.asds_wave.init(wc);
         runner.asds_datalink.init(
             static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed"))),
@@ -973,6 +980,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::cast<double>(dsl.attr("min_pendulum_length_m"));
     runner.dual_slosh_params.max_pendulum_length_m =
         nb::cast<double>(dsl.attr("max_pendulum_length_m"));
+    runner.dual_slosh_params.dome_depth_m =
+        runner.vehicle.use_v60_core_physics ? dtg.common_bulkhead_dome_depth_m : 0.0;
 
     nb::object srp_s = plant_obj.attr("srp_settings");
     runner.srp_settings.mach_low = nb::cast<double>(srp_s.attr("mach_low"));
@@ -1010,9 +1019,14 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flex_settings.booster_zeta2 = nb::cast<double>(flex_s.attr("booster_zeta2"));
     if (runner.flags.flex_body) {
         nb::object flex_mod = nb::module_::import_("dm100_3d.physics.flex_3d");
-        auto pmat = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
-            flex_mod.attr("_SEP_PROJ_33_TO_24")
-        );
+        nb::object pmat_obj =
+            runner.vehicle.use_v60_core_physics
+                ? flex_mod.attr("get_stage_sep_projection")(
+                      runner.vehicle.body_length_m + runner.vehicle.upper_length_m,
+                      runner.vehicle.body_length_m
+                  )
+                : flex_mod.attr("_SEP_PROJ_33_TO_24");
+        auto pmat = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(pmat_obj);
         const double* pp = pmat.data();
         runner.flex_settings.sep_proj_33_to_24 = {pp[0], pp[1], pp[2], pp[3]};
     }
@@ -1244,6 +1258,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("peak_dual_slosh_force_n") = r.peak_dual_slosh_force_n;
     plant_obj.attr("max_flex_tip_deflection_m") = r.max_flex_tip_deflection_m;
     plant_obj.attr("max_bending_moment_nm") = r.max_bending_moment_nm;
+    plant_obj.attr("min_buckling_ms") = r.min_buckling_ms;
+    plant_obj.attr("peak_mode_accel_bending_nm") = r.peak_mode_accel_bending_nm;
     plant_obj.attr("gps_blackout_total_s") = r.gps_blackout_total_s;
     plant_obj.attr("fault_transient_peak_accel_deg_s2") = r.fault_transient_peak_accel_deg_s2;
     plant_obj.attr("asds_touchdown_deck_tilt_deg") = r.asds_touchdown_deck_tilt_deg;
@@ -1683,7 +1699,9 @@ void register_v22_bindings(nb::module_& m) {
                double rao_scale,
                double directional_spread_deg,
                double dp_drift_amp_m,
-               double dp_drift_period_s) {
+               double dp_drift_period_s,
+               double freeboard_z_m,
+               bool use_dynamic_yaw) {
                 new (self) asds::AsdsWaveModelCpp();
                 asds::AsdsWaveConfigCpp c{};
                 c.enabled = enabled;
@@ -1703,6 +1721,8 @@ void register_v22_bindings(nb::module_& m) {
                 c.directional_spread_deg = directional_spread_deg;
                 c.dp_drift_amp_m = dp_drift_amp_m;
                 c.dp_drift_period_s = dp_drift_period_s;
+                c.freeboard_z_m = freeboard_z_m;
+                c.use_dynamic_yaw = use_dynamic_yaw;
                 self->init(c);
             },
             nb::arg("enabled"),
@@ -1721,7 +1741,9 @@ void register_v22_bindings(nb::module_& m) {
             nb::arg("rao_scale"),
             nb::arg("directional_spread_deg") = 0.0,
             nb::arg("dp_drift_amp_m") = 0.0,
-            nb::arg("dp_drift_period_s") = 65.0
+            nb::arg("dp_drift_period_s") = 65.0,
+            nb::arg("freeboard_z_m") = 0.0,
+            nb::arg("use_dynamic_yaw") = false
         )
         .def("wave_elevation_at", &asds::AsdsWaveModelCpp::wave_elevation_at)
         .def("evaluate_tuple", [](const asds::AsdsWaveModelCpp& self, double t_s) {

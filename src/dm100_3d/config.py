@@ -8,7 +8,7 @@ inherit directly from DM100 2D (`DM100-2D-Rocket-Recovery`) and extend cleanly t
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import pi
+from math import acos, cos, pi, sqrt
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +240,7 @@ class DM100VehicleConfig:
     ascent_gate: AscentGateConfig = field(default_factory=AscentGateConfig)
     use_v43_hoverslam_sep: bool = False
     use_v50_full_thermo_tvc: bool = False
+    use_v60_core_physics: bool = False
 
     @property
     def booster_dry_mass_kg(self) -> float:
@@ -390,6 +391,7 @@ class DM100VehicleConfig:
             ),
             use_v43_hoverslam_sep=True,
             use_v50_full_thermo_tvc=True,
+            use_v60_core_physics=True,
         )
 
 
@@ -1040,20 +1042,102 @@ class MassProperties3D:
     fuel_height_m: float
 
 
+def elliptical_tank_liquid_props(
+    liquid_mass_kg: float,
+    density_kg_m3: float,
+    radius_m: float,
+    bottom_m: float,
+    dome_depth_m: float,
+    use_dome: bool,
+) -> tuple[float, float, float, float, float]:
+    """Return `(height_m, cg_station_m, i_lat_cg, i_zz_solid, surf_radius_m)`.
+
+    Exact IEEE-754 float64 mirror of `dm100::abi::elliptical_tank_liquid_props`.
+    """
+    m = max(0.0, float(liquid_mass_kg))
+    rho = max(1.0, float(density_kg_m3))
+    r = max(0.05, float(radius_m))
+    r2 = r * r
+    area = pi * r2
+    if m <= 1e-12:
+        sr = r * sqrt(0.08) if (use_dome and dome_depth_m > 1e-9) else r
+        return (0.0, float(bottom_m), 0.0, 0.0, sr)
+    if (not use_dome) or dome_depth_m <= 1e-9:
+        h = m / (rho * area)
+        cg = float(bottom_m) + 0.5 * h
+        i_lat = m * (h * h / 12.0 + r2 / 4.0)
+        i_zz = 0.5 * m * r2
+        return (h, cg, i_lat, i_zz, r)
+    b = float(dome_depth_m)
+    v_liq = m / rho
+    v_dome = (2.0 / 3.0) * area * b
+    if v_liq <= v_dome:
+        w = max(0.0, min(1.0, v_liq / v_dome))
+        ang = (2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0
+        eta = max(0.0, min(1.0, 1.0 + 2.0 * cos(ang)))
+        h = eta * b
+        y_cg = (b * eta * (8.0 - 3.0 * eta) / (4.0 * (3.0 - eta))) if eta > 1e-12 else 0.0
+        e3 = eta * eta * eta
+        e4 = e3 * eta
+        e5 = e4 * eta
+        i_zz = 0.5 * rho * pi * (r2 * r2) * b * ((4.0 / 3.0) * e3 - e4 + 0.2 * e5)
+        i_lat_apex = 0.5 * i_zz + rho * area * (b * b * b) * (0.5 * e4 - 0.2 * e5)
+        i_lat = max(0.0, i_lat_apex - m * y_cg * y_cg)
+        surf_r = r * sqrt(max(0.08, 2.0 * eta - eta * eta))
+        return (h, float(bottom_m) + y_cg, i_lat, i_zz, surf_r)
+    h_cyl = (v_liq - v_dome) / area
+    h = b + h_cyl
+    m_dome = rho * v_dome
+    m_cyl = max(0.0, m - m_dome)
+    y_dome = 0.625 * b
+    y_cyl = b + 0.5 * h_cyl
+    y_cg = (m_dome * y_dome + m_cyl * y_cyl) / m
+    i_zz = 0.4 * m_dome * r2 + 0.5 * m_cyl * r2
+    i_lat_dome_cg = m_dome * (0.2 * r2 + (19.0 / 320.0) * b * b)
+    i_lat_cyl_cg = m_cyl * (h_cyl * h_cyl / 12.0 + 0.25 * r2)
+    dy_d = y_dome - y_cg
+    dy_c = y_cyl - y_cg
+    i_lat = i_lat_dome_cg + m_dome * dy_d * dy_d + i_lat_cyl_cg + m_cyl * dy_c * dy_c
+    return (h, float(bottom_m) + y_cg, i_lat, i_zz, r)
+
+
 def dual_tank_propellant_levels(
     main_propellant_kg: float,
     geom: DualTankGeometry | None = None,
+    *,
+    use_dome: bool = False,
+    m_lox_override_kg: float | None = None,
+    m_ch4_override_kg: float | None = None,
 ) -> tuple[float, float, float, float, float, float]:
     """Return `(m_lox, h_lox, cg_lox, m_ch4, h_ch4, cg_ch4)` for common-bulkhead LOX/CH4 tanks."""
     dtg = geom or DualTankGeometry()
     main = max(0.0, float(main_propellant_kg))
-    area = pi * dtg.tank_inner_radius_m * dtg.tank_inner_radius_m
-    m_lox = main * dtg.lox_mass_fraction
-    m_ch4 = main - m_lox
-    h_lox = m_lox / (dtg.lox_density_kg_m3 * area)
-    h_ch4 = m_ch4 / (dtg.ch4_density_kg_m3 * area)
-    cg_lox = dtg.lox_bottom_m + 0.5 * h_lox
-    cg_ch4 = dtg.ch4_bottom_m + 0.5 * h_ch4
+    m_lox = (
+        max(0.0, float(m_lox_override_kg))
+        if m_lox_override_kg is not None
+        else (main * dtg.lox_mass_fraction)
+    )
+    m_ch4 = (
+        max(0.0, float(m_ch4_override_kg))
+        if m_ch4_override_kg is not None
+        else max(0.0, main - m_lox)
+    )
+    h_lox, cg_lox, _, _, _ = elliptical_tank_liquid_props(
+        m_lox,
+        dtg.lox_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.lox_bottom_m,
+        dtg.common_bulkhead_dome_depth_m,
+        use_dome,
+    )
+    h_ch4, cg_ch4, _, _, _ = elliptical_tank_liquid_props(
+        m_ch4,
+        dtg.ch4_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.ch4_bottom_m,
+        dtg.common_bulkhead_dome_depth_m,
+        use_dome,
+    )
     return (m_lox, h_lox, cg_lox, m_ch4, h_ch4, cg_ch4)
 
 
@@ -1069,6 +1153,8 @@ def mass_properties_3d(
     dual_tank: bool = False,
     rcs_propellant_kg: float | None = None,
     dual_tank_geom: DualTankGeometry | None = None,
+    m_lox_override_kg: float | None = None,
+    m_ch4_override_kg: float | None = None,
 ) -> MassProperties3D:
     """Compute exact 3D mass, COM station, and diagonal inertia (Ixx, Iyy, Izz).
 
@@ -1104,8 +1190,37 @@ def mass_properties_3d(
         r = g.body_radius_m
         r2 = r * r
         r_in = dtg.tank_inner_radius_m
-        r_in2 = r_in * r_in
-        m_lox, h_lox, st_lox, m_ch4, h_ch4, st_ch4 = dual_tank_propellant_levels(main_prop, dtg)
+        use_dome = cfg.use_v60_core_physics
+        m_lox = (
+            max(0.0, float(m_lox_override_kg))
+            if m_lox_override_kg is not None
+            else (main_prop * dtg.lox_mass_fraction)
+        )
+        m_ch4 = (
+            max(0.0, float(m_ch4_override_kg))
+            if m_ch4_override_kg is not None
+            else max(0.0, main_prop - m_lox)
+        )
+        h_lox, st_lox, i_lox, izz_lox_solid, _ = elliptical_tank_liquid_props(
+            m_lox,
+            dtg.lox_density_kg_m3,
+            r_in,
+            dtg.lox_bottom_m,
+            dtg.common_bulkhead_dome_depth_m,
+            use_dome,
+        )
+        h_ch4, st_ch4, i_ch4, izz_ch4_solid, _ = elliptical_tank_liquid_props(
+            m_ch4,
+            dtg.ch4_density_kg_m3,
+            r_in,
+            dtg.ch4_bottom_m,
+            dtg.common_bulkhead_dome_depth_m,
+            use_dome,
+        )
+        # L2.4: Baffled cryogenic liquid roll-inertia participation factor (~18% vs rigid solid)
+        kappa_roll = 0.18 if cfg.use_v60_core_physics else 1.0
+        izz_lox = kappa_roll * izz_lox_solid
+        izz_ch4 = kappa_roll * izz_ch4_solid
 
         dep = max(0.0, min(1.0, gear_extension))
         gear_st = (1.0 - dep) * g.gear_retracted_station_m + dep * g.gear_deployed_station_m
@@ -1123,11 +1238,6 @@ def mass_properties_3d(
         m_gear = g.gear_mass_kg
         i_gear = m_gear * (gear_r**2)
         izz_gear = m_gear * (gear_r**2)
-
-        i_lox = m_lox * (h_lox * h_lox / 12.0 + r_in2 / 4.0)
-        izz_lox = 0.5 * m_lox * r_in2
-        i_ch4 = m_ch4 * (h_ch4 * h_ch4 / 12.0 + r_in2 / 4.0)
-        izz_ch4 = 0.5 * m_ch4 * r_in2
 
         s_rcs = g.rcs_station_m
         i_rcs = rcs_mass * (0.5 * r2)

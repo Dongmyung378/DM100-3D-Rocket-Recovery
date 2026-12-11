@@ -362,6 +362,7 @@ struct VehicleConfigCpp {
     bool upper_plume_impingement_enabled{false};
     bool use_v43_hoverslam_sep{false};
     bool use_v50_full_thermo_tvc{false};
+    bool use_v60_core_physics{false};
 
     // Propulsion
     int total_engines{7};

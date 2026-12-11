@@ -439,6 +439,7 @@ public:
         traj_params.use_srp_iip_feedforward = gv2.use_srp_iip_feedforward;
         traj_params.srp_nominal_eta = gv2.srp_nominal_eta;
         traj_params.use_structural_filter = gv2.use_structural_filter;
+        traj_params.use_v60_core_physics = veh.use_v60_core_physics;
     }
 
     [[nodiscard]] abi::ActuatorCommand3DCpp step(const abi::TelemetryPacket3DCpp& pkt) {
@@ -448,7 +449,14 @@ public:
         last_diag.mpc_traj_len = 0;
 
         if (was_upper_attached_ && !pkt.upper_attached) {
-            estimator.reset_for_separation(pkt.pos_enu_m, pkt.vel_enu_m_s, pkt.time_s);
+            if (vehicle.use_v60_core_physics) {
+                // L15.1: Never teleport MEKF to raw packet pos during GPS blackout/drop
+                if (pkt.gps_valid && (!pkt.packet_dropped)) {
+                    estimator.reset_for_separation(pkt.gps_pos_enu_m, pkt.gps_vel_enu_m_s, pkt.time_s);
+                }
+            } else {
+                estimator.reset_for_separation(pkt.pos_enu_m, pkt.vel_enu_m_s, pkt.time_s);
+            }
             was_upper_attached_ = false;
             if (gnc_v2.use_asds_landing && !asds_mode_selected_) {
                 asds_mode_selected_ = true;
@@ -1786,10 +1794,51 @@ private:
         );
     }
 
-    [[nodiscard]] double engine_thrust_n(double throttle, double p_pa) const noexcept {
+    [[nodiscard]] double engine_thrust_n(
+        double throttle, double p_pa, int active_eng = 7
+    ) const noexcept {
         if (throttle <= 0.0) return 0.0;
+        if (vehicle.use_v60_core_physics) {
+            const int n_act = std::clamp(active_eng > 0 ? active_eng : 7, 1, 7);
+            const double th_per =
+                clamp_val(throttle * (7.0 / static_cast<double>(n_act)), 0.0, 1.2);
+            return static_cast<double>(n_act) *
+                   forces::compute_single_engine_thrust_v60(
+                       th_per,
+                       p_pa,
+                       vehicle.sea_level_thrust_n,
+                       vehicle.nozzle_exit_area_m2,
+                       vehicle.sea_level_isp_s,
+                       1.0,
+                       1.0
+                   )
+                       .thrust_n;
+        }
         return throttle * (vehicle.sea_level_thrust_n +
                            vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa));
+    }
+
+    [[nodiscard]] double throttle_for_thrust_n(
+        double thrust_cmd_n, double p_pa, int active_eng
+    ) const noexcept {
+        if (active_eng <= 0 || thrust_cmd_n <= 0.0) return 0.0;
+        if (!vehicle.use_v60_core_physics) {
+            const double full_t = engine_thrust_n(1.0, p_pa, 7);
+            return vehicle.quantize_throttle(thrust_cmd_n / std::max(full_t, 1.0), active_eng);
+        }
+        const auto [lo, hi] = vehicle.throttle_bounds(active_eng);
+        if (thrust_cmd_n <= engine_thrust_n(lo, p_pa, active_eng)) return lo;
+        if (thrust_cmd_n >= engine_thrust_n(hi, p_pa, active_eng)) return hi;
+        double a = lo, b = hi;
+        for (int it = 0; it < 20; ++it) {
+            const double mid = 0.5 * (a + b);
+            if (engine_thrust_n(mid, p_pa, active_eng) < thrust_cmd_n) {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        return 0.5 * (a + b);
     }
 
     [[nodiscard]] double engine_flow_kg_s(double throttle) const noexcept {
@@ -2138,8 +2187,17 @@ private:
 
         const Vec3 atm_a = forecast_atmo->at(est.pos_enu_m[2]);
         const double t_k_a = atm_a[0], p_pa_a = atm_a[1], rho_a = atm_a[2];
-        const double cur_t = engine_thrust_n(est.engine_throttle, p_pa_a);
-        const double cmd_t = engine_thrust_n(throttle_cmd, p_pa_a);
+        const int cur_eng_a = est.active_engines > 0 ? est.active_engines : 7;
+        int cmd_eng_a = cur_eng_a;
+        if (opts.has_engine_mask_7) {
+            int cnt = 0;
+            for (bool b : opts.engine_mask_7) {
+                if (b) ++cnt;
+            }
+            if (cnt > 0) cmd_eng_a = cnt;
+        }
+        const double cur_t = engine_thrust_n(est.engine_throttle, p_pa_a, cur_eng_a);
+        const double cmd_t = engine_thrust_n(throttle_cmd, p_pa_a, cmd_eng_a);
         const double fut_t =
             cmd_t + (cur_t - cmd_t) * std::exp(-s.control_dt_s / vehicle.nominal_engine_tau_s);
 
@@ -2574,11 +2632,11 @@ private:
         const double hi3 = vehicle.throttle_bounds(3).second;
         double thr_3 =
             vehicle.quantize_throttle(std::min(hi3, 3.75 * kG0 * m / std::max(full_t, 1.0)), 3);
-        double t_3 = engine_thrust_n(thr_3, p_pa);
+        double t_3 = engine_thrust_n(thr_3, p_pa, 3);
         double f_3 = engine_flow_kg_s(thr_3);
         const auto [lo1, hi1] = vehicle.throttle_bounds(1);
-        const double t_min_1 = engine_thrust_n(lo1, p_pa);
-        const double t_max_1 = engine_thrust_n(hi1, p_pa);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa, 1);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa, 1);
 
         const double m_b = std::max(vehicle.booster_dry_mass_kg(), m - 700.0);
         const double m_light =
@@ -2624,7 +2682,7 @@ private:
             thr_3 = vehicle.quantize_throttle(
                 std::min(thr_3_cap, g_3_cap * kG0 * m / std::max(full_t, 1.0)), 3
             );
-            t_3 = engine_thrust_n(thr_3, p_pa);
+            t_3 = engine_thrust_n(thr_3, p_pa, 3);
             f_3 = engine_flow_kg_s(thr_3);
             const double a_lo_fast = a_lo_safe;
             const double a_hi_fast = std::min(
@@ -3288,8 +3346,8 @@ private:
         land_bz_smooth_ += (1.0 - std::exp(-s.control_dt_s / 0.50)) * (b_z - land_bz_smooth_);
 
         const auto [lo1, hi1] = vehicle.throttle_bounds(1);
-        const double t_min_1 = engine_thrust_n(lo1, p_pa);
-        const double t_max_1 = engine_thrust_n(hi1, p_pa);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa, 1);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa, 1);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), mass - 0.01 * vehicle.launch_mass_kg());
         const double a_min_1_chk = std::max(asds_mode_active_ ? 1.35 : 0.5, t_min_1 / mass - g_loc);
@@ -3536,9 +3594,9 @@ private:
         }
 
         const auto [lo_a, hi_a] = vehicle.throttle_bounds(active_engines);
-        const double t_min = engine_thrust_n(lo_a, p_pa);
-        const double t_max = engine_thrust_n(hi_a, p_pa);
-        const double full_t = engine_thrust_n(1.0, p_pa);
+        const double t_min = engine_thrust_n(lo_a, p_pa, active_engines);
+        const double t_max = engine_thrust_n(hi_a, p_pa, active_engines);
+        const double full_t = engine_thrust_n(1.0, p_pa, 7);
 
         const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
         const auto ba = forces::compute_body_aero_3d(
@@ -3790,7 +3848,8 @@ private:
                             (1.0 - smoothstep((r_cap_h - 1.60) / 0.50)) *
                             (1.0 - smoothstep((v_xy_h - 0.88) / 0.40)) *
                             (1.0 - smoothstep((tilt_h_deg - 1.8) / 1.1));
-                        const double v_hc_lo = asds_mode_active_ ? 3.5 : 3.8;
+                        const double v_hc_lo =
+                            asds_mode_active_ ? (vehicle.use_v60_core_physics ? 2.75 : 3.5) : 3.8;
                         const double v_hc_hi = asds_mode_active_ ? 5.8 : 7.8;
                         const double v_hc_base = (1.0 - w_crisp_hc) * v_hc_lo + w_crisp_hc * v_hc_hi;
                         const double v_hc_slp = (1.0 - w_crisp_hc) * 0.14 + w_crisp_hc * 0.22;
@@ -3799,17 +3858,25 @@ private:
                             std::max(v_down_floor, v_hc_base + v_hc_slp * std::max(0.0, h_vref - 18.0))
                         );
                         const double h_latch_top = asds_mode_active_ ? 43.0 : 35.0;
-                        const double r_latch_c = asds_mode_active_ ? 3.4 : 4.3;
+                        const double r_latch_c =
+                            asds_mode_active_ ? (vehicle.use_v60_core_physics ? 4.6 : 3.4) : 4.3;
                         const double tl_latch_c = asds_mode_active_ ? 4.4 : 4.7;
                         const bool benign_pass_asds =
-                            asds_mode_active_ && h_vref > 30.0 && r_xy_h < 1.3 && tilt_h_deg < 3.0;
+                            asds_mode_active_ && h_vref > 30.0 && tilt_h_deg < 3.0 &&
+                            (r_xy_h < 1.3 || (vehicle.use_v60_core_physics && r_stop_h < 2.6));
                         if (w_hold > 0.20 && h_vref <= h_latch_top && (!benign_pass_asds) &&
                             (r_cap_h > r_latch_c || tilt_h_deg > tl_latch_c)) {
                             hc_rescue_latched_ = true;
                         }
-                        const double h_low_c = asds_mode_active_ ? 22.5 : 21.0;
-                        const double err_low_c = asds_mode_active_ ? 1.75 : 1.80;
-                        const double w_r_h = smoothstep((r_cap_h - 4.2) / 2.2);
+                        const double h_low_c =
+                            vehicle.use_v60_core_physics ? 15.5 : (asds_mode_active_ ? 22.5 : 21.0);
+                        const double err_low_c =
+                            asds_mode_active_ ? (vehicle.use_v60_core_physics ? 2.80 : 1.75)
+                                              : (vehicle.use_v60_core_physics ? 2.40 : 1.80);
+                        const double w_r_h = smoothstep(
+                            (r_cap_h - (asds_mode_active_ && vehicle.use_v60_core_physics ? 4.8 : 4.2)) /
+                            2.2
+                        );
                         const double w_low_h =
                             smoothstep((h_low_c - h_vref) / 4.0) *
                             smoothstep((align_err_h - err_low_c) / 1.5);
@@ -4869,7 +4936,7 @@ private:
 
         const double f_mag =
             std::sqrt(f_xy_req[0] * f_xy_req[0] + f_xy_req[1] * f_xy_req[1] + fz_req * fz_req);
-        double throttle = vehicle.quantize_throttle(f_mag / std::max(full_t, 1.0), active_engines);
+        double throttle = throttle_for_thrust_n(f_mag, p_pa, active_engines);
         if (vehicle.use_v43_hoverslam_sep && landing_single_engine && (!vertical_body) &&
             est.engine_throttle > 0.02 && active_engines == 1) {
             const double gim_mag_deg = rad2deg(std::hypot(est.gimbal_rad[0], est.gimbal_rad[1]));
