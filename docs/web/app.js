@@ -3281,7 +3281,7 @@
 
   const MISSION_SHORT_TITLES = {
     dm100r_rtls: ["Earth RTLS (LC-01)", "700 km Orbit | Mach 1.53 Supersonic Entry (+129 kg S1) & 19.7 s Zero-Hover Hoverslam (0.010 m)"],
-    dm100r_asds_ss4: ["Ocean ASDS (288 km / SS4)", "Natural Ballistic Barge | 28.7 s Zero-Hover SS4 (0.055 m, 5,640 kg Rem.) + Octagrabber"],
+    dm100r_asds_ss4: ["Ocean ASDS (315 km / SS4)", "315 km Cummins 6DOF + 4-DP (2,100 kg Payload) | Zero-Hover SS4 + Octagrabber"],
     dm100r_sso_rtls: ["Polar SSO (97°)", "Sun-Synchronous Orbit | Azimuth-Aligned Mach 1.54 Entry & 19.4 s Zero-Hover RTLS (0.119 m)"],
     dm100r_eo_rtls: ["Engine-Out FDIR (7→6 RTLS)", "Mid-Ascent Engine #5 Failure at T+106 s | 6-Engine Orbit + Mach 1.91 Entry + 0.054 m RTLS"],
   };
@@ -4665,7 +4665,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json?v=5.3.0");
+      const resp = await fetch("data/showcase_bundle.json?v=8.0.0");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
