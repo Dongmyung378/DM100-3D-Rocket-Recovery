@@ -1684,7 +1684,7 @@ class MuJoCoPlant3D:
                 self.fin_extension = max(
                     0.0, self.fin_extension - dt / self.vehicle.fins.retraction_time_s
                 )
-            if cmd.deploy_gear and not self.upper_attached:
+            if cmd.deploy_gear and (not self.upper_attached) and (not pv2.gear_deploy_fail):
                 self.gear_extension = min(
                     1.0, self.gear_extension + dt / self.vehicle.landing_gear.deployment_time_s
                 )
@@ -3672,6 +3672,17 @@ class MuJoCoPlant3D:
                 criteria["pogo_stability"] = self.peak_pogo_g <= 0.50 + eps
             if pv2.tps_thermal_enabled:
                 criteria["tps_thermal"] = self.peak_tps_temp_k <= pv2.tps_max_temp_k + eps
+                if (
+                    self.config.gnc_v2.use_v65_autonomy_fdir
+                    and self.vehicle.use_v50_full_thermo_tvc
+                ):
+                    criteria["tps_5zone_thermal"] = (
+                        self.peak_tps_temp_k <= 1_550.0 + eps
+                        and self.peak_tps_nozzle_k <= 1_550.0 + eps
+                        and self.peak_tps_fin_le_k <= 1_450.0 + eps
+                        and self.peak_tps_interstage_k <= 950.0 + eps
+                        and self.peak_tps_tank_wall_k <= 500.0 + eps
+                    )
             if pv2.fts_corridor_enabled:
                 criteria["fts_corridor"] = (
                     self.max_fts_corridor_err_m <= pv2.fts_corridor_half_width_m + eps
@@ -3756,6 +3767,115 @@ class MuJoCoPlant3D:
         outcome_tier = (
             "NOMINAL_PASS" if passed else ("DESTROYED" if catastrophic else "SURVIVED_OUT_OF_SPEC")
         )
+        # L16.2: Continuous normalized safety margins (+ = safe headroom, 0 = limit, - = violation)
+        criteria_margins: dict[str, float] = {
+            "dynamic_pressure": (s.max_q_pa - self.max_q_pa) / max(s.max_q_pa, 1.0),
+        }
+        if not is_pad_abort:
+            criteria_margins.update(
+                {
+                    "entry_heat_flux": (s.max_heat_flux_w_m2 - self.max_heat_flux_w_m2)
+                    / max(s.max_heat_flux_w_m2, 1.0),
+                    "ascent_q_alpha": (s.max_q_alpha_kpa_deg - self.max_q_alpha_kpa_deg)
+                    / max(s.max_q_alpha_kpa_deg, 1.0),
+                    "ascent_high_q_alpha": (
+                        s.max_high_q_alpha_deg - self.max_ascent_high_q_alpha_deg
+                    )
+                    / max(s.max_high_q_alpha_deg, 1.0),
+                    "ascent_axial_g": (s.max_ascent_axial_g - self.max_ascent_axial_g)
+                    / max(s.max_ascent_axial_g, 1.0),
+                    "flight_load_g": (s.max_recovery_flight_g - self.max_recovery_g)
+                    / max(s.max_recovery_flight_g, 1.0),
+                    "angular_rate": (s.max_angular_rate_deg_s - self.max_rate_deg_s)
+                    / max(s.max_angular_rate_deg_s, 1.0),
+                    "angular_acceleration": (
+                        s.max_angular_acceleration_deg_s2 - self.max_accel_deg_s2
+                    )
+                    / max(s.max_angular_acceleration_deg_s2, 1.0),
+                    "gimbal": (
+                        self.vehicle.propulsion.gimbal_limit_deg - self.max_gimbal_deg
+                    )
+                    / max(self.vehicle.propulsion.gimbal_limit_deg, 1.0),
+                    "fin_hinge": (
+                        self.vehicle.fins.per_fin_hinge_limit_nm - self.max_fin_hinge_nm
+                    )
+                    / max(self.vehicle.fins.per_fin_hinge_limit_nm, 1.0),
+                    "leg_stroke": (gear.max_leg_stroke_m - self.max_leg_stroke_m)
+                    / max(gear.max_leg_stroke_m, 1e-6),
+                    "leg_force": (gear.max_leg_force_n - self.max_leg_force_n)
+                    / max(gear.max_leg_force_n, 1.0),
+                    "contact_load_g": (gear.max_contact_load_g - self.max_contact_load_g)
+                    / max(gear.max_contact_load_g, 1.0),
+                }
+            )
+            if fc:
+                if (
+                    self.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                    and fc.get("position_error_m") is not None
+                ):
+                    pos_lim = (
+                        2.5
+                        if self.mission_mode == "ASDS"
+                        else float(s.max_position_error_m)
+                    )
+                    criteria_margins["position_error"] = (
+                        pos_lim - float(fc["position_error_m"])
+                    ) / max(pos_lim, 1e-6)
+                if fc.get("vertical_foot_speed_m_s") is not None:
+                    criteria_margins["vertical_foot_speed"] = (
+                        s.max_vertical_foot_speed_m_s - float(fc["vertical_foot_speed_m_s"])
+                    ) / max(s.max_vertical_foot_speed_m_s, 1e-6)
+                if fc.get("horizontal_foot_speed_m_s") is not None:
+                    criteria_margins["horizontal_foot_speed"] = (
+                        s.max_horizontal_contact_speed_m_s
+                        - float(fc["horizontal_foot_speed_m_s"])
+                    ) / max(s.max_horizontal_contact_speed_m_s, 1e-6)
+                if fc.get("tilt_deg") is not None:
+                    criteria_margins["touchdown_tilt"] = (
+                        s.max_contact_tilt_deg - float(fc["tilt_deg"])
+                    ) / max(s.max_contact_tilt_deg, 1e-6)
+                if fc.get("contact_rate_deg_s") is not None:
+                    criteria_margins["contact_rate"] = (
+                        s.max_contact_rate_deg_s - float(fc["contact_rate_deg_s"])
+                    ) / max(s.max_contact_rate_deg_s, 1e-6)
+            if pv2.flex_body:
+                criteria_margins["structural_tip"] = (
+                    self.flex_settings.max_tip_deflection_m - self.max_flex_tip_deflection_m
+                ) / max(self.flex_settings.max_tip_deflection_m, 1e-6)
+                if isfinite(min_bend_sf):
+                    criteria_margins["structural_bending_sf"] = (
+                        min_bend_sf - self.flex_settings.min_bending_safety_factor
+                    ) / max(self.flex_settings.min_bending_safety_factor, 1e-6)
+            if pv2.any_enabled():
+                criteria_margins["roll_stability"] = (5.0 - self.max_roll_deg) / 5.0
+            if pv2.tower_clearance_enabled and self.min_tower_clearance_m < 9e5:
+                criteria_margins["tower_clearance"] = (self.min_tower_clearance_m - 0.5) / 0.5
+            if pv2.pogo_enabled:
+                criteria_margins["pogo_stability"] = (0.50 - self.peak_pogo_g) / 0.50
+            if pv2.tps_thermal_enabled:
+                criteria_margins["tps_base_temp"] = (
+                    pv2.tps_max_temp_k - self.peak_tps_temp_k
+                ) / max(pv2.tps_max_temp_k, 1.0)
+                if self.vehicle.use_v50_full_thermo_tvc:
+                    criteria_margins["tps_nozzle_temp"] = (
+                        1_550.0 - self.peak_tps_nozzle_k
+                    ) / 1_550.0
+                    criteria_margins["tps_fin_le_temp"] = (
+                        1_450.0 - self.peak_tps_fin_le_k
+                    ) / 1_450.0
+                    criteria_margins["tps_interstage_temp"] = (
+                        950.0 - self.peak_tps_interstage_k
+                    ) / 950.0
+                    criteria_margins["tps_tank_wall_temp"] = (
+                        500.0 - self.peak_tps_tank_wall_k
+                    ) / 500.0
+            if pv2.fts_corridor_enabled:
+                criteria_margins["fts_corridor"] = (
+                    pv2.fts_corridor_half_width_m - self.max_fts_corridor_err_m
+                ) / max(pv2.fts_corridor_half_width_m, 1.0)
+        min_safety_margin = min(criteria_margins.values()) if criteria_margins else 0.0
+        if not passed:
+            min_safety_margin = min(min_safety_margin, -0.05)
         return {
             "version": "dm100_3d_mujoco",
             "scenario": self.scenario.name,
@@ -3767,6 +3887,8 @@ class MuJoCoPlant3D:
             "requirements_passed": passed,
             "criteria": criteria,
             "failed_criteria": failed,
+            "criteria_margins": criteria_margins,
+            "min_safety_margin": float(min_safety_margin),
             "flight_time_s": self.time_s,
             "touchdown_time_s": self.touchdown_time_s,
             "restarts_used": self.restarts_used,
@@ -3774,6 +3896,7 @@ class MuJoCoPlant3D:
             "rcs_remaining_kg": self.rcs_prop_kg,
             "position_error_m": fc.get("position_error_m"),
             "pos_xy_m": fc.get("pos_xy_m"),
+            "final_pos_xy_m": [float(p_end[0]), float(p_end[1])],
             "vertical_foot_speed_m_s": fc.get("vertical_foot_speed_m_s"),
             "horizontal_foot_speed_m_s": fc.get("horizontal_foot_speed_m_s"),
             "tilt_deg": fc.get("tilt_deg"),
@@ -4118,6 +4241,7 @@ def run_flight_3d(
                 "radar_fault_injected": rad_inj,
                 "gyro_fault_injected": gyro_inj,
                 "false_positive": fp,
+                "sensor_health_mask": int(ctrl.estimator.sensor_health_mask),
             }
             summary["criteria"]["sensor_fdir_no_fp"] = not fp
             if fp:
@@ -4126,4 +4250,15 @@ def run_flight_3d(
                 summary["requirements_passed"] = False
                 if not summary["catastrophic_failure"]:
                     summary["outcome_tier"] = "SURVIVED_OUT_OF_SPEC"
+        if scfg.gnc_v2.use_v65_autonomy_fdir or ctrl.rtls_to_asds_divert or ctrl.wave_off_divert:
+            summary["v65_autonomy_metrics"] = {
+                "sensor_health_mask": int(ctrl.estimator.sensor_health_mask),
+                "rtls_to_asds_divert": bool(ctrl.rtls_to_asds_divert),
+                "wave_off_divert": bool(ctrl.wave_off_divert),
+                "wave_off_time_s": ctrl.wave_off_time_s,
+                "cusum_gyro_detected": bool(ctrl.estimator.sensor_fdir_cusum_gyro),
+                "gyro_2ch_loss_detected": bool(ctrl.estimator.sensor_fdir_gyro_2ch),
+                "accel_anomaly_detected": bool(ctrl.estimator.sensor_fdir_accel_anomaly),
+                "radar_clamp_isolated": bool(ctrl.estimator.sensor_fdir_radar_clamp_isolated),
+            }
     return summary, plant.replay_frames

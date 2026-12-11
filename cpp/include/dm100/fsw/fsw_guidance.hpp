@@ -388,6 +388,15 @@ public:
     double land_mode_blend_start_s_{-1e9};
     Vec3 land_mode_blend_u0_{0.0, 0.0, 9.81};
     double land_rcs_db_filt_{0.0};
+    // v6.5.0 Batch 6.5-C Autonomous Diverts (B08 RTLS->ASDS, B09 Terminal Wave-Off)
+    bool rtls_to_asds_divert_{false};
+    bool wave_off_divert_{false};
+    bool has_wave_off_time_{false};
+    double wave_off_time_s_{0.0};
+    bool has_gear_deploy_start_{false};
+    double gear_deploy_start_s_{0.0};
+    double wave_off_deck_tilt_s_{0.0};
+    Vec2 wave_off_target_xy_{70.0, 0.0};
 
     void load_rl_policy(const MlpPolicyWeightsCpp& weights) noexcept {
         rl_policy_.load(weights);
@@ -597,7 +606,39 @@ public:
             if (gnc_v2.use_asds_landing && !asds_mode_selected_) {
                 asds_mode_selected_ = true;
                 if (gnc_v2.asds_auto_select) {
-                    asds_mode_active_ = (pkt.main_propellant_kg < gnc_v2.asds_rtls_min_prop_kg);
+                    if (gnc_v2.use_v65_autonomy_fdir) {
+                        // B08: Causal propellant-margin & boostback delta-v commit check
+                        bool eo_sep = false;
+                        if (fdir_enabled) {
+                            for (bool ef : fdir.engine_failed) {
+                                if (ef) eo_sep = true;
+                            }
+                        }
+                        const double min_rtls_p =
+                            gnc_v2.asds_rtls_min_prop_kg + (eo_sep ? 1'200.0 : 0.0);
+                        const double v_h_sep = std::hypot(estimator.v[0], estimator.v[1]);
+                        const double r_h_sep = std::hypot(estimator.p[0], estimator.p[1]);
+                        const double m_sep = vehicle.booster_dry_mass_kg() +
+                                             std::max(pkt.main_propellant_kg, 0.0) +
+                                             std::max(pkt.rcs_propellant_kg, 0.0);
+                        const double ve_vac = (vehicle.sea_level_isp_s + 22.0) * kG0;
+                        const double dv_bb_req = v_h_sep + r_h_sep / 240.0;
+                        const double m_bb_est =
+                            m_sep * (1.0 - std::exp(-dv_bb_req / std::max(ve_vac, 100.0)));
+                        const double m_post_bb = pkt.main_propellant_kg - m_bb_est;
+                        if (pkt.main_propellant_kg < min_rtls_p || m_post_bb < 5'200.0) {
+                            asds_mode_active_ = true;
+                            rtls_to_asds_divert_ = true;
+                            if (fdir_enabled &&
+                                fdir.mission_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
+                                fdir.mission_mode = abi::MissionModeId::Asds;
+                            }
+                        } else {
+                            asds_mode_active_ = false;
+                        }
+                    } else {
+                        asds_mode_active_ = (pkt.main_propellant_kg < gnc_v2.asds_rtls_min_prop_kg);
+                    }
                 } else {
                     asds_mode_active_ = true;
                 }
@@ -639,6 +680,9 @@ public:
                 fdir.mission_mode == abi::MissionModeId::Asds) {
                 asds_mode_active_ = true;
                 asds_mode_selected_ = true;
+                if (gnc_v2.use_v65_autonomy_fdir && gnc_v2.asds_auto_select) {
+                    rtls_to_asds_divert_ = true;
+                }
             }
 
             int eo_cnt = 0;
@@ -684,6 +728,11 @@ public:
             }
             last_diag.inner_loop_ticks = inner_loop_ticks_;
             last_diag.native_mpc_used = gnc_v2.use_native_cpp_mpc && (mpc_total_valid_solves > 0);
+            last_diag.sensor_health_mask = estimator.sensor_health_mask_;
+            last_diag.rtls_to_asds_divert = rtls_to_asds_divert_;
+            last_diag.wave_off_divert = wave_off_divert_;
+            last_diag.has_wave_off_time = has_wave_off_time_;
+            last_diag.wave_off_time_s = wave_off_time_s_;
             estimator.record_command(est.time_s, cmd_out);
             if (fdir_enabled) {
                 fdir.record_command(cmd_out);
@@ -2161,6 +2210,9 @@ private:
     }
 
     [[nodiscard]] abi::MissionModeId effective_mission_mode() const noexcept {
+        if (wave_off_divert_) {
+            return abi::MissionModeId::DownrangeSplashdownAbort;
+        }
         if (fdir_enabled && fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
             return abi::MissionModeId::DownrangeSplashdownAbort;
         }
@@ -4243,6 +4295,51 @@ private:
         }
         const double vz_down = std::max(0.0, -vz_eff);
 
+        // B09: Tier-3 Autonomous Terminal Wave-Off Divert (gear fail, extreme deck tilt, 0-eng)
+        if (gnc_v2.use_v65_autonomy_fdir && (!wave_off_divert_)) {
+            bool gear_stuck = false;
+            if ((!gnc_v2.use_chopstick_catch) && has_gear_deploy_start_ && h_vref > 8.0 &&
+                h_vref < 250.0) {
+                const double el_gd = est.time_s - gear_deploy_start_s_;
+                gear_stuck = (el_gd >= 0.80 && est.gear_extension < 0.15) ||
+                             (el_gd >= vehicle.gear_deployment_time_s + 0.50 &&
+                              est.gear_extension < 0.80);
+            }
+            bool deck_unsafe = false;
+            if (asds_mode_active_ && h_vref > 15.0 && h_vref < 240.0) {
+                const double dtilt_wo = rad2deg(std::acos(clamp_val(n_d[2], -1.0, 1.0)));
+                if (dtilt_wo > 5.2) {
+                    wave_off_deck_tilt_s_ += s.control_dt_s;
+                } else {
+                    wave_off_deck_tilt_s_ = std::max(0.0, wave_off_deck_tilt_s_ - 2.0 * s.control_dt_s);
+                }
+                deck_unsafe = (wave_off_deck_tilt_s_ >= 1.20);
+            }
+            bool no_eng_wo = false;
+            bool compound_wo = false;
+            if (fdir_enabled) {
+                no_eng_wo = (fdir.select_1eng_mask().second == 0) && h_vref > 5.0 && h_vref < 300.0;
+                bool eo_wo = false, fj_wo = false;
+                for (bool b : fdir.engine_failed) {
+                    if (b) eo_wo = true;
+                }
+                for (bool b : fdir.fin_jammed) {
+                    if (b) fj_wo = true;
+                }
+                compound_wo = eo_wo && fj_wo && h_vref > 10.0 && h_vref < 45.0 &&
+                              rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) > 18.0;
+            }
+            if (gear_stuck || deck_unsafe || no_eng_wo || compound_wo) {
+                wave_off_divert_ = true;
+                has_wave_off_time_ = true;
+                wave_off_time_s_ = est.time_s;
+                in_vertical_body = false;
+                mpc_terminal_latched_ = true;
+                wave_off_target_xy_ =
+                    asds_mode_active_ ? Vec2{p_d[0] + 75.0, p_d[1] + 45.0} : Vec2{70.0, 0.0};
+            }
+        }
+
         const double blend_b = smoothstep((950.0 - h) / 250.0);
         const Vec3& b_vec = est.accel_bias_world_m_s2;
         const double b_norm = norm3(b_vec);
@@ -5549,6 +5646,45 @@ private:
             }
         }
 
+        // B09: Active terminal wave-off lateral/vertical escape away from pad/tower or ASDS hull
+        if (wave_off_divert_) {
+            vertical_body = false;
+            in_vertical_body = false;
+            mpc_ref.valid = false;
+            const Vec2 dp_wo{
+                wave_off_target_xy_[0] - est.pos_enu_m[0],
+                wave_off_target_xy_[1] - est.pos_enu_m[1],
+            };
+            const double d_wo = std::hypot(dp_wo[0], dp_wo[1]);
+            const double v_wo_mag = std::min(14.0, 0.45 * d_wo);
+            const Vec2 v_wo_des =
+                (d_wo > 1e-3) ? Vec2{dp_wo[0] * (v_wo_mag / d_wo), dp_wo[1] * (v_wo_mag / d_wo)}
+                              : Vec2{0.0, 0.0};
+            a_xy_cmd = {
+                0.85 * (v_wo_des[0] - est.vel_enu_m_s[0]),
+                0.85 * (v_wo_des[1] - est.vel_enu_m_s[1]),
+            };
+            max_tilt = deg2rad(16.0);
+            const double max_lat_wo = a_t_sm * std::sin(max_tilt);
+            const double a_wo_nrm = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
+            if (a_wo_nrm > max_lat_wo && a_wo_nrm > 1e-9) {
+                a_xy_cmd[0] *= max_lat_wo / a_wo_nrm;
+                a_xy_cmd[1] *= max_lat_wo / a_wo_nrm;
+            }
+            const double r_clear =
+                asds_mode_active_
+                    ? std::max(
+                          std::abs(est.pos_enu_m[0] - p_d[0]) - 45.0,
+                          std::abs(est.pos_enu_m[1] - p_d[1]) - 26.0
+                      )
+                    : (std::hypot(est.pos_enu_m[0], est.pos_enu_m[1]) - 25.0);
+            const double vz_des_wo =
+                (r_clear < 10.0 && h_vref < 45.0 && est.main_propellant_kg > 900.0)
+                    ? -1.2
+                    : -std::max(1.5, std::min(6.0, 0.25 * h_vref));
+            az_net = clamp_val(1.35 * (vz_des_wo - est.vel_enu_m_s[2]), -3.0, a_max_1_net);
+        }
+
         // Assemble required 3D thrust vector
         Vec2 f_xy_req{0.0, 0.0};
         double fz_req = 0.0;
@@ -6170,6 +6306,10 @@ private:
             cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && gear_deploy_latched_;
         } else {
             cmd.deploy_gear = (!gnc_v2.use_chopstick_catch) && (h <= s.gear_deploy_height_m);
+        }
+        if (cmd.deploy_gear && (!has_gear_deploy_start_)) {
+            has_gear_deploy_start_ = true;
+            gear_deploy_start_s_ = est.time_s;
         }
         cmd.phase = abi::PhaseId::LandingBurn;
         cmd.has_engine_mask_7 = has_land_mask || meco3;

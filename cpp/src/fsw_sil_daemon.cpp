@@ -504,6 +504,7 @@ int main(int argc, char** argv) {
             gv2.use_v65_numerical_hardening = (bf & abi::kInitUseV65NumHardening) != 0u;
             gv2.use_v65_thermo_prop = (bf & abi::kInitUseV65ThermoProp) != 0u;
             gv2.use_v65_smooth_gnc = (bf & abi::kInitUseV65SmoothGnc) != 0u;
+            gv2.use_v65_autonomy_fdir = (bf & abi::kInitUseV65AutonomyFdir) != 0u;
             // Standalone native daemon enables pure C++20 5 Hz ADMM MPC when requested (0% Python!)
             gv2.use_online_mpc = gv2.use_native_cpp_mpc;
             gv2.asds_anchor_xy_m = {req.asds_anchor_x_m, req.asds_anchor_y_m};

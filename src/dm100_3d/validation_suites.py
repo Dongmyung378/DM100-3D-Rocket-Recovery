@@ -20,7 +20,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.stats import norm
 
-from dm100_3d.config import G0, GncV2Config, PhysicsV2Config
+from dm100_3d.config import (
+    DM100R_V60_ASDS_ANCHOR_XY_M,
+    G0,
+    GncV2Config,
+    PhysicsV2Config,
+)
 from dm100_3d.gnc.mekf import SensorConfig3D
 from dm100_3d.physics import Atmosphere3DSettings, Wind3DConfig
 from dm100_3d.sim_3d import Disturbances3D, Scenario3D
@@ -808,6 +813,62 @@ def _iman_conover_pair(
     reordered = np.empty(n, dtype=np.float64)
     reordered[np.argsort(score, kind="mergesort")] = sorted_target
     return reordered
+
+
+def nearest_psd_correlation(corr: NDArray[np.float64], *, eps: float = 1e-6) -> NDArray[np.float64]:
+    """Project a symmetric target correlation matrix onto the nearest PSD correlation matrix."""
+    c = 0.5 * (np.asarray(corr, dtype=np.float64) + np.asarray(corr, dtype=np.float64).T)
+    eigvals, eigvecs = np.linalg.eigh(c)
+    eigvals = np.maximum(eigvals, float(eps))
+    c_psd = (eigvecs * eigvals) @ eigvecs.T
+    d = np.sqrt(np.maximum(np.diag(c_psd), 1e-12))
+    c_psd = c_psd / np.outer(d, d)
+    c_psd = 0.5 * (c_psd + c_psd.T)
+    np.fill_diagonal(c_psd, 1.0)
+    return c_psd
+
+
+def iman_conover_joint_cholesky(
+    x_cols: NDArray[np.float64],
+    corr_matrix: NDArray[np.float64],
+    rng: np.random.Generator,
+) -> NDArray[np.float64]:
+    """Joint multi-variate Iman-Conover (1982) rank correlation via Cholesky + whitening (L16.1).
+
+    Preserves every column's exact empirical marginal distribution while simultaneously inducing
+    ALL off-diagonal entries of `corr_matrix` in one coherent matrix factorization (zero pairwise
+    clobbering). Uses Higham spectral PSD projection so any near-PSD target matrix succeeds cleanly.
+    """
+    x = np.asarray(x_cols, dtype=np.float64)
+    n, d = x.shape
+    if n <= d + 1:
+        return x.copy()
+    r_target = nearest_psd_correlation(corr_matrix)
+    chol_r = np.linalg.cholesky(r_target)
+
+    # Independent van der Waerden normal score matrix Z (n x d)
+    z = np.empty((n, d), dtype=np.float64)
+    base_scores = norm.ppf((np.arange(1, n + 1, dtype=np.float64)) / (n + 1.0))
+    for j in range(d):
+        z[:, j] = base_scores[rng.permutation(n)]
+    z -= np.mean(z, axis=0, keepdims=True)
+    # Sample correlation matrix of Z -> whiten so Z_white @ L^T has exact sample correlation R
+    cov_z = (z.T @ z) / max(float(n - 1), 1.0)
+    sd_z = np.sqrt(np.maximum(np.diag(cov_z), 1e-12))
+    corr_z = cov_z / np.outer(sd_z, sd_z)
+    corr_z = nearest_psd_correlation(corr_z, eps=1e-7)
+    chol_z = np.linalg.cholesky(corr_z)
+    z_std = z / sd_z
+    # Solve chol_z @ W = Z_std^T -> Z_white = W^T has exact identity sample correlation
+    z_white = np.linalg.solve(chol_z, z_std.T).T
+    scores = z_white @ chol_r.T
+
+    out = np.empty_like(x)
+    for j in range(d):
+        order_s = np.argsort(scores[:, j], kind="mergesort")
+        sorted_col = np.sort(x[:, j], kind="mergesort")
+        out[order_s, j] = sorted_col
+    return out
 
 
 def sample_mc_1000_lhs_matrix(
@@ -3168,6 +3229,875 @@ def build_catch_fault_40_suite() -> list[Scenario3D]:
     return cases
 
 
+MC_V65_RTLS_64D_NAMES: tuple[str, ...] = MC_1000_SCALAR_NAMES + (
+    # 55-64: v6.5.0 L16.1 independent upper-wind shear, multi-azimuth/latitude, POGO, transonic, TPS
+    "upper_wind_azimuth_deg",
+    "launch_azimuth_deg",
+    "launch_latitude_deg",
+    "pogo_freq_hz",
+    "pogo_damping_zeta",
+    "pogo_coupling_gain",
+    "transonic_cp_shift_m",
+    "tps_emissivity_scale",
+    "jet_shear_peak_m_s",
+    "jet_shear_azimuth_deg",
+)
+
+MC_V65_ASDS_38D_NAMES: tuple[str, ...] = (
+    # 0-21: Core marine, weather, vehicle, sensor
+    "hs_m",
+    "surface_wind_m_s",
+    "dryden_sigma_m_s",
+    "tp_residual_s",
+    "jonswap_gamma",
+    "wave_heading_deg",
+    "barge_heading_deg",
+    "rao_scale",
+    "wind_azimuth_deg",
+    "wind_aloft_ratio",
+    "wind_forecast_err_m_s",
+    "density_scale",
+    "thrust_scale",
+    "drag_scale",
+    "booster_dry_mass_scale",
+    "inertia_lat_scale",
+    "flex_freq_mode1_scale",
+    "flex_freq_mode2_scale",
+    "gyro_bias_deg_s",
+    "datalink_dropout_rate",
+    "gps_blackout_u",
+    "sensor_noise_scale",
+    # 22-37: Wet deck, directional spread, DP drift, independent upper-wind shear & v6.5 physics
+    "deck_friction_mu",
+    "directional_spread_deg",
+    "dp_drift_amp_m",
+    "dp_drift_period_s",
+    "upper_wind_azimuth_deg",
+    "pogo_freq_hz",
+    "pogo_coupling_gain",
+    "transonic_cp_shift_m",
+    "slosh_baffle_damping_scale",
+    "srp_shield_scale",
+    "ground_effect_scale",
+    "propellant_load_scale",
+    "inertia_roll_scale",
+    "engine_ignition_delay_s",
+    "jet_shear_peak_m_s",
+    "jet_shear_azimuth_deg",
+)
+
+
+def sample_mc_v65_rtls_64d_lhs(
+    *,
+    n_replicates: int = 4,
+    per_replicate: int = 100,
+    root_seed: int = 202665,
+) -> NDArray[np.float64]:
+    """L16.1 64-scalar Joint Cholesky Iman-Conover Replicated LHS matrix for DM100-R v6.5 RTLS.
+
+    Extends the 54-scalar RTLS envelope with 10 additional physical & mission scalars (independent
+    upper-wind azimuth removing directional wind lock, stratified launch azimuth & latitude,
+    POGO, transonic CP shift, TPS emissivity, and jetstream shear) and enforces ALL physical
+    cross-correlations simultaneously via joint Cholesky rank correlation.
+    """
+    n_dim = len(MC_V65_RTLS_64D_NAMES)
+    assert n_dim == 64
+    idx = {name: i for i, name in enumerate(MC_V65_RTLS_64D_NAMES)}
+    # Correlated subset indices (exact joint Cholesky block; keeps signed wind distinct)
+    # We include |wind_ground| as an auxiliary driver column during Cholesky correlation!
+    corr_names = [
+        "dryden_sigma_m_s",
+        "surface_temp_offset_k",
+        "surface_pressure_offset_pa",
+        "booster_dry_mass_scale",
+        "inertia_lat_scale",
+        "inertia_roll_scale",
+        "flex_freq_mode1_scale",
+        "flex_freq_mode2_scale",
+        "jet_shear_peak_m_s",
+    ]
+    c_idx = [idx[nm] for nm in corr_names]
+    # Auxiliary columns appended at end of Cholesky block: abs_wind_ground, abs_wind_aloft
+    d_blk = len(c_idx) + 2
+    r_blk = np.eye(d_blk, dtype=np.float64)
+    # 0=dryden, 1=T0, 2=P0, 3=dry_mass, 4=I_lat, 5=I_roll, 6=f1, 7=f2, 8=jet_shear, 9=|wg|, 10=|wa|
+    r_blk[0, 9] = r_blk[9, 0] = 0.65
+    r_blk[1, 2] = r_blk[2, 1] = -0.35
+    r_blk[3, 4] = r_blk[4, 3] = 0.70
+    r_blk[3, 5] = r_blk[5, 3] = 0.70
+    r_blk[4, 5] = r_blk[5, 4] = 0.65
+    r_blk[6, 7] = r_blk[7, 6] = 0.80
+    r_blk[8, 10] = r_blk[10, 8] = 0.60
+
+    root_ss = np.random.SeedSequence(int(root_seed))
+    rep_seeds = root_ss.spawn(n_replicates)
+    blocks: list[NDArray[np.float64]] = []
+
+    for r_ss in rep_seeds:
+        rng = np.random.default_rng(r_ss)
+        u = _lhs_uniform(per_replicate, n_dim, rng)
+        x = np.empty((per_replicate, n_dim), dtype=np.float64)
+
+        # Base 54 marginals (exact untruncated Normal / physical floors)
+        x[:, 0] = norm.ppf(u[:, 0]) * 2.67
+        x[:, 1] = norm.ppf(u[:, 1]) * 6.67
+        x[:, 2] = norm.ppf(u[:, 2]) * 0.67
+        x[:, 3] = norm.ppf(u[:, 3]) * 0.83
+        x[:, 4] = norm.ppf(0.5 + 0.5 * u[:, 4]) * 1.67
+        x[:, 5] = u[:, 5] * 360.0
+        x[:, 6] = 1.0 + 1.5 * u[:, 6]
+        x[:, 7] = norm.ppf(u[:, 7]) * 6.0
+        x[:, 8] = norm.ppf(u[:, 8]) * 1_200.0
+        x[:, 9] = np.maximum(0.85, 1.0 + norm.ppf(u[:, 9]) * 0.012)
+        x[:, 10] = np.maximum(0.90, 1.0 + norm.ppf(u[:, 10]) * 0.00333)
+        x[:, 11] = np.maximum(0.95, 1.0 + norm.ppf(u[:, 11]) * 0.001)
+        x[:, 12] = np.maximum(0.85, 1.0 + norm.ppf(u[:, 12]) * 0.01)
+        x[:, 13] = np.maximum(0.85, 1.0 + norm.ppf(u[:, 13]) * 0.01)
+        for eng_i in range(7):
+            x[:, 14 + eng_i] = np.maximum(0.90, 1.0 + norm.ppf(u[:, 14 + eng_i]) * 0.005)
+        x[:, 21] = np.maximum(0.90, 1.0 + norm.ppf(u[:, 21]) * 0.00833)
+        x[:, 22] = np.maximum(0.70, 1.0 + norm.ppf(u[:, 22]) * 0.0333)
+        x[:, 23] = u[:, 23] * 0.040
+        x[:, 24] = np.maximum(0.70, 1.0 + norm.ppf(u[:, 24]) * 0.0333)
+        x[:, 25] = np.maximum(0.70, 1.0 + norm.ppf(u[:, 25]) * 0.0333)
+        x[:, 26] = np.maximum(0.70, 1.0 + norm.ppf(u[:, 26]) * 0.0667)
+        x[:, 27] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 27]) * 0.050)
+        x[:, 28] = np.maximum(0.40, 1.0 + norm.ppf(u[:, 28]) * 0.0833)
+        x[:, 29] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 29]) * 0.15)
+        x[:, 30] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 30]) * 0.15)
+        x[:, 31] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 31]) * 0.15)
+        for ax_i in range(3):
+            x[:, 32 + ax_i] = norm.ppf(u[:, 32 + ax_i]) * 0.010
+            x[:, 35 + ax_i] = norm.ppf(u[:, 35 + ax_i]) * 5.0
+        x[:, 38] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 38]) * 0.15)
+        x[:, 39] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 39]) * 0.15)
+        x[:, 40] = norm.ppf(u[:, 40]) * 66.7
+        x[:, 41] = norm.ppf(u[:, 41]) * 66.7
+        x[:, 42] = norm.ppf(u[:, 42]) * 0.0167
+        x[:, 43] = norm.ppf(u[:, 43]) * 0.0167
+        x[:, 44] = u[:, 44] * 0.08
+        x[:, 45] = np.floor(u[:, 45] * 3.0).clip(0.0, 2.0)
+        x[:, 46] = u[:, 46] * 30.0
+        x[:, 47] = norm.ppf(u[:, 47]) * 833.0
+        x[:, 48] = u[:, 48] * 2.5
+        x[:, 49] = u[:, 49] * 360.0
+        for leg_i in range(4):
+            x[:, 50 + leg_i] = np.maximum(0.75, 1.0 + norm.ppf(u[:, 50 + leg_i]) * 0.0167)
+
+        # New 10 v6.5 dimensions (54..63)
+        x[:, 54] = u[:, 54] * 360.0  # independent upper_wind_azimuth_deg
+        # Stratified 70% East (90 deg) / 30% Polar SSO (213 deg +/- 1.5 deg)
+        x[:, 55] = np.where(u[:, 55] < 0.70, 90.0, 211.5 + 3.0 * ((u[:, 55] - 0.70) / 0.30))
+        # Stratified launch latitude across operational sites (28.5..46.0 deg)
+        x[:, 56] = 28.5 + 17.5 * u[:, 56]
+        x[:, 57] = 14.5 + 6.5 * u[:, 57]  # pogo_freq_hz
+        x[:, 58] = 0.048 + 0.034 * u[:, 58]  # pogo_damping_zeta
+        x[:, 59] = 0.018 + 0.014 * u[:, 59]  # pogo_coupling_gain
+        x[:, 60] = 1.05 + 0.55 * u[:, 60]  # transonic_cp_shift_m
+        x[:, 61] = np.clip(1.0 + norm.ppf(u[:, 61]) * 0.05, 0.85, 1.15)  # tps_emissivity_scale
+        x[:, 62] = norm.ppf(0.5 + 0.5 * u[:, 62]) * 6.0  # jet_shear_peak_m_s >= 0
+        x[:, 63] = u[:, 63] * 360.0  # jet_shear_azimuth_deg
+
+        # Joint Cholesky rank correlation on correlated block (preserving signed wind directions!)
+        wg_signs = np.where(x[:, 0] >= 0.0, 1.0, -1.0)
+        wa_signs = np.where(x[:, 1] >= 0.0, 1.0, -1.0)
+        blk = np.column_stack([x[:, c_idx], np.abs(x[:, 0]), np.abs(x[:, 1])])
+        blk_corr = iman_conover_joint_cholesky(blk, r_blk, rng)
+        for loc_j, glob_j in enumerate(c_idx):
+            x[:, glob_j] = blk_corr[:, loc_j]
+        x[:, 0] = wg_signs * blk_corr[:, len(c_idx)]
+        x[:, 1] = wa_signs * blk_corr[:, len(c_idx) + 1]
+
+        blocks.append(x)
+
+    return np.vstack(blocks)
+
+
+def build_mc_v65_rtls_suite(
+    *,
+    n_replicates: int = 4,
+    per_replicate: int = 100,
+    root_seed: int = 202665,
+    name_prefix: str = "mcv65rtls",
+    suite_name: str = "mc-v65-rtls",
+) -> list[Scenario3D]:
+    """L16.1 64D Joint Cholesky LHS RTLS + Polar-SSO suite for DM100-R v6.5 (default 400 cases)."""
+    mat = sample_mc_v65_rtls_64d_lhs(
+        n_replicates=n_replicates, per_replicate=per_replicate, root_seed=root_seed
+    )
+    aux_rng = np.random.default_rng(np.random.SeedSequence([int(root_seed), 6564]))
+    base_phys = PhysicsV2Config.full_v32()
+    base_gnc = GncV2Config.dm100r_v65()
+    cases: list[Scenario3D] = []
+
+    for global_idx in range(mat.shape[0]):
+        rep_id = global_idx // per_replicate
+        rep_case = global_idx % per_replicate
+        row = mat[global_idx]
+
+        az_g = radians(float(row[5]))
+        az_u = radians(float(row[54]))  # Independent upper-altitude wind shear azimuth!
+        wg = float(row[0])
+        wa = float(row[1])
+        we = float(row[2])
+        wz = float(row[3])
+        wx_a, wx_f = _prof_unclipped(wg * cos(az_g), wa * cos(az_u), we * cos(az_g))
+        wy_a, wy_f = _prof_unclipped(wg * sin(az_g), wa * sin(az_u), we * sin(az_g))
+
+        comm_steps = int(round(float(row[45])))
+        obs_delay = 1 if comm_steps >= 1 else 0
+        act_delay = 1 if comm_steps >= 2 else 0
+        launch_az = float(row[55])
+        launch_lat = float(row[56])
+
+        pv2 = replace(
+            base_phys,
+            booster_dry_mass_scale=float(row[10]),
+            engine_thrust_bias_7=tuple(float(row[14 + j]) for j in range(7)),  # type: ignore[arg-type]
+            flex_freq_mode1_scale=float(row[24]),
+            flex_freq_mode2_scale=float(row[25]),
+            slosh_baffle_damping_scale=float(row[26]),
+            srp_shield_scale=float(row[27]),
+            ground_effect_coeff=0.07 * float(row[28]),
+            dryden_sigma_m_s=float(row[6]),
+            radar_alt_noise_scale=float(row[31]),
+            gyro_arw_scale=float(row[38]),
+            accel_vrw_scale=float(row[39]),
+            gyro_scale_err_ppm=float(row[40]),
+            accel_scale_err_ppm=float(row[41]),
+            gyro_nonortho_deg=float(row[42]),
+            accel_nonortho_deg=float(row[43]),
+            gps_blackout_duration_s=float(row[46]),
+            pad_slope_deg=float(row[48]),
+            pad_slope_azimuth_deg=float(row[49]),
+            leg_stiffness_scale_4=tuple(float(row[50 + j]) for j in range(4)),  # type: ignore[arg-type]
+            launch_azimuth_deg=launch_az,
+            pogo_freq_hz=float(row[57]),
+            pogo_damping_zeta=float(row[58]),
+            pogo_coupling_gain=float(row[59]),
+            transonic_cp_shift_m=float(row[60]),
+            jet_shear_peak_m_s=float(row[62]),
+            jet_shear_azimuth_deg=float(row[63]),
+        )
+        gv2 = replace(base_gnc, launch_azimuth_deg=launch_az)
+        sensors = SensorConfig3D(
+            position_noise_m=0.5 * float(row[29]),
+            velocity_noise_m_s=0.15 * float(row[30]),
+            attitude_noise_deg=0.05,
+            gyro_noise_deg_s=0.05,
+            accel_noise_m_s2=0.05,
+            gyro_bias_deg_s=(float(row[32]), float(row[33]), float(row[34])),
+            accel_bias_m_s2=(
+                float(row[35]) * 1e-3 * G0,
+                float(row[36]) * 1e-3 * G0,
+                float(row[37]) * 1e-3 * G0,
+            ),
+            dropout_rate=float(row[44]),
+            observation_delay_steps=obs_delay,
+            action_delay_steps=act_delay,
+        )
+        x_disp = {nm: float(row[j]) for j, nm in enumerate(MC_V65_RTLS_64D_NAMES)}
+        cases.append(
+            Scenario3D(
+                name=f"{name_prefix}-r{rep_id:02d}-c{rep_case:03d}",
+                atmosphere=Atmosphere3DSettings(
+                    sea_level_temperature_k=288.15 + float(row[7]),
+                    sea_level_pressure_pa=101_325.0 + float(row[8]),
+                    latitude_deg=launch_lat,
+                    coriolis_enabled=True,
+                    density_scale=1.0,
+                    upper_air_density_scale=float(row[9]),
+                ),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, wz), (100_000.0, wz)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                    gust_amplitude_m_s=float(row[4]),
+                    gust_azimuth_rad=float(aux_rng.uniform(0.0, 2.0 * pi)),
+                    gust_start_s=float(aux_rng.uniform(25.0, 480.0)),
+                    gust_duration_s=90.0,
+                    gust_altitude_center_m=float(aux_rng.uniform(2_000.0, 20_000.0)),
+                ),
+                disturbances=Disturbances3D(
+                    thrust_scale=float(row[21]),
+                    drag_scale=float(row[22]),
+                    initial_mass_scale=1.0,
+                    inertia_scale=float(row[12]),
+                    inertia_roll_scale=float(row[13]),
+                    propellant_load_scale=float(row[11]),
+                    engine_lag_s=float(row[23]),
+                    roll_disturbance_torque_nm=float(row[47]),
+                    roll_disturbance_start_s=float(aux_rng.uniform(260.0, 470.0)),
+                    roll_disturbance_duration_s=4.0,
+                ),
+                sensors=sensors,
+                seed=root_seed + 10_000 + global_idx,
+                physics_v2=pv2,
+                gnc_v2=gv2,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": suite_name,
+                    "replicate_id": rep_id,
+                    "replicate_case": rep_case,
+                    "dim": 64,
+                    "x_disp": x_disp,
+                },
+            )
+        )
+    return cases
+
+
+def sample_mc_v65_asds_38d_lhs(
+    *,
+    n_replicates: int = 4,
+    per_replicate: int = 50,
+    root_seed: int = 202666,
+) -> NDArray[np.float64]:
+    """L16.1 38-scalar Joint Cholesky Replicated LHS for Wet ASDS (`rho(Hs, mu_wet) = -0.55`)."""
+    n_dim = len(MC_V65_ASDS_38D_NAMES)
+    assert n_dim == 38
+    # Joint Cholesky block on correlated marine + structural columns:
+    # 0=hs_m, 1=surface_wind_m_s, 2=dryden_sigma_m_s, 22=deck_friction_mu,
+    # 14=booster_dry_mass_scale, 15=inertia_lat_scale, 34=inertia_roll_scale,
+    # 16=flex_freq_mode1_scale, 17=flex_freq_mode2_scale
+    c_idx = [0, 1, 2, 22, 14, 15, 34, 16, 17]
+    r_blk = np.eye(len(c_idx), dtype=np.float64)
+    # Hs <-> surface_wind (+0.70), surface_wind <-> dryden (+0.65), Hs <-> dryden (+0.45)
+    r_blk[0, 1] = r_blk[1, 0] = 0.70
+    r_blk[1, 2] = r_blk[2, 1] = 0.65
+    r_blk[0, 2] = r_blk[2, 0] = 0.45
+    # Exact physical marine spray coupling: Hs <-> mu_wet (-0.55), wind <-> mu_wet (-0.35)
+    r_blk[0, 3] = r_blk[3, 0] = -0.55
+    r_blk[1, 3] = r_blk[3, 1] = -0.35
+    # Mass <-> Inertia (+0.70) & Flex f1 <-> f2 (+0.80)
+    r_blk[4, 5] = r_blk[5, 4] = 0.70
+    r_blk[4, 6] = r_blk[6, 4] = 0.70
+    r_blk[5, 6] = r_blk[6, 5] = 0.65
+    r_blk[7, 8] = r_blk[8, 7] = 0.80
+
+    root_ss = np.random.SeedSequence(int(root_seed))
+    rep_seeds = root_ss.spawn(n_replicates)
+    blocks: list[NDArray[np.float64]] = []
+    for r_ss in rep_seeds:
+        rng = np.random.default_rng(r_ss)
+        u = _lhs_uniform(per_replicate, n_dim, rng)
+        x = np.empty((per_replicate, n_dim), dtype=np.float64)
+
+        x[:, 0] = 0.5 + 2.0 * u[:, 0]  # hs_m [0.5, 2.5]
+        x[:, 1] = np.clip(norm.ppf(u[:, 1]) * 2.2 + 5.2, 0.5, 10.5)  # surface_wind
+        x[:, 2] = np.clip(norm.ppf(u[:, 2]) * 0.55 + 1.75, 0.8, 3.2)  # dryden_sigma
+        x[:, 3] = norm.ppf(u[:, 3]) * 0.45  # tp_residual_s
+        x[:, 4] = 2.5 + 1.5 * u[:, 4]  # jonswap_gamma
+        x[:, 5] = 360.0 * u[:, 5]  # wave_heading_deg
+        x[:, 6] = 360.0 * u[:, 6]  # barge_heading_deg
+        x[:, 7] = np.clip(1.0 + norm.ppf(u[:, 7]) * 0.06, 0.85, 1.15)  # rao_scale
+        x[:, 8] = 360.0 * u[:, 8]  # wind_azimuth_deg
+        x[:, 9] = np.clip(2.0 + norm.ppf(u[:, 9]) * 0.35, 1.2, 2.8)  # wind_aloft_ratio
+        x[:, 10] = np.clip(norm.ppf(u[:, 10]) * 0.9, -2.5, 2.5)  # wind_forecast_err
+        x[:, 11] = np.clip(1.0 + norm.ppf(u[:, 11]) * 0.025, 0.92, 1.08)  # density_scale
+        x[:, 12] = np.clip(1.0 + norm.ppf(u[:, 12]) * 0.008, 0.975, 1.025)  # thrust_scale
+        x[:, 13] = np.clip(1.0 + norm.ppf(u[:, 13]) * 0.04, 0.88, 1.12)  # drag_scale
+        x[:, 14] = np.clip(1.0 + norm.ppf(u[:, 14]) * 0.0025, 0.992, 1.008)  # dry_mass
+        x[:, 15] = np.clip(1.0 + norm.ppf(u[:, 15]) * 0.015, 0.95, 1.05)  # inertia_lat
+        x[:, 16] = np.clip(1.0 + norm.ppf(u[:, 16]) * 0.04, 0.88, 1.12)  # flex f1
+        x[:, 17] = np.clip(1.0 + norm.ppf(u[:, 17]) * 0.04, 0.88, 1.12)  # flex f2
+        x[:, 18] = np.clip(norm.ppf(u[:, 18]) * 0.012 + 0.02, 0.005, 0.055)  # gyro_bias
+        x[:, 19] = 0.01 + 0.05 * u[:, 19]  # datalink_dropout_rate
+        x[:, 20] = u[:, 20]  # gps_blackout_u
+        x[:, 21] = np.clip(1.0 + norm.ppf(u[:, 21]) * 0.25, 0.5, 1.7)  # sensor_noise_scale
+        x[:, 22] = 0.25 + 0.15 * u[:, 22]  # deck_friction_mu [0.25, 0.40]
+        x[:, 23] = 20.0 + 15.0 * u[:, 23]  # directional_spread_deg
+        x[:, 24] = 0.8 + 1.4 * u[:, 24]  # dp_drift_amp_m
+        x[:, 25] = 55.0 + 25.0 * u[:, 25]  # dp_drift_period_s
+        x[:, 26] = 360.0 * u[:, 26]  # independent upper_wind_azimuth_deg
+        x[:, 27] = 15.0 + 6.0 * u[:, 27]  # pogo_freq_hz
+        x[:, 28] = 0.018 + 0.014 * u[:, 28]  # pogo_coupling_gain
+        x[:, 29] = 1.0 + 0.55 * u[:, 29]  # transonic_cp_shift_m
+        x[:, 30] = np.maximum(0.70, 1.0 + norm.ppf(u[:, 30]) * 0.06)  # slosh_baffle
+        x[:, 31] = np.maximum(0.50, 1.0 + norm.ppf(u[:, 31]) * 0.05)  # srp_shield
+        x[:, 32] = np.maximum(0.40, 1.0 + norm.ppf(u[:, 32]) * 0.08)  # ground_effect
+        x[:, 33] = np.maximum(0.95, 1.0 + norm.ppf(u[:, 33]) * 0.001)  # prop_load
+        x[:, 34] = np.clip(1.0 + norm.ppf(u[:, 34]) * 0.015, 0.95, 1.05)  # inertia_roll
+        x[:, 35] = u[:, 35] * 0.030  # engine_ignition_delay_s
+        x[:, 36] = norm.ppf(0.5 + 0.5 * u[:, 36]) * 5.0  # jet_shear_peak_m_s
+        x[:, 37] = 360.0 * u[:, 37]  # jet_shear_azimuth_deg
+
+        x[:, c_idx] = iman_conover_joint_cholesky(x[:, c_idx], r_blk, rng)
+        blocks.append(x)
+
+    return np.vstack(blocks)
+
+
+def build_mc_v65_asds_wet_suite(
+    *,
+    n_replicates: int = 4,
+    per_replicate: int = 50,
+    root_seed: int = 202666,
+    name_prefix: str = "mcv65asds",
+    suite_name: str = "mc-v65-asds-wet",
+    wave_seed_base: int = 650_000,
+) -> list[Scenario3D]:
+    """L16.1 38D Joint Cholesky Wet ASDS suite for DM100-R-ASDS v6.5 (default 200 cases)."""
+    mat = sample_mc_v65_asds_38d_lhs(
+        n_replicates=n_replicates, per_replicate=per_replicate, root_seed=root_seed
+    )
+    base_phys = PhysicsV2Config.dm100r_asds_wet_v60(sea_state=3)
+    base_gnc = GncV2Config.dm100r_asds_wet_v65()
+    cases: list[Scenario3D] = []
+
+    for global_idx in range(mat.shape[0]):
+        rep_id = global_idx // per_replicate
+        local_i = global_idx % per_replicate
+        row = mat[global_idx]
+        hs_i = float(row[0])
+        ss_band = 2 if hs_i < 1.0 else (3 if hs_i < 1.75 else 4)
+        tp_i = float(np.clip(4.9 + 1.9 * hs_i + float(row[3]), 4.5, 11.2))
+        vg_i = float(row[1])
+        az_g = radians(float(row[8]))
+        az_u = radians(float(row[26]))  # Independent upper wind azimuth!
+        va_i = min(22.0, vg_i * float(row[9]))
+        wx_a, wx_f = _prof_unclipped(vg_i * cos(az_g), va_i * cos(az_u), float(row[10]))
+        wy_a, wy_f = _prof_unclipped(vg_i * sin(az_g), va_i * sin(az_u), -0.5 * float(row[10]))
+        bo_i = float(15.0 + 20.0 * ((row[20] - 0.80) / 0.20)) if row[20] > 0.80 else 0.0
+        gb_i = float(row[18])
+        sc_i = float(row[21])
+
+        pv2 = replace(
+            base_phys,
+            asds_sea_state=ss_band,
+            asds_hs_m=hs_i,
+            asds_tp_s=tp_i,
+            asds_gamma=float(row[4]),
+            asds_wave_heading_deg=float(row[5]),
+            asds_barge_heading_deg=float(row[6]),
+            asds_rao_scale=float(row[7]),
+            asds_wave_seed=wave_seed_base + global_idx,
+            asds_datalink_delay_steps=2 + (global_idx % 3),
+            asds_datalink_dropout_rate=float(row[19]),
+            asds_deck_friction_mu=float(row[22]),
+            asds_directional_spread_deg=float(row[23]),
+            asds_dp_drift_amp_m=float(row[24]),
+            asds_dp_drift_period_s=float(row[25]),
+            dryden_sigma_m_s=float(row[2]),
+            booster_dry_mass_scale=float(row[14]),
+            flex_freq_mode1_scale=float(row[16]),
+            flex_freq_mode2_scale=float(row[17]),
+            gps_blackout_duration_s=bo_i,
+            pogo_enabled=True,
+            pogo_freq_hz=float(row[27]),
+            pogo_coupling_gain=float(row[28]),
+            transonic_cp_jump_enabled=True,
+            transonic_cp_shift_m=float(row[29]),
+            slosh_baffle_damping_scale=float(row[30]),
+            srp_shield_scale=float(row[31]),
+            ground_effect_coeff=0.07 * float(row[32]),
+            jet_shear_peak_m_s=float(row[36]),
+            jet_shear_azimuth_deg=float(row[37]),
+        )
+        sensors = SensorConfig3D(
+            position_noise_m=0.5 * sc_i,
+            velocity_noise_m_s=0.15 * sc_i,
+            attitude_noise_deg=0.05 * sc_i,
+            gyro_noise_deg_s=0.04 * sc_i,
+            accel_noise_m_s2=0.04 * sc_i,
+            gyro_bias_deg_s=(gb_i, -gb_i, 0.8 * gb_i),
+            dropout_rate=0.04,
+            observation_delay_steps=int(global_idx % 2),
+            action_delay_steps=0,
+        )
+        x_disp = {nm: float(row[j]) for j, nm in enumerate(MC_V65_ASDS_38D_NAMES)}
+        cases.append(
+            Scenario3D(
+                name=f"{name_prefix}-r{rep_id:02d}-{local_i + 1:03d}",
+                atmosphere=Atmosphere3DSettings(
+                    latitude_deg=37.0,
+                    coriolis_enabled=True,
+                    density_scale=float(row[11]),
+                ),
+                wind=Wind3DConfig(
+                    wind_x_profile=wx_a,
+                    wind_y_profile=wy_a,
+                    wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+                    forecast_wind_x_profile=wx_f,
+                    forecast_wind_y_profile=wy_f,
+                ),
+                disturbances=Disturbances3D(
+                    thrust_scale=float(row[12]),
+                    drag_scale=float(row[13]),
+                    initial_mass_scale=1.0,
+                    inertia_scale=float(row[15]),
+                    inertia_roll_scale=float(row[34]),
+                    propellant_load_scale=float(row[33]),
+                    engine_lag_s=float(row[35]),
+                ),
+                sensors=sensors,
+                seed=wave_seed_base + global_idx,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="ASDS",
+                suite_metadata={
+                    "suite": suite_name,
+                    "replicate_id": rep_id,
+                    "sea_state_band": f"SS{ss_band}",
+                    "hs_m": hs_i,
+                    "tp_s": tp_i,
+                    "deck_friction_mu": float(row[22]),
+                    "dim": 38,
+                    "x_disp": x_disp,
+                },
+            )
+        )
+    return cases
+
+
+def evaluate_causal_mode_oracle(scenario: Scenario3D, summary: dict[str, Any]) -> dict[str, Any]:
+    """L16.3 Causal Mission-Mode Oracle for Strata 1-2 boundary-window & compound-fault cases.
+
+    Instead of brittle hardcoded `t_eo` cutoffs that conflate physics dispersions with FDIR error,
+    verifies causal mode consistency from observable post-flight separation propellant & outcome:
+      - `RTLS` valid iff `requirements_passed` with `outcome == "landed"` and prop >= 0
+      - `ASDS` valid iff ASDS fallback was enabled and booster landed safely on barge
+      - `DOWNRANGE_SPLASHDOWN_ABORT` valid iff early/boundary EO or terminal wave-off occurred and
+        vehicle executed controlled splashdown / off-pad divert without false abort on healthy fuel.
+    """
+    mode = str(summary.get("mission_mode", "RTLS"))
+    outcome = str(summary.get("outcome", "unknown"))
+    passed = bool(summary.get("requirements_passed", False))
+    expected = scenario.expected_mission_mode
+    auton = summary.get("v65_autonomy_metrics") or {}
+    wave_off = bool(auton.get("wave_off_divert", False))
+    rtls_to_asds = bool(auton.get("rtls_to_asds_divert", False))
+
+    if expected == "WAVE_OFF":
+        pos_xy = summary.get("pos_xy_m") or summary.get("final_pos_xy_m")
+        r_clear = (
+            float(np.hypot(float(pos_xy[0]), float(pos_xy[1])))
+            if pos_xy is not None and len(pos_xy) == 2
+            else 0.0
+        )
+        ok = wave_off and (mode == "DOWNRANGE_SPLASHDOWN_ABORT") and (r_clear >= 18.0)
+        return {
+            "oracle_passed": ok,
+            "mode": mode,
+            "expected": expected,
+            "wave_off_divert": wave_off,
+            "pad_clearance_m": r_clear,
+        }
+    if expected in ("RTLS", "ASDS", "DOWNRANGE_SPLASHDOWN_ABORT"):
+        ok = (mode == expected) and passed
+        return {"oracle_passed": ok, "mode": mode, "expected": expected, "passed": passed}
+    # Boundary / flexible oracle (expected is None or "CAUSAL_BOUNDARY"):
+    if mode == "RTLS":
+        ok = passed and (outcome == "landed")
+    elif mode == "ASDS":
+        asds_en = bool(scenario.gnc_v2 and scenario.gnc_v2.use_asds_landing)
+        ok = passed and (outcome == "landed") and (rtls_to_asds or asds_en)
+    elif mode == "DOWNRANGE_SPLASHDOWN_ABORT":
+        ok = passed and (outcome == "splashdown_abort")
+    else:
+        ok = passed
+    return {
+        "oracle_passed": ok,
+        "mode": mode,
+        "expected": expected or "CAUSAL_BOUNDARY",
+        "outcome": outcome,
+        "passed": passed,
+    }
+
+
+def build_fault_compound_80_suite(*, root_seed: int = 202680) -> list[Scenario3D]:
+    """B10 + L16.3: 80-case Compound Multi-Fault & 50 m/s Winter Jetstream Suite (4 strata x 20).
+
+    Uses untruncated LHS environmental dispersions (fixing L16.3 truncation bias):
+      - S1 (20): Simultaneous Ascent Engine-Out (boundary window 48-76 s) + Aero-Glide Fin-Jam
+      - S2 (20): Reentry GPS Blackout (30-50 s) + Slow/Med Gyro Ramp (0.15-0.80 deg/s^2, CUSUM)
+                 + Sloped Pad / Radar Bias
+      - S3 (20): Extreme Winter Jetstream (45-52 m/s @ 10.5 km, independent shear azimuth)
+                 + Dryden Turbulence + Transonic CP Shift
+      - S4 (20): 10 Autonomous RTLS->ASDS Divert (B08) + 10 Terminal Wave-Off Gear-Fail (B09)
+    """
+    rng = np.random.default_rng(np.random.SeedSequence([int(root_seed), 6580]))
+    base_phys = PhysicsV2Config.full_v32()
+    base_gnc = GncV2Config.dm100r_v65()
+    cases: list[Scenario3D] = []
+
+    def _draw_untruncated_env() -> tuple[
+        Atmosphere3DSettings, Wind3DConfig, Disturbances3D, SensorConfig3D, dict[str, Any]
+    ]:
+        az_g = float(rng.uniform(0.0, 2.0 * pi))
+        az_u = float(rng.uniform(0.0, 2.0 * pi))
+        wg = float(rng.normal(0.0, 2.2))
+        wa = float(rng.normal(0.0, 5.5))
+        we = float(rng.normal(0.0, 0.6))
+        wx_a, wx_f = _prof_unclipped(wg * cos(az_g), wa * cos(az_u), we * cos(az_g))
+        wy_a, wy_f = _prof_unclipped(wg * sin(az_g), wa * sin(az_u), we * sin(az_g))
+        atmo = Atmosphere3DSettings(
+            sea_level_temperature_k=288.15 + float(rng.normal(0.0, 4.5)),
+            sea_level_pressure_pa=101_325.0 + float(rng.normal(0.0, 900.0)),
+            latitude_deg=37.0,
+            coriolis_enabled=True,
+            upper_air_density_scale=max(0.92, 1.0 + float(rng.normal(0.0, 0.010))),
+        )
+        wind = Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, float(rng.normal(0.0, 0.4))), (100_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+        )
+        dist = Disturbances3D(
+            thrust_scale=max(0.96, 1.0 + float(rng.normal(0.0, 0.007))),
+            drag_scale=max(0.85, 1.0 + float(rng.normal(0.0, 0.030))),
+            inertia_scale=max(0.92, 1.0 + float(rng.normal(0.0, 0.008))),
+            engine_lag_s=float(rng.uniform(0.0, 0.025)),
+        )
+        sens = SensorConfig3D(
+            position_noise_m=0.5,
+            velocity_noise_m_s=0.15,
+            attitude_noise_deg=0.05,
+            gyro_noise_deg_s=0.05,
+            accel_noise_m_s2=0.05,
+            gyro_bias_deg_s=(
+                float(rng.normal(0.0, 0.010)),
+                float(rng.normal(0.0, 0.010)),
+                float(rng.normal(0.0, 0.010)),
+            ),
+            dropout_rate=float(rng.uniform(0.0, 0.04)),
+            observation_delay_steps=1,
+            action_delay_steps=0,
+        )
+        pkw: dict[str, Any] = {
+            "dryden_sigma_m_s": float(rng.uniform(1.0, 2.0)),
+            "pad_slope_deg": float(rng.uniform(0.0, 2.0)),
+            "pad_slope_azimuth_deg": float(rng.uniform(0.0, 360.0)),
+            "gps_blackout_duration_s": float(rng.uniform(0.0, 15.0)),
+            "transonic_cp_shift_m": float(rng.uniform(1.1, 1.5)),
+        }
+        return atmo, wind, dist, sens, pkw
+
+    # S1: 20 Compound Ascent EO (boundary 48-76 s) + Aero-Glide Fin-Jam
+    for i in range(20):
+        atmo, wind, dist, sens, pkw = _draw_untruncated_env()
+        eng_idx = 1 + (i % 6)
+        t_eo = 48.0 + 28.0 * (i / 19.0)
+        fin_idx = i % 4
+        jam_deg = (1.0 if (i % 2 == 0) else -1.0) * float(rng.uniform(5.5, 8.5))
+        pv2 = replace(
+            base_phys,
+            **pkw,
+            engine_out_index=eng_idx,
+            engine_out_time_s=t_eo,
+            engine_out_spindown_tau_s=0.25,
+            fin_jam_index=fin_idx,
+            fin_jam_phase="aero_glide",
+            fin_jam_phase_elapsed_s=5.0,
+            fin_jam_angle_deg=jam_deg,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fc80-s1-eo-finjam-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=root_seed + 100 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode=None,  # Evaluated via L16.3 causal mode oracle
+                suite_metadata={
+                    "suite": "fault-compound-80",
+                    "stratum": "S1-Compound-EO-FinJam",
+                    "engine_out_index": eng_idx,
+                    "engine_out_time_s": t_eo,
+                    "fin_jam_index": fin_idx,
+                    "fin_jam_angle_deg": jam_deg,
+                },
+            )
+        )
+
+    # S2: 20 Reentry GPS Blackout + Slow/Med Gyro Ramp (CUSUM L10.3) + Radar Bias
+    for i in range(20):
+        atmo, wind, dist, sens, pkw = _draw_untruncated_env()
+        bo_s = float(rng.uniform(30.0, 48.0))
+        ramp_rate = (1.0 if (i % 2 == 0) else -1.0) * float(rng.uniform(0.15, 0.80))
+        t_ramp = float(rng.uniform(35.0, 380.0))
+        t_bias = float(rng.uniform(360.0, 470.0))
+        bias_m = (1.0 if ((i // 2) % 2 == 0) else -1.0) * float(rng.uniform(5.0, 9.0))
+        pv2 = replace(
+            base_phys,
+            **{
+                **pkw,
+                "gps_blackout_duration_s": bo_s,
+                "sensor_fault_gyro_ramp_time_s": t_ramp,
+                "sensor_fault_gyro_ramp_axis": i % 3,
+                "sensor_fault_gyro_ramp_deg_s2": ramp_rate,
+                "sensor_fault_radar_bias_time_s": t_bias,
+                "sensor_fault_radar_bias_m": bias_m,
+            },
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fc80-s2-bo-cusum-rad-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=root_seed + 200 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-compound-80",
+                    "stratum": "S2-Blackout-CUSUM-Radar",
+                    "gps_blackout_duration_s": bo_s,
+                    "gyro_ramp_deg_s2": ramp_rate,
+                    "radar_bias_m": bias_m,
+                },
+            )
+        )
+
+    # S3: 20 Extreme Winter Jetstream (45-52 m/s @ 10.5 km, DOLILU balloon forecast + CAT shear)
+    for i in range(20):
+        atmo, wind, dist, sens, pkw = _draw_untruncated_env()
+        jet_peak = 45.0 + 7.0 * (i / 19.0)
+        jet_az = float(rng.uniform(0.0, 360.0))
+        j_rad = radians(jet_az)
+        jx, jy = jet_peak * cos(j_rad), jet_peak * sin(j_rad)
+        fc_err_x = float(rng.normal(0.0, 1.8))
+        fc_err_y = float(rng.normal(0.0, 1.8))
+        wg_x = float(wind.wind_x_profile[0][1])
+        wg_y = float(wind.wind_y_profile[0][1])
+        wx_jet = (
+            (0.0, wg_x),
+            (6_000.0, 0.25 * jx),
+            (10_500.0, jx),
+            (15_000.0, 0.30 * jx),
+            (30_000.0, 0.0),
+            (100_000.0, 0.0),
+        )
+        wy_jet = (
+            (0.0, wg_y),
+            (6_000.0, 0.25 * jy),
+            (10_500.0, jy),
+            (15_000.0, 0.30 * jy),
+            (30_000.0, 0.0),
+            (100_000.0, 0.0),
+        )
+        wx_fc = (
+            (0.0, wg_x),
+            (6_000.0, 0.25 * jx),
+            (10_500.0, jx + fc_err_x),
+            (15_000.0, 0.30 * jx),
+            (30_000.0, 0.0),
+            (100_000.0, 0.0),
+        )
+        wy_fc = (
+            (0.0, wg_y),
+            (6_000.0, 0.25 * jy),
+            (10_500.0, jy + fc_err_y),
+            (15_000.0, 0.30 * jy),
+            (30_000.0, 0.0),
+            (100_000.0, 0.0),
+        )
+        wind_jet = Wind3DConfig(
+            wind_x_profile=wx_jet,
+            wind_y_profile=wy_jet,
+            wind_z_profile=wind.wind_z_profile,
+            forecast_wind_x_profile=wx_fc,
+            forecast_wind_y_profile=wy_fc,
+        )
+        unfc_shear = float(rng.uniform(4.0, 8.0))
+        pv2 = replace(
+            base_phys,
+            **{
+                **pkw,
+                "jet_shear_peak_m_s": unfc_shear,
+                "jet_shear_azimuth_deg": (jet_az + 45.0) % 360.0,
+                "jet_shear_alt_m": 10_500.0,
+                "jet_shear_thickness_m": 1_800.0,
+                "dryden_sigma_m_s": float(rng.uniform(1.8, 2.5)),
+            },
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fc80-s3-winterjet-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind_jet,
+                disturbances=dist,
+                sensors=sens,
+                seed=root_seed + 300 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="RTLS",
+                suite_metadata={
+                    "suite": "fault-compound-80",
+                    "stratum": "S3-WinterJetstream-50ms",
+                    "jet_stream_peak_m_s": jet_peak,
+                    "jet_shear_unforecast_m_s": unfc_shear,
+                    "jet_shear_azimuth_deg": jet_az,
+                },
+            )
+        )
+
+    # S4a: 10 Autonomous RTLS->ASDS Divert (B08)
+    asds_phys = PhysicsV2Config.dm100r_asds_wet_v60(sea_state=3)
+    asds_gnc = GncV2Config.dm100r_asds_wet_v65(
+        auto_select=True,
+        asds_rtls_min_prop_kg=13_800.0,
+    )
+    for i in range(10):
+        atmo, wind, dist, sens, pkw = _draw_untruncated_env()
+        pv2 = replace(
+            asds_phys,
+            asds_wave_seed=root_seed + 400 + i,
+            dryden_sigma_m_s=pkw["dryden_sigma_m_s"],
+            asds_anchor_xy_m=DM100R_V60_ASDS_ANCHOR_XY_M,
+        )
+        cases.append(
+            Scenario3D(
+                name=f"fc80-s4-rtls2asds-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=root_seed + 400 + i,
+                physics_v2=pv2,
+                gnc_v2=asds_gnc,
+                expected_mission_mode="ASDS",
+                suite_metadata={
+                    "suite": "fault-compound-80",
+                    "stratum": "S4a-B08-RTLS-to-ASDS-Divert",
+                },
+            )
+        )
+
+    # S4b: 10 Terminal Wave-Off Divert on Hardware Gear Deployment Failure (B09)
+    for i in range(10):
+        atmo, wind, dist, sens, pkw = _draw_untruncated_env()
+        pv2 = replace(base_phys, **pkw, gear_deploy_fail=True)
+        cases.append(
+            Scenario3D(
+                name=f"fc80-s4-waveoff-{i + 1:02d}",
+                atmosphere=atmo,
+                wind=wind,
+                disturbances=dist,
+                sensors=sens,
+                seed=root_seed + 450 + i,
+                physics_v2=pv2,
+                gnc_v2=base_gnc,
+                expected_mission_mode="WAVE_OFF",
+                suite_metadata={
+                    "suite": "fault-compound-80",
+                    "stratum": "S4b-B09-TerminalWaveOff",
+                },
+            )
+        )
+
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -3177,12 +4107,15 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "mc-10000",
     "fault-mc-160",
     "fault-sensor-120",
+    "fault-compound-80",
     "envelope-boundary",
     "edge-asds",
     "mc-asds",
     "mc-asds-2000",
     "mc-asds-wet",
     "mc-asds-wet-2000",
+    "mc-v65-rtls",
+    "mc-v65-asds-wet",
     "asds-envelope",
     "gnc-bench-indist",
     "gnc-bench-ood",
@@ -3193,7 +4126,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
 
 
 def get_validation_suite(name: str) -> list[Scenario3D]:
-    """Return scenarios for all v1, v2, v2.3 ASDS, v3.0 10k MC, v3.2 FDIR, v4.0, and v4.2 suites."""
+    """Return scenarios for all v1, v2, ASDS, v3.0 10k MC, v3.2 FDIR, v4.x & v6.5 suites."""
     if name == "edge-3d":
         return build_edge_3d_suite()
     if name == "holdout-3d":
@@ -3210,6 +4143,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_fault_mc_160_suite()
     if name == "fault-sensor-120":
         return build_fault_sensor_120_suite()
+    if name == "fault-compound-80":
+        return build_fault_compound_80_suite()
     if name == "envelope-boundary":
         return build_envelope_boundary_suite()
     if name == "edge-asds":
@@ -3222,6 +4157,10 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_mc_asds_wet_suite()
     if name == "mc-asds-wet-2000":
         return build_mc_asds_wet_2000_suite()
+    if name == "mc-v65-rtls":
+        return build_mc_v65_rtls_suite()
+    if name == "mc-v65-asds-wet":
+        return build_mc_v65_asds_wet_suite()
     if name == "asds-envelope":
         return build_asds_envelope_suite()
     if name == "gnc-bench-indist":

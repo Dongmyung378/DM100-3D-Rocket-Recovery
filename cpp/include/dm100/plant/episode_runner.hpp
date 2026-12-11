@@ -191,6 +191,8 @@ struct PlantPhysicsFlagsCpp {
     bool use_3rate_avionics{false};
     bool use_v65_numerical_hardening{false};
     bool use_v65_thermo_prop{false};
+    // v6.5.0 Batch 6.5-C Hardware Gear Deployment Fault Injection (B09 wave-off testing)
+    bool gear_deploy_fail{false};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
@@ -412,6 +414,11 @@ struct EpisodeResultCpp {
     bool sensor_fdir_gyro_fault{false};
     bool sensor_fdir_pyro_isolated{false};
     bool sensor_fdir_plume_mitigated{false};
+    std::uint32_t sensor_health_mask{0u};
+    bool sensor_fdir_cusum_gyro{false};
+    bool sensor_fdir_gyro_2ch{false};
+    bool sensor_fdir_accel_anomaly{false};
+    bool sensor_fdir_radar_clamp_isolated{false};
 
     // v4.0.0 Next-Gen Track A: Mechazilla Chopstick Catch metrics
     bool chopstick_engaged{false};
@@ -772,6 +779,11 @@ public:
         res.sensor_fdir_gyro_fault = ctrl->estimator.sensor_fdir_gyro_fault;
         res.sensor_fdir_pyro_isolated = ctrl->estimator.sensor_fdir_pyro_isolated;
         res.sensor_fdir_plume_mitigated = ctrl->estimator.sensor_fdir_plume_mitigated;
+        res.sensor_health_mask = ctrl->estimator.sensor_health_mask_;
+        res.sensor_fdir_cusum_gyro = ctrl->estimator.sensor_fdir_cusum_gyro;
+        res.sensor_fdir_gyro_2ch = ctrl->estimator.sensor_fdir_gyro_2ch;
+        res.sensor_fdir_accel_anomaly = ctrl->estimator.sensor_fdir_accel_anomaly;
+        res.sensor_fdir_radar_clamp_isolated = ctrl->estimator.radar_clamp_isolated_;
         res.socp_has_solution = ctrl->has_socp_solution;
         res.socp_status_code = ctrl->socp_solution.status_code;
         if (ctrl->fdir_enabled) {
@@ -1702,7 +1714,7 @@ private:
             } else if (!cmd.deploy_fins && fin_extension > 0.0) {
                 fin_extension = std::max(0.0, fin_extension - dt / vehicle.fin_retraction_time_s);
             }
-            if (cmd.deploy_gear && !upper_attached) {
+            if (cmd.deploy_gear && !upper_attached && !flags.gear_deploy_fail) {
                 gear_extension = std::min(1.0, gear_extension + dt / vehicle.gear_deployment_time_s);
             }
             body.sync_kinematic_fins(fin_deflection);

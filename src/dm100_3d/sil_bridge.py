@@ -155,6 +155,7 @@ _INIT_USE_V65_ALLOCATOR = 1 << 22
 _INIT_USE_V65_NUM_HARDENING = 1 << 23
 _INIT_USE_V65_THERMO_PROP = 1 << 24
 _INIT_USE_V65_SMOOTH_GNC = 1 << 25
+_INIT_USE_V65_AUTONOMY_FDIR = 1 << 26
 
 _ACT_DEPLOY_FINS = 1 << 0
 _ACT_DEPLOY_GEAR = 1 << 1
@@ -341,6 +342,8 @@ def encode_init_req(
         bf |= _INIT_USE_V65_THERMO_PROP
     if gnc_v2.use_v65_smooth_gnc:
         bf |= _INIT_USE_V65_SMOOTH_GNC
+    if gnc_v2.use_v65_autonomy_fdir:
+        bf |= _INIT_USE_V65_AUTONOMY_FDIR
 
     return INIT_REQ_STRUCT.pack(
         float(atmo.latitude_deg),
@@ -500,6 +503,7 @@ def decode_init_req(
         use_v65_numerical_hardening=bool(bf & _INIT_USE_V65_NUM_HARDENING),
         use_v65_thermo_prop=bool(bf & _INIT_USE_V65_THERMO_PROP),
         use_v65_smooth_gnc=bool(bf & _INIT_USE_V65_SMOOTH_GNC),
+        use_v65_autonomy_fdir=bool(bf & _INIT_USE_V65_AUTONOMY_FDIR),
     )
     return veh, atmo, wind, sc, gs, gv2
 
@@ -723,6 +727,11 @@ def encode_actuator_ack(
         df |= 1 << 2
     if bool(extra.get("vertical_body", False)):
         df |= 1 << 3
+    if bool(extra.get("rtls_to_asds_divert", False)):
+        df |= 1 << 4
+    if bool(extra.get("wave_off_divert", False)):
+        df |= 1 << 5
+    df |= (int(extra.get("sensor_health_mask", 0)) & 0xFFFF) << 16
 
     return ACTUATOR_ACK_STRUCT.pack(
         float(cmd.throttle_cmd),
@@ -807,6 +816,9 @@ def decode_actuator_ack(payload: bytes) -> tuple[ActuatorCommand3D, GuidanceDiag
             "cbf_active": bool(df & (1 << 1)),
             "rl_active": bool(df & (1 << 2)),
             "vertical_body": bool(df & (1 << 3)),
+            "rtls_to_asds_divert": bool(df & (1 << 4)),
+            "wave_off_divert": bool(df & (1 << 5)),
+            "sensor_health_mask": (int(df) >> 16) & 0xFFFF,
             "cbf_max_correction_m_s2": float(v[24]),
         },
     )

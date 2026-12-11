@@ -170,6 +170,17 @@ public:
     Vec3 last_clean_omega_b_{0.0, 0.0, 0.0};
     bool sensor_fdir_plume_mitigated{false};
     int plume_mitigated_ticks_{0};
+    // v6.5.0 L10.3 Hardened Sensor FDIR (CUSUM gyro, 2-ch parity, accel AR, radar clamp iso)
+    int gyro_fault_channel2_{-1};
+    int gyro_2ch_disagree_count_{0};
+    std::array<double, 3> gyro_cusum_{0.0, 0.0, 0.0};
+    bool sensor_fdir_cusum_gyro{false};
+    bool sensor_fdir_gyro_2ch{false};
+    int accel_anom_count_{0};
+    bool sensor_fdir_accel_anomaly{false};
+    int radar_clamp_consec_{0};
+    bool radar_clamp_isolated_{false};
+    std::uint32_t sensor_health_mask_{0u};
 
     // v6.5.0 L8.3/L8.4 NIS monitor, 2-state Mass/Thrust-Scale KF, 4-band Wind/Rho & Momentum DOB
     double last_gps_nis_{0.0};
@@ -954,16 +965,67 @@ private:
         Vec3 a_meas = pkt.accel_body_m_s2;
         if (gnc_v2.use_sensor_fdir) {
             if (pkt.has_tmr_imu) {
-                const Vec3 g0 = pkt.omega_body_rad_s;
-                const Vec3 g1 = pkt.gyro_ch2_body_rad_s;
-                const Vec3 g2 = pkt.gyro_ch3_body_rad_s;
-                if (gyro_fault_channel_ == 0) {
-                    om_meas = {0.5 * (g1[0] + g2[0]), 0.5 * (g1[1] + g2[1]), 0.5 * (g1[2] + g2[2])};
-                } else if (gyro_fault_channel_ == 1) {
-                    om_meas = {0.5 * (g0[0] + g2[0]), 0.5 * (g0[1] + g2[1]), 0.5 * (g0[2] + g2[2])};
-                } else if (gyro_fault_channel_ == 2) {
-                    om_meas = {0.5 * (g0[0] + g1[0]), 0.5 * (g0[1] + g1[1]), 0.5 * (g0[2] + g1[2])};
+                const std::array<Vec3, 3> gs{
+                    pkt.omega_body_rad_s, pkt.gyro_ch2_body_rad_s, pkt.gyro_ch3_body_rad_s
+                };
+                if (gyro_fault_channel_ >= 0) {
+                    if (gnc_v2.use_v65_autonomy_fdir) {
+                        if (gyro_fault_channel2_ >= 0) {
+                            const int sole =
+                                std::clamp(3 - gyro_fault_channel_ - gyro_fault_channel2_, 0, 2);
+                            om_meas = gs[static_cast<std::size_t>(sole)];
+                        } else {
+                            const int ca = (gyro_fault_channel_ == 0) ? 1 : 0;
+                            const int cb = (gyro_fault_channel_ == 2) ? 1 : 2;
+                            const Vec3& ga = gs[static_cast<std::size_t>(ca)];
+                            const Vec3& gb = gs[static_cast<std::size_t>(cb)];
+                            const double d_ab = norm3(v3_sub(ga, gb));
+                            if (d_ab > 0.012) {
+                                ++gyro_2ch_disagree_count_;
+                            } else {
+                                gyro_2ch_disagree_count_ = 0;
+                            }
+                            if (gyro_2ch_disagree_count_ >= 4) {
+                                const double da = norm3(v3_sub(ga, last_clean_omega_b_));
+                                const double db = norm3(v3_sub(gb, last_clean_omega_b_));
+                                const int bad_ch = (da > db) ? ca : cb;
+                                const int good_ch = (bad_ch == ca) ? cb : ca;
+                                gyro_fault_channel2_ = bad_ch;
+                                sensor_fdir_gyro_2ch = true;
+                                sensor_health_mask_ |=
+                                    abi::kShGyro2ChLoss | (1u << static_cast<unsigned>(bad_ch));
+                                om_meas = gs[static_cast<std::size_t>(good_ch)];
+                            } else {
+                                om_meas = {
+                                    0.5 * (ga[0] + gb[0]),
+                                    0.5 * (ga[1] + gb[1]),
+                                    0.5 * (ga[2] + gb[2]),
+                                };
+                            }
+                        }
+                    } else if (gyro_fault_channel_ == 0) {
+                        om_meas = {
+                            0.5 * (gs[1][0] + gs[2][0]),
+                            0.5 * (gs[1][1] + gs[2][1]),
+                            0.5 * (gs[1][2] + gs[2][2]),
+                        };
+                    } else if (gyro_fault_channel_ == 1) {
+                        om_meas = {
+                            0.5 * (gs[0][0] + gs[2][0]),
+                            0.5 * (gs[0][1] + gs[2][1]),
+                            0.5 * (gs[0][2] + gs[2][2]),
+                        };
+                    } else {
+                        om_meas = {
+                            0.5 * (gs[0][0] + gs[1][0]),
+                            0.5 * (gs[0][1] + gs[1][1]),
+                            0.5 * (gs[0][2] + gs[1][2]),
+                        };
+                    }
                 } else {
+                    const Vec3& g0 = gs[0];
+                    const Vec3& g1 = gs[1];
+                    const Vec3& g2 = gs[2];
                     const double d01 = norm3(v3_sub(g0, g1));
                     const double d12 = norm3(v3_sub(g1, g2));
                     const double d02 = norm3(v3_sub(g0, g2));
@@ -984,9 +1046,32 @@ private:
                         gyro_disagree_count_ = {0, 0, 0};
                     }
                     for (int ch = 0; ch < 3; ++ch) {
-                        if (gyro_disagree_count_[ch] >= 4) {
+                        if (gyro_disagree_count_[static_cast<std::size_t>(ch)] >= 4) {
                             gyro_fault_channel_ = ch;
                             sensor_fdir_gyro_fault = true;
+                            sensor_health_mask_ |= (1u << static_cast<unsigned>(ch));
+                        }
+                    }
+                    if (gnc_v2.use_v65_autonomy_fdir && gyro_fault_channel_ < 0) {
+                        // L10.3: Page's CUSUM slow-drift detector on TMR pairwise disagreement
+                        const double exc[3] = {
+                            std::min(d01, d02) - d12,
+                            std::min(d01, d12) - d02,
+                            std::min(d02, d12) - d01,
+                        };
+                        constexpr double kDrift = 0.0022;
+                        constexpr double kHCusum = 0.035;
+                        for (int ch = 0; ch < 3; ++ch) {
+                            const auto idx = static_cast<std::size_t>(ch);
+                            gyro_cusum_[idx] = std::max(0.0, gyro_cusum_[idx] + exc[ch] - kDrift);
+                            if (gyro_cusum_[idx] >= kHCusum) {
+                                gyro_fault_channel_ = ch;
+                                sensor_fdir_gyro_fault = true;
+                                sensor_fdir_cusum_gyro = true;
+                                sensor_health_mask_ |=
+                                    abi::kShGyroCusumDrift | (1u << static_cast<unsigned>(ch));
+                                break;
+                            }
                         }
                     }
                     om_meas = {
@@ -1007,9 +1092,19 @@ private:
                 om_meas = last_clean_omega_b_;
                 sensor_fdir_pyro_isolated = true;
                 ++pyro_isolated_ticks_;
+                sensor_health_mask_ |= abi::kShPyroShockIso;
+                if (gnc_v2.use_v65_autonomy_fdir) {
+                    // L10.3: Pyro/separation shock Q inflation on velocity & attitude covariance
+                    const double q_att_pyro = deg2rad(0.25) * deg2rad(0.25);
+                    for (std::size_t idx = 3; idx < 6; ++idx) P(idx, idx) += 0.04;
+                    for (std::size_t idx = 6; idx < 9; ++idx) P(idx, idx) += q_att_pyro;
+                }
             } else {
                 last_clean_accel_b_ = a_meas;
-                last_clean_omega_b_ = om_meas;
+                if (!(gnc_v2.use_v65_autonomy_fdir && gyro_2ch_disagree_count_ > 0 &&
+                      gyro_fault_channel2_ < 0)) {
+                    last_clean_omega_b_ = om_meas;
+                }
             }
         }
         const Vec3 p_meas = pkt.has_gps_pos ? pkt.gps_pos_enu_m : pkt.pos_enu_m;
@@ -1198,7 +1293,8 @@ private:
                 if (pkt.radar_alt_valid && (!pkt.upper_attached) && (!pkt.on_pad)) {
                     bool radar_allowed = true;
                     if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
-                        if (sensor_fdir_radar_fault) {
+                        if (sensor_fdir_radar_fault ||
+                            (gnc_v2.use_v65_autonomy_fdir && radar_clamp_isolated_)) {
                             radar_allowed = false;
                         } else {
                             if (has_prev_radar_range_ && std::abs(v[2]) > 2.0 &&
@@ -1211,6 +1307,7 @@ private:
                             has_prev_radar_range_ = true;
                             if (radar_stuck_count_ >= 4) {
                                 sensor_fdir_radar_fault = true;
+                                sensor_health_mask_ |= abi::kShRadarFault;
                                 radar_allowed = false;
                             }
                         }
@@ -1339,8 +1436,20 @@ private:
                                                     y_rad_eff = clamp_val(y_rad_eff, -0.35, 0.35);
                                                     sensor_fdir_plume_mitigated = true;
                                                     ++plume_mitigated_ticks_;
+                                                    sensor_health_mask_ |= abi::kShPlumeMultipath;
                                                     has_radar_foot_height_ = false;
                                                     plume_hit = true;
+                                                    if (gnc_v2.use_v65_autonomy_fdir) {
+                                                        ++radar_clamp_consec_;
+                                                        if (radar_clamp_consec_ > 5) {
+                                                            radar_clamp_isolated_ = true;
+                                                            allow_upd = false;
+                                                            sensor_health_mask_ |=
+                                                                abi::kShRadarClampIso;
+                                                        }
+                                                    }
+                                                } else if (gnc_v2.use_v65_autonomy_fdir) {
+                                                    radar_clamp_consec_ = 0;
                                                 }
                                                 radar_raim_count_ = 0;
                                             } else {
@@ -1353,6 +1462,7 @@ private:
                                                     has_radar_foot_height_ = false;
                                                     if (radar_raim_count_ >= 3) {
                                                         sensor_fdir_radar_fault = true;
+                                                        sensor_health_mask_ |= abi::kShRadarFault;
                                                     }
                                                 } else {
                                                     radar_raim_count_ = 0;
@@ -1478,8 +1588,19 @@ private:
                                             y_rad_eff = clamp_val(y_rad_eff, -0.35, 0.35);
                                             sensor_fdir_plume_mitigated = true;
                                             ++plume_mitigated_ticks_;
+                                            sensor_health_mask_ |= abi::kShPlumeMultipath;
                                             has_radar_foot_height_ = false;
                                             plume_hit = true;
+                                            if (gnc_v2.use_v65_autonomy_fdir) {
+                                                ++radar_clamp_consec_;
+                                                if (radar_clamp_consec_ > 5) {
+                                                    radar_clamp_isolated_ = true;
+                                                    allow_upd = false;
+                                                    sensor_health_mask_ |= abi::kShRadarClampIso;
+                                                }
+                                            }
+                                        } else if (gnc_v2.use_v65_autonomy_fdir) {
+                                            radar_clamp_consec_ = 0;
                                         }
                                         radar_raim_count_ = 0;
                                     } else {
@@ -1492,6 +1613,7 @@ private:
                                             has_radar_foot_height_ = false;
                                             if (radar_raim_count_ >= 3) {
                                                 sensor_fdir_radar_fault = true;
+                                                sensor_health_mask_ |= abi::kShRadarFault;
                                             }
                                         } else {
                                             radar_raim_count_ = 0;
@@ -1532,7 +1654,10 @@ private:
                 // 3b. L8.1: Decoupled Barometric Altimeter Fusion (blackout z <= 30 km & radar loss)
                 if (vehicle.use_v60_core_physics && pkt.baro_alt_valid && (!pkt.on_pad) &&
                     (!pkt.touchdown_detected) && p[2] <= 30'000.0 &&
-                    ((!pkt.gps_valid) || (sensor_fdir_radar_fault && p[2] < 500.0) ||
+                    ((!pkt.gps_valid) ||
+                     ((sensor_fdir_radar_fault ||
+                       (gnc_v2.use_v65_autonomy_fdir && radar_clamp_isolated_)) &&
+                      p[2] < 500.0) ||
                      ((!radar_fused_this_step) && (!pkt.radar_alt_valid) && p[2] < 500.0))) {
                     const double y_baro = pkt.baro_alt_m - p[2];
                     const double sig_baro = 2.0 + 10.0 * clamp_val(p[2] / 30'000.0, 0.0, 1.0);
@@ -1552,6 +1677,23 @@ private:
             } else if (dt > 1e-9) {
                 const auto sw = strapdown_world_accel(pkt, q, a_meas);
                 const Vec3 a_w_nom = nominal_world_accel(pkt, q, v3_sub(om_meas, b_g));
+                if (gnc_v2.use_sensor_fdir && gnc_v2.use_v65_autonomy_fdir) {
+                    // L10.3: Accelerometer analytical redundancy FDIR
+                    const double dt_sep_a = pkt.measurement_time_s - sep_detect_time_s_;
+                    if (dt_sep_a > 0.25 || dt_sep_a < 0.0) {
+                        const double a_res_nrm = norm3(v3_sub(sw.a_w, a_w_nom));
+                        if (a_res_nrm > 16.0) {
+                            ++accel_anom_count_;
+                        } else {
+                            accel_anom_count_ = 0;
+                        }
+                        if (accel_anom_count_ >= 5) {
+                            sensor_fdir_accel_anomaly = true;
+                            sensor_health_mask_ |= abi::kShAccelAnomaly;
+                            for (std::size_t idx = 3; idx < 6; ++idx) P(idx, idx) += 0.04 * dt;
+                        }
+                    }
+                }
                 const double a_lpf = 1.0 - std::exp(-dt / 0.28);
                 for (std::size_t i = 0; i < 3; ++i) {
                     const double raw_d = clamp_val(sw.a_w[i] - a_w_nom[i], -4.5, 4.5);

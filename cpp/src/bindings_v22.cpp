@@ -292,6 +292,7 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_v65_numerical_hardening = nb::cast<bool>(gv2_obj.attr("use_v65_numerical_hardening"));
     g.use_v65_thermo_prop = nb::cast<bool>(gv2_obj.attr("use_v65_thermo_prop"));
     g.use_v65_smooth_gnc = nb::cast<bool>(gv2_obj.attr("use_v65_smooth_gnc"));
+    g.use_v65_autonomy_fdir = nb::cast<bool>(gv2_obj.attr("use_v65_autonomy_fdir"));
     return g;
 }
 
@@ -824,6 +825,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.use_3rate_avionics = gnc_v2.use_3rate_avionics;
     runner.flags.use_v65_numerical_hardening = gnc_v2.use_v65_numerical_hardening;
     runner.flags.use_v65_thermo_prop = gnc_v2.use_v65_thermo_prop;
+    runner.flags.gear_deploy_fail = nb::cast<bool>(pv2.attr("gear_deploy_fail"));
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1562,6 +1564,10 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
     );
     ctrl_obj.attr("_inner_loop_ticks") = r.fsw_diag.inner_loop_ticks;
+    ctrl_obj.attr("rtls_to_asds_divert") = r.fsw_diag.rtls_to_asds_divert;
+    ctrl_obj.attr("wave_off_divert") = r.fsw_diag.wave_off_divert;
+    ctrl_obj.attr("wave_off_time_s") =
+        r.fsw_diag.has_wave_off_time ? nb::cast(r.fsw_diag.wave_off_time_s) : nb::none();
     if (gnc_v2.use_native_cpp_mpc) {
         nb::object mpc_obj = ctrl_obj.attr("online_mpc");
         if (!mpc_obj.is_none()) {
@@ -1611,6 +1617,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     est_obj.attr("sensor_fdir_gyro_fault") = r.sensor_fdir_gyro_fault;
     est_obj.attr("sensor_fdir_pyro_isolated") = r.sensor_fdir_pyro_isolated;
     est_obj.attr("sensor_fdir_plume_mitigated") = r.sensor_fdir_plume_mitigated;
+    est_obj.attr("sensor_health_mask") = r.sensor_health_mask;
+    est_obj.attr("sensor_fdir_cusum_gyro") = r.sensor_fdir_cusum_gyro;
+    est_obj.attr("sensor_fdir_gyro_2ch") = r.sensor_fdir_gyro_2ch;
+    est_obj.attr("sensor_fdir_accel_anomaly") = r.sensor_fdir_accel_anomaly;
+    est_obj.attr("sensor_fdir_radar_clamp_isolated") = r.sensor_fdir_radar_clamp_isolated;
 }
 
 }  // namespace

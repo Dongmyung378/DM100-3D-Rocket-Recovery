@@ -642,6 +642,8 @@ class PhysicsV2Config:
     chopstick_rail_height_m: float = 32.0
     chopstick_pin_station_m: float = 23.2
     chopstick_capture_radius_m: float = 2.40
+    # v6.5.0 Batch 6.5-C Hardware Gear Deployment Fault Injection (plant-only; B09 wave-off)
+    gear_deploy_fail: bool = False
 
     def any_enabled(self) -> bool:
         return any(
@@ -963,6 +965,8 @@ class GncV2Config:
     # v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
     use_v65_thermo_prop: bool = False
     use_v65_smooth_gnc: bool = False
+    # v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
+    use_v65_autonomy_fdir: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -990,6 +994,7 @@ class GncV2Config:
                 self.use_v65_numerical_hardening,
                 self.use_v65_thermo_prop,
                 self.use_v65_smooth_gnc,
+                self.use_v65_autonomy_fdir,
             )
         )
 
@@ -1165,6 +1170,7 @@ class GncV2Config:
             "use_v65_numerical_hardening": True,
             "use_v65_thermo_prop": True,
             "use_v65_smooth_gnc": True,
+            "use_v65_autonomy_fdir": True,
         }
         params.update(overrides)
         return cls.full_v32(**params)  # type: ignore[arg-type]
@@ -1201,6 +1207,7 @@ class GncV2Config:
             "use_v65_numerical_hardening": True,
             "use_v65_thermo_prop": True,
             "use_v65_smooth_gnc": True,
+            "use_v65_autonomy_fdir": True,
         }
         params.update(overrides)
         return cls(**params)  # type: ignore[arg-type]

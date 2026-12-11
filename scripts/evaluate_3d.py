@@ -87,6 +87,12 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.full_v32()
     if preset == "chopstick_v40":
         return PhysicsV2Config.chopstick_v40()
+    if preset == "dm100r_asds_wet_v60":
+        return PhysicsV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v65":
+        return PhysicsV2Config.full_v32()
+    if preset == "dm100r_asds_wet_v65":
+        return PhysicsV2Config.dm100r_asds_wet_v60()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -109,6 +115,12 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.full_v32()
     if preset == "chopstick_v40":
         return GncV2Config.chopstick_v40()
+    if preset == "dm100r_asds_wet_v60":
+        return GncV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v65":
+        return GncV2Config.dm100r_v65()
+    if preset == "dm100r_asds_wet_v65":
+        return GncV2Config.dm100r_asds_wet_v65()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -169,7 +181,7 @@ def _run_one(
                         else phys_v2.tps_thermal_enabled
                     ),
                 )
-            elif phys_preset == "full_v32":
+            elif phys_preset in ("full_v32", "dm100r_v65"):
                 phys_v2 = replace(
                     phys_v2,
                     use_crush_core_gear=True,
@@ -181,6 +193,13 @@ def _run_one(
                     transonic_cp_jump_enabled=True,
                     tps_thermal_enabled=True,
                     fts_corridor_enabled=True,
+                )
+            elif phys_preset in ("dm100r_asds_wet_v60", "dm100r_asds_wet_v65"):
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    tps_thermal_enabled=True,
                 )
             elif phys_preset == "chopstick_v40":
                 phys_v2 = replace(
@@ -209,6 +228,33 @@ def _run_one(
                     use_hold_down_sequencer=True,
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
+                )
+            elif gnc_preset == "dm100r_v65":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_hold_down_sequencer=True,
+                    use_ullage_sequencer=True,
+                    use_sensor_fdir=True,
+                    use_native_cpp_mpc=True,
+                    use_3rate_avionics=True,
+                    use_v65_allocator=True,
+                    use_v65_numerical_hardening=True,
+                    use_v65_thermo_prop=True,
+                    use_v65_smooth_gnc=True,
+                    use_v65_autonomy_fdir=True,
+                )
+            elif gnc_preset == "dm100r_asds_wet_v65":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_native_cpp_mpc=True,
+                    use_3rate_avionics=True,
+                    use_v65_allocator=True,
+                    use_v65_numerical_hardening=True,
+                    use_v65_thermo_prop=True,
+                    use_v65_smooth_gnc=True,
+                    use_v65_autonomy_fdir=True,
                 )
             elif gnc_preset == "chopstick_v40":
                 gnc_v2 = replace(
@@ -415,6 +461,10 @@ def summarize_results(
         ]
         return max(vals) if vals else None
 
+    def _min_field(key: str) -> float | None:
+        vals = [float(r[key]) for r in results if r.get(key) is not None]
+        return min(vals) if vals else None
+
     cpp_mod = get_cpp_backend()
     abi_ver = int(cpp_mod.fsw_abi_version()) if cpp_mod is not None else 420
     return {
@@ -430,6 +480,7 @@ def summarize_results(
         "total_cases": total,
         "passed_cases": passed,
         "pass_rate": (passed / total) if total > 0 else 0.0,
+        "min_safety_margin": _min_field("min_safety_margin"),
         "failed_cases": failed_cases,
         "max_position_error_m": _max_field("position_error_m", exclude_aborts=True),
         "max_vertical_foot_speed_m_s": _max_field("vertical_foot_speed_m_s"),
@@ -507,6 +558,9 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
         ],
         help="PhysicsV2Config preset",
     )
@@ -523,6 +577,9 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
         ],
         help="GncV2Config preset",
     )

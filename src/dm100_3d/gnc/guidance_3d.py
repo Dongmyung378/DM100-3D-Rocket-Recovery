@@ -321,6 +321,13 @@ class RtlsController3D:
         self._land_mode_blend_start_s: float = -1e9
         self._land_mode_blend_u0: tuple[float, float, float] = (0.0, 0.0, 9.81)
         self._land_rcs_db_filt: float = 0.0
+        # v6.5.0 Batch 6.5-C Autonomous Diverts (B08 RTLS->ASDS, B09 Terminal Wave-Off)
+        self.rtls_to_asds_divert: bool = False
+        self.wave_off_divert: bool = False
+        self.wave_off_time_s: float | None = None
+        self._gear_deploy_start_s: float | None = None
+        self._wave_off_deck_tilt_s: float = 0.0
+        self._wave_off_target_xy: tuple[float, float] = (70.0, 0.0)
         # M3 online 2 Hz log-mass GFOLD MPC & causal FDIR state (None when flags disabled)
         self.fdir: CausalFdir3D | None = (
             CausalFdir3D(
@@ -479,6 +486,8 @@ class RtlsController3D:
         )
 
     def _effective_mission_mode(self) -> str:
+        if self.wave_off_divert:
+            return "DOWNRANGE_SPLASHDOWN_ABORT"
         if self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
             return "DOWNRANGE_SPLASHDOWN_ABORT"
         if self._asds_mode_active:
@@ -2958,6 +2967,52 @@ class RtlsController3D:
                 if self._vb_v_hist_cnt < 8:
                     self._vb_v_hist_cnt += 1
 
+        # B09: Tier-3 Autonomous Terminal Wave-Off Divert (gear fail, extreme deck tilt, 0-eng)
+        if self.gnc_v2.use_v65_autonomy_fdir and (not self.wave_off_divert):
+            gear_stuck = False
+            if (
+                (not self.gnc_v2.use_chopstick_catch)
+                and (self._gear_deploy_start_s is not None)
+                and 8.0 < h_vref < 250.0
+            ):
+                el_gd = est.time_s - self._gear_deploy_start_s
+                gear_stuck = (el_gd >= 0.80 and est.gear_extension < 0.15) or (
+                    el_gd >= self.vehicle.landing_gear.deployment_time_s + 0.50
+                    and est.gear_extension < 0.80
+                )
+            deck_unsafe = False
+            if self._asds_mode_active and 15.0 < h_vref < 240.0:
+                dtilt_wo = degrees(acos(max(-1.0, min(1.0, float(n_d[2])))))
+                if dtilt_wo > 5.2:
+                    self._wave_off_deck_tilt_s += s.control_dt_s
+                else:
+                    self._wave_off_deck_tilt_s = max(
+                        0.0, self._wave_off_deck_tilt_s - 2.0 * s.control_dt_s
+                    )
+                deck_unsafe = self._wave_off_deck_tilt_s >= 1.20
+            no_eng_wo = False
+            compound_wo = False
+            if self.fdir is not None:
+                no_eng_wo = (self.fdir.select_1eng_mask()[1] == 0) and 5.0 < h_vref < 300.0
+                eo_wo = any(self.fdir.engine_failed)
+                fj_wo = any(self.fdir.fin_jammed)
+                compound_wo = (
+                    eo_wo
+                    and fj_wo
+                    and 10.0 < h_vref < 45.0
+                    and degrees(tilt_angle_rad(est.quat_wxyz)) > 18.0
+                )
+            if gear_stuck or deck_unsafe or no_eng_wo or compound_wo:
+                self.wave_off_divert = True
+                self.wave_off_time_s = float(est.time_s)
+                self.in_vertical_body = False
+                self._mpc_terminal_latched = True
+                self._wave_off_target_xy = (
+                    (float(p_d[0]) + 75.0, float(p_d[1]) + 45.0)
+                    if self._asds_mode_active
+                    else (70.0, 0.0)
+                )
+
         # Smooth causal horizontal/vertical acceleration bias compensation
         blend_b = _smoothstep((950.0 - h) / 250.0)
         b_vec = np.asarray(est.accel_bias_world_m_s2, dtype=np.float64)
@@ -4407,6 +4462,42 @@ class RtlsController3D:
                 if a_nrm > max_lat and a_nrm > 1e-9:
                     a_xy_cmd *= max_lat / a_nrm
 
+        # B09: Active terminal wave-off lateral/vertical escape away from pad/tower or ASDS hull
+        if self.wave_off_divert:
+            vertical_body = False
+            self.in_vertical_body = False
+            mpc_ref = None
+            dp_wo_x = self._wave_off_target_xy[0] - est.pos_enu_m[0]
+            dp_wo_y = self._wave_off_target_xy[1] - est.pos_enu_m[1]
+            d_wo = hypot(dp_wo_x, dp_wo_y)
+            v_wo_mag = min(14.0, 0.45 * d_wo)
+            if d_wo > 1e-3:
+                v_wo_dx = dp_wo_x * (v_wo_mag / d_wo)
+                v_wo_dy = dp_wo_y * (v_wo_mag / d_wo)
+            else:
+                v_wo_dx = 0.0
+                v_wo_dy = 0.0
+            a_xy_cmd = np.array(
+                [0.85 * (v_wo_dx - est.vel_enu_m_s[0]), 0.85 * (v_wo_dy - est.vel_enu_m_s[1])],
+                dtype=np.float64,
+            )
+            max_tilt = radians(16.0)
+            max_lat_wo = a_t_sm * sin(max_tilt)
+            a_wo_nrm = float(np.linalg.norm(a_xy_cmd))
+            if a_wo_nrm > max_lat_wo and a_wo_nrm > 1e-9:
+                a_xy_cmd *= max_lat_wo / a_wo_nrm
+            r_clear = (
+                max(abs(est.pos_enu_m[0] - p_d[0]) - 45.0, abs(est.pos_enu_m[1] - p_d[1]) - 26.0)
+                if self._asds_mode_active
+                else (hypot(est.pos_enu_m[0], est.pos_enu_m[1]) - 25.0)
+            )
+            vz_des_wo = (
+                -1.2
+                if (r_clear < 10.0 and h_vref < 45.0 and est.main_propellant_kg > 900.0)
+                else -max(1.5, min(6.0, 0.25 * h_vref))
+            )
+            az_net = max(-3.0, min(a_max_1_net, 1.35 * (vz_des_wo - est.vel_enu_m_s[2])))
+
         # Assemble required 3D thrust vector (2 Hz GFOLD MPC upstream of v1 gimbal-trim decoupler)
         if mpc_ref is not None and (not vertical_body):
             p_ref, v_ref, a_ref = mpc_ref
@@ -5159,6 +5250,8 @@ class RtlsController3D:
             deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and (
                 h <= s.gear_deploy_height_m
             )
+        if deploy_gear_cmd and self._gear_deploy_start_s is None:
+            self._gear_deploy_start_s = float(est.time_s)
         return ActuatorCommand3D(
             throttle_cmd=throttle,
             active_engines=active_engines,
@@ -5216,9 +5309,36 @@ class RtlsController3D:
             if self.gnc_v2.use_asds_landing and (not self._asds_mode_selected):
                 self._asds_mode_selected = True
                 if self.gnc_v2.asds_auto_select:
-                    self._asds_mode_active = (
-                        telemetry.main_propellant_kg < self.gnc_v2.asds_rtls_min_prop_kg
-                    )
+                    if self.gnc_v2.use_v65_autonomy_fdir:
+                        eo_sep = self.fdir is not None and any(self.fdir.engine_failed)
+                        min_rtls_p = self.gnc_v2.asds_rtls_min_prop_kg + (
+                            1_200.0 if eo_sep else 0.0
+                        )
+                        v_h_sep = hypot(float(self.estimator.v[0]), float(self.estimator.v[1]))
+                        r_h_sep = hypot(float(self.estimator.p[0]), float(self.estimator.p[1]))
+                        m_sep = (
+                            self.vehicle.booster_dry_mass_kg
+                            + max(float(telemetry.main_propellant_kg), 0.0)
+                            + max(float(telemetry.rcs_propellant_kg), 0.0)
+                        )
+                        ve_vac = (self.vehicle.propulsion.sea_level_isp_s + 22.0) * G0
+                        dv_bb_req = v_h_sep + r_h_sep / 240.0
+                        m_bb_est = m_sep * (1.0 - exp(-dv_bb_req / max(ve_vac, 100.0)))
+                        m_post_bb = float(telemetry.main_propellant_kg) - m_bb_est
+                        if telemetry.main_propellant_kg < min_rtls_p or m_post_bb < 5_200.0:
+                            self._asds_mode_active = True
+                            self.rtls_to_asds_divert = True
+                            if (
+                                self.fdir is not None
+                                and self.fdir.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                            ):
+                                self.fdir.mission_mode = "ASDS"
+                        else:
+                            self._asds_mode_active = False
+                    else:
+                        self._asds_mode_active = (
+                            telemetry.main_propellant_kg < self.gnc_v2.asds_rtls_min_prop_kg
+                        )
                 else:
                     self._asds_mode_active = True
 
@@ -5268,6 +5388,8 @@ class RtlsController3D:
             ):
                 self._asds_mode_active = True
                 self._asds_mode_selected = True
+                if self.gnc_v2.use_v65_autonomy_fdir and self.gnc_v2.asds_auto_select:
+                    self.rtls_to_asds_divert = True
             eo_cnt = sum(1 for f in self.fdir.engine_failed if f)
             if eo_cnt > self._prev_eo_count:
                 # Reset stale pre-isolation asymmetric disturbance torque bias & Matched-DOB SOS
@@ -5334,6 +5456,10 @@ class RtlsController3D:
                 and cmd_out.throttle_cmd > 1e-3
             ):
                 cmd_out = replace(cmd_out, engine_throttles_7=self._last_diff_thr_7)
+            self.last_diag.extra["sensor_health_mask"] = int(self.estimator.sensor_health_mask)
+            self.last_diag.extra["rtls_to_asds_divert"] = bool(self.rtls_to_asds_divert)
+            self.last_diag.extra["wave_off_divert"] = bool(self.wave_off_divert)
+            self.last_diag.extra["wave_off_time_s"] = self.wave_off_time_s
             self.estimator.record_command(est.time_s, cmd_out)
             if self.fdir is not None:
                 self.fdir.record_command(cmd_out)

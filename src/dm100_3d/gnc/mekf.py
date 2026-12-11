@@ -201,6 +201,17 @@ class CausalEstimator3D:
         self._last_clean_omega_b: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
         self.sensor_fdir_plume_mitigated: bool = False
         self._plume_mitigated_ticks: int = 0
+        # v6.5.0 L10.3 Hardened Sensor FDIR (CUSUM gyro, 2-ch parity, accel AR, radar clamp iso)
+        self._gyro_fault_channel2: int = -1
+        self._gyro_2ch_disagree_count: int = 0
+        self._gyro_cusum: list[float] = [0.0, 0.0, 0.0]
+        self.sensor_fdir_cusum_gyro: bool = False
+        self.sensor_fdir_gyro_2ch: bool = False
+        self._accel_anom_count: int = 0
+        self.sensor_fdir_accel_anomaly: bool = False
+        self._radar_clamp_consec: int = 0
+        self.sensor_fdir_radar_clamp_isolated: bool = False
+        self.sensor_health_mask: int = 0
         # v6.5.0 L8.3/L8.4 NIS monitor, 2-state Mass/Thrust-Scale KF, 4-band Wind/Rho & Momentum DOB
         self.last_gps_nis: float = 0.0
         self.last_st_nis: float = 0.0
@@ -515,16 +526,46 @@ class CausalEstimator3D:
         a_meas = np.asarray(pkt.accel_body_m_s2, dtype=np.float64).copy()
         if self.gnc_v2.use_sensor_fdir:
             if pkt.has_tmr_imu:
-                g0 = np.asarray(pkt.omega_body_rad_s, dtype=np.float64)
-                g1 = np.asarray(pkt.gyro_ch2_body_rad_s, dtype=np.float64)
-                g2 = np.asarray(pkt.gyro_ch3_body_rad_s, dtype=np.float64)
-                if self._gyro_fault_channel == 0:
-                    om_meas = 0.5 * (g1 + g2)
-                elif self._gyro_fault_channel == 1:
-                    om_meas = 0.5 * (g0 + g2)
-                elif self._gyro_fault_channel == 2:
-                    om_meas = 0.5 * (g0 + g1)
+                gs = (
+                    np.asarray(pkt.omega_body_rad_s, dtype=np.float64),
+                    np.asarray(pkt.gyro_ch2_body_rad_s, dtype=np.float64),
+                    np.asarray(pkt.gyro_ch3_body_rad_s, dtype=np.float64),
+                )
+                if self._gyro_fault_channel >= 0:
+                    if self.gnc_v2.use_v65_autonomy_fdir:
+                        if self._gyro_fault_channel2 >= 0:
+                            sole = max(
+                                0, min(2, 3 - self._gyro_fault_channel - self._gyro_fault_channel2)
+                            )
+                            om_meas = gs[sole].copy()
+                        else:
+                            ca = 1 if self._gyro_fault_channel == 0 else 0
+                            cb = 1 if self._gyro_fault_channel == 2 else 2
+                            ga, gb = gs[ca], gs[cb]
+                            d_ab = float(np.linalg.norm(ga - gb))
+                            if d_ab > 0.012:
+                                self._gyro_2ch_disagree_count += 1
+                            else:
+                                self._gyro_2ch_disagree_count = 0
+                            if self._gyro_2ch_disagree_count >= 4:
+                                da = float(np.linalg.norm(ga - self._last_clean_omega_b))
+                                db = float(np.linalg.norm(gb - self._last_clean_omega_b))
+                                bad_ch = ca if da > db else cb
+                                good_ch = cb if bad_ch == ca else ca
+                                self._gyro_fault_channel2 = bad_ch
+                                self.sensor_fdir_gyro_2ch = True
+                                self.sensor_health_mask |= (1 << 4) | (1 << bad_ch)
+                                om_meas = gs[good_ch].copy()
+                            else:
+                                om_meas = 0.5 * (ga + gb)
+                    elif self._gyro_fault_channel == 0:
+                        om_meas = 0.5 * (gs[1] + gs[2])
+                    elif self._gyro_fault_channel == 1:
+                        om_meas = 0.5 * (gs[0] + gs[2])
+                    else:
+                        om_meas = 0.5 * (gs[0] + gs[1])
                 else:
+                    g0, g1, g2 = gs
                     d01 = float(np.linalg.norm(g0 - g1))
                     d12 = float(np.linalg.norm(g1 - g2))
                     d02 = float(np.linalg.norm(g0 - g2))
@@ -547,6 +588,25 @@ class CausalEstimator3D:
                         if self._gyro_disagree_count[ch] >= 4:
                             self._gyro_fault_channel = ch
                             self.sensor_fdir_gyro_fault = True
+                            self.sensor_health_mask |= 1 << ch
+                    if self.gnc_v2.use_v65_autonomy_fdir and self._gyro_fault_channel < 0:
+                        exc = (
+                            min(d01, d02) - d12,
+                            min(d01, d12) - d02,
+                            min(d02, d12) - d01,
+                        )
+                        k_drift = 0.0022
+                        h_cusum = 0.035
+                        for ch in range(3):
+                            self._gyro_cusum[ch] = max(
+                                0.0, self._gyro_cusum[ch] + exc[ch] - k_drift
+                            )
+                            if self._gyro_cusum[ch] >= h_cusum:
+                                self._gyro_fault_channel = ch
+                                self.sensor_fdir_gyro_fault = True
+                                self.sensor_fdir_cusum_gyro = True
+                                self.sensor_health_mask |= (1 << 3) | (1 << ch)
+                                break
                     om_meas = np.array(
                         [max(min(g0[i], g1[i]), min(max(g0[i], g1[i]), g2[i])) for i in range(3)],
                         dtype=np.float64,
@@ -564,9 +624,21 @@ class CausalEstimator3D:
                 om_meas = self._last_clean_omega_b.copy()
                 self.sensor_fdir_pyro_isolated = True
                 self._pyro_isolated_ticks += 1
+                self.sensor_health_mask |= 1 << 8
+                if self.gnc_v2.use_v65_autonomy_fdir:
+                    q_att_pyro = radians(0.25) ** 2
+                    for idx in range(3, 6):
+                        self.P[idx, idx] += 0.04
+                    for idx in range(6, 9):
+                        self.P[idx, idx] += q_att_pyro
             else:
                 self._last_clean_accel_b = a_meas.copy()
-                self._last_clean_omega_b = om_meas.copy()
+                if not (
+                    self.gnc_v2.use_v65_autonomy_fdir
+                    and self._gyro_2ch_disagree_count > 0
+                    and self._gyro_fault_channel2 < 0
+                ):
+                    self._last_clean_omega_b = om_meas.copy()
         gps_pos = pkt.gps_pos_enu_m if pkt.gps_pos_enu_m is not None else pkt.pos_enu_m
         gps_vel = pkt.gps_vel_enu_m_s if pkt.gps_vel_enu_m_s is not None else pkt.vel_enu_m_s
         p_meas = np.asarray(gps_pos, dtype=np.float64)
@@ -825,7 +897,10 @@ class CausalEstimator3D:
                 if pkt.radar_alt_valid and (not pkt.upper_attached) and (not pkt.on_pad):
                     radar_allowed = True
                     if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
-                        if self.sensor_fdir_radar_fault:
+                        if self.sensor_fdir_radar_fault or (
+                            self.gnc_v2.use_v65_autonomy_fdir
+                            and self.sensor_fdir_radar_clamp_isolated
+                        ):
                             radar_allowed = False
                         else:
                             if (
@@ -840,6 +915,7 @@ class CausalEstimator3D:
                             self._has_prev_radar_range = True
                             if self._radar_stuck_count >= 4:
                                 self.sensor_fdir_radar_fault = True
+                                self.sensor_health_mask |= 1 << 6
                                 radar_allowed = False
                     if (
                         (not self.vehicle.use_v60_core_physics)
@@ -953,8 +1029,19 @@ class CausalEstimator3D:
                                                         y_rad_eff = max(-0.35, min(0.35, y_rad_eff))
                                                         self.sensor_fdir_plume_mitigated = True
                                                         self._plume_mitigated_ticks += 1
+                                                        self.sensor_health_mask |= 1 << 9
                                                         self._radar_foot_height_m = None
                                                         plume_hit = True
+                                                        if self.gnc_v2.use_v65_autonomy_fdir:
+                                                            self._radar_clamp_consec += 1
+                                                            if self._radar_clamp_consec > 5:
+                                                                self.sensor_fdir_radar_clamp_isolated = (  # noqa: E501
+                                                                    True
+                                                                )
+                                                                allow_upd = False
+                                                                self.sensor_health_mask |= 1 << 7
+                                                    elif self.gnc_v2.use_v65_autonomy_fdir:
+                                                        self._radar_clamp_consec = 0
                                                     self._radar_raim_count = 0
                                                 else:
                                                     s_chk = float(
@@ -967,6 +1054,7 @@ class CausalEstimator3D:
                                                         self._radar_foot_height_m = None
                                                         if self._radar_raim_count >= 3:
                                                             self.sensor_fdir_radar_fault = True
+                                                            self.sensor_health_mask |= 1 << 6
                                                     else:
                                                         self._radar_raim_count = 0
                                             s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
@@ -1077,8 +1165,17 @@ class CausalEstimator3D:
                                                 y_rad_eff = max(-0.35, min(0.35, y_rad_eff))
                                                 self.sensor_fdir_plume_mitigated = True
                                                 self._plume_mitigated_ticks += 1
+                                                self.sensor_health_mask |= 1 << 9
                                                 self._radar_foot_height_m = None
                                                 plume_hit = True
+                                                if self.gnc_v2.use_v65_autonomy_fdir:
+                                                    self._radar_clamp_consec += 1
+                                                    if self._radar_clamp_consec > 5:
+                                                        self.sensor_fdir_radar_clamp_isolated = True
+                                                        allow_upd = False
+                                                        self.sensor_health_mask |= 1 << 7
+                                            elif self.gnc_v2.use_v65_autonomy_fdir:
+                                                self._radar_clamp_consec = 0
                                             self._radar_raim_count = 0
                                         else:
                                             s_chk = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
@@ -1089,6 +1186,7 @@ class CausalEstimator3D:
                                                 self._radar_foot_height_m = None
                                                 if self._radar_raim_count >= 3:
                                                     self.sensor_fdir_radar_fault = True
+                                                    self.sensor_health_mask |= 1 << 6
                                             else:
                                                 self._radar_raim_count = 0
                                     s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
@@ -1133,7 +1231,16 @@ class CausalEstimator3D:
                     and float(self.p[2]) <= 30_000.0
                     and (
                         (not pkt.gps_valid)
-                        or (self.sensor_fdir_radar_fault and float(self.p[2]) < 500.0)
+                        or (
+                            (
+                                self.sensor_fdir_radar_fault
+                                or (
+                                    self.gnc_v2.use_v65_autonomy_fdir
+                                    and self.sensor_fdir_radar_clamp_isolated
+                                )
+                            )
+                            and float(self.p[2]) < 500.0
+                        )
                         or (
                             (not radar_fused_this_step)
                             and (not pkt.radar_alt_valid)
@@ -1161,6 +1268,19 @@ class CausalEstimator3D:
             elif dt > 1e-9:
                 a_w_imu, _, _ = self._strapdown_world_accel(pkt, self.q, a_meas)
                 a_w_nom = self._nominal_world_accel(pkt, self.q, om_meas - self.b_g)
+                if self.gnc_v2.use_sensor_fdir and self.gnc_v2.use_v65_autonomy_fdir:
+                    dt_sep_a = pkt.measurement_time_s - self._sep_detect_time_s
+                    if dt_sep_a > 0.25 or dt_sep_a < 0.0:
+                        a_res_nrm = float(np.linalg.norm(a_w_imu - a_w_nom))
+                        if a_res_nrm > 16.0:
+                            self._accel_anom_count += 1
+                        else:
+                            self._accel_anom_count = 0
+                        if self._accel_anom_count >= 5:
+                            self.sensor_fdir_accel_anomaly = True
+                            self.sensor_health_mask |= 1 << 5
+                            for idx in range(3, 6):
+                                self.P[idx, idx] += 0.04 * dt
                 raw_dist = np.clip(a_w_imu - a_w_nom, -4.5, 4.5)
                 a_lpf = 1.0 - exp(-dt / 0.28)
                 self._a_dist_world = np.clip(

@@ -192,6 +192,18 @@ struct EstimatedState3DCpp {
     double radar_foot_height_m{0.0};
 };
 
+/// Unified causal Sensor FDIR health bitmask (`L10.3`).
+inline constexpr std::uint32_t kShGyroCh0Fault = 1u << 0;
+inline constexpr std::uint32_t kShGyroCh1Fault = 1u << 1;
+inline constexpr std::uint32_t kShGyroCh2Fault = 1u << 2;
+inline constexpr std::uint32_t kShGyroCusumDrift = 1u << 3;
+inline constexpr std::uint32_t kShGyro2ChLoss = 1u << 4;
+inline constexpr std::uint32_t kShAccelAnomaly = 1u << 5;
+inline constexpr std::uint32_t kShRadarFault = 1u << 6;
+inline constexpr std::uint32_t kShRadarClampIso = 1u << 7;
+inline constexpr std::uint32_t kShPyroShockIso = 1u << 8;
+inline constexpr std::uint32_t kShPlumeMultipath = 1u << 9;
+
 /// Pure POD FDIR status snapshot.
 struct FdirStatus3DCpp {
     FdirStateId fdir_state{FdirStateId::Nominal};
@@ -205,6 +217,7 @@ struct FdirStatus3DCpp {
     double fin_jam_detected_time_s{0.0};
     bool has_abort_time{false};
     double abort_triggered_time_s{0.0};
+    std::uint32_t sensor_health_mask{0u};
 };
 
 /// Online 2 Hz GFOLD MPC solve request (FSW -> external Clarabel or native solver).
@@ -307,6 +320,12 @@ struct FswDiagnosticsCpp {
     // v6.5.0 3-Rate Avionics (B14) & Native C++20 ADMM MPC (B13) diagnostics
     int inner_loop_ticks{0};
     bool native_mpc_used{false};
+    // v6.5.0 Batch 6.5-C Autonomy (B08/B09) & Unified Sensor Health Bitmask (L10.3)
+    std::uint32_t sensor_health_mask{0u};
+    bool rtls_to_asds_divert{false};
+    bool wave_off_divert{false};
+    bool has_wave_off_time{false};
+    double wave_off_time_s{0.0};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.
@@ -549,6 +568,8 @@ struct GncV2ConfigCpp {
     // v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
     bool use_v65_thermo_prop{false};
     bool use_v65_smooth_gnc{false};
+    // v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
+    bool use_v65_autonomy_fdir{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

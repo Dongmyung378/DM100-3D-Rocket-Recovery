@@ -332,6 +332,7 @@ inline constexpr std::uint32_t kInitUseV65Allocator = 1u << 22;
 inline constexpr std::uint32_t kInitUseV65NumHardening = 1u << 23;
 inline constexpr std::uint32_t kInitUseV65ThermoProp = 1u << 24;
 inline constexpr std::uint32_t kInitUseV65SmoothGnc = 1u << 25;
+inline constexpr std::uint32_t kInitUseV65AutonomyFdir = 1u << 26;
 
 // Actuator bool_flags bit assignments
 inline constexpr std::uint32_t kActDeployFins = 1u << 0;
@@ -467,6 +468,9 @@ inline UdpActuatorAckV42 encode_actuator_v42(
     if (diag.cbf_active_steps > 0) df |= (1u << 1);
     if (diag.rl_inference_calls > 0) df |= (1u << 2);
     if (diag.vertical_body) df |= (1u << 3);
+    if (diag.rtls_to_asds_divert) df |= (1u << 4);
+    if (diag.wave_off_divert) df |= (1u << 5);
+    df |= ((diag.sensor_health_mask & 0xFFFFu) << 16);
     out.diag_flags = df;
     return out;
 }

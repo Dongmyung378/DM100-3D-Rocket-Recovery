@@ -557,6 +557,7 @@ int main() {
             gv2_v65.use_v65_numerical_hardening = true;
             gv2_v65.use_v65_thermo_prop = true;
             gv2_v65.use_v65_smooth_gnc = true;
+            gv2_v65.use_v65_autonomy_fdir = true;
             static fsw::RtlsController3DCpp ctrl_v65{};
             ctrl_v65.init_zero_heap(
                 veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,
