@@ -72,3 +72,25 @@ $env:DM100_SEQUENCE_NAME = "LS_DM100_Calm_3D"
 
 python ue5/scripts/render_mrq.py --mux-only --out-dir ue5/renders/calm --fps 30
 ```
+
+---
+
+## 5. `v8.0` Niagara VFX, RTX 3060 6 GB 4K60 2x2 타일링 및 48 kHz 물리 오디오 파이프라인
+
+`Milestone v8.0` (`Batch 8.0-C`)에서는 RTX 3060 6 GB VRAM 환경에서도 OOM 없이 4K60 시네마틱과 물리 연동 스테레오 사운드를 생성할 수 있도록 파이프라인을 확장했습니다.
+
+1. **5종 Niagara VFX 및 다중 카메라 매니페스트 (`L19.1` ~ `L19.3`)**:
+   - [v80_cinematics_pipeline.py](../ue5/scripts/v80_cinematics_pipeline.py)가 `NS_DM100_Exhaust_Plume`, `NS_DM100_RCS_ColdGas`, `NS_DM100_Reentry_Plasma`, `NS_DM100_Pad_Steam_Deluge`, `NS_DM100_Ocean_Spray` 5종 규격과 `Cam_ASDS_Deck` 및 `Cam_Onboard_Interstage` 카메라, Gerstner 4K 해양 파라미터를 [v80_cinematics_manifest.json](../ue5/assets/v80_cinematics_manifest.json)으로 출력합니다.
+2. **RTX 3060 안전 4K60 2x2 타일링 MRQ (`-TileCount=2`)**:
+   - [dm100_mrq_executor.py](../ue5/DM100Cinematics/Content/Python/dm100_mrq_executor.py)에 `MoviePipelineHighResSetting` 2x2 타일링(`overlap_ratio=0.10`, `r.Streaming.PoolSize=1536`)을 추가해 `-ResX=3840 -ResY=2160 -FPS=60 -TileCount=2`로 4K60을 안전하게 렌더링합니다.
+3. **48 kHz 16-bit 물리 연동 스테레오 오디오 합성 및 먹싱 (`L19.4`)**:
+   - [synthesize_flight_audio.py](../ue5/scripts/synthesize_flight_audio.py)가 50 Hz 리플레이의 스로틀, 활성 엔진 수, 동압(`q`), 마하 1.0 소닉붐, 플립 RCS 분사, 착륙 크러시코어 충격 및 ASDS 파도 소리를 순수 NumPy로 48 kHz 스테레오 WAV로 합성하고 `ffmpeg`로 MP4에 무손실 먹싱합니다.
+
+```powershell
+python ue5/scripts/v80_cinematics_pipeline.py
+python ue5/scripts/synthesize_flight_audio.py `
+    --replay docs/web/data/showcase_bundle.json --mission dm100r_rtls `
+    --out-wav ue5/renders/dm100r_rtls_48k.wav `
+    --mux-video ue5/renders/dm100r_rtls_4k60.mp4 `
+    --out-mp4 ue5/renders/dm100r_rtls_4k60_audio.mp4
+```

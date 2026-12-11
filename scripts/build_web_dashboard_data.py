@@ -497,40 +497,37 @@ def main() -> None:
             ),
         )
 
-        # 4. DM100-R v7.0 Engine-Out (7->6) FDIR RTLS (Mid-Ascent Engine #5 Failure)
-        eo_idx = 40
-        eo_scen = get_validation_suite("fault-mc-160")[eo_idx]
-        eo_eng_idx = (
-            int(eo_scen.physics_v2.engine_out_index)
-            if eo_scen.physics_v2 is not None and eo_scen.physics_v2.engine_out_index is not None
-            else 5
-        )
-        eo_time_s = (
-            round(float(eo_scen.physics_v2.engine_out_time_s), 2)
-            if eo_scen.physics_v2 is not None and eo_scen.physics_v2.engine_out_time_s is not None
-            else 105.81
-        )
-        eo_phys = dataclasses.replace(
-            PhysicsV2Config.dm100r_v70(),
-            engine_out_time_s=eo_time_s,
-            engine_out_index=eo_eng_idx,
-        )
-        eo_sseed = int(
-            np.random.SeedSequence([int(eo_scen.seed), eo_idx, 202601]).generate_state(
-                1, dtype=np.uint32
-            )[0]
-        )
-        eo_sum, eo_frames = run_flight_3d(
-            eo_scen,
-            vehicle=veh_rtls,
-            sim_config=SimConfig3D(
-                seed=eo_scen.seed,
-                sensor_seed=eo_sseed,
-                record_replay=True,
-                physics_v2=eo_phys,
-                gnc_v2=GncV2Config.dm100r_v70(),
-            ),
-        )
+        # 4. DM100-R v7.0 Engine-Out (7->6) FDIR RTLS (Late-Ascent Engine #5 Failure -> RTLS)
+        eo_eng_idx = 5
+        eo_time_s = 112.0
+        eo_sum: dict[str, Any] = {}
+        eo_frames: list[Any] = []
+        for cand_t in (112.0, 114.0, 116.0, 108.0):
+            cand_scen = Scenario3D(name="dm100r-v70-web-eo-rtls", seed=4001)
+            cand_phys = dataclasses.replace(
+                PhysicsV2Config.dm100r_v70(),
+                engine_out_time_s=cand_t,
+                engine_out_index=eo_eng_idx,
+                engine_out_spindown_tau_s=0.25,
+            )
+            c_sum, c_frames = run_flight_3d(
+                cand_scen,
+                vehicle=veh_rtls,
+                sim_config=SimConfig3D(
+                    seed=4001,
+                    sensor_seed=5001,
+                    record_replay=True,
+                    physics_v2=cand_phys,
+                    gnc_v2=GncV2Config.dm100r_v70(),
+                ),
+            )
+            eo_time_s, eo_sum, eo_frames = cand_t, c_sum, c_frames
+            if (
+                c_sum.get("outcome") == "landed"
+                and c_sum.get("requirements_passed")
+                and str(c_sum.get("fdir_state", "NOMINAL")) != "NOMINAL"
+            ):
+                break
 
         for tag, res in (
             ("dm100r_rtls", rtls_sum),

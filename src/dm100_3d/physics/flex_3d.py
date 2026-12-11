@@ -103,9 +103,7 @@ _SEP_PROJ_CACHE: dict[tuple[float, float], NDArray[np.float64]] = {
 }
 
 
-def get_stage_sep_projection(
-    l_stack: float = 33.0, l_booster: float = 24.0
-) -> NDArray[np.float64]:
+def get_stage_sep_projection(l_stack: float = 33.0, l_booster: float = 24.0) -> NDArray[np.float64]:
     """Return cached exact 2x2 L2 modal projection matrix for arbitrary stack -> booster lengths."""
     key = (round(float(l_stack), 4), round(float(l_booster), 4))
     cached = _SEP_PROJ_CACHE.get(key)
@@ -195,9 +193,7 @@ def compute_flex_modal_properties(
     dtg = dual_tank_geom or DualTankGeometry()
     g = vehicle.geometry
     full_prop_ref = (
-        float(vehicle.propellant.main_propellant_kg)
-        if vehicle.use_v60_core_physics
-        else 69_500.0
+        float(vehicle.propellant.main_propellant_kg) if vehicle.use_v60_core_physics else 69_500.0
     )
     meco_prop_ref = 0.177 * full_prop_ref if vehicle.use_v60_core_physics else 12_300.0
     cpp = get_cpp_backend()
@@ -757,11 +753,15 @@ def compute_sp8007_buckling_envelope(
     z_mid = 0.5 * l_beam
     fx_tot = sum(f_x)
     fy_tot = sum(f_y)
-    tx_mid = float(eo_tau_xy[1]) + float(buf_tau_xy[1]) + sum(
-        f_x[i] * (f_z[i] - z_mid) for i in range(5)
+    tx_mid = (
+        float(eo_tau_xy[1])
+        + float(buf_tau_xy[1])
+        + sum(f_x[i] * (f_z[i] - z_mid) for i in range(5))
     )
-    ty_mid = -float(eo_tau_xy[0]) - float(buf_tau_xy[0]) + sum(
-        f_y[i] * (f_z[i] - z_mid) for i in range(5)
+    ty_mid = (
+        -float(eo_tau_xy[0])
+        - float(buf_tau_xy[0])
+        + sum(f_y[i] * (f_z[i] - z_mid) for i in range(5))
     )
 
     t_ax = max(0.0, float(thrust_axial_n))

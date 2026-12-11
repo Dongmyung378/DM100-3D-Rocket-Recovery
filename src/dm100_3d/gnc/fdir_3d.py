@@ -482,9 +482,8 @@ class CausalFdir3D:
                             and a_dist_mag <= 0.30
                         ):
                             nx_i, ny_i = ENGINE_NOZZLE_XY_M[i]
-                            proj = (
-                                -ny_i * float(torque_bias_body_nm[0])
-                                + nx_i * float(torque_bias_body_nm[1])
+                            proj = -ny_i * float(torque_bias_body_nm[0]) + nx_i * float(
+                                torque_bias_body_nm[1]
                             )
                             imu_corrob_i = proj > 0.0
                         trigger_eo = (
@@ -546,11 +545,7 @@ class CausalFdir3D:
                         float(pkt.gimbal_rad[0]) - self._prev_gimbal_meas[0],
                         float(pkt.gimbal_rad[1]) - self._prev_gimbal_meas[1],
                     )
-                    if (
-                        g_err > radians(2.0)
-                        and g_cmd_err > radians(2.0)
-                        and g_move < radians(0.08)
-                    ):
+                    if g_err > radians(2.0) and g_cmd_err > radians(2.0) and g_move < radians(0.08):
                         self._gimbal_jam_count += 1
                         if self._gimbal_jam_count >= 5:
                             self.gimbal_jammed = True

@@ -414,9 +414,7 @@ def _dual_slosh_params_cpp(settings: DualTankSloshSettings) -> Any:
     p.maximum_mode_force_n = float(settings.maximum_mode_force_n)
     p.min_pendulum_length_m = float(settings.min_pendulum_length_m)
     p.max_pendulum_length_m = float(settings.max_pendulum_length_m)
-    p.dome_depth_m = (
-        float(dtg.common_bulkhead_dome_depth_m) if settings.use_dome_slosh else 0.0
-    )
+    p.dome_depth_m = float(dtg.common_bulkhead_dome_depth_m) if settings.use_dome_slosh else 0.0
     if len(_DUAL_SLOSH_CACHE) > 64:
         _DUAL_SLOSH_CACHE.clear()
     _DUAL_SLOSH_CACHE[key] = (settings, p)
@@ -547,12 +545,8 @@ def dual_slosh_3d_response(
     r_in = dtg.tank_inner_radius_m
     m_lox_liq = main * dtg.lox_mass_fraction
     m_ch4_liq = main - m_lox_liq
-    h1_s, h_lox, r1_eff = _compute_dome_slosh_geom(
-        m_lox_liq, dtg.lox_density_kg_m3, r_in, dome_d
-    )
-    h2_s, h_ch4, r2_eff = _compute_dome_slosh_geom(
-        m_ch4_liq, dtg.ch4_density_kg_m3, r_in, dome_d
-    )
+    h1_s, h_lox, r1_eff = _compute_dome_slosh_geom(m_lox_liq, dtg.lox_density_kg_m3, r_in, dome_d)
+    h2_s, h_ch4, r2_eff = _compute_dome_slosh_geom(m_ch4_liq, dtg.ch4_density_kg_m3, r_in, dome_d)
     m1, lp1, z1 = _tank_modal_params(
         m_lox_liq, h_lox, dtg.lox_bottom_m + (h1_s - h_lox), r1_eff, settings
     )

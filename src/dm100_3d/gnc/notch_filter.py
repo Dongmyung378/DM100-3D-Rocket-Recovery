@@ -187,9 +187,7 @@ class StructuralFilter3D:
             else None
         )
 
-    def enable_mass_scheduled(
-        self, full_prop_ref_kg: float, sample_rate_hz: float = 50.0
-    ) -> None:
+    def enable_mass_scheduled(self, full_prop_ref_kg: float, sample_rate_hz: float = 50.0) -> None:
         """Enable L9.4 mass-scheduled staggered dual-notch + 2nd-order Butterworth CSI mode."""
         self._mass_scheduled = True
         self._full_prop_ref_kg = float(full_prop_ref_kg)

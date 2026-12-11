@@ -436,10 +436,7 @@ def decode_unit_box(
     u_arr = np.clip(np.asarray(u, dtype=np.float64), 0.0, 1.0)
     if u_arr.shape != (len(bounds),):
         raise ValueError(f"Expected vector of length {len(bounds)}, got {u_arr.shape}")
-    return {
-        name: float(lo + (hi - lo) * u_arr[idx])
-        for idx, (name, lo, hi) in enumerate(bounds)
-    }
+    return {name: float(lo + (hi - lo) * u_arr[idx]) for idx, (name, lo, hi) in enumerate(bounds)}
 
 
 def build_dm100r_scenario_from_unit_box(

@@ -3891,13 +3891,9 @@ class MuJoCoPlant3D:
                         s.max_angular_acceleration_deg_s2 - self.max_accel_deg_s2
                     )
                     / max(s.max_angular_acceleration_deg_s2, 1.0),
-                    "gimbal": (
-                        self.vehicle.propulsion.gimbal_limit_deg - self.max_gimbal_deg
-                    )
+                    "gimbal": (self.vehicle.propulsion.gimbal_limit_deg - self.max_gimbal_deg)
                     / max(self.vehicle.propulsion.gimbal_limit_deg, 1.0),
-                    "fin_hinge": (
-                        self.vehicle.fins.per_fin_hinge_limit_nm - self.max_fin_hinge_nm
-                    )
+                    "fin_hinge": (self.vehicle.fins.per_fin_hinge_limit_nm - self.max_fin_hinge_nm)
                     / max(self.vehicle.fins.per_fin_hinge_limit_nm, 1.0),
                     "leg_stroke": (gear.max_leg_stroke_m - self.max_leg_stroke_m)
                     / max(gear.max_leg_stroke_m, 1e-6),
@@ -3912,11 +3908,7 @@ class MuJoCoPlant3D:
                     self.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                     and fc.get("position_error_m") is not None
                 ):
-                    pos_lim = (
-                        2.5
-                        if self.mission_mode == "ASDS"
-                        else float(s.max_position_error_m)
-                    )
+                    pos_lim = 2.5 if self.mission_mode == "ASDS" else float(s.max_position_error_m)
                     criteria_margins["position_error"] = (
                         pos_lim - float(fc["position_error_m"])
                     ) / max(pos_lim, 1e-6)
@@ -3926,8 +3918,7 @@ class MuJoCoPlant3D:
                     ) / max(s.max_vertical_foot_speed_m_s, 1e-6)
                 if fc.get("horizontal_foot_speed_m_s") is not None:
                     criteria_margins["horizontal_foot_speed"] = (
-                        s.max_horizontal_contact_speed_m_s
-                        - float(fc["horizontal_foot_speed_m_s"])
+                        s.max_horizontal_contact_speed_m_s - float(fc["horizontal_foot_speed_m_s"])
                     ) / max(s.max_horizontal_contact_speed_m_s, 1e-6)
                 if fc.get("tilt_deg") is not None:
                     criteria_margins["touchdown_tilt"] = (

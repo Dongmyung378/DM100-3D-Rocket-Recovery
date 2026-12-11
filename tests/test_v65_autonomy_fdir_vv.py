@@ -604,9 +604,7 @@ def test_b12_sobol_ishigami_gpd_evt_and_oxford_navy_plot(tmp_path: Path) -> None
     def _ishigami(u: np.ndarray) -> np.ndarray:
         x = (2.0 * u - 1.0) * np.pi
         return (
-            np.sin(x[:, 0])
-            + 7.0 * (np.sin(x[:, 1]) ** 2)
-            + 0.1 * (x[:, 2] ** 4) * np.sin(x[:, 0])
+            np.sin(x[:, 0]) + 7.0 * (np.sin(x[:, 1]) ** 2) + 0.1 * (x[:, 2] ** 4) * np.sin(x[:, 0])
         )
 
     sobol = mod.compute_sobol_jansen(

@@ -84,12 +84,36 @@ def test_l41_hotwall_tps_second_law_and_fin_exposure() -> None:
     tps_hi.reset(288.15)
     for _ in range(50):
         tps_lo.step(
-            0.02, 220_000.0, 220.0, 8_000.0, 32_000.0, 3.2, 0.0, False, 1.0, 5_000.0, 0.0,
-            alpha_deg=0.0, fin_defl_max_rad=0.0, active_engines=0,
+            0.02,
+            220_000.0,
+            220.0,
+            8_000.0,
+            32_000.0,
+            3.2,
+            0.0,
+            False,
+            1.0,
+            5_000.0,
+            0.0,
+            alpha_deg=0.0,
+            fin_defl_max_rad=0.0,
+            active_engines=0,
         )
         tps_hi.step(
-            0.02, 220_000.0, 220.0, 8_000.0, 32_000.0, 3.2, 0.0, False, 1.0, 5_000.0, 0.0,
-            alpha_deg=18.0, fin_defl_max_rad=0.25, active_engines=0,
+            0.02,
+            220_000.0,
+            220.0,
+            8_000.0,
+            32_000.0,
+            3.2,
+            0.0,
+            False,
+            1.0,
+            5_000.0,
+            0.0,
+            alpha_deg=18.0,
+            fin_defl_max_rad=0.25,
+            active_engines=0,
         )
     assert tps_hi.temp_fin_le_k > tps_lo.temp_fin_le_k + 5.0
 
@@ -101,7 +125,17 @@ def test_l42_bartz_ch4_regen_nozzle_cooling_and_center_vs_outer() -> None:
     # Full 7-engine liftoff at cold start (288.15 K): old 95*(T-780) bug gave negative cooling
     for _ in range(100):
         tps.step(
-            0.02, 500.0, 288.15, 101_325.0, 400.0, 0.1, 1.0, True, 0.0, 2.0, 0.0,
+            0.02,
+            500.0,
+            288.15,
+            101_325.0,
+            400.0,
+            0.1,
+            1.0,
+            True,
+            0.0,
+            2.0,
+            0.0,
             active_engines=7,
         )
     assert tps.last_regen_cool_w_m2 > 50_000.0
@@ -112,7 +146,17 @@ def test_l42_bartz_ch4_regen_nozzle_cooling_and_center_vs_outer() -> None:
     # Single-engine landing burn heats center chamber/nozzle while outer 6 engines cool
     for _ in range(250):
         tps.step(
-            0.02, 1_500.0, 288.15, 101_325.0, 1_200.0, 0.25, 0.12, False, 1.0, 20.0, 0.0,
+            0.02,
+            1_500.0,
+            288.15,
+            101_325.0,
+            1_200.0,
+            0.25,
+            0.12,
+            False,
+            1.0,
+            20.0,
+            0.0,
             active_engines=1,
         )
     assert tps.temp_chamber_center_k > tps.temp_chamber_outer_k + 100.0
@@ -177,9 +221,17 @@ def test_l12_independent_lox_ch4_pu_head_of_shift_and_dryout() -> None:
     dtg = DualTankGeometry()
     # High-g LOX-rich tank increases O/F above nominal 3.6
     m_l, m_c, of_act, cstar, _, dry = step_propellant_utilization(
-        50_000.0, 5_000.0, 450.0, 350_000.0, 35.0, 0.02,
-        dtg.of_ratio, dtg.lox_density_kg_m3, dtg.ch4_density_kg_m3,
-        dtg.tank_inner_radius_m, dtg.common_bulkhead_dome_depth_m,
+        50_000.0,
+        5_000.0,
+        450.0,
+        350_000.0,
+        35.0,
+        0.02,
+        dtg.of_ratio,
+        dtg.lox_density_kg_m3,
+        dtg.ch4_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.common_bulkhead_dome_depth_m,
     )
     assert of_act > dtg.of_ratio + 0.02
     assert 0.90 < cstar < 1.0
@@ -188,9 +240,17 @@ def test_l12_independent_lox_ch4_pu_head_of_shift_and_dryout() -> None:
 
     # Single-propellant dryout when CH4 depletes while LOX remains
     m_l2, m_c2, _, cstar2, _, dry2 = step_propellant_utilization(
-        5_000.0, 0.5, 400.0, 350_000.0, 15.0, 0.10,
-        dtg.of_ratio, dtg.lox_density_kg_m3, dtg.ch4_density_kg_m3,
-        dtg.tank_inner_radius_m, dtg.common_bulkhead_dome_depth_m,
+        5_000.0,
+        0.5,
+        400.0,
+        350_000.0,
+        15.0,
+        0.10,
+        dtg.of_ratio,
+        dtg.lox_density_kg_m3,
+        dtg.ch4_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.common_bulkhead_dome_depth_m,
     )
     assert m_l2 > 4_900.0
     assert m_c2 == 0.0
@@ -211,12 +271,18 @@ def test_l11_active_nozzle_backpressure_and_summerfield_isp() -> None:
 
     # Part/deep throttle triggers Summerfield separation relief (back-pressure < Ae_single*p_amb)
     t_deep_sl, _ = compute_single_engine_thrust_v60(
-        0.22, 101_325.0, veh.propulsion.sea_level_thrust_n,
-        veh.propulsion.nozzle_exit_area_m2, veh.propulsion.sea_level_isp_s,
+        0.22,
+        101_325.0,
+        veh.propulsion.sea_level_thrust_n,
+        veh.propulsion.nozzle_exit_area_m2,
+        veh.propulsion.sea_level_isp_s,
     )
     t_deep_vac, _ = compute_single_engine_thrust_v60(
-        0.22, 0.0, veh.propulsion.sea_level_thrust_n,
-        veh.propulsion.nozzle_exit_area_m2, veh.propulsion.sea_level_isp_s,
+        0.22,
+        0.0,
+        veh.propulsion.sea_level_thrust_n,
+        veh.propulsion.nozzle_exit_area_m2,
+        veh.propulsion.sea_level_isp_s,
     )
     assert t_deep_sl > 0.0
     assert (t_deep_vac - t_deep_sl) < expected_bp * 0.90
@@ -231,23 +297,45 @@ def test_l31_l32_mach_grid_fins_blowback_and_smooth_body_aero() -> None:
 
     # L3.1: Hinge blowback strictly caps per-fin hinge torque <= 7,500 N-m even at extreme q
     _, _, hinges = compute_fins_aero_3d(
-        altitude_m=2_000.0, vel_enu_m_s=(0.0, 0.0, -520.0), rot_wb=eye3,
-        omega_body_rad_s=(0.0, 0.0, 0.0), cg_station_m=9.0,
-        fin_deflection_rad=(0.35, -0.35, 0.35, -0.35), fin_extension=1.0,
-        atmo_lut=atmo, wind_lut=wind, time_s=0.0, vehicle=veh, upper_attached=False,
+        altitude_m=2_000.0,
+        vel_enu_m_s=(0.0, 0.0, -520.0),
+        rot_wb=eye3,
+        omega_body_rad_s=(0.0, 0.0, 0.0),
+        cg_station_m=9.0,
+        fin_deflection_rad=(0.35, -0.35, 0.35, -0.35),
+        fin_extension=1.0,
+        atmo_lut=atmo,
+        wind_lut=wind,
+        time_s=0.0,
+        vehicle=veh,
+        upper_attached=False,
     )
     assert max(hinges) <= veh.fins.per_fin_hinge_limit_nm + 1e-6
 
     # L3.2: C-inf smooth axial force and pitch moment across vz_b = 0 flip point
     f_pos, tau_pos, *_ = compute_body_aero_3d(
-        altitude_m=5_000.0, vel_enu_m_s=(25.0, 0.0, +0.01), rot_wb=eye3,
-        omega_body_rad_s=(0.0, 0.0, 0.0), cg_station_m=9.5,
-        atmo_lut=atmo, wind_lut=wind, time_s=0.0, vehicle=veh, upper_attached=False,
+        altitude_m=5_000.0,
+        vel_enu_m_s=(25.0, 0.0, +0.01),
+        rot_wb=eye3,
+        omega_body_rad_s=(0.0, 0.0, 0.0),
+        cg_station_m=9.5,
+        atmo_lut=atmo,
+        wind_lut=wind,
+        time_s=0.0,
+        vehicle=veh,
+        upper_attached=False,
     )
     f_neg, tau_neg, *_ = compute_body_aero_3d(
-        altitude_m=5_000.0, vel_enu_m_s=(25.0, 0.0, -0.01), rot_wb=eye3,
-        omega_body_rad_s=(0.0, 0.0, 0.0), cg_station_m=9.5,
-        atmo_lut=atmo, wind_lut=wind, time_s=0.0, vehicle=veh, upper_attached=False,
+        altitude_m=5_000.0,
+        vel_enu_m_s=(25.0, 0.0, -0.01),
+        rot_wb=eye3,
+        omega_body_rad_s=(0.0, 0.0, 0.0),
+        cg_station_m=9.5,
+        atmo_lut=atmo,
+        wind_lut=wind,
+        time_s=0.0,
+        vehicle=veh,
+        upper_attached=False,
     )
     assert np.max(np.abs(f_pos - f_neg)) < 25.0
     assert np.max(np.abs(tau_pos - tau_neg)) < 150.0
@@ -257,24 +345,44 @@ def test_l51_flex_excitations_and_sp8007_buckling_ms_parity() -> None:
     """L5.1: EO/slosh/buffet excite flex modes; SP-8007 buckling MS tracks ullage & skin temp."""
     veh = DM100VehicleConfig.dm100_r()
     fprops = compute_flex_modal_properties(
-        total_mass_kg=60_000.0, main_propellant_kg=35_000.0, rcs_propellant_kg=250.0,
-        gear_extension=0.0, upper_attached=True, vehicle=veh, settings=FlexBodySettings(),
+        total_mass_kg=60_000.0,
+        main_propellant_kg=35_000.0,
+        rcs_propellant_kg=250.0,
+        gear_extension=0.0,
+        upper_attached=True,
+        vehicle=veh,
+        settings=FlexBodySettings(),
         dual_tank_geom=DualTankGeometry(),
     )
     # Non-zero EO & slosh excitations drive strictly larger flex response than zero
     s0 = step_flex_body_3d(
-        state=FlexBodyState(), dt_s=0.02, modal_props=fprops, cg_station_m=15.0,
-        thrust_axial_n=1_500_000.0, tvc_lateral_force_body_xy_n=(0.0, 0.0),
-        fin_force_body_xy_n=(0.0, 0.0), aero_force_body_xy_n=(0.0, 0.0),
-        rcs_torque_body_xy_nm=(0.0, 0.0), cp_station_m=17.0, vehicle=veh,
-        engine_out_torque_body_xy_nm=(0.0, 0.0), buffet_torque_body_xy_nm=(0.0, 0.0),
+        state=FlexBodyState(),
+        dt_s=0.02,
+        modal_props=fprops,
+        cg_station_m=15.0,
+        thrust_axial_n=1_500_000.0,
+        tvc_lateral_force_body_xy_n=(0.0, 0.0),
+        fin_force_body_xy_n=(0.0, 0.0),
+        aero_force_body_xy_n=(0.0, 0.0),
+        rcs_torque_body_xy_nm=(0.0, 0.0),
+        cp_station_m=17.0,
+        vehicle=veh,
+        engine_out_torque_body_xy_nm=(0.0, 0.0),
+        buffet_torque_body_xy_nm=(0.0, 0.0),
         slosh_force_body_xy_n=(0.0, 0.0),
     )
     s1 = step_flex_body_3d(
-        state=FlexBodyState(), dt_s=0.02, modal_props=fprops, cg_station_m=15.0,
-        thrust_axial_n=1_500_000.0, tvc_lateral_force_body_xy_n=(0.0, 0.0),
-        fin_force_body_xy_n=(0.0, 0.0), aero_force_body_xy_n=(0.0, 0.0),
-        rcs_torque_body_xy_nm=(0.0, 0.0), cp_station_m=17.0, vehicle=veh,
+        state=FlexBodyState(),
+        dt_s=0.02,
+        modal_props=fprops,
+        cg_station_m=15.0,
+        thrust_axial_n=1_500_000.0,
+        tvc_lateral_force_body_xy_n=(0.0, 0.0),
+        fin_force_body_xy_n=(0.0, 0.0),
+        aero_force_body_xy_n=(0.0, 0.0),
+        rcs_torque_body_xy_nm=(0.0, 0.0),
+        cp_station_m=17.0,
+        vehicle=veh,
         engine_out_torque_body_xy_nm=(180_000.0, -90_000.0),
         buffet_torque_body_xy_nm=(40_000.0, 20_000.0),
         slosh_force_body_xy_n=(15_000.0, -10_000.0),
@@ -283,16 +391,27 @@ def test_l51_flex_excitations_and_sp8007_buckling_ms_parity() -> None:
 
     # NASA SP-8007 pressurized buckling MS increases with ullage pressure & drops with hot skin
     common = dict(
-        length_m=fprops.length_m, body_length_m=veh.geometry.body_length_m,
-        body_radius_m=veh.geometry.body_radius_m, ei_eff_nm2=fprops.ei_eff_nm2,
-        freq_hz=fprops.freq_hz, gen_mass_kg=fprops.gen_mass_kg,
-        eta_x=s1[-1].state.eta_x, eta_y=s1[-1].state.eta_y, cg_station_m=15.0,
-        thrust_axial_n=1_550_000.0, aero_axial_comp_n=180_000.0,
-        tvc_lat_xy=(35_000.0, -15_000.0), fin_f_xy=(0.0, 0.0),
-        aero_f_xy=(80_000.0, 20_000.0), rcs_tau_xy=(0.0, 0.0),
-        slosh_f_xy=(12_000.0, -6_000.0), eo_tau_xy=(120_000.0, 0.0),
-        buf_tau_xy=(30_000.0, 0.0), cp_station_m=17.0,
-        z_noz=veh.geometry.nozzle_station_m, z_fin=veh.fins.station_m,
+        length_m=fprops.length_m,
+        body_length_m=veh.geometry.body_length_m,
+        body_radius_m=veh.geometry.body_radius_m,
+        ei_eff_nm2=fprops.ei_eff_nm2,
+        freq_hz=fprops.freq_hz,
+        gen_mass_kg=fprops.gen_mass_kg,
+        eta_x=s1[-1].state.eta_x,
+        eta_y=s1[-1].state.eta_y,
+        cg_station_m=15.0,
+        thrust_axial_n=1_550_000.0,
+        aero_axial_comp_n=180_000.0,
+        tvc_lat_xy=(35_000.0, -15_000.0),
+        fin_f_xy=(0.0, 0.0),
+        aero_f_xy=(80_000.0, 20_000.0),
+        rcs_tau_xy=(0.0, 0.0),
+        slosh_f_xy=(12_000.0, -6_000.0),
+        eo_tau_xy=(120_000.0, 0.0),
+        buf_tau_xy=(30_000.0, 0.0),
+        cp_station_m=17.0,
+        z_noz=veh.geometry.nozzle_station_m,
+        z_fin=veh.fins.station_m,
         z_rcs=veh.geometry.rcs_station_m,
     )
     b_unpress = compute_sp8007_buckling_envelope(
@@ -343,8 +462,13 @@ def test_l52_b22_zero_kick_bumpless_collet_lockout_and_oleo_rebound() -> None:
 
     # Direct verification of zero spring force step on bumpless collet latch
     body = MuJoCoRocketBody(
-        veh, timestep_s=0.002, gear_deployed=True, upper_attached=False,
-        use_crush_core_gear=True, use_hydraulic_lockout=True, gear_lockout_delay_s=0.35,
+        veh,
+        timestep_s=0.002,
+        gear_deployed=True,
+        upper_attached=False,
+        use_crush_core_gear=True,
+        use_hydraulic_lockout=True,
+        gear_lockout_delay_s=0.35,
     )
     body.update_mass_properties(16_500.0, 1.0, upper_attached=False, struts_active=True)
     for i in range(4):
@@ -369,8 +493,13 @@ def test_l52_b22_zero_kick_bumpless_collet_lockout_and_oleo_rebound() -> None:
 def test_l132_asds_freeboard_lever_arm_and_dynamic_yaw_derivatives_parity() -> None:
     """L13.2: 4 m freeboard lever-arm & dynamic yaw have exact derivatives and C++<->Py parity."""
     cfg = AsdsWaveConfig3D.from_sea_state(
-        4, wave_heading_deg=42.0, barge_heading_deg=15.0, seed=23004,
-        dp_drift_amp_m=1.2, freeboard_z_m=4.0, use_dynamic_yaw=True,
+        4,
+        wave_heading_deg=42.0,
+        barge_heading_deg=15.0,
+        seed=23004,
+        dp_drift_amp_m=1.2,
+        freeboard_z_m=4.0,
+        use_dynamic_yaw=True,
     )
     t0, eps = 17.3, 1e-4
     with backend_override("python"):
@@ -430,21 +559,39 @@ def test_l151_oracle_isolation_and_sep_gps_guard() -> None:
     # Check separation under GPS blackout does NOT teleport MEKF to raw packet pos
     ctrl = RtlsController3D(vehicle=veh, gnc_v2=GncV2Config.dm100r_asds_wet_v51())
     pkt_asc = TelemetryPacket3D(
-        time_s=100.0, measurement_time_s=100.0,
-        pos_enu_m=(10_000.0, 0.0, 55_000.0), vel_enu_m_s=(1_200.0, 0.0, 600.0),
-        quat_wxyz=(1.0, 0.0, 0.0, 0.0), omega_body_rad_s=(0.0, 0.0, 0.0),
-        accel_body_m_s2=(0.0, 0.0, 0.0), main_propellant_kg=12_000.0, rcs_propellant_kg=300.0,
-        gear_extension=0.0, fin_deflection_rad=(0.0, 0.0, 0.0, 0.0), fin_extension=0.0,
-        gimbal_rad=(0.0, 0.0), engine_throttle=0.8,
-        upper_attached=True, on_pad=False, touchdown_detected=False,
-        active_engines=7, restarts_used=0, gps_valid=True,
-        gps_pos_enu_m=(10_000.0, 0.0, 55_000.0), gps_vel_enu_m_s=(1_200.0, 0.0, 600.0),
+        time_s=100.0,
+        measurement_time_s=100.0,
+        pos_enu_m=(10_000.0, 0.0, 55_000.0),
+        vel_enu_m_s=(1_200.0, 0.0, 600.0),
+        quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        omega_body_rad_s=(0.0, 0.0, 0.0),
+        accel_body_m_s2=(0.0, 0.0, 0.0),
+        main_propellant_kg=12_000.0,
+        rcs_propellant_kg=300.0,
+        gear_extension=0.0,
+        fin_deflection_rad=(0.0, 0.0, 0.0, 0.0),
+        fin_extension=0.0,
+        gimbal_rad=(0.0, 0.0),
+        engine_throttle=0.8,
+        upper_attached=True,
+        on_pad=False,
+        touchdown_detected=False,
+        active_engines=7,
+        restarts_used=0,
+        gps_valid=True,
+        gps_pos_enu_m=(10_000.0, 0.0, 55_000.0),
+        gps_vel_enu_m_s=(1_200.0, 0.0, 600.0),
     )
     ctrl.step(pkt_asc)
     pkt_sep_blackout = replace(
-        pkt_asc, time_s=100.02, measurement_time_s=100.02,
+        pkt_asc,
+        time_s=100.02,
+        measurement_time_s=100.02,
         pos_enu_m=(99_999.0, 88_888.0, 77_777.0),  # Poisoned raw pos that MUST NOT teleport MEKF
-        upper_attached=False, gps_valid=False, gps_pos_enu_m=None, gps_vel_enu_m_s=None,
+        upper_attached=False,
+        gps_valid=False,
+        gps_pos_enu_m=None,
+        gps_vel_enu_m_s=None,
     )
     ctrl.step(pkt_sep_blackout)
     assert ctrl.estimator.p[0] < 20_000.0, "MEKF teleported during GPS blackout at sep!"
