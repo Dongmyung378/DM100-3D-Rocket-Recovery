@@ -164,8 +164,8 @@ def test_l20_1_full_6dof_mujoco_env_and_vectorized_dm100r_sync() -> None:
             seed=70211,
         )
     )
-    assert vec.dry_mass_nom == pytest.approx(8_400.0)
-    assert vec.isp_s == pytest.approx(344.0)
+    assert vec.dry_mass_nom == pytest.approx(6_650.0)
+    assert vec.isp_s == pytest.approx(332.0)
     obs_v = vec.reset()
     assert obs_v.shape == (4, 24)
     obs_v2, rew_v, done_v, info_v = vec.step(np.zeros((4, 3), dtype=np.float64))
@@ -232,16 +232,25 @@ def test_l20_2_do178c_artifacts_vehicle_yaml_and_checksums() -> None:
     veh_yaml = REPO_ROOT / "configs" / "vehicle_dm100_r.yaml"
     data = yaml.safe_load(veh_yaml.read_text(encoding="utf-8"))
     assert data["designation"] == "DM100-R"
-    assert data["mass_budget_kg"]["launch_gross_mass_kg"] == pytest.approx(101_800.0)
-    assert data["mass_budget_kg"]["stage1_booster"]["dry_mass_kg"] == pytest.approx(8_400.0)
+    assert data["mass_budget_kg"]["launch_gross_mass_kg"] == pytest.approx(100_000.0)
+    assert data["mass_budget_kg"]["stage1_booster"]["dry_mass_kg"] == pytest.approx(6_650.0)
     assert data["mass_budget_kg"]["stage2_upper"]["payload_rtls_700km_kg"] == pytest.approx(1_700.0)
     assert data["mass_budget_kg"]["stage2_upper"]["payload_asds_700km_kg"] == pytest.approx(2_100.0)
 
-    # Confirm Python preset matches authoritative YAML mass budget
+    # Confirm Python preset matches authoritative YAML mass budget down to the kilogram
     v_rtls = DM100VehicleConfig.dm100_r_v70()
     v_asds = DM100VehicleConfig.dm100_r_asds_v70()
-    assert v_rtls.launch_mass_kg == pytest.approx(101_800.0)
-    assert v_asds.launch_mass_kg == pytest.approx(101_800.0)
+    assert v_rtls.launch_mass_kg == pytest.approx(data["mass_budget_kg"]["launch_gross_mass_kg"])
+    assert v_asds.launch_mass_kg == pytest.approx(data["mass_budget_kg"]["launch_gross_mass_kg"])
+    assert v_rtls.booster_dry_mass_kg == pytest.approx(
+        data["mass_budget_kg"]["stage1_booster"]["dry_mass_kg"]
+    )
+    assert v_rtls.upper_stage.payload_mass_kg == pytest.approx(
+        data["mass_budget_kg"]["stage2_upper"]["payload_rtls_700km_kg"]
+    )
+    assert v_asds.upper_stage.payload_mass_kg == pytest.approx(
+        data["mass_budget_kg"]["stage2_upper"]["payload_asds_700km_kg"]
+    )
 
     # Verify DO-178C documents exist and contain key sections
     for doc_name in ("srs_dm100_r.md", "icd_dm43.md", "fmea_fha_dm100_r.md", "rtm_dm100_r.md"):

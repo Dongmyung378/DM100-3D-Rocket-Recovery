@@ -90,7 +90,7 @@ class GymEnvConfig:
     residual_scale_z_m_s2: float = 1.2
     observation_noise: float = 0.0  # 0.0 = exact noiseless; >0 = scaled causal sensor noise
     render_mode: str | None = None
-    vehicle_class: str = "dm100_r"  # "dm100_r" (8.4t dry / 262.9 kN) | "block2" (6.55t / 221.4 kN)
+    vehicle_class: str = "dm100_r"  # "dm100_r" (6.65t dry / 221.4 kN / 332s) | "block2"
 
 
 class DM100LandingEnv(_EnvBase):
@@ -161,10 +161,10 @@ class DM100LandingEnv(_EnvBase):
         self._omega = np.zeros(3, dtype=np.float64)
         self._prop_kg = 5_000.0
         self._init_prop_kg = 5_000.0
-        self._dry_mass_kg = 8_400.0 if cfg.vehicle_class == "dm100_r" else 6_550.0
-        self._t_max_n = (1_840_000.0 / 7.0) if cfg.vehicle_class == "dm100_r" else 221_428.6
+        self._dry_mass_kg = 6_650.0 if cfg.vehicle_class == "dm100_r" else 6_550.0
+        self._t_max_n = (1_550_000.0 / 7.0) if cfg.vehicle_class == "dm100_r" else 221_428.6
         self._t_min_n = self._t_max_n * 0.36
-        self._isp_s = 344.0 if cfg.vehicle_class == "dm100_r" else 325.0
+        self._isp_s = 332.0 if cfg.vehicle_class == "dm100_r" else 325.0
         self._wind_xy = np.zeros(2, dtype=np.float64)
         self._a_dist_est = np.zeros(3, dtype=np.float64)
         self._wave_phase = 0.0
@@ -317,11 +317,11 @@ class DM100LandingEnv(_EnvBase):
             self._wave_amp_m = 0.0
             self._wave_tilt_rad = np.zeros(2, dtype=np.float64)
         elif m == "chopstick_catch":
-            self._dry_mass_kg = 7_450.0 if is_dm100r else 5_720.0
+            self._dry_mass_kg = 5_820.0 if is_dm100r else 5_720.0
             self._init_prop_kg = 4_800.0 if is_dm100r else 4_200.0
-            self._t_max_n = (1_840_000.0 / 7.0) if is_dm100r else 221_428.6
+            self._t_max_n = (1_550_000.0 / 7.0) if is_dm100r else 221_428.6
             self._t_min_n = self._t_max_n * 0.36
-            self._isp_s = 344.0 if is_dm100r else 325.0
+            self._isp_s = 332.0 if is_dm100r else 325.0
             self._target_z_m = 32.0
             self._pos = np.array(
                 [
@@ -339,11 +339,11 @@ class DM100LandingEnv(_EnvBase):
             self._wave_amp_m = 0.0
             self._wave_tilt_rad = np.zeros(2, dtype=np.float64)
         elif m == "asds":
-            self._dry_mass_kg = 8_400.0 if is_dm100r else 6_550.0
+            self._dry_mass_kg = 6_650.0 if is_dm100r else 6_550.0
             self._init_prop_kg = 5_200.0 if is_dm100r else 4_200.0
-            self._t_max_n = (1_840_000.0 / 7.0) if is_dm100r else 221_428.6
+            self._t_max_n = (1_550_000.0 / 7.0) if is_dm100r else 221_428.6
             self._t_min_n = self._t_max_n * 0.36
-            self._isp_s = 344.0 if is_dm100r else 325.0
+            self._isp_s = 332.0 if is_dm100r else 325.0
             self._target_z_m = 4.0
             self._wave_amp_m = float(self._rng.uniform(0.6, 1.4))
             self._wave_phase = float(self._rng.uniform(0.0, 6.283))
@@ -362,11 +362,11 @@ class DM100LandingEnv(_EnvBase):
             )
             self._wind_xy = self._rng.uniform(-10.0, 10.0, size=2)
         else:  # rtls
-            self._dry_mass_kg = 8_400.0 if is_dm100r else 6_550.0
+            self._dry_mass_kg = 6_650.0 if is_dm100r else 6_550.0
             self._init_prop_kg = 5_200.0 if is_dm100r else 4_200.0
-            self._t_max_n = (1_840_000.0 / 7.0) if is_dm100r else 221_428.6
+            self._t_max_n = (1_550_000.0 / 7.0) if is_dm100r else 221_428.6
             self._t_min_n = self._t_max_n * 0.36
-            self._isp_s = 344.0 if is_dm100r else 325.0
+            self._isp_s = 332.0 if is_dm100r else 325.0
             self._target_z_m = 0.0
             self._pos = np.array(
                 [
@@ -757,7 +757,7 @@ class DM100Full6DOFEnv(_EnvBase):
         h = max(0.0, float(p_rel[2]) - (cg - self._plant.vehicle.landing_gear.foot_station_m))
         mass = float(self._plant.body.current_mass_props.total_mass_kg)
         t_max_1 = self._plant.vehicle.propulsion.sea_level_thrust_n / 7.0
-        t_min_1 = t_max_1 * self._plant.vehicle.propulsion.single_engine_min_throttle
+        t_min_1 = t_max_1 * self._plant.vehicle.propulsion.min_engine_throttle
 
         v_ref = sqrt(0.65 * 0.65 + 2.0 * 3.4 * h)
         az_nom = max(0.5 * 9.80665, 3.4 + 2.0 * (-float(v_rel[2]) - v_ref) + 9.80665)
@@ -843,7 +843,7 @@ class DM100Full6DOFEnv(_EnvBase):
             )
             self._plant.time_s += dt_sub
             self._plant.main_prop_kg = max(
-                0.0, self._plant.main_prop_kg - (thr_n / (344.0 * 9.80665)) * dt_sub
+                0.0, self._plant.main_prop_kg - (thr_n / (332.0 * 9.80665)) * dt_sub
             )
 
         self._step_idx += 1

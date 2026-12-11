@@ -42,7 +42,7 @@ class TerminalEnvConfig:
     residual_z_max_m_s2: float = 1.2
     curriculum_scale: float = 1.0  # 0.35 -> 1.0 during training
     seed: int = 30301
-    vehicle_preset: str = "dm100_r"  # "dm100_r" (8.4t / 262.9 kN / 344s) | "legacy"
+    vehicle_preset: str = "dm100_r"  # "dm100_r" (6.65t / 221.4 kN / 332s) | "legacy"
     use_cpp_dykstra_cbf: bool = False
 
 
@@ -56,10 +56,10 @@ class VectorizedTerminalLandingEnv:
 
         # Vehicle constants matching DM100-R v7.0 or legacy DM100VehicleConfig
         if self.cfg.vehicle_preset == "dm100_r":
-            self.dry_mass_nom = 8_400.0
-            self.t_max_1_nom = 1_840_000.0 / 7.0  # 262,857.1 N
-            self.t_min_1_nom = self.t_max_1_nom * 0.36  # 94,628.6 N
-            self.isp_s = 344.0
+            self.dry_mass_nom = 6_650.0
+            self.t_max_1_nom = 1_550_000.0 / 7.0  # 221,428.6 N
+            self.t_min_1_nom = self.t_max_1_nom * 0.36  # 79,714.3 N
+            self.isp_s = 332.0
         else:
             self.dry_mass_nom = 6_200.0
             self.t_max_1_nom = 1_550_000.0 / 7.0  # 221,428.6 N
