@@ -22,7 +22,7 @@ from math import hypot, isclose, radians, sqrt
 import numpy as np
 import pytest
 
-from dm100_3d._backend import get_cpp_backend, set_cpp_backend
+from dm100_3d._backend import backend_override, get_cpp_backend
 from dm100_3d.config import (
     DM100VehicleConfig,
     GncV2Config,
@@ -140,8 +140,7 @@ def test_l12_1_l12_2_bowring_j2_j4_gmst_and_local_vertical_parity() -> None:
     assert 9.78 < g_stat < 9.81
     assert hypot(float(a_stat[0]), float(a_stat[1])) < 1e-3
 
-    set_cpp_backend(False)
-    try:
+    with backend_override("python"):
         g_py = eci_j2_j4_gravity(r_test)
         g_lv_py, a_lv_py, geod_lv_py, _ = wgs84_local_vertical_j2_j4_and_transport(
             pos_enu_m=p_asds,
@@ -149,8 +148,6 @@ def test_l12_1_l12_2_bowring_j2_j4_gmst_and_local_vertical_parity() -> None:
             launch_latitude_deg=37.0,
             launch_longitude_deg=127.0,
         )
-    finally:
-        set_cpp_backend(True)
     assert float(np.linalg.norm(g_cpp - g_py)) < 1e-12
     assert abs(g_lv_cpp - g_lv_py) < 1e-12
     assert float(np.linalg.norm(a_lv_cpp - a_lv_py)) < 1e-12
@@ -203,13 +200,10 @@ def test_l12_3_geopotential_nrlmsise00_viscosity_and_parity() -> None:
 
     lut_cpp = AtmosphereLUT(pert, step_m=100.0)
     cpp_vals = [lut_cpp.at(h) for h in (0.0, 15_320.0, 85_000.0, 140_000.0)]
-    set_cpp_backend(False)
-    try:
+    with backend_override("python"):
         lut_py = AtmosphereLUT(pert, step_m=100.0)
         py_vals = [lut_py.at(h) for h in (0.0, 15_320.0, 85_000.0, 140_000.0)]
         s400_py = nrlmsise00_atmosphere(400_000.0, high_cfg)
-    finally:
-        set_cpp_backend(True)
     for cv, pv in zip(cpp_vals, py_vals, strict=True):
         for a, b in zip(cv, pv, strict=True):
             assert isclose(a, b, rel_tol=1e-9, abs_tol=1e-18)
@@ -263,11 +257,8 @@ def test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc() -> None:
     assert isclose(w_asds[1], 9.0, abs_tol=0.1)
     assert w_high[0] > 12.0
 
-    set_cpp_backend(False)
-    try:
+    with backend_override("python"):
         w_asds_py = wlut.at_spatial((315_000.0, -5_600.0, 10.0), 0.0)
-    finally:
-        set_cpp_backend(True)
     for a, b in zip(w_asds, w_asds_py, strict=True):
         assert abs(a - b) < 1e-12
 
