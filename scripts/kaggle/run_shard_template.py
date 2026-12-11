@@ -96,6 +96,7 @@ def main() -> None:
                 "-m",
                 "pip",
                 "install",
+                "-v",
                 "--no-cache-dir",
                 "--no-build-isolation",
                 "--no-deps",

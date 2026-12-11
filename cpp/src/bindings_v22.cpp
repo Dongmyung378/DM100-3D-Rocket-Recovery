@@ -2797,7 +2797,7 @@ void register_v22_bindings(nb::module_& m) {
                 active_engines
             );
             return std::make_tuple(
-                o.thrust_coeff, o.drag_multiplier, o.buffet_torque_body_nm, o.spm_mode
+                o.thrust_coeff_ct, o.drag_multiplier, o.buffet_torque_body_nm, o.spm_mode
             );
         },
         nb::arg("mach"),
