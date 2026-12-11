@@ -256,8 +256,8 @@ def main() -> None:
     parser.add_argument(
         "--job-mode",
         default="eval",
-        choices=["eval", "falsify", "pytest"],
-        help="Kaggle CPU job mode: eval, falsify (CMA-ES/SubsetSim), or pytest (sanitizer+tests)",
+        choices=["eval", "falsify", "pytest", "web_bundle"],
+        help="Kaggle CPU job mode: eval, falsify, pytest (sanitizer+tests), or web_bundle",
     )
     parser.add_argument("--falsify-mode", default="rtls", choices=["rtls", "asds"])
     parser.add_argument("--falsify-method", default="both", choices=["cmaes", "subset", "both"])

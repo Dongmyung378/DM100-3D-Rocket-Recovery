@@ -125,6 +125,22 @@ def main() -> None:
     replays_dir = out_dir / "replays"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    if JOB_MODE == "web_bundle":
+        out_bundle = out_dir / "showcase_bundle.json"
+        _run(
+            [
+                sys.executable,
+                str(src_root / "scripts" / "build_web_dashboard_data.py"),
+                "--v70",
+                "--repo-ref",
+                REPO_REF[:7],
+                "--out",
+                str(out_bundle),
+            ],
+            cwd=src_root,
+        )
+        return
+
     if JOB_MODE == "falsify":
         out_json = out_dir / f"falsify_{FALSIFY_MODE}_{FALSIFY_METHOD}.json"
         _run(
@@ -158,6 +174,7 @@ def main() -> None:
                 "pytest",
                 "ruff",
                 "trimesh",
+                "fastapi",
             ]
         )
         # 1. Standalone C++20 FSW zero-heap sanitizer build & execution on Linux GCC (-Werror)

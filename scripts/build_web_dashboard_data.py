@@ -197,6 +197,20 @@ def _downsample_replay_frames(
         tps_k = getattr(fr, "tps_temp_k", None)
         if tps_k is not None:
             item["tps"] = round(float(tps_k), 1)
+        gim = getattr(fr, "gimbal_rad", None)
+        if (
+            gim is not None
+            and len(gim) >= 2
+            and (abs(float(gim[0])) > 1e-4 or abs(float(gim[1])) > 1e-4)
+        ):
+            item["gim"] = [round(float(gim[0]), 4), round(float(gim[1]), 4)]
+        rcs_t = getattr(fr, "rcs_torque_body_nm", None)
+        if rcs_t is not None and len(rcs_t) >= 3 and max(abs(float(x)) for x in rcs_t[:3]) > 50.0:
+            item["rcst"] = [
+                round(float(rcs_t[0]), 0),
+                round(float(rcs_t[1]), 0),
+                round(float(rcs_t[2]), 0),
+            ]
         fdir_st = str(getattr(fr, "fdir_state", "NOMINAL"))
         if eo_engine_idx is not None and fdir_st != "NOMINAL":
             item["ef"] = 1 << int(eo_engine_idx)
@@ -246,6 +260,7 @@ def _downsample_replay_frames(
 
 def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
     v32m = res.get("v32_realism_metrics") or {}
+    v70m = res.get("v70_physics_metrics") or {}
     s2 = res.get("upper_stage_orbit") or {}
     asds_m = res.get("asds_metrics") or {}
     b2g = res.get("block2_gear_metrics") or {}
@@ -299,6 +314,10 @@ def _mission_summary(res: dict[str, Any]) -> dict[str, Any]:
         "stage2_coast_s": round(float(s2.get("ignition_coast_s") or 4.8), 2),
         "sep_clearance_m": round(float(s2.get("sep_clearance_at_s2_ignition_m") or 0.0), 2),
         "peak_s2_plume_kn": round(float(s2.get("peak_stage2_plume_force_n") or 0.0) / 1000.0, 2),
+        "peak_ali_inner_wall_k": round(float(v70m.get("peak_ali_inner_wall_k") or 0.0), 1),
+        "peak_pogo_g": round(float(v70m.get("peak_pogo_g") or 0.0), 3),
+        "max_strut_binding_ratio": round(float(v70m.get("max_strut_binding_ratio") or 0.0), 3),
+        "flight_fatigue_damage_d": round(float(v70m.get("flight_fatigue_damage_d") or 0.0), 5),
     }
 
 
@@ -380,7 +399,7 @@ def _enable_dm100r_tps(phys: PhysicsV2Config) -> PhysicsV2Config:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build DM100-R v5.3.0 Web 3D Explorer bundle.")
+    parser = argparse.ArgumentParser(description="Build DM100-R v8.0 Web 3D Explorer bundle.")
     parser.add_argument(
         "--replays-json",
         type=Path,
@@ -389,8 +408,19 @@ def main() -> None:
     )
     parser.add_argument(
         "--repo-ref",
-        default="a0705f4",
+        default="2e8df2b",
         help="Certified Single-SHA commit reference recorded in showcase_bundle.json.",
+    )
+    parser.add_argument(
+        "--v70",
+        action="store_true",
+        help="Run DM100-R v7.0 multiphysics 3-rate ADMM + 315 km Cummins Wet ASDS replays.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Optional output JSON path (defaults to docs/web/data/showcase_bundle.json).",
     )
     args = parser.parse_args()
 
@@ -402,6 +432,190 @@ def main() -> None:
         replays = raw_rep["replays"]
         if raw_rep.get("repo_ref"):
             replays_repo_ref = str(raw_rep["repo_ref"])[:7]
+    elif args.v70:
+        veh_rtls = DM100VehicleConfig.dm100_r_v70()
+        veh_asds = DM100VehicleConfig.dm100_r_asds_v70()
+        print(
+            "[Web Data] Generating 4 live DM100-R v7.0 multiphysics 6DOF mission replays...",
+            flush=True,
+        )
+
+        # 1. DM100-R v7.0 Earth RTLS (3-Rate ADMM + 2-Node Al-Li TPS + Rubin POGO)
+        rtls_scen = Scenario3D(name="dm100r-v70-web-rtls", seed=4001)
+        rtls_sum, rtls_frames = run_flight_3d(
+            rtls_scen,
+            vehicle=veh_rtls,
+            sim_config=SimConfig3D(
+                seed=4001,
+                sensor_seed=5001,
+                record_replay=True,
+                physics_v2=PhysicsV2Config.dm100r_v70(),
+                gnc_v2=GncV2Config.dm100r_v70(),
+            ),
+        )
+
+        # 2. DM100-R v7.0 Ballistic Wet ASDS (315 km Cummins 6DOF + 4-DP + Tayfun + Stribeck)
+        asds_ss4_idx = 15
+        asds_ss4_scen = get_validation_suite("edge-asds")[asds_ss4_idx]
+        asds_base_phys = PhysicsV2Config.dm100r_asds_wet_v70(sea_state=4)
+        asds_anchor = asds_base_phys.asds_anchor_xy_m
+        asds_ss4_sseed = int(
+            np.random.SeedSequence([int(asds_ss4_scen.seed), asds_ss4_idx, 202601]).generate_state(
+                1, dtype=np.uint32
+            )[0]
+        )
+        asds_ss4_sum, asds_ss4_frames = run_flight_3d(
+            asds_ss4_scen,
+            vehicle=veh_asds,
+            sim_config=SimConfig3D(
+                seed=asds_ss4_scen.seed,
+                sensor_seed=asds_ss4_sseed,
+                record_replay=True,
+                physics_v2=asds_base_phys,
+                gnc_v2=GncV2Config.dm100r_asds_wet_v70(anchor_xy_m=asds_anchor),
+            ),
+        )
+
+        # 3. DM100-R v7.0 Polar SSO RTLS (Wander-Azimuth 97 deg SSO + 3-Rate ADMM)
+        sso_scen = get_validation_suite("fault-sensor-120")[101]
+        sso_az = float(
+            getattr(sso_scen.physics_v2, "launch_azimuth_deg", 212.4)
+            if sso_scen.physics_v2 is not None
+            else 212.4
+        )
+        sso_phys = dataclasses.replace(PhysicsV2Config.dm100r_v70(), launch_azimuth_deg=sso_az)
+        sso_gnc = dataclasses.replace(GncV2Config.dm100r_v70(), launch_azimuth_deg=sso_az)
+        sso_sum, sso_frames = run_flight_3d(
+            sso_scen,
+            vehicle=veh_rtls,
+            sim_config=SimConfig3D(
+                seed=sso_scen.seed,
+                sensor_seed=sso_scen.seed + 1000,
+                record_replay=True,
+                physics_v2=sso_phys,
+                gnc_v2=sso_gnc,
+            ),
+        )
+
+        # 4. DM100-R v7.0 Engine-Out (7->6) FDIR RTLS (Mid-Ascent Engine #5 Failure)
+        eo_idx = 40
+        eo_scen = get_validation_suite("fault-mc-160")[eo_idx]
+        eo_eng_idx = (
+            int(eo_scen.physics_v2.engine_out_index)
+            if eo_scen.physics_v2 is not None and eo_scen.physics_v2.engine_out_index is not None
+            else 5
+        )
+        eo_time_s = (
+            round(float(eo_scen.physics_v2.engine_out_time_s), 2)
+            if eo_scen.physics_v2 is not None and eo_scen.physics_v2.engine_out_time_s is not None
+            else 105.81
+        )
+        eo_phys = dataclasses.replace(
+            PhysicsV2Config.dm100r_v70(),
+            engine_out_time_s=eo_time_s,
+            engine_out_index=eo_eng_idx,
+        )
+        eo_sseed = int(
+            np.random.SeedSequence([int(eo_scen.seed), eo_idx, 202601]).generate_state(
+                1, dtype=np.uint32
+            )[0]
+        )
+        eo_sum, eo_frames = run_flight_3d(
+            eo_scen,
+            vehicle=veh_rtls,
+            sim_config=SimConfig3D(
+                seed=eo_scen.seed,
+                sensor_seed=eo_sseed,
+                record_replay=True,
+                physics_v2=eo_phys,
+                gnc_v2=GncV2Config.dm100r_v70(),
+            ),
+        )
+
+        for tag, res in (
+            ("dm100r_rtls", rtls_sum),
+            ("dm100r_asds_ss4", asds_ss4_sum),
+            ("dm100r_sso_rtls", sso_sum),
+            ("dm100r_eo_rtls", eo_sum),
+        ):
+            v70m = res.get("v70_physics_metrics") or {}
+            print(
+                f"  [{tag}] passed={res['requirements_passed']} outcome={res['outcome']} "
+                f"pos={res.get('position_error_m'):.3f}m "
+                f"ali={v70m.get('peak_ali_inner_wall_k', 0.0):.1f}K "
+                f"pogo={v70m.get('peak_pogo_g', 0.0):.4f}g",
+                flush=True,
+            )
+            if res.get("outcome") != "landed":
+                raise RuntimeError(f"Web v7.0 replay {tag} did not land cleanly: {res}")
+
+        rtls_s = _mission_summary(rtls_sum)
+        asds_s = _mission_summary(asds_ss4_sum)
+        sso_s = _mission_summary(sso_sum)
+        eo_s = _mission_summary(eo_sum)
+        eo_s["eo_engine_idx"] = eo_eng_idx
+        eo_s["eo_time_s"] = eo_time_s
+
+        replays = {
+            "dm100r_rtls": {
+                "title": (
+                    "DM100-R v7.0 Earth RTLS — 3-Rate ADMM MPC, 2-Node Al-Li TPS & Rubin POGO"
+                ),
+                "subtitle": (
+                    f"100t GLOW (1,700 kg Payload) | 3-Rate ADMM MPC ({rtls_s['pos_err_m']:.3f} m) "
+                    f"| Al-Li {rtls_s['peak_ali_inner_wall_k']:.1f} K | "
+                    f"S1 Rem {rtls_s['prop_rem_kg']:.0f} kg"
+                ),
+                "environment": "earth_pad",
+                "target_xy": [0.0, 0.0],
+                "summary": rtls_s,
+                "frames": _downsample_replay_frames(rtls_frames),
+            },
+            "dm100r_asds_ss4": {
+                "title": (
+                    "DM100-R v7.0 Wet ASDS — 315 km Cummins 6DOF + 4-DP Thrusters + Octagrabber"
+                ),
+                "subtitle": (
+                    f"315 km Cummins 6DOF + 4-DP (2,100 kg Payload) | "
+                    f"Touchdown {asds_s['pos_err_m']:.3f} m | "
+                    f"Al-Li {asds_s['peak_ali_inner_wall_k']:.1f} K | "
+                    f"S1 Rem {asds_s['prop_rem_kg']:.0f} kg"
+                ),
+                "environment": "asds_ocean",
+                "target_xy": list(
+                    (asds_ss4_sum.get("asds_metrics") or {}).get("anchor_xy_m") or list(asds_anchor)
+                ),
+                "summary": asds_s,
+                "frames": _downsample_replay_frames(asds_ss4_frames),
+            },
+            "dm100r_sso_rtls": {
+                "title": (
+                    "DM100-R v7.0 Polar SSO RTLS — Wander-Azimuth 97 deg Orbit & Precision Landing"
+                ),
+                "subtitle": (
+                    f"Wander-Azimuth 212.4 deg Polar SSO | "
+                    f"Touchdown {sso_s['pos_err_m']:.3f} m | "
+                    f"Al-Li {sso_s['peak_ali_inner_wall_k']:.1f} K | "
+                    f"S1 Rem {sso_s['prop_rem_kg']:.0f} kg"
+                ),
+                "environment": "earth_pad",
+                "target_xy": [0.0, 0.0],
+                "summary": sso_s,
+                "frames": _downsample_replay_frames(sso_frames),
+            },
+            "dm100r_eo_rtls": {
+                "title": ("DM100-R v7.0 Engine-Out (7->6) FDIR — Mid-Ascent Fault Survival & RTLS"),
+                "subtitle": (
+                    f"Engine #{eo_eng_idx} Out at T+{eo_time_s:.1f} s | Autonomous FDIR "
+                    f"Re-Allocation + 3-Rate ADMM ({eo_s['pos_err_m']:.3f} m) | "
+                    f"Al-Li {eo_s['peak_ali_inner_wall_k']:.1f} K"
+                ),
+                "environment": "earth_pad",
+                "target_xy": [0.0, 0.0],
+                "summary": eo_s,
+                "frames": _downsample_replay_frames(eo_frames, eo_engine_idx=eo_eng_idx),
+            },
+        }
     else:
         veh = DM100VehicleConfig.dm100_r()
         print(
@@ -591,6 +805,21 @@ def main() -> None:
     # Load certified DM100-R Earth MC dispersion clouds from docs/results
     mc_sources = [
         (
+            "dm100r_v70_rtls_400",
+            "DM100-R v7.0 Multiphysics 64D RTLS 400 MC",
+            RESULTS_DIR / "v70_cert" / "mc_v70_rtls_report.json",
+        ),
+        (
+            "dm100r_v70_asds_wet_200",
+            "DM100-R v7.0 Cummins 6DOF + 4-DP ASDS 200 MC",
+            RESULTS_DIR / "v70_cert" / "mc_v70_asds_wet_report.json",
+        ),
+        (
+            "dm100r_v70_fault_80",
+            "DM100-R v7.0 Compound Multi-Fault 80 MC",
+            RESULTS_DIR / "v70_cert" / "fault_compound_80_v70_report.json",
+        ),
+        (
             "dm100r_mc_10000",
             "DM100-R Full-Realism RTLS 10,000 MC",
             RESULTS_DIR / "validation_3d_dm100r_mc_10000.json.gz",
@@ -630,7 +859,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "5.3.0-dm100r",
+        "version": "8.0.0-dm100r" if args.v70 else "5.3.0-dm100r",
         "repo_ref": replays_repo_ref,
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
@@ -638,7 +867,8 @@ def main() -> None:
         "mc_clouds": mc_clouds,
         "wcet": wcet_data,
     }
-    out_path = WEB_DATA_DIR / "showcase_bundle.json"
+    out_path = args.out if args.out is not None else (WEB_DATA_DIR / "showcase_bundle.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
     size_kb = out_path.stat().st_size / 1024.0
     print(

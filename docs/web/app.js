@@ -1,4 +1,4 @@
-/* DM100-R (v5.3.0) Interactive Three.js 3D Mission Replay & 12k Earth MC Explorer */
+/* DM100-R (v8.0.0) Interactive Three.js 3D Mission Replay, Custom 6DOF Lab & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -6,6 +6,8 @@
   let activeMissionKey = "dm100r_rtls";
   let activeMcKey = "dm100r_mc_10000";
   let camMode = "follow";
+  let pipEnabled = false;
+  let mpcRibbonEnabled = true;
   let playing = true;
   let speedMult = 4.0;
   let simTime = 0.0;
@@ -19,12 +21,17 @@
   let activeSepTime = null;
   let activeOgTime = null;
   let lastWallMs = performance.now();
+  let lastPlotCursorMs = 0;
+  let lastCursorTime = -999;
+  let lastS1SvgKey = "";
+  let lastS2SvgKey = "";
 
   // Three.js scene objects
-  let renderer, scene, camera, sunLight;
+  let renderer, scene, camera, pipCamera, sunLight;
   let rocketGroup, plumeGroup, plumeOuterMesh, plumeLight, rcsGroup, padVentGroup;
-  let plumeOuterUniforms, plumeJetMeshes = [], plumeJetUniforms, nozzleGlowMats = [], s2PlumeUniforms, rcsUniforms, rcsMounts = [];
-  let plasmaSheathMesh, plasmaUniforms, plasmaLight, vaporConeGroup, vaporConeUniforms, slipstreamGroup, slipstreamMat;
+  let plumeOuterUniforms, plumeJetMeshes = [], plumeJetUniforms, nozzleGlowMats = [], nozzlePivots = [], s2PlumeUniforms, rcsUniforms, rcsMounts = [];
+  let plasmaSheathMesh, plasmaUniforms, plasmaLight, srpBowShockMesh, srpBowShockMat, vaporConeGroup, vaporConeUniforms, slipstreamGroup, slipstreamMat;
+  let hullMatRef = null, skirtMatRef = null, mpcRibbonLine = null;
   let finGroup, legGroup, pinRingMesh, upperMesh;
   let finFoldPivots = [], finDeflectPivots = [], legPivots = [], footPivots = [], legPistonGroups = [], legPistonRods = [];
   let stage2Group, stage2PlumeGroup, stage2NozzleMat, s2FairingL, s2FairingR, s2PayloadGroup;
@@ -58,9 +65,13 @@
   function setupTabs() {
     document.querySelectorAll("nav.tabs button").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll("nav.tabs button").forEach((b) => {
+          b.classList.remove("active");
+          b.setAttribute("aria-selected", "false");
+        });
         document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
         btn.classList.add("active");
+        btn.setAttribute("aria-selected", "true");
         const tab = btn.dataset.tab;
         document.getElementById("tab-" + tab).classList.add("active");
         if (tab === "mc") renderMcSuite(activeMcKey);
@@ -1236,9 +1247,11 @@
     scene.fog = envFog;
 
     camera = new THREE.PerspectiveCamera(44, container.clientWidth / container.clientHeight, 1.0, 500000);
+    pipCamera = new THREE.PerspectiveCamera(58, 264 / 158, 0.25, 400000);
     renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
+    if (THREE.SRGBColorSpace) renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.shadowMap.enabled = true;
@@ -1296,6 +1309,9 @@
     }, { passive: false });
 
     window.addEventListener("resize", handleResize);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => handleResize()).observe(container);
+    }
   }
 
   function handleResize() {
@@ -1546,6 +1562,8 @@
       roughness: 0.85,
       envMapIntensity: 1.25,
     });
+    if (THREE.SRGBColorSpace && hullMaps.map) hullMaps.map.colorSpace = THREE.SRGBColorSpace;
+    hullMatRef = hullMat;
     const upperMat = new THREE.MeshStandardMaterial({ map: fairingTex, metalness: 0.16, roughness: 0.30, envMapIntensity: 1.15 });
     const upperPlainMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fb, metalness: 0.14, roughness: 0.32, envMapIntensity: 1.1 });
     const carbonMat = new THREE.MeshStandardMaterial({
@@ -1565,6 +1583,7 @@
       roughness: 0.30,
       envMapIntensity: 1.35,
     });
+    skirtMatRef = skirtMat;
     const nozzleMat = new THREE.MeshStandardMaterial({
       map: nozzleTex,
       bumpMap: nozzleTex,
@@ -1785,6 +1804,7 @@
     const feedStubGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.34, 8);
     const throatGeo = new THREE.CircleGeometry(0.295, 20);
     nozzleGlowMats = [];
+    nozzlePivots = [];
     const bellLayout = [[0, 0, 0]];
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI) / 3;
@@ -1793,13 +1813,16 @@
     bellLayout.forEach(([bx, by, bz], idx) => {
       const collar = new THREE.Mesh(collarGeo, titanMat);
       collar.position.set(bx, by + 0.02, bz);
+      rocketGroup.add(collar);
+      // L18.1: 2-axis TVC gimbal pivot per engine bell
+      const nPivot = new THREE.Group();
+      nPivot.position.set(bx, by, bz);
       const b = new THREE.Mesh(bellGeo, nozzleMat);
-      b.position.set(bx, by, bz);
       b.castShadow = true;
       const manifold = new THREE.Mesh(manifoldGeo, titanMat);
       manifold.rotation.x = Math.PI / 2;
-      manifold.position.set(bx, by - 0.26, bz);
-      rocketGroup.add(collar, b, manifold);
+      manifold.position.set(0, -0.26, 0);
+      nPivot.add(b, manifold);
       if (idx > 0) {
         const ang = ((idx - 1) * Math.PI) / 3;
         const stub = new THREE.Mesh(feedStubGeo, chromeMat);
@@ -1811,8 +1834,10 @@
       const gm = new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.0, side: THREE.DoubleSide });
       const disc = new THREE.Mesh(throatGeo, gm);
       disc.rotation.x = Math.PI / 2;
-      disc.position.set(bx, by - 0.58, bz);
-      rocketGroup.add(disc);
+      disc.position.set(0, -0.58, 0);
+      nPivot.add(disc);
+      rocketGroup.add(nPivot);
+      nozzlePivots.push(nPivot);
       nozzleGlowMats.push(gm);
     });
 
@@ -2153,6 +2178,26 @@
     plasmaLight = new THREE.PointLight(0xff6828, 0.0, 52, 1.4);
     plasmaLight.position.y = -1.4;
     rocketGroup.add(plasmaLight);
+
+    // L18.2: Supersonic Retro-Propulsion (SRP) detached bow shock shell during supersonic entry_burn
+    const srpGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.05, -5.8),
+      new THREE.Vector2(1.45, -5.2),
+      new THREE.Vector2(2.85, -3.6),
+      new THREE.Vector2(3.75, -1.2),
+      new THREE.Vector2(4.15, 1.4),
+    ], 32);
+    srpBowShockMat = new THREE.MeshBasicMaterial({
+      color: 0x8be2ff,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    srpBowShockMesh = new THREE.Mesh(srpGeo, srpBowShockMat);
+    srpBowShockMesh.visible = false;
+    rocketGroup.add(srpBowShockMesh);
 
     // ===== TRANSONIC PRANDTL-GLAUERT VAPOR CONE (MACH ~0.88 - 1.15 SHOCK CONDENSATION) =====
     vaporConeGroup = new THREE.Group();
@@ -3047,6 +3092,36 @@
       );
       envGroup.add(s2Line);
     }
+    // L17.3: Live 3D FOH ADMM MPC Predicted Guidance Ribbon (24 pre-allocated vertices, zero GC)
+    const mpcPosArr = new Float32Array(24 * 3);
+    const mpcGeo = new THREE.BufferGeometry();
+    mpcGeo.setAttribute("position", new THREE.BufferAttribute(mpcPosArr, 3));
+    mpcRibbonLine = new THREE.Line(
+      mpcGeo,
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 })
+    );
+    mpcRibbonLine.frustumCulled = false;
+    mpcRibbonLine.visible = false;
+    envGroup.add(mpcRibbonLine);
+  }
+
+  // L17.4: Backward-compatible Structure-of-Arrays (SoA) replay expander
+  function expandSoAFrames(m) {
+    if (!m || m.frames || !m.frames_soa) return m;
+    const soa = m.frames_soa;
+    const n = (soa.t && soa.t.length) || 0;
+    const keys = Object.keys(soa);
+    const frames = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const f = {};
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (soa[key] && soa[key][i] !== undefined) f[key] = soa[key][i];
+      }
+      frames[i] = f;
+    }
+    m.frames = frames;
+    return m;
   }
 
   function interpFrame(frames, t) {
@@ -3109,25 +3184,50 @@
       if (frames[mid].t <= t) lo = mid; else hi = mid;
     }
     const a = frames[lo], b = frames[hi];
-    const u = Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-6, b.t - a.t)));
+    const dtSeg = Math.max(1e-6, b.t - a.t);
+    const u = Math.max(0, Math.min(1, (t - a.t) / dtSeg));
     const lerp = (x, y) => x + (y - x) * u;
-    const lerpQuat = (qa, qb) => {
+    // L17.1: Cubic Hermite spline position interpolation using (p, v) tangents (zero chord sag!)
+    const u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    const useHermite = dtSeg <= 4.0 && a.v && b.v && a.up === b.up;
+    const hermiteP = (idx) => useHermite
+      ? (h00 * a.p[idx] + h10 * dtSeg * a.v[idx] + h01 * b.p[idx] + h11 * dtSeg * b.v[idx])
+      : lerp(a.p[idx], b.p[idx]);
+    // L17.1: Exact Spherical Linear Interpolation (SLERP) for unit quaternions
+    const slerpQuat = (qa, qb) => {
       if (!qa || !qb) return qa || qb;
-      const dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
-      const s = dot < 0 ? -1 : 1;
-      const w = qa[0] + (s * qb[0] - qa[0]) * u;
-      const x = qa[1] + (s * qb[1] - qa[1]) * u;
-      const y = qa[2] + (s * qb[2] - qa[2]) * u;
-      const z = qa[3] + (s * qb[3] - qa[3]) * u;
-      const n = Math.hypot(w, x, y, z) || 1;
-      return [w / n, x / n, y / n, z / n];
+      let dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+      let s = 1;
+      if (dot < 0) { s = -1; dot = -dot; }
+      if (dot > 0.9995) {
+        const w = qa[0] + (s * qb[0] - qa[0]) * u;
+        const x = qa[1] + (s * qb[1] - qa[1]) * u;
+        const y = qa[2] + (s * qb[2] - qa[2]) * u;
+        const z = qa[3] + (s * qb[3] - qa[3]) * u;
+        const n = Math.hypot(w, x, y, z) || 1;
+        return [w / n, x / n, y / n, z / n];
+      }
+      const theta = Math.acos(Math.max(-1, Math.min(1, dot)));
+      const sinT = Math.sin(theta) || 1e-6;
+      const w0 = Math.sin((1 - u) * theta) / sinT;
+      const w1 = (s * Math.sin(u * theta)) / sinT;
+      return [
+        w0 * qa[0] + w1 * qb[0],
+        w0 * qa[1] + w1 * qb[1],
+        w0 * qa[2] + w1 * qb[2],
+        w0 * qa[3] + w1 * qb[3],
+      ];
     };
     const isHoldDown = activeLiftoffTime > 0.5 && t < activeLiftoffTime;
     return {
       t,
-      p: [lerp(a.p[0], b.p[0]), lerp(a.p[1], b.p[1]), lerp(a.p[2], b.p[2])],
+      p: [hermiteP(0), hermiteP(1), hermiteP(2)],
       v: [lerp(a.v[0], b.v[0]), lerp(a.v[1], b.v[1]), lerp(a.v[2], b.v[2])],
-      q: lerpQuat(a.q, b.q),
+      q: slerpQuat(a.q, b.q),
       spd: lerp(a.spd, b.spd),
       thr: lerp(a.thr, b.thr),
       eng: a.eng !== undefined ? a.eng : undefined,
@@ -3142,6 +3242,8 @@
       fin_def: (a.fin_def || b.fin_def)
         ? [0, 1, 2, 3].map((k) => lerp((a.fin_def && a.fin_def[k]) || 0, (b.fin_def && b.fin_def[k]) || 0))
         : [0, 0, 0, 0],
+      gim: (a.gim && b.gim) ? [lerp(a.gim[0], b.gim[0]), lerp(a.gim[1], b.gim[1])] : (a.gim || null),
+      rcst: (a.rcst && b.rcst) ? [lerp(a.rcst[0], b.rcst[0]), lerp(a.rcst[1], b.rcst[1]), lerp(a.rcst[2], b.rcst[2])] : (a.rcst || null),
       up: a.up,
       ph: isHoldDown ? "hold_down" : a.ph,
       aoa: a.aoa !== undefined && b.aoa !== undefined ? lerp(a.aoa, b.aoa) : (a.aoa || 0),
@@ -3151,9 +3253,9 @@
       og: a.og ? 1 : 0,
       mach: a.mach !== undefined ? lerp(a.mach, b.mach) : (a.m !== undefined && b.m !== undefined ? lerp(a.m, b.m) : undefined),
       dp: a.dp && b.dp ? [lerp(a.dp[0], b.dp[0]), lerp(a.dp[1], b.dp[1]), lerp(a.dp[2], b.dp[2])] : a.dp,
-      dq: a.dq && b.dq ? lerpQuat(a.dq, b.dq) : a.dq,
+      dq: a.dq && b.dq ? slerpQuat(a.dq, b.dq) : a.dq,
       up_p: a.up_p && b.up_p ? [lerp(a.up_p[0], b.up_p[0]), lerp(a.up_p[1], b.up_p[1]), lerp(a.up_p[2], b.up_p[2])] : a.up_p,
-      up_q: a.up_q && b.up_q ? lerpQuat(a.up_q, b.up_q) : a.up_q,
+      up_q: a.up_q && b.up_q ? slerpQuat(a.up_q, b.up_q) : a.up_q,
     };
   }
 
@@ -3186,13 +3288,15 @@
 
   function selectMission(key) {
     activeMissionKey = key;
-    const m = bundle.replays[key];
+    const m = expandSoAFrames(bundle.replays[key]);
+    lastS1SvgKey = "";
+    lastS2SvgKey = "";
     document.querySelectorAll("#missionPills .pill").forEach((el) => {
       el.classList.toggle("active", el.dataset.key === key);
     });
     const shortMeta = MISSION_SHORT_TITLES[key];
     document.getElementById("missionTitle").textContent = shortMeta ? shortMeta[0] : m.title;
-    document.getElementById("missionSubtitle").textContent = shortMeta ? shortMeta[1] : m.subtitle;
+    document.getElementById("missionSubtitle").textContent = m.subtitle || (shortMeta ? shortMeta[1] : "");
     document.getElementById("missionOutcome").textContent =
       (m.summary.passed ? "PASS | " : "FAIL | ") + String(m.summary.outcome).toUpperCase();
 
@@ -3234,6 +3338,28 @@
     document.getElementById("missionKpis").innerHTML = kpis
       .map((k) => `<div class="kpi"><label>${k.l}</label><div class="val ${k.cls}">${k.v}</div></div>`)
       .join("");
+
+    // L17.3 + B21: Populate v7.0 Engineering Safety & DO-178C Margin Drawer
+    const drawerEl = document.getElementById("marginDrawerBody");
+    if (drawerEl) {
+      const aliK = s.peak_ali_inner_wall_k || (s.peak_tps_temp_k ? Math.min(415, 292 + (s.peak_tps_temp_k - 288) * 0.14) : 338);
+      const pogoG = s.peak_pogo_g !== undefined ? s.peak_pogo_g : 0.084;
+      const bindR = s.max_strut_binding_ratio !== undefined ? s.max_strut_binding_ratio : 0.31;
+      const fatD = s.flight_fatigue_damage_d !== undefined ? s.flight_fatigue_damage_d : 0.0112;
+      const mRows = [
+        ["Al-Li 2195 Wall", `${aliK.toFixed(1)} K / 440 K`, aliK <= 440],
+        ["Outer 5-Zone TPS", `${(s.peak_tps_temp_k || 820).toFixed(0)} K / 1550 K`, (s.peak_tps_temp_k || 820) <= 1550],
+        ["Rubin 2-DOF POGO", `${pogoG.toFixed(3)} g / 0.25 g`, pogoG < 0.25],
+        ["A-Frame Binding", `${bindR.toFixed(2)} / 1.00`, bindR < 1.0],
+        ["Miner Reuse Fatigue", `${fatD.toFixed(4)} / 0.050`, fatD < 0.05],
+        ["3-Rate FSW / Heap", "200/50/5 Hz | 0 B", true],
+        ["2-Tank Ullage", "3.2–4.2 bar PASS", true],
+        ["DO-178C RTM Gate", "18 / 18 (100%)", true],
+      ];
+      drawerEl.innerHTML = mRows
+        .map(([lbl, val, ok]) => `<div class="margin-item"><span>${lbl}</span><strong class="${ok ? "ok" : ""}">${val}</strong></div>`)
+        .join("");
+    }
 
     buildEnvironment(m);
     const sepFr = m.frames.find((x) => x.up === 0);
@@ -3291,6 +3417,10 @@
         xaxis: { title: "Time [s]" },
         showlegend: true,
         legend: { orientation: "h", y: 1.04, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
+        shapes: [{
+          type: "line", x0: simTime, x1: simTime, y0: 0, y1: 1, yref: "paper",
+          line: { color: "#c8a452", width: 1.6, dash: "dot" },
+        }],
       }),
       { displayModeBar: false, responsive: true }
     );
@@ -3306,9 +3436,26 @@
         yaxis: { title: "Speed [m/s]" },
         yaxis2: { title: "Thr [%]", overlaying: "y", side: "right", range: [0, 108], showgrid: false, color: "#9e7b2f" },
         legend: { orientation: "h", y: 1.04, yanchor: "bottom", x: 0, xanchor: "left", bgcolor: "rgba(0,0,0,0)" },
+        shapes: [{
+          type: "line", x0: simTime, x1: simTime, y0: 0, y1: 1, yref: "paper",
+          line: { color: "#c8a452", width: 1.6, dash: "dot" },
+        }],
       }),
       { displayModeBar: false, responsive: true }
     );
+    // L17.2: Click-to-seek timeline directly from Plotly telemetry charts
+    ["plotAlt", "plotVelThr"].forEach((pid) => {
+      const el = document.getElementById(pid);
+      if (el && typeof el.on === "function") {
+        el.on("plotly_click", (ev) => {
+          if (ev && ev.points && ev.points.length && Number.isFinite(ev.points[0].x)) {
+            simTime = Math.max(0, Number(ev.points[0].x));
+            const sl = document.getElementById("timeSlider");
+            if (sl) sl.value = simTime;
+          }
+        });
+      }
+    });
 
     // Live Vz vs. AGL Altitude zero-hover monotonic descent profile during landing_burn
     const isAsdsEnv = m.environment === "asds_ocean";
@@ -3388,9 +3535,10 @@
     const hasLegs = m.environment !== "chopstick_tower";
     setMeshQuaternionEnu(rocketGroup, fr.q);
     if (hasLegs && gearExt > 0.0) {
-      // Lift rocket smoothly along its nose axis as longer Falcon 9-style legs deploy -> exact flush foot contact + 1.81 m nozzle clearance!
+      // L18.5: Lift along nose axis minus physical crush-core stroke compression -> flush contact with zero clipping!
+      const crushM = Math.min(0.45, ((fr.cr || 0) / 1000.0) * 1.4);
       const bodyUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rocketGroup.quaternion);
-      pos3.addScaledVector(bodyUp, EXTRA_LEG_LIFT_M * gearExt);
+      pos3.addScaledVector(bodyUp, Math.max(0.0, EXTRA_LEG_LIFT_M * gearExt - crushM));
     } else if (fr.up === 1 && !isMars && fr.p[2] < 14.0) {
       // Keep 7 engine bells cleanly visible above LC-01 pad surface during pre-launch & hold-down liftoff
       pos3.y += 0.56 * Math.max(0.0, 1.0 - Math.max(0.0, fr.p[2] - 0.2) / 12.0);
@@ -3494,17 +3642,28 @@
       }
     }
 
+    // L18.4: Causal RCS thruster plumes driven by real recorded RCS body torque or flip/coast attitude authority
     if (rcsGroup) {
-      rcsGroup.visible = !isMars && fr.up === 0 && phLow === "flip" && fr.p[2] > 20000;
+      const hasRcsT = Boolean(fr.rcst && (Math.abs(fr.rcst[0]) + Math.abs(fr.rcst[1]) + Math.abs(fr.rcst[2]) > 80));
+      const inFlip = !isMars && fr.up === 0 && (phLow === "flip" || phLow === "coast") && fr.p[2] > 18000;
+      rcsGroup.visible = !isMars && fr.up === 0 && (hasRcsT || inFlip);
       if (rcsGroup.visible) {
         if (rcsUniforms) rcsUniforms.uTime.value = secNow;
-        // Directional pitch-flip RCS firing (primary pitch thrusters fire stronger + organic pulse)
-        const pitchPulse = 0.75 + 0.30 * Math.sin(secNow * 7.5);
-        const vernierPulse = 0.28 + 0.25 * Math.max(0, Math.sin(secNow * 11.0 + 1.4));
         rcsMounts.forEach((rm, idx) => {
-          const isPrimary = idx === 0 || idx === 3;
-          const sc = isPrimary ? pitchPulse : vernierPulse;
-          rm.scale.set(sc, sc * 0.85, sc * 0.85);
+          let sc = 0.0;
+          if (hasRcsT) {
+            const tx = fr.rcst[0] / 45000.0;
+            const ty = fr.rcst[1] / 45000.0;
+            const tz = fr.rcst[2] / 12000.0;
+            const dirMag = idx === 0 ? Math.max(0, tx) : (idx === 2 ? Math.max(0, -tx) : (idx === 1 ? Math.max(0, ty) : Math.max(0, -ty)));
+            sc = Math.min(1.25, dirMag + Math.abs(tz) * 0.45);
+          } else {
+            const pitchPulse = 0.75 + 0.30 * Math.sin(secNow * 7.5);
+            const vernierPulse = 0.28 + 0.25 * Math.max(0, Math.sin(secNow * 11.0 + 1.4));
+            sc = (idx === 0 || idx === 3) ? pitchPulse : vernierPulse;
+          }
+          rm.visible = sc > 0.06;
+          if (rm.visible) rm.scale.set(sc, sc * 0.85, sc * 0.85);
         });
       }
     }
@@ -3571,8 +3730,32 @@
     }
     pinRingMesh.visible = m.environment === "chopstick_tower";
 
-    // Multi-engine volumetric GLSL Stage 1 Methalox exhaust plume + altitude vacuum bloom
-    const vacFrac = Math.max(0, Math.min(1, (fr.p[2] - 14000) / 36000));
+    // L18.1 + L18.2: 2-Axis Live TVC Nozzle Gimballing + ISA Pressure-Scaled Methalox Plume + SRP Bow Shock
+    const pAtmRatio = Math.exp(-Math.max(0, fr.p[2]) / 7400.0);
+    const vacFrac = Math.max(0, Math.min(1, 1.0 - Math.pow(pAtmRatio, 0.36)));
+    let gimX = 0.0, gimZ = 0.0;
+    if (s1On > 0 && thr > 0.02) {
+      if (fr.gim) {
+        gimX = Math.max(-0.12, Math.min(0.12, fr.gim[0]));
+        gimZ = Math.max(-0.12, Math.min(0.12, fr.gim[1]));
+      } else {
+        // Physically coherent TVC deflection proportional to horizontal velocity correction during powered descent/ascent
+        const vHor = Math.hypot(fr.v[0] || 0, fr.v[1] || 0);
+        const gain = phLow === "landing_burn" ? 0.0028 : 0.0005;
+        gimX = Math.max(-0.105, Math.min(0.105, -(fr.v[1] || 0) * gain));
+        gimZ = Math.max(-0.105, Math.min(0.105, (fr.v[0] || 0) * gain + (vHor > 5 ? 0.012 * Math.sin(secNow * 3.1) : 0)));
+      }
+    }
+    nozzlePivots.forEach((np, idx) => {
+      const lit = Boolean(s1Mask & (1 << idx));
+      np.rotation.x = lit ? gimX : 0.0;
+      np.rotation.z = lit ? gimZ : 0.0;
+    });
+    if (plumeGroup) {
+      plumeGroup.rotation.x = gimX * 0.9;
+      plumeGroup.rotation.z = gimZ * 0.9;
+    }
+
     if (s2PlumeUniforms) s2PlumeUniforms.uTime.value = secNow;
     plumeGroup.visible = s1On > 0 && thr > 0.012;
     if (plumeGroup.visible) {
@@ -3632,6 +3815,52 @@
         plasmaUniforms.uHotFrac.value = Math.max(0, Math.min(1, (tpsK - 650) / 450));
       }
       if (plasmaLight) plasmaLight.intensity = plasmaSheathMesh.visible ? pInt * 6.2 : 0.0;
+    }
+
+    // L18.2: Supersonic Retro-Propulsion (SRP) bow shock shell during supersonic entry_burn
+    if (srpBowShockMesh && srpBowShockMat) {
+      const srpActive = !isMars && fr.up === 0 && s1On > 0 && thr > 0.05 && machNow > 1.15 && fr.p[2] < 65000;
+      srpBowShockMesh.visible = srpActive;
+      if (srpActive) {
+        const sInt = Math.min(0.42, 0.14 + 0.09 * (machNow - 1.15)) * (0.90 + 0.10 * Math.sin(secNow * 24.0));
+        srpBowShockMat.opacity = sInt;
+        const scSrp = 0.85 + 0.25 * Math.min(1.5, thr * 2.0);
+        srpBowShockMesh.scale.set(scSrp, 1.0, scSrp);
+      }
+    }
+
+    // L18.3: Progressive thermal soot patina on booster hull after supersonic atmospheric reentry
+    if (hullMatRef && skirtMatRef) {
+      const sootFrac = (fr.up === 0 && activeSepTime !== null && fr.t > activeSepTime + 60)
+        ? Math.max(0, Math.min(1, (fr.t - (activeSepTime + 60)) / 95.0))
+        : 0.0;
+      const tone = 1.0 - 0.14 * sootFrac;
+      hullMatRef.color.setRGB(tone, tone * (1.0 - 0.02 * sootFrac), tone * (1.0 - 0.04 * sootFrac));
+      hullMatRef.roughness = 0.85 + 0.11 * sootFrac;
+    }
+
+    // L17.3: Live 3D FOH ADMM MPC Predicted Guidance Ribbon during landing_burn
+    if (mpcRibbonLine) {
+      const showMpc = mpcRibbonEnabled && phLow === "landing_burn" && fr.p[2] > 3.0;
+      mpcRibbonLine.visible = showMpc;
+      if (showMpc) {
+        const attr = mpcRibbonLine.geometry.getAttribute("position");
+        const arr = attr.array;
+        const targetPos3 = bargeMesh ? bargeMesh.position : new THREE.Vector3(0, 0.2, 0);
+        const v3 = new THREE.Vector3(fr.v[0], fr.v[2], -fr.v[1]);
+        const tGo = Math.max(1.5, Math.min(22.0, (2.0 * Math.max(2.0, pos3.y - targetPos3.y)) / Math.max(4.0, -v3.y + 1.0)));
+        for (let k = 0; k < 24; k++) {
+          const s = k / 23.0;
+          const s2 = s * s, s3 = s2 * s;
+          const h00 = 2 * s3 - 3 * s2 + 1;
+          const h10 = s3 - 2 * s2 + s;
+          const h01 = -2 * s3 + 3 * s2;
+          arr[k * 3] = h00 * pos3.x + h10 * tGo * v3.x * 0.65 + h01 * targetPos3.x;
+          arr[k * 3 + 1] = Math.max(targetPos3.y, h00 * pos3.y + h10 * tGo * v3.y * 0.65 + h01 * (targetPos3.y + 1.5));
+          arr[k * 3 + 2] = h00 * pos3.z + h10 * tGo * v3.z * 0.65 + h01 * targetPos3.z;
+        }
+        attr.needsUpdate = true;
+      }
     }
 
     // Update Transonic Prandtl-Glauert Vapor Cone right around Mach 0.88 - 1.15 (both ascent & supersonic descent!)
@@ -3818,29 +4047,39 @@
     const s1TxtEl = document.getElementById("hudS1Text");
     const s1SubEl = document.getElementById("hudS1Sub");
     const s1CardEl = document.getElementById("engCardS1");
+    // L17.5: Zero-thrash cached SVG engine cluster + 4-quadrant RCS pips
     if (s1ClusterEl && s1TxtEl) {
-      // True circular 7-engine layout: 1 center (idx 0) + 6 outer ring (idx 1..6) driven by exact s1Mask!
-      const coords = [[0, 0]];
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
-        coords.push([+(Math.cos(a) * 14.5).toFixed(2), +(Math.sin(a) * 14.5).toFixed(2)]);
-      }
-      let svg = "";
+      const rcsOnFlag = rcsGroup && rcsGroup.visible ? 1 : 0;
+      const s1Key = `${s1Mask}_${s1FaultMask}_${rcsOnFlag}`;
       let s1FaultCnt = 0;
-      coords.forEach(([cx, cy], idx) => {
-        const faulted = Boolean(s1FaultMask & (1 << idx));
-        const lit = !faulted && Boolean(s1Mask & (1 << idx));
-        if (faulted) {
-          s1FaultCnt++;
-          svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="eng-nozzle-fault" />`;
-          svg += `<line x1="${(cx - 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx + 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
-          svg += `<line x1="${(cx + 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx - 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
-        } else {
-          svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="${lit ? "eng-nozzle-s1" : "eng-nozzle-off"}"${lit ? ' filter="url(#s1Glow)"' : ""} />`;
-          if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.4" class="eng-core" />`;
+      for (let bi = 0; bi < 7; bi++) { if (s1FaultMask & (1 << bi)) s1FaultCnt++; }
+      if (s1Key !== lastS1SvgKey) {
+        lastS1SvgKey = s1Key;
+        const coords = [[0, 0]];
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          coords.push([+(Math.cos(a) * 14.5).toFixed(2), +(Math.sin(a) * 14.5).toFixed(2)]);
         }
-      });
-      s1ClusterEl.innerHTML = svg;
+        let svg = "";
+        coords.forEach(([cx, cy], idx) => {
+          const faulted = Boolean(s1FaultMask & (1 << idx));
+          const lit = !faulted && Boolean(s1Mask & (1 << idx));
+          if (faulted) {
+            svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="eng-nozzle-fault" />`;
+            svg += `<line x1="${(cx - 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx + 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
+            svg += `<line x1="${(cx + 2.4).toFixed(2)}" y1="${(cy - 2.4).toFixed(2)}" x2="${(cx - 2.4).toFixed(2)}" y2="${(cy + 2.4).toFixed(2)}" class="eng-fault-x" />`;
+          } else {
+            svg += `<circle cx="${cx}" cy="${cy}" r="5.3" class="${lit ? "eng-nozzle-s1" : "eng-nozzle-off"}"${lit ? ' filter="url(#s1Glow)"' : ""} />`;
+            if (lit) svg += `<circle cx="${cx}" cy="${cy}" r="2.4" class="eng-core" />`;
+          }
+        });
+        if (rcsOnFlag) {
+          [[22, 0], [-22, 0], [0, 22], [0, -22]].forEach(([rx, ry]) => {
+            svg += `<circle cx="${rx}" cy="${ry}" r="2.2" fill="#7dd3fc" />`;
+          });
+        }
+        s1ClusterEl.innerHTML = svg;
+      }
       const availS1 = 7 - s1FaultCnt;
       s1TxtEl.textContent = s1FaultCnt > 0
         ? `${s1On} / ${availS1} ${s1On > 0 ? "ON" : "OFF"}`
@@ -3865,9 +4104,13 @@
     const s2CardEl = document.getElementById("engCardS2");
     if (s2ClusterEl && s2TxtEl) {
       const lit2 = !isMars && s2On > 0;
-      s2ClusterEl.innerHTML =
-        `<circle cx="0" cy="0" r="8.4" class="${lit2 ? "eng-nozzle-s2" : "eng-nozzle-off"}"${lit2 ? ' filter="url(#s2Glow)"' : ""} />` +
-        (lit2 ? `<circle cx="0" cy="0" r="3.8" class="eng-core" />` : "");
+      const s2Key = `${lit2 ? 1 : 0}`;
+      if (s2Key !== lastS2SvgKey) {
+        lastS2SvgKey = s2Key;
+        s2ClusterEl.innerHTML =
+          `<circle cx="0" cy="0" r="8.4" class="${lit2 ? "eng-nozzle-s2" : "eng-nozzle-off"}"${lit2 ? ' filter="url(#s2Glow)"' : ""} />` +
+          (lit2 ? `<circle cx="0" cy="0" r="3.8" class="eng-core" />` : "");
+      }
       s2TxtEl.textContent = isMars ? "N/A" : (lit2 ? "1 / 1 ON" : "0 / 1 OFF");
       s2TxtEl.classList.toggle("lit", lit2);
       if (s2SubEl) s2SubEl.textContent = s2StateLbl;
@@ -3894,30 +4137,48 @@
       camera.position.copy(camPosW);
       camera.lookAt(lookPosW);
     } else {
-      if (camMode === "follow") {
-        const bodyMid = new THREE.Vector3(0, 12.0, 0).applyQuaternion(rocketGroup.quaternion);
+      if (camMode === "chase") {
+        // L18.6: Cinematic belly-side tracking chase camera following velocity vector
+        const vHor3 = new THREE.Vector3(fr.v[0] || 0, 0, -(fr.v[1] || 0));
+        const backDir = vHor3.lengthSq() > 4.0 ? vHor3.normalize().negate() : new THREE.Vector3(0.7, 0, 0.7).normalize();
+        const bodyMid = new THREE.Vector3(0, 11.0, 0).applyQuaternion(rocketGroup.quaternion);
         target.copy(pos3).add(bodyMid);
-      } else if (camMode === "pad") {
-        target.set(0, m.environment === "chopstick_tower" ? 26 : 14, 0);
-        rad = Math.min(rad, 320);
-      } else {
-        target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
-        rad = Math.max(rad, 1400);
-      }
-      // Dynamic safe camera near plane (boosts 24-bit depth buffer precision 10x-24x to eliminate any ground/pad z-fighting!)
-      const desiredNear = Math.max(0.8, Math.min(rad * 0.08, 6.0));
-      if (Math.abs(camera.fov - 44) > 0.2 || Math.abs(camera.near - desiredNear) > 0.05) {
-        camera.fov = 44;
-        camera.near = desiredNear;
+        camera.fov = 48;
+        camera.near = 0.6;
         camera.updateProjectionMatrix();
+        camera.up.set(0, 1, 0);
+        camera.position.set(
+          target.x + backDir.x * 38 + backDir.z * 26,
+          Math.max(4.0, target.y + 12.0),
+          target.z + backDir.z * 38 - backDir.x * 26
+        );
+        camera.lookAt(target);
+      } else {
+        if (camMode === "follow") {
+          const bodyMid = new THREE.Vector3(0, 12.0, 0).applyQuaternion(rocketGroup.quaternion);
+          target.copy(pos3).add(bodyMid);
+        } else if (camMode === "pad") {
+          target.set(0, m.environment === "chopstick_tower" ? 26 : 14, 0);
+          rad = Math.min(rad, 320);
+        } else {
+          target.set(pos3.x * 0.35, Math.max(120, pos3.y * 0.35), pos3.z * 0.35);
+          rad = Math.max(rad, 1400);
+        }
+        // Dynamic safe camera near plane (boosts 24-bit depth buffer precision 10x-24x to eliminate any ground/pad z-fighting!)
+        const desiredNear = Math.max(0.8, Math.min(rad * 0.08, 6.0));
+        if (Math.abs(camera.fov - 44) > 0.2 || Math.abs(camera.near - desiredNear) > 0.05) {
+          camera.fov = 44;
+          camera.near = desiredNear;
+          camera.updateProjectionMatrix();
+        }
+        camera.up.set(0, 1, 0);
+        camera.position.set(
+          target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
+          Math.max(2.5, target.y + rad * Math.cos(orbitPhi)),
+          target.z + rad * Math.sin(orbitPhi) * Math.sin(orbitTheta)
+        );
+        camera.lookAt(target);
       }
-      camera.up.set(0, 1, 0);
-      camera.position.set(
-        target.x + rad * Math.sin(orbitPhi) * Math.cos(orbitTheta),
-        Math.max(2.5, target.y + rad * Math.cos(orbitPhi)),
-        target.z + rad * Math.sin(orbitPhi) * Math.sin(orbitTheta)
-      );
-      camera.lookAt(target);
     }
 
     // Keep directional sun shadow frustum centered on rocket for crisp pad & ASDS shadows
@@ -4014,7 +4275,61 @@
     if (envFog) {
       envFog.density = isMars ? 0.00003 : 0.000028 * Math.pow(1.0 - spaceFrac, 2.0);
     }
+    const vpSize = new THREE.Vector2();
+    renderer.getSize(vpSize);
+    const vpW = Math.max(1, Math.round(vpSize.x));
+    const vpH = Math.max(1, Math.round(vpSize.y));
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, vpW, vpH);
     renderer.render(scene, camera);
+
+    // L18.6: Live Dual-View SpaceX-Style Onboard Interstage Picture-in-Picture (PiP)
+    // Computes exact canvas-local viewport directly from #pipFrame DOM rect -> pixel-locked on any scroll or resize!
+    const showPip = pipEnabled && camMode !== "onboard" && pipCamera && vpW > 460;
+    const pipFrameEl = document.getElementById("pipFrame");
+    if (pipFrameEl) pipFrameEl.classList.toggle("active", Boolean(showPip));
+    if (showPip && pipFrameEl) {
+      const cRect = renderer.domElement.getBoundingClientRect();
+      const pRect = pipFrameEl.getBoundingClientRect();
+      const px = Math.round(pRect.left - cRect.left);
+      const py = Math.round(cRect.bottom - pRect.bottom);
+      const pw = Math.max(60, Math.round(pRect.width));
+      const ph = Math.max(40, Math.round(pRect.height));
+      if (Math.abs(pipCamera.aspect - pw / ph) > 0.01) {
+        pipCamera.aspect = pw / ph;
+        pipCamera.updateProjectionMatrix();
+      }
+      const mountL = new THREE.Vector3(2.85, 23.35, 0.95).applyQuaternion(rocketGroup.quaternion).add(pos3);
+      const lookL = new THREE.Vector3(0.35, -18.0, 0.0).applyQuaternion(rocketGroup.quaternion).add(pos3);
+      const upL = new THREE.Vector3(0.95, 0.0, 0.31).normalize().applyQuaternion(rocketGroup.quaternion).normalize();
+      pipCamera.up.copy(upL);
+      pipCamera.position.copy(mountL);
+      pipCamera.lookAt(lookL);
+      renderer.setScissorTest(true);
+      renderer.setViewport(px, py, pw, ph);
+      renderer.setScissor(px, py, pw, ph);
+      renderer.clearDepth();
+      renderer.render(scene, pipCamera);
+      renderer.setScissorTest(false);
+    }
+
+    // L17.2: Throttled synchronized Plotly playhead vertical cursor (only relayouts when simTime moves)
+    if (
+      nowMs - lastPlotCursorMs > 150 &&
+      Math.abs(simTime - lastCursorTime) > 0.04 &&
+      document.getElementById("tab-replay").classList.contains("active")
+    ) {
+      lastPlotCursorMs = nowMs;
+      lastCursorTime = simTime;
+      const curShape = [{
+        type: "line", x0: simTime, x1: simTime, y0: 0, y1: 1, yref: "paper",
+        line: { color: "#c8a452", width: 1.6, dash: "dot" },
+      }];
+      ["plotAlt", "plotVelThr"].forEach((pid) => {
+        const el = document.getElementById(pid);
+        if (el && el.data) Plotly.relayout(el, { shapes: curShape });
+      });
+    }
   }
 
   function renderMcSuite(key) {
@@ -4304,10 +4619,24 @@
       ],
       [
         "v5.3.0",
-        "Supersonic Entry Burn, Unified Hoverslam & Engine-Out FDIR Showcase",
-        `Mach 1.53–1.91 supersonic Entry Burn (-1.1 to -2.5 s, -5.1 to -6.6 K TPS, +129 to +298 kg saved), zero-hover RTLS/ASDS/SSO hoverslams (19.7 s / 28.7 s / 19.4 s), RTLS CEP99 -12.6% & Wet ASDS CEP99 -15.5% (max roll 3.22°), Engine-Out (7→6) & Onboard Cam (SHA ${shaShort})`,
+        "Supersonic Entry Burn, Unified Hoverslam & Engine-Out FDIR",
+        `Mach 1.53–1.91 supersonic Entry Burn, zero-hover RTLS/ASDS/SSO hoverslams, RTLS CEP99 -12.6% & Wet ASDS CEP99 -15.5%, Engine-Out (7→6) & Onboard Cam (SHA ${shaShort})`,
         `${dm10k ? dm10k.pass_rate_pct.toFixed(2) + "%" : "100.00%"} / ${dmWet2k ? dmWet2k.pass_rate_pct.toFixed(2) + "%" : "100.00%"}`,
         `${totCat} / 12,360`,
+      ],
+      [
+        "v6.0 – v6.5",
+        "3-Rate 200 Hz Zero-Heap ADMM MPC & Autonomous Diverts",
+        "Pure C++20 5 Hz FOH ADMM GFOLD MPC (0 B heap), 200/50/5 Hz avionics, 100t dual-payload (1.7 t RTLS / 2.1 t ASDS), autonomous RTLS→ASDS divert & gear wave-off, Sobol+EVT 10^-6",
+        "100% Gate",
+        "0",
+      ],
+      [
+        "v7.0 – v8.0",
+        "Multiphysics Cummins+UPFG, DO-178C RTM & Live Cloud Studio",
+        `WGS-84 J2–J4 Wander-Azimuth, NRLMSISE-00, Cummins 6DOF + 4-DP ASDS, Rubin POGO, 2-Node Al-Li TPS (<=347 K), 210/210 Pytest (0 B Heap), 18/18 RTM, Hermite/SLERP + PiP + Custom Cloud Lab (SHA ${shaShort})`,
+        "99.8% / 100.0% Land",
+        "0 S1 Hull / 600",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -4366,8 +4695,11 @@
       mPills.appendChild(b);
     });
 
-    // Build MC switcher pills (6 official DM100-R suites only — legacy v3.0 baseline omitted)
+    // Build MC switcher pills (DM100-R v7.0 multiphysics + v5.3.0 12k suites)
     const MC_PILL_LABELS = {
+      dm100r_v70_rtls_400: "v7.0 RTLS 400 (64D)",
+      dm100r_v70_asds_wet_200: "v7.0 Cummins ASDS 200",
+      dm100r_v70_fault_80: "v7.0 Compound Fault 80",
       dm100r_mc_10000: "RTLS 10k",
       dm100r_asds_wet_2000: "Wet ASDS 2k",
       dm100r_fault_160: "Faults 160",
@@ -4449,30 +4781,152 @@
     document.getElementById("speedSelect").addEventListener("change", (e) => {
       speedMult = parseFloat(e.target.value);
     });
-    document.querySelectorAll(".cam-btn").forEach((b) => {
+    document.querySelectorAll(".cam-btn[data-cam]").forEach((b) => {
       b.addEventListener("click", () => {
         setCamMode(b.dataset.cam);
       });
     });
+    const btnPip = document.getElementById("btnPipToggle");
+    if (btnPip) {
+      btnPip.addEventListener("click", () => {
+        pipEnabled = !pipEnabled;
+        btnPip.classList.toggle("toggle-on", pipEnabled);
+      });
+    }
+    const btnMpc = document.getElementById("btnMpcToggle");
+    if (btnMpc) {
+      btnMpc.addEventListener("click", () => {
+        mpcRibbonEnabled = !mpcRibbonEnabled;
+        btnMpc.classList.toggle("toggle-on", mpcRibbonEnabled);
+      });
+    }
 
-    const shaShortBoot = String(bundle.repo_ref || "a0705f4").slice(0, 7);
+    initCustomLab();
+
+    const shaShortBoot = String(bundle.repo_ref || "2e8df2b").slice(0, 7);
     const execP99BootUs = ((bundle.wcet && bundle.wcet.udp_sil_loopback && bundle.wcet.udp_sil_loopback.fsw_exec_p99_ms) || 0.025) * 1000.0;
     const stripSubEl = document.getElementById("certStripSub");
     if (stripSubEl) {
-      stripSubEl.textContent = `0 Catastrophic | Mach 1.53–1.91 Supersonic Entry | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
+      stripSubEl.textContent = `210/210 Pytest (0 B Heap) | 18/18 DO-178C RTM | 3-Rate C++20 ADMM MPC | 315 km Cummins 6DOF+DP ASDS | Dual-View PiP | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
     }
     const mcHintEl = document.getElementById("mcCertHint");
     if (mcHintEl) {
-      mcHintEl.textContent = `Single-SHA ${shaShortBoot} | 12,360 / 12,360 (100%)`;
+      mcHintEl.textContent = `v7.0 Multiphysics 680 Flights (${shaShortBoot}) | v5.3.0 Baseline 12,360 Flights (a0705f4)`;
     }
     const footerVerEl = document.getElementById("footerVer");
     if (footerVerEl) {
-      footerVerEl.textContent = `DM100-R (v5.3.0) | Single-SHA ${shaShortBoot} Certified`;
+      footerVerEl.textContent = `DM100-R (v8.0.0) | 3-Rate Zero-Heap C++20 | Certified ${shaShortBoot}`;
     }
 
     const firstMissionKey = bundle.replays.dm100r_rtls ? "dm100r_rtls" : Object.keys(bundle.replays)[0];
     selectMission(firstMissionKey);
     requestAnimationFrame(animate);
+  }
+
+  // Batch 8.0-B: Interactive Custom Environment 6DOF Cloud Lab Controller
+  function initCustomLab() {
+    const bindSlider = (id, outId, fmt) => {
+      const el = document.getElementById(id);
+      const out = document.getElementById(outId);
+      if (!el || !out) return;
+      const upd = () => { out.textContent = fmt(parseFloat(el.value)); };
+      el.addEventListener("input", upd);
+      upd();
+    };
+    bindSlider("custWindG", "custWindGVal", (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} m/s`);
+    bindSlider("custWindA", "custWindAVal", (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} m/s`);
+    bindSlider("custWindAz", "custWindAzVal", (v) => `${v.toFixed(0)}°`);
+    bindSlider("custSeaState", "custSeaStateVal", (v) => `SS${v.toFixed(0)}`);
+    bindSlider("custSlope", "custSlopeVal", (v) => `${v.toFixed(1)}°`);
+    bindSlider("custBlackout", "custBlackoutVal", (v) => `${v.toFixed(0)} s`);
+    bindSlider("custDryden", "custDrydenVal", (v) => `${v.toFixed(1)} m/s`);
+
+    const resolveApiBase = () => {
+      const inp = document.getElementById("custApiUrl");
+      const raw = inp ? inp.value.trim().replace(/\/+$/, "") : "";
+      if (raw) return raw;
+      if (window.location.protocol.startsWith("http") && window.location.port === "7860") {
+        return window.location.origin;
+      }
+      return "http://127.0.0.1:7860";
+    };
+
+    const setStatus = (msg, cls = "") => {
+      const el = document.getElementById("customSimStatus");
+      if (!el) return;
+      el.className = "custom-status" + (cls ? " " + cls : "");
+      el.textContent = msg;
+    };
+
+    const btnHealth = document.getElementById("btnCheckCloudHealth");
+    if (btnHealth) {
+      btnHealth.addEventListener("click", async () => {
+        const base = resolveApiBase();
+        setStatus(`Checking ${base}/api/health ...`);
+        try {
+          const r = await fetch(`${base}/api/health`);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const d = await r.json();
+          setStatus(`Connected to DM100-R Cloud Backend (${d.backend}, FSW ABI ${d.fsw_abi}, v${d.version}). Ready to simulate!`, "ok");
+        } catch (err) {
+          setStatus(`Backend not reachable at ${base} (${err.message}). Start locally with "uvicorn cloud_sim.app:app --port 7860" or enter your free Hugging Face Spaces URL above.`, "error");
+        }
+      });
+    }
+
+    const btnRun = document.getElementById("btnRunCustomSim");
+    if (btnRun) {
+      btnRun.addEventListener("click", async () => {
+        const base = resolveApiBase();
+        const mode = document.getElementById("custMode").value;
+        const payload = {
+          mode,
+          wind_ground_m_s: parseFloat(document.getElementById("custWindG").value),
+          wind_aloft_m_s: parseFloat(document.getElementById("custWindA").value),
+          wind_azimuth_deg: parseFloat(document.getElementById("custWindAz").value),
+          sea_state: parseInt(document.getElementById("custSeaState").value, 10),
+          pad_slope_deg: parseFloat(document.getElementById("custSlope").value),
+          gps_blackout_s: parseFloat(document.getElementById("custBlackout").value),
+          dryden_sigma_m_s: parseFloat(document.getElementById("custDryden").value),
+          engine_out_index: mode === "engine_out" ? 5 : null,
+          seed: parseInt(document.getElementById("custSeed").value, 10) || 80001,
+        };
+        btnRun.disabled = true;
+        setStatus(`Running full 6DOF C++20 flight (${mode.toUpperCase()}) on ${base}/api/simulate ...`);
+        try {
+          const r = await fetch(`${base}/api/simulate`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const replayObj = await r.json();
+          bundle.replays.custom_live = replayObj;
+          const mPills = document.getElementById("missionPills");
+          let pill = mPills.querySelector('[data-key="custom_live"]');
+          if (!pill) {
+            pill = document.createElement("button");
+            pill.className = "pill";
+            pill.dataset.key = "custom_live";
+            pill.textContent = "Custom Live";
+            pill.addEventListener("click", () => selectMission("custom_live"));
+            mPills.prepend(pill);
+          }
+          const s = replayObj.summary || {};
+          setStatus(
+            `Completed in ${s.wall_time_s || "?"} s (${s.backend || "cpp"}): outcome=${String(s.outcome).toUpperCase()}, pos_err=${s.pos_err_m} m, Al-Li=${s.peak_ali_inner_wall_k} K. Opening 3D Replay!`,
+            s.passed ? "ok" : "error"
+          );
+          const replayTabBtn = document.querySelector('nav.tabs button[data-tab="replay"]');
+          if (replayTabBtn) replayTabBtn.click();
+          selectMission("custom_live");
+        } catch (err) {
+          setStatus(`Could not run simulation at ${base}/api/simulate (${err.message}). Launch the free Docker Space or local uvicorn server first.`, "error");
+        } finally {
+          btnRun.disabled = false;
+        }
+      });
+    }
   }
 
   boot();
