@@ -3093,10 +3093,10 @@ private:
                             (legs_down == 4) ||
                             (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
                              legs_down >= 3 && min_grounded_stroke >= 0.02 && tilt_now <= 2.5) ||
-                            (is_asds_td && vehicle.use_v60_core_physics &&
-                             flags.use_hydraulic_lockout && octagrabber_engaged_ &&
-                             legs_down >= 2 && min_grounded_stroke >= 0.02 && tilt_now <= 2.0 &&
-                             spd <= 0.15 && rate <= 0.8);
+                            (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
+                             ((!is_asds_td) || octagrabber_engaged_) && legs_down >= 2 &&
+                             min_grounded_stroke >= 0.02 && tilt_now <= 2.0 && spd <= 0.15 &&
+                             rate <= 0.8);
                         const bool stable =
                             (!res.body_ground_collision) && on_deck_ok &&
                             (engine_throttle <= 1e-3) &&

@@ -2415,10 +2415,12 @@ class RtlsController3D:
                     1.0,
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
-                is_polar_gt = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
                 target_gt_deg = (
-                    (46.5 if self.gnc_v2.use_v65_smooth_gnc else 42.0)
-                    if (self.vehicle.use_v50_full_thermo_tvc and is_polar_gt)
+                    42.0
+                    if (
+                        self.vehicle.use_v50_full_thermo_tvc
+                        and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+                    )
                     else 38.5
                 )
                 target_gt = radians(target_gt_deg) * frac
@@ -2812,8 +2814,12 @@ class RtlsController3D:
                         a_wq = 1.0 - exp(-s.control_dt_s / 0.25)
                         self._w_qa_lr_filt += a_wq * (w_qa_lr_raw - self._w_qa_lr_filt)
                         w_qa_use = self._w_qa_lr_filt
+                        polar_bkt_sc = (
+                            0.35 if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0 else 1.0
+                        )
                         w_mach_bucket = (
-                            _smoothstep((mach_asc - 0.78) / 0.14)
+                            polar_bkt_sc
+                            * _smoothstep((mach_asc - 0.78) / 0.14)
                             * (1.0 - _smoothstep((mach_asc - 1.24) / 0.16))
                             * _smoothstep((q_pa - 14_000.0) / 6_000.0)
                         )

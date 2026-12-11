@@ -3438,10 +3438,9 @@ class MuJoCoPlant3D:
                                 and tilt_now <= 2.5
                             )
                             or (
-                                (deck_chk is not None)
-                                and self.vehicle.use_v60_core_physics
+                                self.vehicle.use_v60_core_physics
                                 and self.physics_v2.use_hydraulic_lockout
-                                and self._octagrabber_engaged
+                                and ((deck_chk is None) or self._octagrabber_engaged)
                                 and legs_down >= 2
                                 and min_grounded_stroke >= 0.02
                                 and tilt_now <= 2.0

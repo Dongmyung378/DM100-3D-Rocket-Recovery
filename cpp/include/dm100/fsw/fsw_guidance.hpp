@@ -3665,10 +3665,10 @@ private:
                     vehicle.main_propellant_kg - vehicle.ascent_separation_min_main_propellant_kg, 1.0
                 );
                 const double frac = clamp_val(1.0 - rem / tot_burn, 0.0, 1.0);
-                const bool is_polar_gt = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
                 const double target_gt_deg =
-                    (vehicle.use_v50_full_thermo_tvc && is_polar_gt)
-                        ? (gnc_v2.use_v65_smooth_gnc ? 46.5 : 42.0)
+                    (vehicle.use_v50_full_thermo_tvc &&
+                     std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0)
+                        ? 42.0
                         : 38.5;
                 const double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
@@ -4043,7 +4043,10 @@ private:
                         const double a_wq = 1.0 - std::exp(-s.control_dt_s / 0.25);
                         w_qa_lr_filt_ += a_wq * (w_qa_lr_raw - w_qa_lr_filt_);
                         w_qa_use = w_qa_lr_filt_;
+                        const double polar_bkt_sc =
+                            (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0) ? 0.35 : 1.0;
                         w_mach_bucket =
+                            polar_bkt_sc *
                             smoothstep((mach_asc - 0.78) / 0.14) *
                             (1.0 - smoothstep((mach_asc - 1.24) / 0.16)) *
                             smoothstep((q_pa - 14'000.0) / 6'000.0);

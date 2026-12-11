@@ -42,12 +42,12 @@ class GfoldAdmmConfig:
     glide_slope_max_deg: float = 65.0
     pad_margin_m: float = 2.0
     rho_u: float = 1.8
-    w_du: float = 0.06
-    w_lat_u: float = 0.05
+    w_du: float = 0.08
+    w_lat_u: float = 0.22
     w_z_quad: float = 0.03
     w_fuel_lin: float = 0.35
-    w_term_p_xy: float = 25.0
-    w_term_v_xy: float = 25.0
+    w_term_p_xy: float = 260.0
+    w_term_v_xy: float = 360.0
     horiz_aero_decay_gain: float = 0.35
     admm_iters_pass0: int = 55
     admm_iters_pass1: int = 30
@@ -292,8 +292,8 @@ class OnlineGfoldMpcAdmm3D:
         rho_u = self.cfg.rho_u
         tf2 = max(tf * tf, 1.0)
         rho_p = 4.0 / (tf2 * tf2)
-        wp_xy = self.cfg.w_term_p_xy * rho_u * 36.0 / (tf2 * tf2)
-        wv_xy = self.cfg.w_term_v_xy * rho_u * 12.0 / tf2
+        wp_xy = self.cfg.w_term_p_xy / tf2
+        wv_xy = self.cfg.w_term_v_xy
 
         h_xy = np.zeros((m, m), dtype=np.float64)
         h_z = np.zeros((m, m), dtype=np.float64)
@@ -401,8 +401,6 @@ class OnlineGfoldMpcAdmm3D:
 
         tan_gs = tan(radians(self.cfg.glide_slope_max_deg))
         total_iters = 0
-        lam_tp = [0.0, 0.0]
-        lam_tv = [0.0, 0.0]
         for pass_idx in range(2):
             a_min_k = np.array([t_min_n / max(float(m_nodes[k]), m_dry) for k in range(m)])
             a_max_k = np.array(
@@ -414,7 +412,6 @@ class OnlineGfoldMpcAdmm3D:
             max_it_pass = self.cfg.admm_iters_pass0 if pass_idx == 0 else self.cfg.admm_iters_pass1
             for it in range(max_it_pass):
                 total_iters += 1
-                max_term_err = 0.0
                 for ax in range(2):
                     rhs = np.zeros(m, dtype=np.float64)
                     for i in range(m):
@@ -425,20 +422,10 @@ class OnlineGfoldMpcAdmm3D:
                             )
                         rhs[i] = (
                             float(lin_xy_base[ax, i])
-                            - wp_xy * float(mp[n, i]) * lam_tp[ax]
-                            - wv_xy * float(mv[n, i]) * lam_tv[ax]
                             + rho_u * float(w[ax, i] - lam_u[ax, i])
                             + rho_p * gs_r
                         )
                     u[ax, :] = self._cholesky_solve(l_xy, rhs)
-                    ep_u = float(p_free[ax, n])
-                    ev_u = float(v_free[ax, n]) - float(v_targ[ax])
-                    for j in range(m):
-                        ep_u += float(mp[n, j]) * float(u[ax, j])
-                        ev_u += float(mv[n, j]) * float(u[ax, j])
-                    lam_tp[ax] = _clamp(lam_tp[ax] + ep_u, -400.0, 400.0)
-                    lam_tv[ax] = _clamp(lam_tv[ax] + ev_u, -80.0, 80.0)
-                    max_term_err = max(max_term_err, max(abs(ep_u), abs(ev_u)))
 
                 rhs_z = np.zeros(m, dtype=np.float64)
                 for i in range(m):
@@ -504,7 +491,7 @@ class OnlineGfoldMpcAdmm3D:
                     lam_p[1, k] += pk1 - sp_new[1]
                     lam_p[2, k] += pk2 - sp_new[2]
 
-                if it >= 12 and max_prim_u < 1.5e-2 and max_dual_u < 1.5e-2 and max_term_err < 5e-2:
+                if it >= 12 and max_prim_u < 1.5e-2 and max_dual_u < 1.5e-2:
                     break
 
             m_nodes[0] = m0
@@ -661,6 +648,7 @@ class OnlineGfoldMpcAdmm3D:
 
         best: GfoldAdmmSolution | None = None
         best_score = 1e18
+        best_xy_err = 1e18
         max_it = 0
 
         def _try(
@@ -671,7 +659,7 @@ class OnlineGfoldMpcAdmm3D:
             wpen: float,
             mdeck: bool,
         ) -> None:
-            nonlocal best, best_score, max_it
+            nonlocal best, best_score, best_xy_err, max_it
             sol_i, it_i, xy_err = self._solve_fixed_tf(
                 tf_v,
                 time_s,
@@ -695,10 +683,11 @@ class OnlineGfoldMpcAdmm3D:
             if it_i > max_it:
                 max_it = it_i
             if sol_i is not None:
-                sc = sol_i.fuel_burned_kg + wpen + 18.0 * xy_err + 3.0 * xy_err * xy_err
+                sc = sol_i.fuel_burned_kg + wpen + 8.0 * xy_err
                 if best is None or sc < best_score:
                     best = sol_i
                     best_score = sc
+                    best_xy_err = xy_err
 
         if use_probes and deck_probes is not None:
             w_sync = max(0.0, float(wave_sync_weight))
@@ -720,7 +709,11 @@ class OnlineGfoldMpcAdmm3D:
             tf_c = _clamp(0.50 * tf_pred + 0.50 * t_kin, tf_lo, tf_hi)
             _try(tf_c, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             if best is not None:
-                tf_nbr = _clamp(tf_c - 0.35, tf_lo, tf_hi)
+                tf_nbr = (
+                    _clamp(tf_c + 0.80, tf_lo, tf_hi)
+                    if best_xy_err > 1.0
+                    else _clamp(tf_c - 0.35, tf_lo, tf_hi)
+                )
                 if abs(tf_nbr - tf_c) > 0.10:
                     _try(tf_nbr, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             else:

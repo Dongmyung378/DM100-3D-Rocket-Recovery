@@ -41,12 +41,12 @@ struct GfoldAdmmConfigCpp {
     double glide_slope_max_deg{65.0};
     double pad_margin_m{2.0};
     double rho_u{1.8};
-    double w_du{0.06};
-    double w_lat_u{0.05};
+    double w_du{0.08};
+    double w_lat_u{0.22};
     double w_z_quad{0.03};
     double w_fuel_lin{0.35};
-    double w_term_p_xy{25.0};
-    double w_term_v_xy{25.0};
+    double w_term_p_xy{260.0};
+    double w_term_v_xy{360.0};
     double horiz_aero_decay_gain{0.35};
     int admm_iters_pass0{55};
     int admm_iters_pass1{30};
@@ -146,8 +146,7 @@ public:
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
                 const double score =
-                    cand.fuel_burned_kg + wave_pen + 18.0 * cand.term_pos_err_m +
-                    3.0 * cand.term_pos_err_m * cand.term_pos_err_m;
+                    cand.fuel_burned_kg + wave_pen + 8.0 * cand.term_pos_err_m;
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;
@@ -217,7 +216,9 @@ public:
                 try_tf(tf_c, p_zero, v_zero, n_up, 0.0);
                 // 1 fast fuel-refinement neighbor (0.08 ms) or fallback bracket
                 if (best.feasible) {
-                    const double tf_nbr = clamp_val(tf_c - 0.35, tf_lo, tf_hi);
+                    const double tf_nbr = (best.term_pos_err_m > 1.0)
+                                              ? clamp_val(tf_c + 0.80, tf_lo, tf_hi)
+                                              : clamp_val(tf_c - 0.35, tf_lo, tf_hi);
                     if (std::abs(tf_nbr - tf_c) > 0.10) {
                         try_tf(tf_nbr, p_zero, v_zero, n_up, 0.0);
                     }
@@ -522,13 +523,11 @@ private:
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
-        // Dimensionally invariant scaling: ||Mp[N]||^2 ~ tf^4/36, ||Mv[N]||^2 ~ tf^2/12
-        // so wp_xy*||Mp[N]||^2 == w_term_p_xy*rho_u and wv_xy*||Mv[N]||^2 == w_term_v_xy*rho_u
         const double rho_u = cfg.rho_u;
         const double tf2 = std::max(tf * tf, 1.0);
         const double rho_p = 4.0 / (tf2 * tf2);
-        const double wp_xy = cfg.w_term_p_xy * rho_u * 36.0 / (tf2 * tf2);
-        const double wv_xy = cfg.w_term_v_xy * rho_u * 12.0 / tf2;
+        const double wp_xy = cfg.w_term_p_xy / tf2;
+        const double wv_xy = cfg.w_term_v_xy;
 
         MatM H_xy{};
         MatM H_z{};
@@ -668,8 +667,6 @@ private:
 
         const double tan_gs = std::tan(deg2rad(cfg.glide_slope_max_deg));
         int total_iters = 0;
-        double lam_tp[2]{0.0, 0.0};
-        double lam_tv[2]{0.0, 0.0};
 
         // 5. Two outer sequential mass-linearization passes (L9.1)
         for (int pass = 0; pass < 2; ++pass) {
@@ -684,14 +681,11 @@ private:
             for (int it = 0; it < max_it_pass; ++it) {
                 ++total_iters;
 
-                // (a) u-update for x, y (Cholesky solve + Augmented Lagrangian terminal XY duals)
-                double max_term_err = 0.0;
+                // (a) u-update for x, y (Cholesky solve)
                 for (std::size_t ax = 0; ax < 2; ++ax) {
                     VecM rhs{};
                     for (std::size_t i = 0; i < kMs; ++i) {
-                        double val = lin_xy_base[ax][i] - wp_xy * Mp[kN][i] * lam_tp[ax] -
-                                     wv_xy * Mv[kN][i] * lam_tv[ax] +
-                                     rho_u * (w[ax][i] - lam_u[ax][i]);
+                        double val = lin_xy_base[ax][i] + rho_u * (w[ax][i] - lam_u[ax][i]);
                         double gs_r = 0.0;
                         for (int k = 1; k < kN; ++k) {
                             const auto ks = static_cast<std::size_t>(k);
@@ -700,15 +694,6 @@ private:
                         rhs[i] = val + rho_p * gs_r;
                     }
                     cholesky_solve(L_xy, rhs, u[ax]);
-                    double ep_u = p_free[ax][kN];
-                    double ev_u = v_free[ax][kN] - v_targ[ax];
-                    for (std::size_t j = 0; j < kMs; ++j) {
-                        ep_u += Mp[kN][j] * u[ax][j];
-                        ev_u += Mv[kN][j] * u[ax][j];
-                    }
-                    lam_tp[ax] = clamp_val(lam_tp[ax] + ep_u, -400.0, 400.0);
-                    lam_tv[ax] = clamp_val(lam_tv[ax] + ev_u, -80.0, 80.0);
-                    max_term_err = std::max(max_term_err, std::max(std::abs(ep_u), std::abs(ev_u)));
                 }
 
                 // (b) u-update for z (Cholesky + exact 2x2 Schur complement for terminal z, vz)
@@ -785,7 +770,7 @@ private:
                     }
                 }
 
-                if (it >= 12 && max_prim_u < 1.5e-2 && max_dual_u < 1.5e-2 && max_term_err < 5e-2) {
+                if (it >= 12 && max_prim_u < 1.5e-2 && max_dual_u < 1.5e-2) {
                     break;
                 }
             }
