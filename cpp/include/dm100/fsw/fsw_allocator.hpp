@@ -379,7 +379,10 @@ public:
                 eff_pitch = 2.0 * az * f_gain;
                 eff_roll = 4.0 * rc * f_gain;
             }
-            if (inp.use_v65_allocator) {
+            const bool use_v65_fin_qp =
+                inp.use_v65_allocator &&
+                (inp.sizing_thrust_n <= 1.0 || inp.dynamic_pressure_pa >= 1'800.0);
+            if (use_v65_fin_qp) {
                 // L9.3: Unified always-ON zero-heap 3x4 Fin Box QP with 10x roll priority,
                 // hinge/thermal stiffness weighting, and rate-slew protection (zero roll kick!)
                 const std::array<std::pair<double, double>, 4> base_b4{{
@@ -489,7 +492,7 @@ public:
                     clamp_val(ax_ret + d_roll, lo_x, hi_x),
                 };
             }
-            if (!inp.use_v65_allocator) {
+            if (!use_v65_fin_qp) {
                 fin_tau = tau0 + mul_bfin(fin_cmd);
             }
             fin_tau_for_rcs = fin_tau;

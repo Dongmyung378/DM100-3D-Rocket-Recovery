@@ -411,7 +411,10 @@ class PriorityControlAllocator3D:
                 eff_yaw = -2.0 * az * f_gain
                 eff_pitch = 2.0 * az * f_gain
                 eff_roll = 4.0 * rc * f_gain
-            if inp.use_v65_allocator:
+            use_v65_fin_qp = inp.use_v65_allocator and (
+                inp.sizing_thrust_n <= 1.0 or inp.dynamic_pressure_pa >= 1_800.0
+            )
+            if use_v65_fin_qp:
                 b_fin = b_mat[:, 0:4]
                 base_b4 = [(lo_y, hi_y), (lo_y, hi_y), (lo_x, hi_x), (lo_x, hi_x)]
                 feather_4 = np.array([ay_ret, ay_ret, ax_ret, ax_ret], dtype=np.float64)
@@ -497,7 +500,7 @@ class PriorityControlAllocator3D:
                     max(lo_x, min(hi_x, ax_ret - d_roll)),
                     max(lo_x, min(hi_x, ax_ret + d_roll)),
                 ]
-            if not inp.use_v65_allocator:
+            if not use_v65_fin_qp:
                 fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
             fin_tau_for_rcs = fin_tau.copy()
             if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:

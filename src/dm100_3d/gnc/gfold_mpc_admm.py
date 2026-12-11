@@ -683,7 +683,8 @@ class OnlineGfoldMpcAdmm3D:
             if it_i > max_it:
                 max_it = it_i
             if sol_i is not None:
-                sc = sol_i.fuel_burned_kg + wpen + 8.0 * xy_err
+                pos_w = 1.5 if mdeck else 8.0
+                sc = sol_i.fuel_burned_kg + wpen + pos_w * xy_err
                 if best is None or sc < best_score:
                     best = sol_i
                     best_score = sc

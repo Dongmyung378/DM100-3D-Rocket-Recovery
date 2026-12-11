@@ -145,8 +145,9 @@ public:
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
+                const double pos_w = req.moving_deck ? 1.5 : 8.0;
                 const double score =
-                    cand.fuel_burned_kg + wave_pen + 8.0 * cand.term_pos_err_m;
+                    cand.fuel_burned_kg + wave_pen + pos_w * cand.term_pos_err_m;
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;

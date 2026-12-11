@@ -6258,9 +6258,7 @@ private:
             (!landing_single_engine) && (el_lb < 1.8) &&
             ((est.engine_throttle < 0.18) ||
              (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
-        const bool block2_1eng_fin_trim =
-            landing_single_engine && (!vertical_body) &&
-            ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 650.0);
+        const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
                                 est.fin_extension >= 0.05)

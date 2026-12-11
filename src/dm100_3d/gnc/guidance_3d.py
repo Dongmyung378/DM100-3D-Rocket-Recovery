@@ -5168,11 +5168,7 @@ class RtlsController3D:
                 )
             )
         )
-        block2_1eng_fin_trim = (
-            self.landing_single_engine
-            and (not vertical_body)
-            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 650.0)
-        )
+        block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
         ign_roll_guard = (
             self.gnc_v2.use_block2_margin_hardening
             and (not self.landing_single_engine)
