@@ -54,7 +54,7 @@ from dm100_3d.physics.earth_wgs84 import (
 from dm100_3d.physics.feed_3d import Separation3DSettings, separation_event_3d
 from dm100_3d.physics.orbit_3d import evaluate_upper_stage_orbit_3d
 from dm100_3d.physics.turbulence_3d import DrydenTurbulence3D, DrydenTurbulenceSettings
-from dm100_3d.sim_3d import RtlsFlight3D, Scenario3D, SimConfig3D
+from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
 
 
 def test_l15_5_philox4x64_determinism_and_statistics() -> None:
@@ -384,9 +384,9 @@ def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> No
         name="v70_batch_a_rtls", seed=70001, physics_v2=pv2_rtls, gnc_v2=gv2_rtls
     )
 
-    r1 = RtlsFlight3D(
-        vehicle=veh_rtls,
+    r1, _ = run_flight_3d(
         scenario=scen_rtls,
+        vehicle=veh_rtls,
         sim_config=SimConfig3D(
             record_replay=False,
             seed=70001,
@@ -394,10 +394,10 @@ def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> No
             physics_v2=pv2_rtls,
             gnc_v2=gv2_rtls,
         ),
-    ).run()
-    r2 = RtlsFlight3D(
-        vehicle=veh_rtls,
+    )
+    r2, _ = run_flight_3d(
         scenario=scen_rtls,
+        vehicle=veh_rtls,
         sim_config=SimConfig3D(
             record_replay=False,
             seed=70001,
@@ -405,7 +405,7 @@ def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> No
             physics_v2=pv2_rtls,
             gnc_v2=gv2_rtls,
         ),
-    ).run()
+    )
 
     assert r1["outcome"] == "landed"
     assert r1["requirements_passed"] is True, f"Failed criteria: {r1['failed_criteria']}"
@@ -427,9 +427,9 @@ def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> No
     scen_asds = Scenario3D(
         name="v70_batch_a_asds", seed=70002, physics_v2=pv2_asds, gnc_v2=gv2_asds
     )
-    ra = RtlsFlight3D(
-        vehicle=veh_asds,
+    ra, _ = run_flight_3d(
         scenario=scen_asds,
+        vehicle=veh_asds,
         sim_config=SimConfig3D(
             record_replay=False,
             seed=70002,
@@ -437,7 +437,7 @@ def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> No
             physics_v2=pv2_asds,
             gnc_v2=gv2_asds,
         ),
-    ).run()
+    )
     assert ra["outcome"] == "landed"
     assert ra["mission_mode"] == "ASDS"
     assert ra["requirements_passed"] is True, f"Failed criteria: {ra['failed_criteria']}"
