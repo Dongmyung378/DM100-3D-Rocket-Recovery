@@ -319,10 +319,11 @@ struct LocalVerticalGravityOutCpp {
     const double vz = vel_enu_m_s[2];
     const double inv_rn = 1.0 / (r_n + h);
     const double inv_rm = 1.0 / (r_m + h);
-    const double tlat = slat / clat;
 
-    double ax = g_loc_enu[0] + (vx * vy * tlat - vx * vz) * inv_rn;
-    double ay = g_loc_enu[1] - (vx * vx * tlat) * inv_rn - (vy * vz) * inv_rm;
+    // Exact Wander-Azimuth Local-Level (omega_en_z = 0) transport + live J2-J4 plumb deflection
+    // (zero polar singularity and zero small-circle tan(lat) drift in great-circle tangent ENU).
+    double ax = g_loc_enu[0] - (vx * vz) * inv_rn;
+    double ay = g_loc_enu[1] - (vy * vz) * inv_rm;
     double az = (vx * vx) * inv_rn + (vy * vy) * inv_rm;
     if (coriolis_enabled) {
         const double om_y = kWgs84Omega * clat;

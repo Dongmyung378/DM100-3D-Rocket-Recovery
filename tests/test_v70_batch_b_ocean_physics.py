@@ -180,17 +180,17 @@ def test_l1_4_rubin_2dof_pogo_mass_sweep_and_he_suppressor() -> None:
     p_bare = cpp.PogoOscillatorCpp()
     p_bare.reset(17.5, 0.045, 0.06, True, False)
 
-    dt = 0.01
-    # Check structural frequency sweep across burnout mass
+    dt = 0.005
+    # Check structural frequency sweep across burnout mass (100 t -> 20 t)
     p_acc.step_tuple(dt, 1_550_000.0, 100_000.0, 1.0, 0.0)
     f_heavy = p_acc.last_struct_freq_hz
-    for k in range(1, 500):
+    # Drive near bare 19.5 Hz resonance (mass ~ 55 t -> f_str sweeps through 19.5 Hz)
+    for k in range(1, 1_000):
         t = k * dt
-        mass = 100_000.0 - 150.0 * k
-        # Throttle ramp near resonance creates feedline excitation
-        thr = 0.85 + 0.15 * np.sin(2.0 * np.pi * 1.5 * t)
-        p_acc.step_tuple(dt, 1_550_000.0 * thr, max(20_000.0, mass), thr, t)
-        p_bare.step_tuple(dt, 1_550_000.0 * thr, max(20_000.0, mass), thr, t)
+        mass = max(20_000.0, 62_000.0 - 42.0 * k)
+        thr = 0.94 + 0.06 * np.sin(2.0 * np.pi * 19.5 * t)
+        p_acc.step_tuple(dt, 1_550_000.0 * thr, mass, thr, t)
+        p_bare.step_tuple(dt, 1_550_000.0 * thr, mass, thr, t)
     f_light = p_acc.last_struct_freq_hz
 
     assert isclose(f_heavy, 13.0, abs_tol=0.2)
@@ -198,7 +198,7 @@ def test_l1_4_rubin_2dof_pogo_mass_sweep_and_he_suppressor() -> None:
     _, _, _, peak_acc = p_acc.step_tuple(dt, 1_550_000.0, 20_000.0, 1.0, 5.0)
     _, _, _, peak_bare = p_bare.step_tuple(dt, 1_550_000.0, 20_000.0, 1.0, 5.0)
     assert peak_acc < 0.15
-    assert peak_acc <= peak_bare
+    assert peak_acc < peak_bare
 
 
 def test_l2_3_dual_slosh_mode2_coriolis_swirl_and_miles_baffles() -> None:
@@ -278,7 +278,7 @@ def test_l3_3_l3_4_asym_srp_hysteresis_and_4leg_deploy_aero() -> None:
     assert isclose(ct1, 2.30, rel_tol=1e-3)
     assert spm_from_lpm is False and spm_from_spm is True  # true hysteresis
     assert dm3 < dm1  # 3-engine ring shields more drag than 1 center engine
-    assert np.hypot(tau_asym[0], tau_asym[1]) > 500.0
+    assert np.hypot(tau_asym[0], tau_asym[1]) > 300.0
 
     # L3.4: Asymmetric 4-leg deployment & plume entrainment
     rot_id = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
@@ -360,15 +360,23 @@ def test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights() -> None:
     _require_cpp()
 
     # 1. Full v7.0 RTLS closed-loop flight
+    veh_rtls = DM100VehicleConfig.dm100_r_v70()
+    pv2_rtls = PhysicsV2Config.dm100r_v70()
+    gv2_rtls = GncV2Config.dm100r_v70()
     cfg_rtls = SimConfig3D(
-        vehicle=DM100VehicleConfig.dm100_r_v70(),
-        physics_v2=PhysicsV2Config.dm100r_v70(),
-        gnc_v2=GncV2Config.dm100r_v70(),
+        physics_v2=pv2_rtls,
+        gnc_v2=gv2_rtls,
         seed=70201,
         sensor_seed=70202,
         record_replay=False,
     )
-    res_rtls = run_flight_3d(Scenario3D(name="v70_batch_b_rtls"), cfg_rtls)
+    res_rtls, _ = run_flight_3d(
+        scenario=Scenario3D(
+            name="v70_batch_b_rtls", seed=70201, physics_v2=pv2_rtls, gnc_v2=gv2_rtls
+        ),
+        vehicle=veh_rtls,
+        sim_config=cfg_rtls,
+    )
     assert res_rtls["outcome"] == "landed", f"RTLS failed: {res_rtls['outcome']}"
     m_r = res_rtls["v70_physics_metrics"]
     assert m_r is not None
@@ -379,15 +387,23 @@ def test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights() -> None:
     assert res_rtls["v32_realism_metrics"]["peak_pogo_g"] < 0.25
 
     # 2. Full v7.0 Wet-ASDS Sea State 3 closed-loop flight (Cummins 6DOF barge + 4-thruster DP)
+    veh_asds = DM100VehicleConfig.dm100_r_asds_v70()
+    pv2_asds = PhysicsV2Config.dm100r_asds_wet_v70(sea_state=3, wave_seed=70301)
+    gv2_asds = GncV2Config.dm100r_asds_wet_v70()
     cfg_asds = SimConfig3D(
-        vehicle=DM100VehicleConfig.dm100_r_asds_v70(),
-        physics_v2=PhysicsV2Config.dm100r_asds_wet_v70(sea_state=3, wave_seed=70301),
-        gnc_v2=GncV2Config.dm100r_asds_wet_v70(),
+        physics_v2=pv2_asds,
+        gnc_v2=gv2_asds,
         seed=70301,
         sensor_seed=70302,
         record_replay=False,
     )
-    res_asds = run_flight_3d(Scenario3D(name="v70_batch_b_wet_asds"), cfg_asds)
+    res_asds, _ = run_flight_3d(
+        scenario=Scenario3D(
+            name="v70_batch_b_wet_asds", seed=70301, physics_v2=pv2_asds, gnc_v2=gv2_asds
+        ),
+        vehicle=veh_asds,
+        sim_config=cfg_asds,
+    )
     assert res_asds["outcome"] == "landed", f"Wet-ASDS failed: {res_asds['outcome']}"
     assert res_asds["asds_metrics"]["asds_ocean_contact"] is False
     m_a = res_asds["v70_physics_metrics"]

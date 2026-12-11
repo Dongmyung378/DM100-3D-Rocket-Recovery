@@ -395,21 +395,26 @@ public:
         if (!cfg.enabled || (cfg.hs_m <= 0.0 && cfg.swell_hs_m <= 0.0)) return 0.0;
         const double dx = x_enu_m - cfg.anchor_xy_m[0];
         const double dy = y_enu_m - cfg.anchor_xy_m[1];
-        double eta = 0.0;
-        const bool stokes2 = cfg.use_stokes_2nd_order || cfg.use_v70_ocean_v2;
+        double eta1 = 0.0;
+        double m0_sum = 0.0;
         for (int i = 0; i < n_comp_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const double a = amp_wave_[ui];
             if (a <= 0.0) continue;
             const double proj = dx * cos_wave_i_[ui] + dy * sin_wave_i_[ui];
             const double theta = omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui];
-            eta += a * std::cos(theta);
-            if (stokes2) {
-                // L13.1: 2nd-order Stokes wave asymmetry (sharper crests, flatter troughs)
-                eta += 0.5 * wavenumber_[ui] * a * a * std::cos(2.0 * theta);
-            }
+            eta1 += a * std::cos(theta);
+            m0_sum += 0.5 * a * a;
         }
-        return eta;
+        const bool stokes2 = cfg.use_stokes_2nd_order || cfg.use_v70_ocean_v2;
+        if (stokes2 && m0_sum > 1e-12) {
+            // L13.1: Tayfun 2nd-order nonlinear sea-surface elevation (exact sum/difference bound
+            // waves -> sharper crests, flatter troughs, zero mean, skewness ~ 3 * k_p * sigma).
+            const double w_p = (2.0 * kPi) / std::max(cfg.tp_s, 2.0);
+            const double k_p = solve_dispersion_k(w_p, cfg.water_depth_m);
+            return eta1 + 0.5 * k_p * (eta1 * eta1 - m0_sum);
+        }
+        return eta1;
     }
 
     [[nodiscard]] DeckStateCpp evaluate(double t_s) const noexcept {

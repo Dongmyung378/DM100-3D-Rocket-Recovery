@@ -468,9 +468,8 @@ def wgs84_local_vertical_j2_j4_and_transport(
     vx, vy, vz = float(v_enu[0]), float(v_enu[1]), float(v_enu[2])
     inv_rn = 1.0 / (r_n + h)
     inv_rm = 1.0 / (r_m + h)
-    tlat = slat / clat
-    ax = float(g_loc_enu[0]) + (vx * vy * tlat - vx * vz) * inv_rn
-    ay = float(g_loc_enu[1]) - (vx * vx * tlat) * inv_rn - (vy * vz) * inv_rm
+    ax = float(g_loc_enu[0]) - (vx * vz) * inv_rn
+    ay = float(g_loc_enu[1]) - (vy * vz) * inv_rm
     az = (vx * vx) * inv_rn + (vy * vy) * inv_rm
     if coriolis_enabled:
         om_y = WGS84_OMEGA_RAD_S * clat

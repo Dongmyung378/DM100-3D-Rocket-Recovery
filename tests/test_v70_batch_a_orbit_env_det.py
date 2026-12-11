@@ -225,7 +225,7 @@ def test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc() -> None:
             samples[k] = d.step(
                 altitude_m=1_500.0, airspeed_m_s=v_mag, dt_s=dt, vel_rel_enu_m_s=v_rel
             )
-            rot_max = max(rot_max, float(np.linalg.norm(d.last_rot_gust_rad_s)))
+            rot_max = max(rot_max, float(np.linalg.norm(d.last_rotational_gust_rad_s)))
         rms_total = float(np.sqrt(np.mean(np.sum(samples**2, axis=1))))
         rms_by_dt[dt] = rms_total
         assert rot_max > 1e-4
@@ -290,8 +290,8 @@ def test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc() -> None:
 
 def test_l11_6_separation_24m_pusher_and_angular_momentum_conservation() -> None:
     imp = separation_event_3d(
-        pos_com_enu_m=(42_000.0, 0.0, 65_000.0),
-        vel_com_enu_m_s=(1_520.0, 0.0, 920.0),
+        stack_pos_com_enu_m=(42_000.0, 0.0, 65_000.0),
+        stack_vel_com_enu_m_s=(1_520.0, 0.0, 920.0),
         quat_wxyz=(1.0, 0.0, 0.0, 0.0),
         omega_body_rad_s=(0.01, -0.02, 0.005),
         booster_mass_kg=19_200.0,
@@ -348,11 +348,11 @@ def test_b11_l11_stage2_6dof_upfg_rtls_sso_and_asds_spoua_deorbit() -> None:
     assert len(orb_rtls.replay_samples) >= 1_000
 
     v_sso = DM100VehicleConfig.dm100_r_v70(target_inclination_deg=98.2)
-    az_sso = radians(190.0)
+    az_sso = radians(202.0)  # True west-of-south SSO azimuth canceling 37 deg N Earth rotation
     s_az, c_az = float(np.sin(az_sso)), float(np.cos(az_sso))
     orb_sso = evaluate_upper_stage_orbit_3d(
-        pos_sep_enu_m=(42_000.0 * s_az, 42_000.0 * c_az, 66_000.0),
-        vel_sep_enu_m_s=(1_620.0 * s_az, 1_620.0 * c_az, 940.0),
+        pos_sep_enu_m=(45_000.0 * s_az, 45_000.0 * c_az, 66_000.0),
+        vel_sep_enu_m_s=(1_780.0 * s_az, 1_780.0 * c_az, 960.0),
         latitude_deg=37.0,
         settings=v_sso.upper_stage,
         replay_hz=50.0,
