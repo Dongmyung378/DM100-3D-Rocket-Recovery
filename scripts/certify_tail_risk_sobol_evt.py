@@ -351,9 +351,7 @@ def fit_gpd_evt_tail(
 
     rl_1e4_z = _gpd_return_level(u, zeta_u, xi_hat, sigma_hat, 1e-4)
     rl_1e6_z = _gpd_return_level(u, zeta_u, xi_hat, sigma_hat, 1e-6)
-    endpoint_z: float | None = (
-        float(u - sigma_hat / xi_hat) if xi_hat < -1e-6 else None
-    )
+    endpoint_z: float | None = float(u - sigma_hat / xi_hat) if xi_hat < -1e-6 else None
 
     rng = np.random.default_rng(int(seed))
     boot_pf = np.empty(n_boot, dtype=np.float64)
@@ -674,6 +672,11 @@ def main() -> None:
     )
     parser.add_argument("--out-json", type=Path, default=None)
     parser.add_argument("--out-png", type=Path, default=None)
+    parser.add_argument(
+        "--title",
+        type=str,
+        default="DM100-R v7.0 Sobol Global Sensitivity and GPD Tail Risk",
+    )
     args = parser.parse_args()
 
     payload = json.loads(args.report_json.read_text(encoding="utf-8"))
@@ -706,7 +709,9 @@ def main() -> None:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(out_obj, indent=2), encoding="utf-8")
     if args.out_png is not None:
-        plot_sobol_evt_report(evt, vals, mc_sensitivity=sens, out_path=args.out_png)
+        plot_sobol_evt_report(
+            evt, vals, mc_sensitivity=sens, out_path=args.out_png, title=args.title
+        )
         print(f"Saved Sobol + EVT chart to {args.out_png}")
 
 
