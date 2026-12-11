@@ -2417,7 +2417,7 @@ class RtlsController3D:
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
                 is_polar_gt = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
                 target_gt_deg = (
-                    (44.5 if self.gnc_v2.use_v65_smooth_gnc else 42.0)
+                    (46.5 if self.gnc_v2.use_v65_smooth_gnc else 42.0)
                     if (self.vehicle.use_v50_full_thermo_tvc and is_polar_gt)
                     else 38.5
                 )
@@ -5165,7 +5165,7 @@ class RtlsController3D:
         block2_1eng_fin_trim = (
             self.landing_single_engine
             and (not vertical_body)
-            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 300.0)
+            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 650.0)
         )
         ign_roll_guard = (
             self.gnc_v2.use_block2_margin_hardening

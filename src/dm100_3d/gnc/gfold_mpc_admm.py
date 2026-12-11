@@ -41,13 +41,13 @@ class GfoldAdmmConfig:
     vertical_align_alt_m: float = 50.0
     glide_slope_max_deg: float = 65.0
     pad_margin_m: float = 2.0
-    rho_u: float = 2.5
-    w_du: float = 0.04
-    w_lat_u: float = 0.04
+    rho_u: float = 1.8
+    w_du: float = 0.06
+    w_lat_u: float = 0.05
     w_z_quad: float = 0.03
     w_fuel_lin: float = 0.35
-    w_term_p_xy: float = 60.0
-    w_term_v_xy: float = 60.0
+    w_term_p_xy: float = 25.0
+    w_term_v_xy: float = 25.0
     horiz_aero_decay_gain: float = 0.35
     admm_iters_pass0: int = 55
     admm_iters_pass1: int = 30
@@ -401,6 +401,8 @@ class OnlineGfoldMpcAdmm3D:
 
         tan_gs = tan(radians(self.cfg.glide_slope_max_deg))
         total_iters = 0
+        lam_tp = [0.0, 0.0]
+        lam_tv = [0.0, 0.0]
         for pass_idx in range(2):
             a_min_k = np.array([t_min_n / max(float(m_nodes[k]), m_dry) for k in range(m)])
             a_max_k = np.array(
@@ -412,6 +414,7 @@ class OnlineGfoldMpcAdmm3D:
             max_it_pass = self.cfg.admm_iters_pass0 if pass_idx == 0 else self.cfg.admm_iters_pass1
             for it in range(max_it_pass):
                 total_iters += 1
+                max_term_err = 0.0
                 for ax in range(2):
                     rhs = np.zeros(m, dtype=np.float64)
                     for i in range(m):
@@ -422,10 +425,20 @@ class OnlineGfoldMpcAdmm3D:
                             )
                         rhs[i] = (
                             float(lin_xy_base[ax, i])
+                            - wp_xy * float(mp[n, i]) * lam_tp[ax]
+                            - wv_xy * float(mv[n, i]) * lam_tv[ax]
                             + rho_u * float(w[ax, i] - lam_u[ax, i])
                             + rho_p * gs_r
                         )
                     u[ax, :] = self._cholesky_solve(l_xy, rhs)
+                    ep_u = float(p_free[ax, n])
+                    ev_u = float(v_free[ax, n]) - float(v_targ[ax])
+                    for j in range(m):
+                        ep_u += float(mp[n, j]) * float(u[ax, j])
+                        ev_u += float(mv[n, j]) * float(u[ax, j])
+                    lam_tp[ax] = _clamp(lam_tp[ax] + ep_u, -400.0, 400.0)
+                    lam_tv[ax] = _clamp(lam_tv[ax] + ev_u, -80.0, 80.0)
+                    max_term_err = max(max_term_err, max(abs(ep_u), abs(ev_u)))
 
                 rhs_z = np.zeros(m, dtype=np.float64)
                 for i in range(m):
@@ -491,7 +504,7 @@ class OnlineGfoldMpcAdmm3D:
                     lam_p[1, k] += pk1 - sp_new[1]
                     lam_p[2, k] += pk2 - sp_new[2]
 
-                if it >= 12 and max_prim_u < 1.5e-2 and max_dual_u < 1.5e-2:
+                if it >= 12 and max_prim_u < 1.5e-2 and max_dual_u < 1.5e-2 and max_term_err < 5e-2:
                     break
 
             m_nodes[0] = m0

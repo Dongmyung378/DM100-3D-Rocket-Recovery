@@ -2277,7 +2277,7 @@ void register_v22_bindings(nb::module_& m) {
             nb::arg("max_tilt_deg") = 11.5,
             nb::arg("glide_slope_max_deg") = 65.0,
             nb::arg("rho_u") = 1.8,
-            nb::arg("w_du") = 0.08,
+            nb::arg("w_du") = 0.06,
             nb::arg("admm_iters_pass0") = 55,
             nb::arg("admm_iters_pass1") = 30,
             nb::arg("moving_deck_enabled") = false

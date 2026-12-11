@@ -3668,7 +3668,7 @@ private:
                 const bool is_polar_gt = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
                 const double target_gt_deg =
                     (vehicle.use_v50_full_thermo_tvc && is_polar_gt)
-                        ? (gnc_v2.use_v65_smooth_gnc ? 44.5 : 42.0)
+                        ? (gnc_v2.use_v65_smooth_gnc ? 46.5 : 42.0)
                         : 38.5;
                 const double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
@@ -6257,7 +6257,7 @@ private:
              (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
         const bool block2_1eng_fin_trim =
             landing_single_engine && (!vertical_body) &&
-            ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 300.0);
+            ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 650.0);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
                                 est.fin_extension >= 0.05)
