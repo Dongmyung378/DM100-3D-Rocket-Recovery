@@ -1899,6 +1899,73 @@ void register_v22_bindings(nb::module_& m) {
         }
     );
 
+    m.def(
+        "cbf_filter_3d_v60_cpp",
+        [](nb::handle u_des,
+           nb::handle u_nom,
+           nb::handle p_rel_xy,
+           double h_rel_m,
+           nb::handle v_rel_xy,
+           double vz_rel_m_s,
+           nb::handle a_aero_enu,
+           nb::handle deck_normal_enu,
+           double gravity_m_s2,
+           double a_min_m_s2,
+           double a_max_m_s2,
+           double max_tilt_rad,
+           double v_td_target_m_s,
+           double pad_safe_radius_m,
+           double dt_s,
+           bool asds_mode,
+           bool has_prev_u,
+           nb::handle prev_u_enu,
+           nb::handle prev_theta_dot_rad_s,
+           bool use_v60_cbf_hardening,
+           bool has_body_attitude,
+           nb::handle body_tilt_xy_rad,
+           nb::handle body_tilt_rate_xy_rad_s) {
+            fsw::CbfFilterInputCpp in{};
+            in.u_des_enu = read_vec_v22<3>(u_des);
+            in.u_nominal_enu = read_vec_v22<3>(u_nom);
+            in.p_rel_xy = read_vec_v22<2>(p_rel_xy);
+            in.h_rel_m = h_rel_m;
+            in.v_rel_xy = read_vec_v22<2>(v_rel_xy);
+            in.vz_rel_m_s = vz_rel_m_s;
+            in.a_aero_enu = read_vec_v22<3>(a_aero_enu);
+            in.deck_normal_enu = read_vec_v22<3>(deck_normal_enu);
+            in.gravity_m_s2 = gravity_m_s2;
+            in.a_min_m_s2 = a_min_m_s2;
+            in.a_max_m_s2 = a_max_m_s2;
+            in.max_tilt_rad = max_tilt_rad;
+            in.v_td_target_m_s = v_td_target_m_s;
+            in.pad_safe_radius_m = pad_safe_radius_m;
+            in.dt_s = dt_s;
+            in.asds_mode = asds_mode;
+            in.has_prev_u = has_prev_u;
+            in.prev_u_enu = read_vec_v22<3>(prev_u_enu);
+            in.prev_theta_dot_rad_s = read_vec_v22<2>(prev_theta_dot_rad_s);
+            in.use_v60_cbf_hardening = use_v60_cbf_hardening;
+            in.has_body_attitude = has_body_attitude;
+            in.body_tilt_xy_rad = read_vec_v22<2>(body_tilt_xy_rad);
+            in.body_tilt_rate_xy_rad_s = read_vec_v22<2>(body_tilt_rate_xy_rad_s);
+            const auto out = fsw::CbfSafetyFilter3DCpp::filter(in);
+            return std::make_tuple(
+                out.u_safe_enu,
+                out.intervened,
+                out.fallback_used,
+                out.vert_barrier_active,
+                out.lat_barrier_active,
+                out.cone_barrier_active,
+                out.rot_barrier_active,
+                out.correction_norm_m_s2,
+                out.h_vert_m,
+                out.h_lat_m,
+                out.next_theta_dot_rad_s,
+                out.dykstra_iters
+            );
+        }
+    );
+
     // v3.2.0 Pure C++20 Real-World Launch, Propulsion, Aero-Thermal & FTS Kernels
     m.def(
         "compute_transonic_cp_shift_m_cpp",

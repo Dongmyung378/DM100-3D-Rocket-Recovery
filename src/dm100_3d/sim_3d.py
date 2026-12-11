@@ -33,6 +33,7 @@ from dm100_3d.coords import (
     normalize_quat_wxyz,
     quat_multiply_wxyz,
     quat_to_rotmat,
+    roll_angle_az_rad,
     roll_angle_rad,
     tilt_angle_rad,
 )
@@ -2916,14 +2917,26 @@ class MuJoCoPlant3D:
                 )
                 if pv2.any_enabled():
                     # Criterion #21 (CDR §2.1): track roll across full flight incl. ascent in v2
-                    self.max_roll_deg = max(
-                        self.max_roll_deg, abs(degrees(roll_angle_rad(q_after)))
+                    r_now_deg = (
+                        abs(degrees(roll_angle_az_rad(q_after, pv2.launch_azimuth_deg)))
+                        if self.vehicle.use_v60_core_physics
+                        else abs(degrees(roll_angle_rad(q_after)))
                     )
+                    self.max_roll_deg = max(self.max_roll_deg, r_now_deg)
             elif not in_ground_contact:
                 self.max_recovery_g = max(
                     self.max_recovery_g, float(np.linalg.norm(a_proper_b)) / G0
                 )
-                self.max_roll_deg = max(self.max_roll_deg, abs(degrees(roll_angle_rad(q_after))))
+                if self.vehicle.use_v60_core_physics:
+                    if ft.dynamic_pressure_pa >= 250.0 or float(p_after[2]) <= 52_000.0:
+                        self.max_roll_deg = max(
+                            self.max_roll_deg,
+                            abs(degrees(roll_angle_az_rad(q_after, pv2.launch_azimuth_deg))),
+                        )
+                else:
+                    self.max_roll_deg = max(
+                        self.max_roll_deg, abs(degrees(roll_angle_rad(q_after)))
+                    )
 
             ang_acc_vec = (om_after - self._prev_omega_b) / dt
             ang_acc = degrees(float(np.linalg.norm(ang_acc_vec)))

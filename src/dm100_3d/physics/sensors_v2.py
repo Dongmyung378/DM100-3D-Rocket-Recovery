@@ -530,6 +530,16 @@ class SensorSuiteV2:
                     if denom < -1e-6:
                         v_deck = np.asarray(asds_vel_enu_m_s, dtype=np.float64).reshape(3)
                         radar_range_rate = float(n_deck @ (vel_com_enu_m_s - v_deck)) / (-denom)
+                else:
+                    d_ray = -rot_wb[:, 2]
+                    n_surf = (
+                        np.asarray(pad_normal_enu, dtype=np.float64).reshape(3)
+                        if sloped_pad_enabled
+                        else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                    )
+                    denom = float(n_surf @ d_ray)
+                    if denom < -1e-6:
+                        radar_range_rate = float(n_surf @ vel_com_enu_m_s) / (-denom)
 
         # 4. 1-step lagged fin resolver with +/-0.10 deg error
         f_sig = radians(s.fin_resolver_noise_deg)

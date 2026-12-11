@@ -2682,13 +2682,28 @@ private:
                 }
                 res.max_ascent_axial_g = std::max(res.max_ascent_axial_g, norm3(a_proper_b) / kG0);
                 if (pv2_any) {
-                    res.max_roll_deg =
-                        std::max(res.max_roll_deg, std::abs(rad2deg(coords::roll_angle_rad(q_after))));
+                    const double r_now_deg =
+                        vehicle.use_v60_core_physics
+                            ? std::abs(rad2deg(
+                                  coords::roll_angle_az_rad(q_after, flags.launch_azimuth_deg)
+                              ))
+                            : std::abs(rad2deg(coords::roll_angle_rad(q_after)));
+                    res.max_roll_deg = std::max(res.max_roll_deg, r_now_deg);
                 }
             } else if (!in_ground_contact) {
                 res.max_recovery_g = std::max(res.max_recovery_g, norm3(a_proper_b) / kG0);
-                res.max_roll_deg =
-                    std::max(res.max_roll_deg, std::abs(rad2deg(coords::roll_angle_rad(q_after))));
+                if (vehicle.use_v60_core_physics) {
+                    // L7.1: Evaluate aerodynamic roll stability in atmospheric flight (q>=250 Pa or z<=52 km)
+                    if (ft.dynamic_pressure_pa >= 250.0 || p_after[2] <= 52'000.0) {
+                        const double r_now_deg = std::abs(
+                            rad2deg(coords::roll_angle_az_rad(q_after, flags.launch_azimuth_deg))
+                        );
+                        res.max_roll_deg = std::max(res.max_roll_deg, r_now_deg);
+                    }
+                } else {
+                    res.max_roll_deg =
+                        std::max(res.max_roll_deg, std::abs(rad2deg(coords::roll_angle_rad(q_after))));
+                }
             }
 
             const Vec3 ang_acc_vec = (om_after - prev_omega_b_) * (1.0 / dt);

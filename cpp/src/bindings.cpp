@@ -129,6 +129,9 @@ NB_MODULE(_dm100_cpp, m) {
     });
     m.def("tilt_angle_rad", [](nb::handle q) { return coords::tilt_angle_rad(read_vec<4>(q)); });
     m.def("roll_angle_rad", [](nb::handle q) { return coords::roll_angle_rad(read_vec<4>(q)); });
+    m.def("roll_angle_az_rad", [](nb::handle q, double az_deg) {
+        return coords::roll_angle_az_rad(read_vec<4>(q), az_deg);
+    });
     m.def("com_to_base_pos_enu", [](nb::handle pos, nb::handle q, double cg) {
         return to_np3(coords::com_to_base_pos_enu(read_vec<3>(pos), read_vec<4>(q), cg));
     });
@@ -146,6 +149,9 @@ NB_MODULE(_dm100_cpp, m) {
     );
     m.def("pointing_dir_to_quat_wxyz", [](nb::handle dir_enu) {
         return to_np4(coords::pointing_dir_to_quat_wxyz(read_vec<3>(dir_enu)));
+    });
+    m.def("pointing_dir_to_quat_az_wxyz", [](nb::handle dir_enu, double az_deg) {
+        return to_np4(coords::pointing_dir_to_quat_az_wxyz(read_vec<3>(dir_enu), az_deg));
     });
 
     // --- Earth WGS84 & Gravity ---
@@ -1172,9 +1178,20 @@ NB_MODULE(_dm100_cpp, m) {
              bool>())
         .def("reset", &gnc::StructuralFilter3DCpp::reset)
         .def("set_regime", &gnc::StructuralFilter3DCpp::set_regime)
+        .def("enable_mass_scheduled", &gnc::StructuralFilter3DCpp::enable_mass_scheduled)
+        .def("last_out_x", &gnc::StructuralFilter3DCpp::last_out_x)
+        .def("last_out_y", &gnc::StructuralFilter3DCpp::last_out_y)
         .def("filter_sample", [](gnc::StructuralFilter3DCpp& self, nb::handle v, int upper_opt) {
             return to_np3(self.filter_sample(read_vec<3>(v), upper_opt));
-        });
+        })
+        .def(
+            "filter_sample_scheduled",
+            [](gnc::StructuralFilter3DCpp& self, nb::handle v, int upper_opt, double main_prop_kg) {
+                return to_np3(
+                    self.filter_sample_scheduled(read_vec<3>(v), upper_opt, main_prop_kg)
+                );
+            }
+        );
 
     m.def(
         "mekf_strapdown_propagate",

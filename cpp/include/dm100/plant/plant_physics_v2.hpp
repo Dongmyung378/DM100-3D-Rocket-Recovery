@@ -967,6 +967,13 @@ public:
                         };
                         out.radar_range_rate_m_s = v3_dot(n_deck, dv) / (-denom);
                     }
+                } else {
+                    const Vec3 d_ray{-rot_wb[2], -rot_wb[5], -rot_wb[8]};
+                    const Vec3 n_surf = sloped_pad_enabled ? pad_normal_enu : Vec3{0.0, 0.0, 1.0};
+                    const double denom = v3_dot(n_surf, d_ray);
+                    if (denom < -1e-6) {
+                        out.radar_range_rate_m_s = v3_dot(n_surf, vel_com_enu_m_s) / (-denom);
+                    }
                 }
             }
         }

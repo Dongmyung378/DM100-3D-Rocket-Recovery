@@ -162,6 +162,11 @@ class CausalEstimator3D:
         self._csi_omega_filter: StructuralFilter3D | None = (
             StructuralFilter3D(upper_attached=True) if self.gnc_v2.use_structural_filter else None
         )
+        if self._csi_omega_filter is not None and self.vehicle.use_v60_core_physics:
+            self._csi_omega_filter.enable_mass_scheduled(
+                float(self.vehicle.propellant.main_propellant_kg),
+                1.0 / max(self.control_dt_s, 1e-4),
+            )
         self._csi_dob_torque_filter: StructuralFilter3D | None = (
             self._csi_omega_filter.clone() if self._csi_omega_filter is not None else None
         )
@@ -689,6 +694,7 @@ class CausalEstimator3D:
 
                 # 3. Base-mounted slant radar altimeter with ray-intersection gating (CDR C5/H2)
                 self._radar_foot_height_m = None
+                radar_fused_this_step = False
                 if pkt.radar_alt_valid and (not pkt.upper_attached) and (not pkt.on_pad):
                     radar_allowed = True
                     if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
@@ -709,7 +715,8 @@ class CausalEstimator3D:
                                 self.sensor_fdir_radar_fault = True
                                 radar_allowed = False
                     if (
-                        (not radar_allowed)
+                        (not self.vehicle.use_v60_core_physics)
+                        and (not radar_allowed)
                         and self.gnc_v2.use_sensor_fdir
                         and pkt.baro_alt_valid
                         and float(self.p[2]) < 500.0
@@ -762,7 +769,8 @@ class CausalEstimator3D:
                                     self._radar_foot_height_m = pkt.radar_range_m * max(
                                         neg_denom, 0.5
                                     ) - (0.0 - self.vehicle.landing_gear.foot_station_m)
-                                    t_deck = float(n_deck @ (p_base_est - p_d_est)) / neg_denom
+                                    dp_bd = p_base_est - p_d_est
+                                    t_deck = float(n_deck @ dp_bd) / neg_denom
                                     if t_deck >= 0.0:
                                         p_hit = p_base_est + t_deck * d_ray
                                         p_loc = r_d_est.T @ (p_hit - p_d_est)
@@ -778,22 +786,110 @@ class CausalEstimator3D:
                                                 radians(0.15),
                                                 sqrt(max(float(self.P[6, 6] + self.P[7, 7]), 1e-8)),
                                             )
+                                            term_t = max(t_deck, 0.0) * tan(tilt_rad) * sig_th
+                                            term_t_eff = (
+                                                0.15 * term_t
+                                                if self.vehicle.use_v60_core_physics
+                                                else term_t
+                                            )
                                             r_rad = (
                                                 0.10**2
-                                                + (max(t_deck, 0.0) * tan(tilt_rad) * sig_th) ** 2
+                                                + term_t_eff * term_t_eff
                                                 + 0.05**2
                                                 + (0.25 * dt_d) ** 2
                                             )
                                             h_rad = np.zeros((1, 15), dtype=np.float64)
                                             h_rad[0, 0:3] = n_deck / neg_denom
+                                            if self.vehicle.use_v60_core_physics:
+                                                t_tot = max(t_deck, 0.0) + mp_r.cg_station_m
+                                                n_dot_xb = float(n_deck @ r_wb_r[:, 0])
+                                                n_dot_yb = float(n_deck @ r_wb_r[:, 1])
+                                                h_rad[0, 6] = (t_tot / neg_denom) * n_dot_yb
+                                                h_rad[0, 7] = -(t_tot / neg_denom) * n_dot_xb
+                                                h_rad[0, 8] = 0.0
+                                            y_rad_eff = y_rad
+                                            allow_upd = True
+                                            plume_hit = False
+                                            if (
+                                                self.vehicle.use_v60_core_physics
+                                                and self.gnc_v2.use_sensor_fdir
+                                                and (not pkt.touchdown_detected)
+                                            ):
+                                                h_est_base = float(n_deck @ dp_bd)
+                                                if h_est_base < 12.0 and pkt.engine_throttle > 0.02:
+                                                    u_pw = max(
+                                                        0.0, min(1.0, (12.0 - h_est_base) / 8.0)
+                                                    )
+                                                    pw = u_pw * u_pw * (3.0 - 2.0 * u_pw)
+                                                    r_rad += (0.55 * pw) ** 2
+                                                    if abs(y_rad_eff) > 0.35:
+                                                        y_rad_eff = max(-0.35, min(0.35, y_rad_eff))
+                                                        self.sensor_fdir_plume_mitigated = True
+                                                        self._plume_mitigated_ticks += 1
+                                                        self._radar_foot_height_m = None
+                                                        plume_hit = True
+                                                    self._radar_raim_count = 0
+                                                else:
+                                                    s_chk = float(
+                                                        (h_rad @ self.P @ h_rad.T)[0, 0] + r_rad
+                                                    )
+                                                    chi2 = (y_rad * y_rad) / max(s_chk, 1e-9)
+                                                    if chi2 > 16.0:
+                                                        self._radar_raim_count += 1
+                                                        allow_upd = False
+                                                        self._radar_foot_height_m = None
+                                                        if self._radar_raim_count >= 3:
+                                                            self.sensor_fdir_radar_fault = True
+                                                    else:
+                                                        self._radar_raim_count = 0
                                             s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
-                                            if abs(y_rad) <= 5.0 * sqrt(max(s_rad, 1e-9)):
+                                            if allow_upd and abs(y_rad_eff) <= 5.0 * sqrt(
+                                                max(s_rad, 1e-9)
+                                            ):
                                                 self._joseph_update(
                                                     h_rad,
                                                     np.array([[r_rad]], dtype=np.float64),
-                                                    np.array([y_rad], dtype=np.float64),
+                                                    np.array([y_rad_eff], dtype=np.float64),
                                                     ba_clip=0.45,
                                                 )
+                                                radar_fused_this_step = True
+                                                if (
+                                                    self.vehicle.use_v60_core_physics
+                                                    and (not plume_hit)
+                                                    and (not pkt.touchdown_detected)
+                                                ):
+                                                    dv_rr = self.v - self._last_deck_v
+                                                    rr_pred = float(n_deck @ dv_rr) / neg_denom
+                                                    if (
+                                                        abs(float(pkt.radar_range_rate_m_s)) > 1e-6
+                                                        or abs(rr_pred) < 0.5
+                                                    ):
+                                                        y_rr = (
+                                                            float(pkt.radar_range_rate_m_s)
+                                                            - rr_pred
+                                                        )
+                                                        term_rr = (
+                                                            abs(rr_pred) * tan(tilt_rad) * sig_th
+                                                        )
+                                                        r_rr = (
+                                                            0.25**2
+                                                            + term_rr * term_rr
+                                                            + (0.30 * dt_d) ** 2
+                                                        )
+                                                        h_rr = np.zeros((1, 15), dtype=np.float64)
+                                                        h_rr[0, 3:6] = n_deck / neg_denom
+                                                        s_rr = float(
+                                                            (h_rr @ self.P @ h_rr.T)[0, 0] + r_rr
+                                                        )
+                                                        if abs(y_rr) <= 4.0 * sqrt(max(s_rr, 1e-9)):
+                                                            self._joseph_update(
+                                                                h_rr,
+                                                                np.array(
+                                                                    [[r_rr]], dtype=np.float64
+                                                                ),
+                                                                np.array([y_rr], dtype=np.float64),
+                                                                ba_clip=0.45,
+                                                            )
                             else:
                                 self._radar_foot_height_m = pkt.radar_range_m * max(cos_th, 0.5) - (
                                     0.0 - self.vehicle.landing_gear.foot_station_m
@@ -827,13 +923,23 @@ class CausalEstimator3D:
                                         if r_hit_est <= 15.0
                                         else 0.0
                                     )
-                                    r_rad = (
-                                        0.10**2
-                                        + (max(h_pred, 0.0) * tan(tilt_rad) * sig_th) ** 2
-                                        + slope_var
+                                    term_t = max(h_pred, 0.0) * tan(tilt_rad) * sig_th
+                                    term_t_eff = (
+                                        0.15 * term_t
+                                        if self.vehicle.use_v60_core_physics
+                                        else term_t
                                     )
+                                    r_rad = 0.10**2 + term_t_eff * term_t_eff + slope_var
+                                    h_rad = np.zeros((1, 15), dtype=np.float64)
+                                    h_rad[0, 2] = inv_c
+                                    if self.vehicle.use_v60_core_physics:
+                                        t_tot = max(h_pred, 0.0) + mp_r.cg_station_m
+                                        h_rad[0, 6] = (t_tot * inv_c) * float(r_wb_r[2, 1])
+                                        h_rad[0, 7] = -(t_tot * inv_c) * float(r_wb_r[2, 0])
+                                        h_rad[0, 8] = 0.0
                                     y_rad_eff = y_rad
                                     allow_upd = True
+                                    plume_hit = False
                                     if self.gnc_v2.use_sensor_fdir and (not pkt.touchdown_detected):
                                         h_est_base = float(self.p[2]) - mp_r.cg_station_m * cos_th
                                         if h_est_base < 12.0 and pkt.engine_throttle > 0.02:
@@ -845,9 +951,10 @@ class CausalEstimator3D:
                                                 self.sensor_fdir_plume_mitigated = True
                                                 self._plume_mitigated_ticks += 1
                                                 self._radar_foot_height_m = None
+                                                plume_hit = True
                                             self._radar_raim_count = 0
                                         else:
-                                            s_chk = inv_c * inv_c * float(self.P[2, 2]) + r_rad
+                                            s_chk = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
                                             chi2 = (y_rad * y_rad) / max(s_chk, 1e-9)
                                             if chi2 > 16.0:
                                                 self._radar_raim_count += 1
@@ -857,8 +964,6 @@ class CausalEstimator3D:
                                                     self.sensor_fdir_radar_fault = True
                                             else:
                                                 self._radar_raim_count = 0
-                                    h_rad = np.zeros((1, 15), dtype=np.float64)
-                                    h_rad[0, 2] = inv_c
                                     s_rad = float((h_rad @ self.P @ h_rad.T)[0, 0] + r_rad)
                                     if allow_upd and abs(y_rad_eff) <= 5.0 * sqrt(max(s_rad, 1e-9)):
                                         self._joseph_update(
@@ -867,6 +972,61 @@ class CausalEstimator3D:
                                             np.array([y_rad_eff], dtype=np.float64),
                                             ba_clip=0.45,
                                         )
+                                        radar_fused_this_step = True
+                                        if (
+                                            self.vehicle.use_v60_core_physics
+                                            and (not plume_hit)
+                                            and (not pkt.touchdown_detected)
+                                        ):
+                                            rr_pred = float(self.v[2]) * inv_c
+                                            if (
+                                                abs(float(pkt.radar_range_rate_m_s)) > 1e-6
+                                                or abs(rr_pred) < 0.5
+                                            ):
+                                                y_rr = float(pkt.radar_range_rate_m_s) - rr_pred
+                                                term_rr = abs(rr_pred) * tan(tilt_rad) * sig_th
+                                                r_rr = 0.20**2 + term_rr * term_rr
+                                                h_rr = np.zeros((1, 15), dtype=np.float64)
+                                                h_rr[0, 5] = inv_c
+                                                s_rr = inv_c * inv_c * float(self.P[5, 5]) + r_rr
+                                                if abs(y_rr) <= 4.0 * sqrt(max(s_rr, 1e-9)):
+                                                    self._joseph_update(
+                                                        h_rr,
+                                                        np.array([[r_rr]], dtype=np.float64),
+                                                        np.array([y_rr], dtype=np.float64),
+                                                        ba_clip=0.45,
+                                                    )
+
+                # 3b. L8.1: Decoupled Barometric Altimeter Fusion (blackout z <= 30 km & radar loss)
+                if (
+                    self.vehicle.use_v60_core_physics
+                    and pkt.baro_alt_valid
+                    and (not pkt.on_pad)
+                    and (not pkt.touchdown_detected)
+                    and float(self.p[2]) <= 30_000.0
+                    and (
+                        (not pkt.gps_valid)
+                        or (self.sensor_fdir_radar_fault and float(self.p[2]) < 500.0)
+                        or (
+                            (not radar_fused_this_step)
+                            and (not pkt.radar_alt_valid)
+                            and float(self.p[2]) < 500.0
+                        )
+                    )
+                ):
+                    y_baro = float(pkt.baro_alt_m) - float(self.p[2])
+                    sig_baro = 2.0 + 10.0 * max(0.0, min(1.0, float(self.p[2]) / 30_000.0))
+                    r_baro = sig_baro * sig_baro
+                    h_baro = np.zeros((1, 15), dtype=np.float64)
+                    h_baro[0, 2] = 1.0
+                    s_baro = float(self.P[2, 2]) + r_baro
+                    if abs(y_baro) <= 4.0 * sqrt(max(s_baro, 1e-9)):
+                        self._joseph_update(
+                            h_baro,
+                            np.array([[r_baro]], dtype=np.float64),
+                            np.array([y_baro], dtype=np.float64),
+                            ba_clip=0.45,
+                        )
 
             # 4. Separate causal world aerodynamic/thrust disturbance observer for GNC guidance
             if pkt.on_pad or pkt.touchdown_detected:
@@ -880,10 +1040,14 @@ class CausalEstimator3D:
                     self._a_dist_world + a_lpf * (raw_dist - self._a_dist_world), -4.5, 4.5
                 )
 
-        # Single-path 4th-order Elliptic CSI filter on Pitch/Yaw (Roll bypassed, alpha_om = 1.0!)
+        # Single-path CSI filter on Pitch/Yaw (Roll bypassed, alpha_om = 1.0!)
         om_now = om_meas - self.b_g
         if self._csi_omega_filter is not None:
-            om_out = self._csi_omega_filter.filter_sample(om_now, upper_attached=pkt.upper_attached)
+            om_out = self._csi_omega_filter.filter_sample(
+                om_now,
+                upper_attached=pkt.upper_attached,
+                main_prop_kg=pkt.main_propellant_kg if self.vehicle.use_v60_core_physics else None,
+            )
         else:
             alpha_om = 0.65 if self.sensor_config.gyro_noise_deg_s > 0.0 else 1.0
             self._last_omega_filt += alpha_om * (om_now - self._last_omega_filt)
@@ -1002,7 +1166,11 @@ class CausalEstimator3D:
         # Low-pass filter bias-corrected angular rate for smooth derivative control
         om_now = om_meas - self.b_g
         if self._csi_omega_filter is not None:
-            om_out = self._csi_omega_filter.filter_sample(om_now, upper_attached=pkt.upper_attached)
+            om_out = self._csi_omega_filter.filter_sample(
+                om_now,
+                upper_attached=pkt.upper_attached,
+                main_prop_kg=pkt.main_propellant_kg if self.vehicle.use_v60_core_physics else None,
+            )
         else:
             alpha_om = 0.65 if self.sensor_config.gyro_noise_deg_s > 0.0 else 1.0
             self._last_omega_filt += alpha_om * (om_now - self._last_omega_filt)
@@ -1176,7 +1344,9 @@ class CausalEstimator3D:
         if matched_dob and self._csi_dob_torque_filter is not None:
             # Matched DOB (CDR C1): filter model torque with identical H_filt as gyro omega
             tau_model = self._csi_dob_torque_filter.filter_sample(
-                tau_model, upper_attached=pkt.upper_attached
+                tau_model,
+                upper_attached=pkt.upper_attached,
+                main_prop_kg=pkt.main_propellant_kg if self.vehicle.use_v60_core_physics else None,
             )
 
         i_mid = 0.5 * (prev[2] + i_vec)
@@ -1275,11 +1445,18 @@ class CausalEstimator3D:
         """Clear stale pre-isolation torque bias & Matched-DOB SOS filter state on FDIR switch."""
         if reset_roll:
             self.torque_bias_body_nm[2] = 0.0
+            if self.vehicle.use_v60_core_physics:
+                # L10.2: Keep _prev_ang_sample intact so pitch/yaw DOB is never frozen on Fin-Jam!
+                return
         else:
             self.torque_bias_body_nm[0:2] = 0.0
             if self._csi_dob_torque_filter is not None:
                 self._csi_dob_torque_filter.reset((0.0, 0.0), upper_attached=upper_attached)
         self._prev_ang_sample = None
+
+    def damp_roll_torque_bias(self, factor: float) -> None:
+        """L10.2: Smoothly damp roll DOB bias without disturbing pitch/yaw DOB state."""
+        self.torque_bias_body_nm[2] *= max(0.0, min(1.0, float(factor)))
 
     def reset_for_separation(
         self, p_new: NDArray[np.float64], v_new: NDArray[np.float64], time_s: float = 0.0
@@ -1301,7 +1478,13 @@ class CausalEstimator3D:
             self.P[3:6, 3:6] = np.diag([0.25, 0.25, 0.25])
             self._a_dist_world[:] = 0.0
             if self._csi_omega_filter is not None:
-                self._csi_omega_filter.set_regime(upper_attached=False, bumpless_xy=(0.0, 0.0))
+                if self.vehicle.use_v60_core_physics:
+                    self._csi_omega_filter.set_regime(
+                        upper_attached=False,
+                        bumpless_xy=self._csi_omega_filter.last_output_xy,
+                    )
+                else:
+                    self._csi_omega_filter.set_regime(upper_attached=False, bumpless_xy=(0.0, 0.0))
             if self._csi_dob_torque_filter is not None:
                 self._csi_dob_torque_filter.reset((0.0, 0.0), upper_attached=False)
         self.torque_bias_body_nm[:] = 0.0

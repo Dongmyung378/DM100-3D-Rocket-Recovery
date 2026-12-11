@@ -197,6 +197,7 @@ struct AttAllocOpts {
     bool ign_roll_guard{false};
     bool has_vb_gimbal_step{false};
     double vb_gimbal_max_step_deg{1.0};
+    bool roll_rate_damp_only{false};
 };
 
 class RtlsController3DCpp {
@@ -282,6 +283,8 @@ public:
     bool was_upper_attached_{true};
     bool has_sep_detected_time_{false};
     double sep_detected_time_s_{0.0};
+    bool has_prop_filt_{false};
+    double prop_filt_kg_{0.0};
     bool gear_deploy_latched_{false};
     double land_divert_w_{0.0};
     mutable double last_ig_divert_w_{0.0};
@@ -394,7 +397,8 @@ public:
                 0.20,
                 0.030,
                 9000.0,
-                gv2.use_block2_margin_hardening
+                gv2.use_block2_margin_hardening,
+                gv2.use_asds_landing
             );
         }
         asds_target_xy_ = gv2.asds_anchor_xy_m;
@@ -495,9 +499,15 @@ public:
                 est.pos_enu_m,
                 est.accel_bias_world_m_s2,
                 est.torque_bias_body_nm,
-                mass_f
+                mass_f,
+                &est.omega_body_rad_s
             );
             has_fdir_status_ = true;
+            if (vehicle.use_v60_core_physics && gnc_v2.use_asds_landing &&
+                fdir.mission_mode == abi::MissionModeId::Asds) {
+                asds_mode_active_ = true;
+                asds_mode_selected_ = true;
+            }
 
             int eo_cnt = 0;
             for (bool b : fdir.engine_failed) {
@@ -513,9 +523,21 @@ public:
             for (bool b : fdir.fin_jammed) {
                 if (b) ++fj_cnt;
             }
-            if (fj_cnt > prev_fj_count_ ||
-                (fj_cnt > 0 && fdir.has_fj_time &&
-                 (est.time_s - fdir.fin_jam_detected_time_s) <= 0.75)) {
+            if (vehicle.use_v60_core_physics) {
+                if (fj_cnt > prev_fj_count_) {
+                    // L10.2: Reset roll DOB once without freezing pitch/yaw DOB!
+                    estimator.reset_torque_bias_on_reconfig(est.upper_attached, true);
+                    est.torque_bias_body_nm[2] = 0.0;
+                    prev_fj_count_ = fj_cnt;
+                } else if (fj_cnt > 0 && fdir.has_fj_time &&
+                           (est.time_s - fdir.fin_jam_detected_time_s) <= 0.75) {
+                    const double damp_r = std::exp(-settings.control_dt_s / 0.15);
+                    estimator.damp_roll_torque_bias(damp_r);
+                    est.torque_bias_body_nm[2] *= damp_r;
+                }
+            } else if (fj_cnt > prev_fj_count_ ||
+                       (fj_cnt > 0 && fdir.has_fj_time &&
+                        (est.time_s - fdir.fin_jam_detected_time_s) <= 0.75)) {
                 estimator.reset_torque_bias_on_reconfig(est.upper_attached, true);
                 est.torque_bias_body_nm[2] = 0.0;
                 prev_fj_count_ = fj_cnt;
@@ -767,16 +789,41 @@ public:
                 if (!has_flip_started) {
                     const double sep_el =
                         has_sep_detected_time_ ? (est.time_s - sep_detected_time_s_) : 0.0;
+                    const bool in_sep_calm = vehicle.use_v60_core_physics && (sep_el < 0.50);
                     const bool hold_for_sep_clear =
-                        vehicle.use_v43_hoverslam_sep && (sep_el < 1.0);
+                        vehicle.use_v60_core_physics
+                            ? (sep_el < 1.25)
+                            : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
                         vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa;
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
                         const Vec3 v_air = air_vel(est);
                         const Vec3 d_hold =
                             (est.vel_enu_m_s[2] > 0.0) ? v_air : retro_dir(v_air, 260.0);
-                        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_hold);
-                        const auto att = attitude_allocate_3d(est, q_des, 0.0);
+                        const Vec4 q_des =
+                            in_sep_calm
+                                ? est.quat_wxyz
+                                : (vehicle.use_v60_core_physics
+                                       ? coords::pointing_dir_to_quat_az_wxyz(
+                                             d_hold, gnc_v2.launch_azimuth_deg
+                                         )
+                                       : coords::pointing_dir_to_quat_wxyz(d_hold));
+                        AttAllocOpts opts_sep{};
+                        if (in_sep_calm) {
+                            // L6.5: 0.5 s post-sep low-torque pure rate damping (kp=0) while S2 clears
+                            opts_sep.has_accel_limit = true;
+                            opts_sep.accel_limit_deg_s2 = 1.0;
+                            opts_sep.accel_guard_deg_s2 = 1.2;
+                            opts_sep.high_q_guard = false;
+                            opts_sep.roll_rate_damp_only = true;
+                        } else if (vehicle.use_v60_core_physics && hold_for_sep_clear) {
+                            opts_sep.has_accel_limit = true;
+                            opts_sep.accel_limit_deg_s2 = 1.5;
+                            opts_sep.accel_guard_deg_s2 = 1.8;
+                            opts_sep.high_q_guard = false;
+                            opts_sep.roll_rate_damp_only = true;
+                        }
+                        const auto att = attitude_allocate_3d(est, q_des, 0.0, opts_sep);
                         abi::ActuatorCommand3DCpp cmd{};
                         cmd.gimbal_rad = att.gimbal_rad;
                         cmd.rcs_torque_nm = att.rcs_torque_body_nm;
@@ -796,22 +843,46 @@ public:
 
                 if (phase == abi::PhaseId::Flip) {
                     const bool use_mer_flip =
-                        asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
+                        (!vehicle.use_v60_core_physics) &&
+                        (asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0));
                     const double b_xy_sq =
                         boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
                     const double b_z = (use_mer_flip && b_xy_sq < 0.999999)
                                            ? std::sqrt(std::max(0.0, 1.0 - b_xy_sq))
                                            : 0.0;
                     const Vec3 flip_dir{boost_dir_xy[0], boost_dir_xy[1], b_z};
-                    const Vec4 q_target = coords::pointing_dir_to_quat_wxyz(flip_dir);
-                    const Vec4 q_err =
-                        coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_target);
-                    const double err_ang_deg = rad2deg(
-                        2.0 * std::atan2(
-                                  std::sqrt(q_err[1] * q_err[1] + q_err[2] * q_err[2] + q_err[3] * q_err[3]),
-                                  std::abs(q_err[0])
+                    const Vec4 q_target =
+                        vehicle.use_v60_core_physics
+                            ? coords::pointing_dir_to_quat_az_wxyz(
+                                  flip_dir, gnc_v2.launch_azimuth_deg
                               )
-                    );
+                            : coords::pointing_dir_to_quat_wxyz(flip_dir);
+                    double err_ang_deg = 0.0;
+                    if (vehicle.use_v60_core_physics) {
+                        // L7.1: 2-axis pointing error angle (axisymmetric space flip)
+                        const Mat3 r_fl = coords::quat_to_rotmat(est.quat_wxyz);
+                        const double fn_fl = std::max(norm3(flip_dir), 1e-12);
+                        const double c_fl = clamp_val(
+                            (r_fl[2] * flip_dir[0] + r_fl[5] * flip_dir[1] + r_fl[8] * flip_dir[2]) /
+                                fn_fl,
+                            -1.0,
+                            1.0
+                        );
+                        err_ang_deg = rad2deg(std::acos(c_fl));
+                    } else {
+                        const Vec4 q_err = coords::quat_multiply_wxyz(
+                            coords::quat_conjugate_wxyz(est.quat_wxyz), q_target
+                        );
+                        err_ang_deg = rad2deg(
+                            2.0 * std::atan2(
+                                      std::sqrt(
+                                          q_err[1] * q_err[1] + q_err[2] * q_err[2] +
+                                          q_err[3] * q_err[3]
+                                      ),
+                                      std::abs(q_err[0])
+                                  )
+                        );
+                    }
                     const double om_mag_deg = rad2deg(norm3(est.omega_body_rad_s));
                     const double flip_el = est.time_s - flip_started_s;
                     if ((err_ang_deg < 2.0 && om_mag_deg < 1.0) ||
@@ -824,22 +895,39 @@ public:
                                 const double b_sq2 = boost_dir_xy[0] * boost_dir_xy[0] +
                                                      boost_dir_xy[1] * boost_dir_xy[1];
                                 const double b_z2 =
-                                    (b_sq2 < 0.999999) ? std::sqrt(std::max(0.0, 1.0 - b_sq2)) : 0.0;
-                                const Vec4 q_chk = coords::pointing_dir_to_quat_wxyz(
-                                    {boost_dir_xy[0], boost_dir_xy[1], b_z2}
-                                );
-                                const Vec4 qe_chk = coords::quat_multiply_wxyz(
-                                    coords::quat_conjugate_wxyz(est.quat_wxyz), q_chk
-                                );
-                                const double chk_deg = rad2deg(
-                                    2.0 * std::atan2(
-                                              std::sqrt(
-                                                  qe_chk[1] * qe_chk[1] + qe_chk[2] * qe_chk[2] +
-                                                  qe_chk[3] * qe_chk[3]
-                                              ),
-                                              std::abs(qe_chk[0])
-                                          )
-                                );
+                                    ((!vehicle.use_v60_core_physics) && b_sq2 < 0.999999)
+                                        ? std::sqrt(std::max(0.0, 1.0 - b_sq2))
+                                        : 0.0;
+                                double chk_deg = 0.0;
+                                if (vehicle.use_v60_core_physics) {
+                                    const Mat3 r_chk = coords::quat_to_rotmat(est.quat_wxyz);
+                                    const Vec3 fd2{boost_dir_xy[0], boost_dir_xy[1], b_z2};
+                                    const double fn2 = std::max(norm3(fd2), 1e-12);
+                                    const double c2 = clamp_val(
+                                        (r_chk[2] * fd2[0] + r_chk[5] * fd2[1] + r_chk[8] * fd2[2]) /
+                                            fn2,
+                                        -1.0,
+                                        1.0
+                                    );
+                                    chk_deg = rad2deg(std::acos(c2));
+                                } else {
+                                    const Vec4 q_chk = coords::pointing_dir_to_quat_wxyz(
+                                        {boost_dir_xy[0], boost_dir_xy[1], b_z2}
+                                    );
+                                    const Vec4 qe_chk = coords::quat_multiply_wxyz(
+                                        coords::quat_conjugate_wxyz(est.quat_wxyz), q_chk
+                                    );
+                                    chk_deg = rad2deg(
+                                        2.0 * std::atan2(
+                                                  std::sqrt(
+                                                      qe_chk[1] * qe_chk[1] +
+                                                      qe_chk[2] * qe_chk[2] +
+                                                      qe_chk[3] * qe_chk[3]
+                                                  ),
+                                                  std::abs(qe_chk[0])
+                                              )
+                                    );
+                                }
                                 if (chk_deg < 2.5 || flip_el > 22.0) {
                                     phase = abi::PhaseId::Boostback;
                                     has_boost_started = true;
@@ -875,13 +963,21 @@ public:
                                       deg2rad(16.0)
                                   )
                                 : flip_dir;
-                        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(cmd_dir);
+                        const Vec4 q_des =
+                            vehicle.use_v60_core_physics
+                                ? coords::pointing_dir_to_quat_az_wxyz(
+                                      cmd_dir, gnc_v2.launch_azimuth_deg
+                                  )
+                                : coords::pointing_dir_to_quat_wxyz(cmd_dir);
                         AttAllocOpts opts{};
                         opts.has_rate_limit = true;
                         opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
                         opts.has_accel_limit = true;
                         opts.accel_limit_deg_s2 = s.flip_accel_limit_deg_s2;
                         opts.high_q_guard = false;
+                        if (vehicle.use_v60_core_physics) {
+                            opts.roll_rate_damp_only = true;
+                        }
                         if (use_mer_flip) {
                             const double mer_gain = meridian_roll_gain(est.quat_wxyz);
                             opts.rate_limit_deg_s =
@@ -920,15 +1016,22 @@ public:
                     phase = abi::PhaseId::Coast;
                 } else {
                     const bool use_mer_bb =
-                        asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
+                        (!vehicle.use_v60_core_physics) &&
+                        (asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0));
                     const double b_sq_bb =
                         boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
                     const double b_z_bb = (use_mer_bb && b_sq_bb < 0.999999)
                                               ? std::sqrt(std::max(0.0, 1.0 - b_sq_bb))
                                               : 0.0;
-                    const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(
-                        {boost_dir_xy[0], boost_dir_xy[1], b_z_bb}
-                    );
+                    const Vec4 q_des =
+                        vehicle.use_v60_core_physics
+                            ? coords::pointing_dir_to_quat_az_wxyz(
+                                  {boost_dir_xy[0], boost_dir_xy[1], b_z_bb},
+                                  gnc_v2.launch_azimuth_deg
+                              )
+                            : coords::pointing_dir_to_quat_wxyz(
+                                  {boost_dir_xy[0], boost_dir_xy[1], b_z_bb}
+                              );
                     const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
                     const double full_t = engine_thrust_n(1.0, p_pa);
                     const double min_m = std::max(
@@ -992,6 +1095,9 @@ public:
                     }
                     if (asds_mode_active_) {
                         opts.accel_guard_deg_s2 = 1.6;
+                    }
+                    if (vehicle.use_v60_core_physics) {
+                        opts.roll_rate_damp_only = true;
                     }
                     if (use_mer_bb) {
                         opts.has_roll_rate_limit = true;
@@ -1071,16 +1177,35 @@ public:
 
             if (phase == abi::PhaseId::Coast) {
                 const bool use_mer_coast =
-                    asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
+                    (!vehicle.use_v60_core_physics) &&
+                    (asds_mode_active_ || (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0));
                 const Vec3 coast_target = retro_dir(air_vel(est), 260.0);
                 const Vec3 coast_dir =
                     use_mer_coast
                         ? zero_roll_carrot_dir(est.quat_wxyz, coast_target, deg2rad(16.0))
                         : coast_target;
-                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(coast_dir);
+                const Vec4 q_des =
+                    vehicle.use_v60_core_physics
+                        ? coords::pointing_dir_to_quat_az_wxyz(
+                              coast_dir, gnc_v2.launch_azimuth_deg
+                          )
+                        : coords::pointing_dir_to_quat_wxyz(coast_dir);
                 AttAllocOpts opts{};
                 opts.allow_fin = deploy_fins;
                 opts.rcs_deadband_nm = (q_pa < 100.0) ? 150.0 : 0.0;
+                if (vehicle.use_v60_core_physics) {
+                    // L7.1: 2-axis eigenaxis pointing in vacuum ascent/apogee coast; gently
+                    // pre-align roll during descending coast (v_z < -80 m/s, z <= 105 km)
+                    // so atmospheric entry and entry burn begin with < 1 deg roll error.
+                    const bool in_vac_coast =
+                        (q_pa < 150.0) &&
+                        (est.pos_enu_m[2] > 105'000.0 || est.vel_enu_m_s[2] > -80.0);
+                    opts.roll_rate_damp_only = in_vac_coast;
+                    if (!in_vac_coast) {
+                        opts.has_roll_rate_limit = true;
+                        opts.roll_rate_limit_deg_s = 5.0;
+                    }
+                }
                 if (use_mer_coast) {
                     const double mer_gain = meridian_roll_gain(est.quat_wxyz);
                     opts.has_rate_limit = true;
@@ -1231,7 +1356,10 @@ public:
                     d_ret[1] + deg2rad(eb_steer_xy_deg_[1]),
                     d_ret[2],
                 };
-                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
+                const Vec4 q_des =
+                    vehicle.use_v60_core_physics
+                        ? coords::pointing_dir_to_quat_az_wxyz(d_des, gnc_v2.launch_azimuth_deg)
+                        : coords::pointing_dir_to_quat_wxyz(d_des);
 
                 const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
                 const double full_t = engine_thrust_n(1.0, p_pa);
@@ -1523,9 +1651,14 @@ public:
                     };
                 }
                 const double a_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
-                if (a_nrm > max_a && a_nrm > 1e-9) {
-                    raw_a_xy[0] *= max_a / a_nrm;
-                    raw_a_xy[1] *= max_a / a_nrm;
+                const double max_a_eff =
+                    (vehicle.use_v60_core_physics && has_fdir_status_ &&
+                     fdir_status_.fdir_state == abi::FdirStateId::MultiFault)
+                        ? std::min(max_a, 10.0)
+                        : max_a;
+                if (a_nrm > max_a_eff && a_nrm > 1e-9) {
+                    raw_a_xy[0] *= max_a_eff / a_nrm;
+                    raw_a_xy[1] *= max_a_eff / a_nrm;
                 }
 
                 if (has_fj_gl && q_pa >= 400.0) {
@@ -1578,7 +1711,10 @@ public:
                     d_ret[1] + deg2rad(glide_alpha_xy_deg_[1]),
                     d_ret[2],
                 };
-                const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(d_des);
+                const Vec4 q_des =
+                    vehicle.use_v60_core_physics
+                        ? coords::pointing_dir_to_quat_az_wxyz(d_des, gnc_v2.launch_azimuth_deg)
+                        : coords::pointing_dir_to_quat_wxyz(d_des);
 
                 const bool deploy_fins_gl =
                     gnc_v2.use_block2_margin_hardening
@@ -2059,6 +2195,7 @@ private:
         }
 
         auto clamp_asds_bdir = [&](Vec2& bd) noexcept {
+            if (vehicle.use_v60_core_physics) return;
             if (!asds_mode_active_ && !non_east_az) return;
             const double max_by = asds_mode_active_ ? 0.82 : 0.90;
             if (std::abs(bd[1]) > max_by) {
@@ -2268,11 +2405,32 @@ private:
         }
 
         const Vec4 q_des = coords::normalize_quat_wxyz(target_quat_wxyz, true);
-        Vec4 q_err = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(q_est), q_des);
-        if (q_err[0] < 0.0) {
-            q_err = {-q_err[0], -q_err[1], -q_err[2], -q_err[3]};
+        Vec3 err_vec{0.0, 0.0, 0.0};
+        if (vehicle.use_v60_core_physics && opts.roll_rate_damp_only) {
+            // L7.1: Exact minimum-angle 2-axis eigenaxis pointing error + pure omega_z damping
+            const Mat3 r_des = coords::quat_to_rotmat(q_des);
+            const Vec3 z_des{r_des[2], r_des[5], r_des[8]};
+            const Vec3 d_b = m3_tmul_v3(r_wb, z_des);
+            const double s_xy = std::hypot(d_b[0], d_b[1]);
+            const double ang = std::atan2(s_xy, clamp_val(d_b[2], -1.0, 1.0));
+            if (s_xy > 1e-6) {
+                err_vec = {ang * (-d_b[1] / s_xy), ang * (d_b[0] / s_xy), 0.0};
+            } else if (d_b[2] < 0.0) {
+                err_vec = {0.0, kPi, 0.0};
+            } else {
+                err_vec = {0.0, 0.0, 0.0};
+            }
+        } else {
+            Vec4 q_err = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(q_est), q_des);
+            if (q_err[0] < 0.0) {
+                q_err = {-q_err[0], -q_err[1], -q_err[2], -q_err[3]};
+            }
+            const double roll_err_now =
+                vehicle.use_v60_core_physics
+                    ? -coords::roll_angle_az_rad(q_est, gnc_v2.launch_azimuth_deg)
+                    : -coords::roll_angle_rad(q_est);
+            err_vec = {2.0 * q_err[1], 2.0 * q_err[2], roll_err_now};
         }
-        Vec3 err_vec{2.0 * q_err[1], 2.0 * q_err[2], -coords::roll_angle_rad(q_est)};
 
         const double r_lim_xy = deg2rad(opts.has_rate_limit ? opts.rate_limit_deg_s : s.attitude_rate_limit_deg_s);
         double a_lim_xy = deg2rad(opts.has_accel_limit ? opts.accel_limit_deg_s2 : s.attitude_accel_limit_deg_s2);
@@ -2393,6 +2551,17 @@ private:
             }
         }
 
+        if (vehicle.use_v60_core_physics && fdir_enabled && fdir.gimbal_jammed && cur_t > 1.0) {
+            // L10.1: Feed forward stuck-gimbal disturbing torque so fins + RCS cancel it cleanly
+            const double gy_j = fdir.gimbal_jam_rad[0];
+            const double gx_j = fdir.gimbal_jam_rad[1];
+            const double gm_j = std::hypot(gy_j, gx_j);
+            const double sm_j = (gm_j > 1e-12) ? (std::sin(gm_j) / gm_j) : 1.0;
+            const double lev_j = cg - vehicle.nozzle_station_m;
+            btau_b[0] += lev_j * cur_t * gx_j * sm_j;
+            btau_b[1] += -lev_j * cur_t * gy_j * sm_j;
+        }
+
         const Vec3 req_tau{
             i_low[0] * des_alpha[0] + gyro_ff[0] - btau_b[0] - tb[0],
             i_low[1] * des_alpha[1] + gyro_ff[1] - btau_b[1] - tb[1],
@@ -2404,8 +2573,10 @@ private:
             btau_b[2] - gyro_ff[2] + tb[2],
         };
 
+        const bool tvc_jammed = vehicle.use_v60_core_physics && fdir_enabled && fdir.gimbal_jammed;
         const double sizing_t =
-            (throttle_cmd <= 1e-3 || (est.engine_throttle < 1e-3 && throttle_cmd > 0.0))
+            (tvc_jammed || throttle_cmd <= 1e-3 ||
+             (est.engine_throttle < 1e-3 && throttle_cmd > 0.0))
                 ? 0.0
                 : std::max(cur_t, fut_t);
 
@@ -2629,14 +2800,23 @@ private:
         }
 
         const double full_t = engine_thrust_n(1.0, p_pa);
-        const double hi3 = vehicle.throttle_bounds(3).second;
-        double thr_3 =
-            vehicle.quantize_throttle(std::min(hi3, 3.75 * kG0 * m / std::max(full_t, 1.0)), 3);
-        double t_3 = engine_thrust_n(thr_3, p_pa, 3);
+        const int n_stage_a =
+            (vehicle.use_v60_core_physics && fdir_enabled)
+                ? std::max(1, fdir.select_3eng_mask().second)
+                : 3;
+        const int n_stage_b =
+            (vehicle.use_v60_core_physics && fdir_enabled)
+                ? std::max(1, fdir.select_1eng_mask().second)
+                : 1;
+        const double hi3 = vehicle.throttle_bounds(n_stage_a).second;
+        double thr_3 = vehicle.quantize_throttle(
+            std::min(hi3, 3.75 * kG0 * m / std::max(full_t, 1.0)), n_stage_a
+        );
+        double t_3 = engine_thrust_n(thr_3, p_pa, n_stage_a);
         double f_3 = engine_flow_kg_s(thr_3);
-        const auto [lo1, hi1] = vehicle.throttle_bounds(1);
-        const double t_min_1 = engine_thrust_n(lo1, p_pa, 1);
-        const double t_max_1 = engine_thrust_n(hi1, p_pa, 1);
+        const auto [lo1, hi1] = vehicle.throttle_bounds(n_stage_b);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa, n_stage_b);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa, n_stage_b);
 
         const double m_b = std::max(vehicle.booster_dry_mass_kg(), m - 700.0);
         const double m_light =
@@ -2680,9 +2860,9 @@ private:
                 (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ? 3.80 : 3.30;
             const double g_3_cap = g_3_base + 0.45 * wd;
             thr_3 = vehicle.quantize_throttle(
-                std::min(thr_3_cap, g_3_cap * kG0 * m / std::max(full_t, 1.0)), 3
+                std::min(thr_3_cap, g_3_cap * kG0 * m / std::max(full_t, 1.0)), n_stage_a
             );
-            t_3 = engine_thrust_n(thr_3, p_pa, 3);
+            t_3 = engine_thrust_n(thr_3, p_pa, n_stage_a);
             f_3 = engine_flow_kg_s(thr_3);
             const double a_lo_fast = a_lo_safe;
             const double a_hi_fast = std::min(
@@ -2773,8 +2953,27 @@ private:
                                 sensor_config.action_delay_steps + 1) *
                 s.control_dt_s +
             0.05;
-        const double gauge_margin_kg = gnc_v2.use_strapdown_mekf ? 85.0 : 0.0;
-        const double shutdown_res = full_flow * shutdown_delay + 20.0 + gauge_margin_kg;
+        double prop_est_kg = est.main_propellant_kg;
+        double flow_for_res = full_flow;
+        double gauge_margin_kg = gnc_v2.use_strapdown_mekf ? 85.0 : 0.0;
+        if (vehicle.use_v60_core_physics) {
+            // L6.5: Flow-compensated propellant mass predictor-corrector + live-engine flow reserve
+            const double live_flow_now =
+                engine_flow_kg_s(clamp_val(est.engine_throttle, 0.0, 1.0));
+            if (!has_prop_filt_) {
+                prop_filt_kg_ = est.main_propellant_kg;
+                has_prop_filt_ = true;
+            } else {
+                const double m_pred =
+                    std::max(0.0, prop_filt_kg_ - live_flow_now * s.control_dt_s);
+                const double alpha_p = 1.0 - std::exp(-s.control_dt_s / 0.25);
+                prop_filt_kg_ = m_pred + alpha_p * (est.main_propellant_kg - m_pred);
+            }
+            prop_est_kg = prop_filt_kg_;
+            flow_for_res = std::max(0.30 * full_flow, live_flow_now);
+            gauge_margin_kg = gnc_v2.use_strapdown_mekf ? 35.0 : 0.0;
+        }
+        const double shutdown_res = flow_for_res * shutdown_delay + 20.0 + gauge_margin_kg;
         bool fdir_eo_ascent = false;
         if (fdir_enabled) {
             for (bool b : fdir.engine_failed) {
@@ -2785,26 +2984,35 @@ private:
             fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
         const double base_sep_min_prop = vehicle.ascent_separation_min_main_propellant_kg;
         double sep_min_prop_target = base_sep_min_prop;
+        // L6.5: Azimuth-invariant ECI velocity for EO MECO (eliminates 371 m/s polar-SSO ENU bias)
+        const double v_earth_e_now =
+            kOmegaEarth * (kEarthRadiusM + std::max(0.0, est.pos_enu_m[2])) *
+            std::cos(deg2rad(latitude_deg));
+        const double v_eci_now = std::sqrt(
+            (est.vel_enu_m_s[0] + v_earth_e_now) * (est.vel_enu_m_s[0] + v_earth_e_now) +
+            est.vel_enu_m_s[1] * est.vel_enu_m_s[1] + est.vel_enu_m_s[2] * est.vel_enu_m_s[2]
+        );
+        const double v_eci_ref =
+            1'635.0 + kOmegaEarth * (kEarthRadiusM + 50'000.0) * std::cos(deg2rad(37.0));
+        const bool eo_vel_reached =
+            vehicle.use_v60_core_physics ? (v_eci_now >= v_eci_ref) : (norm3(est.vel_enu_m_s) >= 1'635.0);
         if (is_abort_ascent) {
             sep_min_prop_target = 3'500.0;
-            const double v_inert_now = norm3(est.vel_enu_m_s);
-            if (est.main_propellant_kg <= sep_min_prop_target + shutdown_res ||
-                (v_inert_now >= 1'635.0 && est.pos_enu_m[2] >= 48'000.0) ||
+            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
+                (eo_vel_reached && est.pos_enu_m[2] >= 48'000.0) ||
                 est.pos_enu_m[2] >= vehicle.ascent_separation_altitude_m + 18'000.0) {
                 cutoff_pending = true;
             }
         } else if (fdir_eo_ascent) {
             sep_min_prop_target = 9'500.0;
-            const double v_inert_now = norm3(est.vel_enu_m_s);
-            if (est.main_propellant_kg <= sep_min_prop_target + shutdown_res ||
-                (est.main_propellant_kg <= base_sep_min_prop + shutdown_res &&
-                 v_inert_now >= 1'635.0) ||
+            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
+                (prop_est_kg <= base_sep_min_prop + shutdown_res && eo_vel_reached) ||
                 est.pos_enu_m[2] >=
                     vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
                 cutoff_pending = true;
             }
         } else {
-            if (est.main_propellant_kg <= base_sep_min_prop + shutdown_res ||
+            if (prop_est_kg <= base_sep_min_prop + shutdown_res ||
                 est.pos_enu_m[2] >=
                     vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
                 cutoff_pending = true;
@@ -3126,15 +3334,19 @@ private:
         }
 
         const double time_to_res =
-            (est.main_propellant_kg - sep_min_prop_target - shutdown_res) / std::max(full_flow, 1.0);
-        if (!has_sep_align_started && est.vel_enu_m_s[2] > 100.0 &&
-            time_to_res <= s.separation_alignment_preview_s) {
+            (prop_est_kg - sep_min_prop_target - shutdown_res) / std::max(flow_for_res, 1.0);
+        if (!has_sep_align_started &&
+            ((est.vel_enu_m_s[2] > 100.0 && time_to_res <= s.separation_alignment_preview_s) ||
+             (vehicle.use_v60_core_physics && cutoff_pending))) {
             has_sep_align_started = true;
             sep_align_started_s = est.time_s;
         }
         if (has_sep_align_started) {
-            const double blend =
-                smoothstep((est.time_s - sep_align_started_s) / s.separation_alignment_blend_s);
+            const double blend_dur =
+                (vehicle.use_v60_core_physics && cutoff_pending)
+                    ? std::min(1.0, s.separation_alignment_blend_s)
+                    : s.separation_alignment_blend_s;
+            const double blend = smoothstep((est.time_s - sep_align_started_s) / blend_dur);
             pitch_x += blend * (flow_x - pitch_x);
             pitch_y += blend * (flow_y - pitch_y);
         }
@@ -3151,8 +3363,10 @@ private:
         double throttle = 0.0;
         int active_engines = 0;
         if (cutoff_pending) {
-            pitch_x = has_custom_az ? (flow_x * u_dr_x + flow_y * u_cr_x) : flow_x;
-            pitch_y = has_custom_az ? (flow_x * u_dr_y + flow_y * u_cr_y) : flow_y;
+            if (!vehicle.use_v60_core_physics) {
+                pitch_x = has_custom_az ? (flow_x * u_dr_x + flow_y * u_cr_x) : flow_x;
+                pitch_y = has_custom_az ? (flow_x * u_dr_y + flow_y * u_cr_y) : flow_y;
+            }
             throttle = 0.0;
             active_engines = 0;
             if (fdir_enabled) {
@@ -3222,7 +3436,10 @@ private:
             std::sin(pitch_y) * std::cos(pitch_x),
             std::cos(pitch_x) * std::cos(pitch_y),
         };
-        const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
+        const Vec4 q_des =
+            vehicle.use_v60_core_physics
+                ? coords::pointing_dir_to_quat_az_wxyz(dir_des, gnc_v2.launch_azimuth_deg)
+                : coords::pointing_dir_to_quat_wxyz(dir_des);
         AttAllocOpts opts{};
         opts.has_rate_limit = true;
         opts.rate_limit_deg_s = 8.0;
@@ -3345,9 +3562,13 @@ private:
         land_bxy_smooth_[1] += a_bxy * (b_xy[1] - land_bxy_smooth_[1]);
         land_bz_smooth_ += (1.0 - std::exp(-s.control_dt_s / 0.50)) * (b_z - land_bz_smooth_);
 
-        const auto [lo1, hi1] = vehicle.throttle_bounds(1);
-        const double t_min_1 = engine_thrust_n(lo1, p_pa, 1);
-        const double t_max_1 = engine_thrust_n(hi1, p_pa, 1);
+        const int n_stage_b =
+            (vehicle.use_v60_core_physics && fdir_enabled)
+                ? std::max(1, fdir.select_1eng_mask().second)
+                : 1;
+        const auto [lo1, hi1] = vehicle.throttle_bounds(n_stage_b);
+        const double t_min_1 = engine_thrust_n(lo1, p_pa, n_stage_b);
+        const double t_max_1 = engine_thrust_n(hi1, p_pa, n_stage_b);
         const double m_light =
             std::max(vehicle.booster_dry_mass_kg(), mass - 0.01 * vehicle.launch_mass_kg());
         const double a_min_1_chk = std::max(asds_mode_active_ ? 1.35 : 0.5, t_min_1 / mass - g_loc);
@@ -4805,6 +5026,10 @@ private:
                 cbf_in.has_prev_u = has_cbf_prev_u_;
                 cbf_in.prev_u_enu = cbf_prev_u_enu_;
                 cbf_in.prev_theta_dot_rad_s = cbf_prev_theta_dot_;
+                cbf_in.use_v60_cbf_hardening = vehicle.use_v60_core_physics;
+                cbf_in.has_body_attitude = vehicle.use_v60_core_physics;
+                cbf_in.body_tilt_xy_rad = {tilt_x, tilt_y};
+                cbf_in.body_tilt_rate_xy_rad_s = {rate_tx, rate_ty};
 
                 const auto tc0 = std::chrono::steady_clock::now();
                 const auto cbf_out = CbfSafetyFilter3DCpp::filter(cbf_in);

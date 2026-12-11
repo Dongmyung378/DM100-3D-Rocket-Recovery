@@ -98,6 +98,34 @@ namespace dm100::coords {
     return std::atan2(-v3_dot(yb, x0), v3_dot(yb, y0));
 }
 
+/// L7.1: 360-degree singularity-free Hopf parallel-transport pointing quaternion.
+/// Maps +Z -> dir_enu with zero twist (exact match to legacy East XZ plane, C-inf smooth
+/// across Polar/SSO North/South 0/180 deg with zero 90-deg roll jump and zero pad roll offset).
+[[nodiscard]] inline Vec4 pointing_dir_to_quat_az_wxyz(
+    const Vec3& dir_enu, double launch_azimuth_deg
+) noexcept {
+    const double nrm = v3_norm(dir_enu);
+    const Vec3 zb = nrm < 1e-12 ? Vec3{0.0, 0.0, 1.0} : v3_scale(dir_enu, 1.0 / nrm);
+    if (zb[2] > -0.999) {
+        return normalize_quat_wxyz({1.0 + zb[2], -zb[1], zb[0], 0.0}, true);
+    }
+    const double az = deg2rad(launch_azimuth_deg);
+    return normalize_quat_wxyz({0.0, -std::cos(az), std::sin(az), 0.0}, true);
+}
+
+/// L7.1: 360-degree singularity-free Hopf parallel-transport roll angle about body +z_b.
+[[nodiscard]] inline double roll_angle_az_rad(const Vec4& q, double launch_azimuth_deg) noexcept {
+    const Vec4 u = normalize_quat_wxyz(q, true);
+    const Mat3 r = quat_to_rotmat(u);
+    const Vec3 zb{r[2], r[5], r[8]};
+    const Vec4 q_ref = pointing_dir_to_quat_az_wxyz(zb, launch_azimuth_deg);
+    Vec4 q_rel = quat_multiply_wxyz(quat_conjugate_wxyz(q_ref), u);
+    if (q_rel[0] < 0.0) {
+        q_rel = {-q_rel[0], -q_rel[1], -q_rel[2], -q_rel[3]};
+    }
+    return 2.0 * std::atan2(q_rel[3], q_rel[0]);
+}
+
 [[nodiscard]] inline Vec3 com_to_base_pos_enu(
     const Vec3& pos_com_enu_m, const Vec4& q_wxyz, double cg_station_m
 ) noexcept {

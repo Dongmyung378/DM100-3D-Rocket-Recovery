@@ -252,6 +252,11 @@ public:
             csi_dob_torque_filter_.emplace(
                 sos_ascent, sos_booster, zi_unit_ascent, zi_unit_booster, true
             );
+            if (vehicle.use_v60_core_physics) {
+                const double fs_hz = 1.0 / std::max(control_dt_s, 1e-4);
+                csi_omega_filter_->enable_mass_scheduled(vehicle.main_propellant_kg, fs_hz);
+                csi_dob_torque_filter_->enable_mass_scheduled(vehicle.main_propellant_kg, fs_hz);
+            }
         }
     }
 
@@ -270,6 +275,10 @@ public:
     void reset_torque_bias_on_reconfig(bool upper_attached, bool reset_roll = false) noexcept {
         if (reset_roll) {
             torque_bias_body_nm[2] = 0.0;
+            if (vehicle.use_v60_core_physics) {
+                // L10.2: Keep has_prev_ang_ intact so pitch/yaw DOB is never frozen on Fin-Jam!
+                return;
+            }
         } else {
             torque_bias_body_nm[0] = 0.0;
             torque_bias_body_nm[1] = 0.0;
@@ -278,6 +287,10 @@ public:
             }
         }
         has_prev_ang_ = false;
+    }
+
+    void damp_roll_torque_bias(double factor) noexcept {
+        torque_bias_body_nm[2] *= clamp_val(factor, 0.0, 1.0);
     }
 
     void reset_for_separation(const Vec3& p_new, const Vec3& v_new, double time_s = 0.0) noexcept {
@@ -304,7 +317,14 @@ public:
             }
             a_dist_world_ = {0.0, 0.0, 0.0};
             if (csi_omega_filter_.has_value()) {
-                csi_omega_filter_->set_regime(false, 0.0, 0.0);
+                if (vehicle.use_v60_core_physics) {
+                    // L9.4: Bumpless steady-state initialization at separation (no zero-reset bump)
+                    csi_omega_filter_->set_regime(
+                        false, csi_omega_filter_->last_out_x(), csi_omega_filter_->last_out_y()
+                    );
+                } else {
+                    csi_omega_filter_->set_regime(false, 0.0, 0.0);
+                }
             }
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, 0);
@@ -708,8 +728,14 @@ private:
             }
         }
         if (matched_dob && csi_dob_torque_filter_.has_value()) {
-            tau_model =
-                csi_dob_torque_filter_->filter_sample(tau_model, pkt.upper_attached ? 1 : 0);
+            if (vehicle.use_v60_core_physics) {
+                tau_model = csi_dob_torque_filter_->filter_sample_scheduled(
+                    tau_model, pkt.upper_attached ? 1 : 0, pkt.main_propellant_kg
+                );
+            } else {
+                tau_model =
+                    csi_dob_torque_filter_->filter_sample(tau_model, pkt.upper_attached ? 1 : 0);
+            }
         }
 
         const Vec3 i_mid{
@@ -999,6 +1025,7 @@ private:
 
                 // 3. Base-mounted slant radar altimeter with ray-intersection gating
                 has_radar_foot_height_ = false;
+                bool radar_fused_this_step = false;
                 if (pkt.radar_alt_valid && (!pkt.upper_attached) && (!pkt.on_pad)) {
                     bool radar_allowed = true;
                     if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
@@ -1019,8 +1046,8 @@ private:
                             }
                         }
                     }
-                    if (!radar_allowed && gnc_v2.use_sensor_fdir && pkt.baro_alt_valid &&
-                        p[2] < 500.0) {
+                    if ((!vehicle.use_v60_core_physics) && (!radar_allowed) &&
+                        gnc_v2.use_sensor_fdir && pkt.baro_alt_valid && p[2] < 500.0) {
                         const double y_baro = pkt.baro_alt_m - p[2];
                         const double r_baro = 4.0;
                         double h_baro[15]{};
@@ -1091,21 +1118,122 @@ private:
                                         );
                                         const double term_t =
                                             std::max(t_deck, 0.0) * std::tan(tilt_rad) * sig_th;
-                                        const double r_rad =
-                                            0.10 * 0.10 + term_t * term_t + 0.05 * 0.05 +
+                                        const double term_t_eff =
+                                            vehicle.use_v60_core_physics ? (0.15 * term_t) : term_t;
+                                        double r_rad =
+                                            0.10 * 0.10 + term_t_eff * term_t_eff + 0.05 * 0.05 +
                                             (0.25 * dt_d) * (0.25 * dt_d);
                                         double h_rad[15]{};
                                         h_rad[0] = n_deck[0] / neg_denom;
                                         h_rad[1] = n_deck[1] / neg_denom;
                                         h_rad[2] = n_deck[2] / neg_denom;
-                                        double s_rad = r_rad;
-                                        for (std::size_t a = 0; a < 3; ++a) {
-                                            for (std::size_t b = 0; b < 3; ++b) {
-                                                s_rad += h_rad[a] * P(a, b) * h_rad[b];
+                                        if (vehicle.use_v60_core_physics) {
+                                            // L8.2: Analytical slant-radar pitch/yaw attitude Jacobian
+                                            const double t_tot =
+                                                std::max(t_deck, 0.0) + mp_r.cg_station_m;
+                                            const double n_dot_xb =
+                                                n_deck[0] * r_wb_r[0] + n_deck[1] * r_wb_r[3] +
+                                                n_deck[2] * r_wb_r[6];
+                                            const double n_dot_yb =
+                                                n_deck[0] * r_wb_r[1] + n_deck[1] * r_wb_r[4] +
+                                                n_deck[2] * r_wb_r[7];
+                                            h_rad[6] = (t_tot / neg_denom) * n_dot_yb;
+                                            h_rad[7] = -(t_tot / neg_denom) * n_dot_xb;
+                                            h_rad[8] = 0.0;
+                                        }
+                                        auto hpht_asds = [&]() noexcept -> double {
+                                            double val = 0.0;
+                                            static constexpr std::size_t kIdx[5] = {0, 1, 2, 6, 7};
+                                            const std::size_t n_k =
+                                                vehicle.use_v60_core_physics ? 5 : 3;
+                                            for (std::size_t ia = 0; ia < n_k; ++ia) {
+                                                const std::size_t a = kIdx[ia];
+                                                for (std::size_t ib = 0; ib < n_k; ++ib) {
+                                                    const std::size_t b = kIdx[ib];
+                                                    val += h_rad[a] * P(a, b) * h_rad[b];
+                                                }
+                                            }
+                                            return val;
+                                        };
+                                        double y_rad_eff = y_rad;
+                                        bool allow_upd = true;
+                                        bool plume_hit = false;
+                                        if (vehicle.use_v60_core_physics &&
+                                            gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
+                                            // L8.2: Unified ASDS plume multipath & RAIM chi2 check
+                                            const double h_est_base = v3_dot(n_deck, dp_bd);
+                                            if (h_est_base < 12.0 && pkt.engine_throttle > 0.02) {
+                                                const double pw =
+                                                    smoothstep((12.0 - h_est_base) / 8.0);
+                                                r_rad += (0.55 * pw) * (0.55 * pw);
+                                                if (std::abs(y_rad_eff) > 0.35) {
+                                                    y_rad_eff = clamp_val(y_rad_eff, -0.35, 0.35);
+                                                    sensor_fdir_plume_mitigated = true;
+                                                    ++plume_mitigated_ticks_;
+                                                    has_radar_foot_height_ = false;
+                                                    plume_hit = true;
+                                                }
+                                                radar_raim_count_ = 0;
+                                            } else {
+                                                const double s_chk = hpht_asds() + r_rad;
+                                                const double chi2 =
+                                                    (y_rad * y_rad) / std::max(s_chk, 1e-9);
+                                                if (chi2 > 16.0) {
+                                                    ++radar_raim_count_;
+                                                    allow_upd = false;
+                                                    has_radar_foot_height_ = false;
+                                                    if (radar_raim_count_ >= 3) {
+                                                        sensor_fdir_radar_fault = true;
+                                                    }
+                                                } else {
+                                                    radar_raim_count_ = 0;
+                                                }
                                             }
                                         }
-                                        if (std::abs(y_rad) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
-                                            joseph_update(h_rad, &r_rad, &y_rad, 1, 1.0, 0.45);
+                                        const double s_rad = hpht_asds() + r_rad;
+                                        if (allow_upd &&
+                                            std::abs(y_rad_eff) <=
+                                                5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
+                                            joseph_update(h_rad, &r_rad, &y_rad_eff, 1, 1.0, 0.45);
+                                            radar_fused_this_step = true;
+                                            // L8.1: Doppler radar range-rate fusion (ASDS)
+                                            if (vehicle.use_v60_core_physics && (!plume_hit) &&
+                                                (!pkt.touchdown_detected)) {
+                                                const Vec3 dv_rr{
+                                                    v[0] - last_deck_v_[0],
+                                                    v[1] - last_deck_v_[1],
+                                                    v[2] - last_deck_v_[2],
+                                                };
+                                                const double rr_pred =
+                                                    v3_dot(n_deck, dv_rr) / neg_denom;
+                                                if (std::abs(pkt.radar_range_rate_m_s) > 1e-6 ||
+                                                    std::abs(rr_pred) < 0.5) {
+                                                    const double y_rr =
+                                                        pkt.radar_range_rate_m_s - rr_pred;
+                                                    const double term_rr =
+                                                        std::abs(rr_pred) * std::tan(tilt_rad) *
+                                                        sig_th;
+                                                    const double r_rr =
+                                                        0.25 * 0.25 + term_rr * term_rr +
+                                                        (0.30 * dt_d) * (0.30 * dt_d);
+                                                    double h_rr[15]{};
+                                                    h_rr[3] = n_deck[0] / neg_denom;
+                                                    h_rr[4] = n_deck[1] / neg_denom;
+                                                    h_rr[5] = n_deck[2] / neg_denom;
+                                                    double s_rr = r_rr;
+                                                    for (std::size_t a = 3; a < 6; ++a) {
+                                                        for (std::size_t b = 3; b < 6; ++b) {
+                                                            s_rr += h_rr[a] * P(a, b) * h_rr[b];
+                                                        }
+                                                    }
+                                                    if (std::abs(y_rr) <=
+                                                        4.0 * std::sqrt(std::max(s_rr, 1e-9))) {
+                                                        joseph_update(
+                                                            h_rr, &r_rr, &y_rr, 1, 1.0, 0.45
+                                                        );
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1141,9 +1269,37 @@ private:
                                         : 0.0;
                                 const double term_t =
                                     std::max(h_pred, 0.0) * std::tan(tilt_rad) * sig_th;
-                                double r_rad = 0.10 * 0.10 + term_t * term_t + slope_var;
+                                const double term_t_eff =
+                                    vehicle.use_v60_core_physics ? (0.15 * term_t) : term_t;
+                                double r_rad = 0.10 * 0.10 + term_t_eff * term_t_eff + slope_var;
+                                double h_rad[15]{};
+                                h_rad[2] = inv_c;
+                                if (vehicle.use_v60_core_physics) {
+                                    // L8.2: Analytical slant-radar pitch/yaw attitude Jacobian
+                                    const double t_tot =
+                                        std::max(h_pred, 0.0) + mp_r.cg_station_m;
+                                    h_rad[6] = (t_tot * inv_c) * r_wb_r[7];
+                                    h_rad[7] = -(t_tot * inv_c) * r_wb_r[6];
+                                    h_rad[8] = 0.0;
+                                }
+                                auto hpht_rtls = [&]() noexcept -> double {
+                                    if (!vehicle.use_v60_core_physics) {
+                                        return inv_c * inv_c * P(2, 2);
+                                    }
+                                    double val = 0.0;
+                                    static constexpr std::size_t kIdx[3] = {2, 6, 7};
+                                    for (std::size_t ia = 0; ia < 3; ++ia) {
+                                        const std::size_t a = kIdx[ia];
+                                        for (std::size_t ib = 0; ib < 3; ++ib) {
+                                            const std::size_t b = kIdx[ib];
+                                            val += h_rad[a] * P(a, b) * h_rad[b];
+                                        }
+                                    }
+                                    return val;
+                                };
                                 double y_rad_eff = y_rad;
                                 bool allow_upd = true;
+                                bool plume_hit = false;
                                 if (gnc_v2.use_sensor_fdir && (!pkt.touchdown_detected)) {
                                     const double h_est_base = p[2] - mp_r.cg_station_m * cos_th;
                                     if (h_est_base < 12.0 && pkt.engine_throttle > 0.02) {
@@ -1154,10 +1310,11 @@ private:
                                             sensor_fdir_plume_mitigated = true;
                                             ++plume_mitigated_ticks_;
                                             has_radar_foot_height_ = false;
+                                            plume_hit = true;
                                         }
                                         radar_raim_count_ = 0;
                                     } else {
-                                        const double s_chk = inv_c * inv_c * P(2, 2) + r_rad;
+                                        const double s_chk = hpht_rtls() + r_rad;
                                         const double chi2 =
                                             (y_rad * y_rad) / std::max(s_chk, 1e-9);
                                         if (chi2 > 16.0) {
@@ -1172,17 +1329,51 @@ private:
                                         }
                                     }
                                 }
-                                double h_rad[15]{};
-                                h_rad[2] = inv_c;
-                                const double s_rad = inv_c * inv_c * P(2, 2) + r_rad;
+                                const double s_rad = hpht_rtls() + r_rad;
                                 if (allow_upd &&
                                     std::abs(y_rad_eff) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
                                     joseph_update(h_rad, &r_rad, &y_rad_eff, 1, 1.0, 0.45);
+                                    radar_fused_this_step = true;
+                                    // L8.1: Doppler radar range-rate fusion (RTLS)
+                                    if (vehicle.use_v60_core_physics && (!plume_hit) &&
+                                        (!pkt.touchdown_detected)) {
+                                        const double rr_pred = v[2] * inv_c;
+                                        if (std::abs(pkt.radar_range_rate_m_s) > 1e-6 ||
+                                            std::abs(rr_pred) < 0.5) {
+                                            const double y_rr = pkt.radar_range_rate_m_s - rr_pred;
+                                            const double term_rr =
+                                                std::abs(rr_pred) * std::tan(tilt_rad) * sig_th;
+                                            const double r_rr = 0.20 * 0.20 + term_rr * term_rr;
+                                            double h_rr[15]{};
+                                            h_rr[5] = inv_c;
+                                            const double s_rr = inv_c * inv_c * P(5, 5) + r_rr;
+                                            if (std::abs(y_rr) <=
+                                                4.0 * std::sqrt(std::max(s_rr, 1e-9))) {
+                                                joseph_update(h_rr, &r_rr, &y_rr, 1, 1.0, 0.45);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     }  // if (radar_allowed)
+                }
+
+                // 3b. L8.1: Decoupled Barometric Altimeter Fusion (blackout z <= 30 km & radar loss)
+                if (vehicle.use_v60_core_physics && pkt.baro_alt_valid && (!pkt.on_pad) &&
+                    (!pkt.touchdown_detected) && p[2] <= 30'000.0 &&
+                    ((!pkt.gps_valid) || (sensor_fdir_radar_fault && p[2] < 500.0) ||
+                     ((!radar_fused_this_step) && (!pkt.radar_alt_valid) && p[2] < 500.0))) {
+                    const double y_baro = pkt.baro_alt_m - p[2];
+                    const double sig_baro = 2.0 + 10.0 * clamp_val(p[2] / 30'000.0, 0.0, 1.0);
+                    const double r_baro = sig_baro * sig_baro;
+                    double h_baro[15]{};
+                    h_baro[2] = 1.0;
+                    const double s_baro = P(2, 2) + r_baro;
+                    if (std::abs(y_baro) <= 4.0 * std::sqrt(std::max(s_baro, 1e-9))) {
+                        joseph_update(h_baro, &r_baro, &y_baro, 1, 1.0, 0.45);
+                    }
                 }
             }
 
@@ -1202,11 +1393,17 @@ private:
             }
         }
 
-        // Single-path 4th-order Elliptic CSI filter on Pitch/Yaw (Roll bypassed)
+        // Single-path CSI filter on Pitch/Yaw (Roll bypassed)
         const Vec3 om_now = v3_sub(om_meas, b_g);
         Vec3 om_out{};
         if (csi_omega_filter_.has_value()) {
-            om_out = csi_omega_filter_->filter_sample(om_now, pkt.upper_attached ? 1 : 0);
+            if (vehicle.use_v60_core_physics) {
+                om_out = csi_omega_filter_->filter_sample_scheduled(
+                    om_now, pkt.upper_attached ? 1 : 0, pkt.main_propellant_kg
+                );
+            } else {
+                om_out = csi_omega_filter_->filter_sample(om_now, pkt.upper_attached ? 1 : 0);
+            }
         } else {
             const double alpha_om = (sensor_config.gyro_noise_deg_s > 0.0) ? 0.65 : 1.0;
             for (std::size_t i = 0; i < 3; ++i) {
@@ -1310,7 +1507,13 @@ private:
         const Vec3 om_now = v3_sub(om_meas, b_g);
         Vec3 om_out{};
         if (csi_omega_filter_.has_value()) {
-            om_out = csi_omega_filter_->filter_sample(om_now, pkt.upper_attached ? 1 : 0);
+            if (vehicle.use_v60_core_physics) {
+                om_out = csi_omega_filter_->filter_sample_scheduled(
+                    om_now, pkt.upper_attached ? 1 : 0, pkt.main_propellant_kg
+                );
+            } else {
+                om_out = csi_omega_filter_->filter_sample(om_now, pkt.upper_attached ? 1 : 0);
+            }
         } else {
             const double alpha_om = (sensor_config.gyro_noise_deg_s > 0.0) ? 0.65 : 1.0;
             for (std::size_t i = 0; i < 3; ++i) {
