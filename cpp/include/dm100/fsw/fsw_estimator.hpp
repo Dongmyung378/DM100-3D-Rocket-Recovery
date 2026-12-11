@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -174,7 +175,7 @@ public:
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
     }
 
-    void init(
+    void init_zero_heap(
         const abi::VehicleConfigCpp& veh,
         const atmo::AtmosphereLUTCORE* atmo_ptr,
         const atmo::Wind3DLUTCORE* wind_ptr,
@@ -184,12 +185,17 @@ public:
         const abi::SensorConfig3DCpp& sc,
         double dt_s,
         const abi::GncV2ConfigCpp& gv2,
-        const std::vector<std::array<double, 6>>& sos_ascent,
-        const std::vector<std::array<double, 6>>& sos_booster,
-        const std::vector<std::array<double, 2>>& zi_unit_ascent,
-        const std::vector<std::array<double, 2>>& zi_unit_booster
-    ) {
-        *this = CausalEstimator3DCpp{};
+        const std::array<double, 6>* sos_ascent,
+        std::size_t n_sos_ascent,
+        const std::array<double, 6>* sos_booster,
+        std::size_t n_sos_booster,
+        const std::array<double, 2>* zi_unit_ascent,
+        std::size_t n_zi_ascent,
+        const std::array<double, 2>* zi_unit_booster,
+        std::size_t n_zi_booster
+    ) noexcept {
+        std::destroy_at(this);
+        std::construct_at(this);
         vehicle = veh;
         force_params = make_force_params(veh);
         forecast_atmo = atmo_ptr;
@@ -245,12 +251,28 @@ public:
             R_att_st[i * 3 + i] = s_st * s_st;
         }
 
-        if (gnc_v2.use_structural_filter && !sos_ascent.empty()) {
+        if (gnc_v2.use_structural_filter && n_sos_ascent > 0 && n_sos_booster > 0) {
             csi_omega_filter_.emplace(
-                sos_ascent, sos_booster, zi_unit_ascent, zi_unit_booster, true
+                sos_ascent,
+                n_sos_ascent,
+                sos_booster,
+                n_sos_booster,
+                zi_unit_ascent,
+                n_zi_ascent,
+                zi_unit_booster,
+                n_zi_booster,
+                true
             );
             csi_dob_torque_filter_.emplace(
-                sos_ascent, sos_booster, zi_unit_ascent, zi_unit_booster, true
+                sos_ascent,
+                n_sos_ascent,
+                sos_booster,
+                n_sos_booster,
+                zi_unit_ascent,
+                n_zi_ascent,
+                zi_unit_booster,
+                n_zi_booster,
+                true
             );
             if (vehicle.use_v60_core_physics) {
                 const double fs_hz = 1.0 / std::max(control_dt_s, 1e-4);
@@ -258,6 +280,42 @@ public:
                 csi_dob_torque_filter_->enable_mass_scheduled(vehicle.main_propellant_kg, fs_hz);
             }
         }
+    }
+
+    void init(
+        const abi::VehicleConfigCpp& veh,
+        const atmo::AtmosphereLUTCORE* atmo_ptr,
+        const atmo::Wind3DLUTCORE* wind_ptr,
+        double lat_deg,
+        bool coriolis,
+        bool planar_coriolis,
+        const abi::SensorConfig3DCpp& sc,
+        double dt_s,
+        const abi::GncV2ConfigCpp& gv2,
+        const std::vector<std::array<double, 6>>& sos_ascent,
+        const std::vector<std::array<double, 6>>& sos_booster,
+        const std::vector<std::array<double, 2>>& zi_unit_ascent,
+        const std::vector<std::array<double, 2>>& zi_unit_booster
+    ) noexcept {
+        init_zero_heap(
+            veh,
+            atmo_ptr,
+            wind_ptr,
+            lat_deg,
+            coriolis,
+            planar_coriolis,
+            sc,
+            dt_s,
+            gv2,
+            sos_ascent.data(),
+            sos_ascent.size(),
+            sos_booster.data(),
+            sos_booster.size(),
+            zi_unit_ascent.data(),
+            zi_unit_ascent.size(),
+            zi_unit_booster.data(),
+            zi_unit_booster.size()
+        );
     }
 
     void record_command(double time_s, const abi::ActuatorCommand3DCpp& cmd) noexcept {

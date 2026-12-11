@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import queue
 import socket
@@ -51,7 +52,9 @@ from dm100_3d.interfaces import (
 from dm100_3d.physics.atmosphere_3d import Atmosphere3DSettings, Wind3DConfig
 
 WIRE_MAGIC = b"DM42"
+WIRE_MAGIC_V43 = b"DM43"
 HEADER_STRUCT = struct.Struct("<4sHHIII")  # 20 bytes
+HEADER_PREFIX_STRUCT = struct.Struct("<4sHHII")  # 16 bytes (covered by DM43 CRC32C)
 INIT_REQ_STRUCT = struct.Struct("<34d32d12d12d4d4d4i4I")  # 816 bytes
 INIT_ACK_STRUCT = struct.Struct("<4I")  # 16 bytes
 TELEMETRY_STRUCT = struct.Struct("<69d2i2I")  # 568 bytes
@@ -64,6 +67,8 @@ MSG_STEP_REQ = 3
 MSG_STEP_ACK = 4
 MSG_SHUTDOWN_REQ = 5
 MSG_SHUTDOWN_ACK = 6
+MSG_HEARTBEAT_REQ = 7
+MSG_HEARTBEAT_ACK = 8
 MSG_ERR_ACK = 99
 
 ERR_NAMES: dict[int, str] = {
@@ -75,6 +80,8 @@ ERR_NAMES: dict[int, str] = {
     5: "OUT_OF_ORDER_SEQ",
     6: "NOT_INITIALIZED",
     7: "UNKNOWN_MSG",
+    8: "NON_FINITE_FLOAT",
+    9: "ABI_MISMATCH",
 }
 
 PHASE_NAMES: tuple[str, ...] = (
@@ -151,6 +158,28 @@ _ACT_RELEASE_HOLD_DOWN = 1 << 4
 _ACT_PAD_ABORT = 1 << 5
 
 
+def _build_crc32c_table() -> tuple[int, ...]:
+    tbl = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = ((c >> 1) ^ 0x82F63B78) if (c & 1) else (c >> 1)
+        tbl.append(c & 0xFFFFFFFF)
+    return tuple(tbl)
+
+
+_CRC32C_TABLE: tuple[int, ...] = _build_crc32c_table()
+
+
+def crc32c(data: bytes) -> int:
+    """Castagnoli CRC32C (0x82F63B78), bit-identical to `dm100::abi::udp_crc32c_update`."""
+    c = 0xFFFFFFFF
+    tbl = _CRC32C_TABLE
+    for b in data:
+        c = tbl[(c ^ b) & 0xFF] ^ (c >> 8)
+    return (~c) & 0xFFFFFFFF
+
+
 def pack_udp_frame(msg_type: int, seq: int, payload: bytes, flags: int = 0) -> bytes:
     """Wrap raw binary payload in a DM42 UDP frame with IEEE 802.3 CRC32."""
     crc = zlib.crc32(payload) & 0xFFFFFFFF
@@ -160,19 +189,38 @@ def pack_udp_frame(msg_type: int, seq: int, payload: bytes, flags: int = 0) -> b
     )
 
 
+def pack_udp_frame_v43(msg_type: int, seq: int, payload: bytes, flags: int = 1) -> bytes:
+    """Wrap payload in a hardened DM43 frame with Castagnoli CRC32C over header[0..15] + payload."""
+    hdr16 = HEADER_PREFIX_STRUCT.pack(
+        WIRE_MAGIC_V43, int(msg_type), int(flags), int(seq), len(payload)
+    )
+    crc = crc32c(hdr16 + payload)
+    return hdr16 + struct.pack("<I", crc) + payload
+
+
 def unpack_udp_frame(raw: bytes) -> tuple[int, int, bytes]:
-    """Validate DM42 header magic, payload length, and CRC32. Returns `(msg_type, seq, payload)`."""
+    """Validate DM42 or DM43 header magic, payload length, and CRC32/CRC32C."""
     if len(raw) < HEADER_STRUCT.size:
         raise ValueError(f"Truncated DM42 UDP frame ({len(raw)} bytes)")
     magic, msg_type, _flags, seq, length, crc = HEADER_STRUCT.unpack_from(raw, 0)
-    if magic != WIRE_MAGIC:
+    if magic not in (WIRE_MAGIC, WIRE_MAGIC_V43):
         raise ValueError(f"Invalid DM42 UDP wire magic: {magic!r}")
     payload = raw[HEADER_STRUCT.size :]
     if len(payload) != length:
         raise ValueError(f"DM42 length mismatch: expected {length}, got {len(payload)}")
-    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+    if magic == WIRE_MAGIC_V43:
+        if crc32c(raw[:16] + payload) != crc:
+            raise ValueError("DM43 CRC32C header+payload checksum mismatch on UDP SIL frame")
+    elif (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
         raise ValueError("DM42 CRC32 checksum mismatch on UDP SIL frame")
     return int(msg_type), int(seq), payload
+
+
+def unpack_udp_frame_v43(raw: bytes) -> tuple[int, int, bytes]:
+    """Strictly validate a hardened DM43 frame (header+payload Castagnoli CRC32C)."""
+    if len(raw) < HEADER_STRUCT.size or raw[:4] != WIRE_MAGIC_V43:
+        raise ValueError(f"Invalid DM43 UDP wire magic: {raw[:4]!r}")
+    return unpack_udp_frame(raw)
 
 
 def encode_init_req(
@@ -795,30 +843,58 @@ def _run_fsw_server(host: str, port: int) -> None:
 
     controller: RtlsController3D | None = None
     expected_seq = 0
+    last_step_seq = -1
+    last_step_ack: bytes | None = None
+    seq_gaps_recovered = 0
     while True:
         raw, addr = sock.recvfrom(4096)
+        is_v43 = len(raw) >= 4 and raw[:4] == WIRE_MAGIC_V43
+        pack_fn = pack_udp_frame_v43 if is_v43 else pack_udp_frame
         try:
             msg_type, seq, payload = unpack_udp_frame(raw)
         except ValueError as exc:
             err_code = 4 if "CRC32" in str(exc) else (2 if "magic" in str(exc) else 3)
-            sock.sendto(
-                pack_udp_frame(MSG_ERR_ACK, 0, STATUS_ACK_STRUCT.pack(0, err_code, 0, 0)), addr
-            )
+            sock.sendto(pack_fn(MSG_ERR_ACK, 0, STATUS_ACK_STRUCT.pack(0, err_code, 0, 0)), addr)
             continue
 
         if msg_type == MSG_SHUTDOWN_REQ:
             mj_bit = 2 if ("mujoco" in sys.modules) else 0
             sock.sendto(
-                pack_udp_frame(MSG_SHUTDOWN_ACK, seq, STATUS_ACK_STRUCT.pack(1, 0, mj_bit, 0)),
+                pack_fn(
+                    MSG_SHUTDOWN_ACK, seq, STATUS_ACK_STRUCT.pack(1, 0, mj_bit, seq_gaps_recovered)
+                ),
                 addr,
             )
             break
 
+        if msg_type == MSG_HEARTBEAT_REQ:
+            mj_bit = 2 if ("mujoco" in sys.modules) else 0
+            sock.sendto(
+                pack_fn(
+                    MSG_HEARTBEAT_ACK,
+                    seq,
+                    INIT_ACK_STRUCT.pack(
+                        1 if controller is not None else 0,
+                        os.getpid(),
+                        420,
+                        mj_bit | (4 if is_v43 else 0),
+                    ),
+                ),
+                addr,
+            )
+            continue
+
         if msg_type == MSG_INIT_REQ:
             if len(payload) != INIT_REQ_STRUCT.size:
-                sock.sendto(
-                    pack_udp_frame(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 3, 0, 0)), addr
-                )
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 3, 0, 0)), addr)
+                continue
+            raw_vals = INIT_REQ_STRUCT.unpack(payload)
+            if not all(math.isfinite(float(x)) for x in raw_vals[:98]):
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 8, 0, 0)), addr)
+                continue
+            abi_in = int(raw_vals[104])
+            if abi_in != 0 and abi_in != 420:
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 9, 0, 0)), addr)
                 continue
             veh, atmo, wind, sc, gs, gv2 = decode_init_req(payload)
             controller = RtlsController3D(
@@ -830,38 +906,50 @@ def _run_fsw_server(host: str, port: int) -> None:
                 gnc_v2=gv2,
             )
             expected_seq = seq + 1
+            last_step_seq = -1
+            last_step_ack = None
+            seq_gaps_recovered = 0
             mj_bit = 2 if ("mujoco" in sys.modules) else 0
             sock.sendto(
-                pack_udp_frame(
-                    MSG_INIT_ACK, seq, INIT_ACK_STRUCT.pack(1, os.getpid(), 420, mj_bit)
+                pack_fn(
+                    MSG_INIT_ACK,
+                    seq,
+                    INIT_ACK_STRUCT.pack(1, os.getpid(), 420, mj_bit | (4 if is_v43 else 0)),
                 ),
                 addr,
             )
         elif msg_type == MSG_STEP_REQ:
             if controller is None:
-                sock.sendto(
-                    pack_udp_frame(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 6, 0, 0)), addr
-                )
-                continue
-            if seq != expected_seq:
-                sock.sendto(
-                    pack_udp_frame(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 5, 0, 0)), addr
-                )
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 6, 0, 0)), addr)
                 continue
             if len(payload) != TELEMETRY_STRUCT.size:
-                sock.sendto(
-                    pack_udp_frame(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 3, 0, 0)), addr
-                )
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 3, 0, 0)), addr)
                 continue
-            expected_seq += 1
+            if is_v43 and last_step_ack is not None and seq == last_step_seq:
+                sock.sendto(pack_fn(MSG_STEP_ACK, seq, last_step_ack), addr)
+                continue
+            if seq != expected_seq:
+                if is_v43 and expected_seq < seq <= expected_seq + 3:
+                    seq_gaps_recovered += seq - expected_seq
+                    expected_seq = seq
+                else:
+                    sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 5, 0, 0)), addr)
+                    continue
+            t_vals = TELEMETRY_STRUCT.unpack(payload)
+            if not all(math.isfinite(float(x)) for x in t_vals[:69]):
+                sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 8, 0, 0)), addr)
+                continue
             pkt = decode_telemetry(payload)
             t0 = perf_counter()
             cmd = controller.step(pkt)
             fsw_ms = (perf_counter() - t0) * 1000.0
             ack_bytes = encode_actuator_ack(cmd, controller.diagnostics(), fsw_ms)
-            sock.sendto(pack_udp_frame(MSG_STEP_ACK, seq, ack_bytes), addr)
+            last_step_seq = seq
+            last_step_ack = ack_bytes
+            expected_seq = seq + 1
+            sock.sendto(pack_fn(MSG_STEP_ACK, seq, ack_bytes), addr)
         else:
-            sock.sendto(pack_udp_frame(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 7, 0, 0)), addr)
+            sock.sendto(pack_fn(MSG_ERR_ACK, seq, STATUS_ACK_STRUCT.pack(0, 7, 0, 0)), addr)
     sock.close()
 
 
@@ -914,7 +1002,10 @@ class UdpSilControllerClient:
         gnc_v2: GncV2Config | None = None,
         timeout_s: float = 5.0,
         backend: str = "auto",  # "auto", "native_cpp", or "python_fsw"
+        wire_protocol: str = "DM42",  # "DM42" (legacy) or "DM43" (header+payload CRC32C)
     ) -> None:
+        self._use_v43 = wire_protocol.upper() == "DM43"
+        self._wire_protocol_name = "DM43_BINARY" if self._use_v43 else "DM42_BINARY"
         g_set = settings or Guidance3DSettings()
         gv2 = gnc_v2 or GncV2Config()
         native_bin = locate_native_fsw_daemon()
@@ -980,17 +1071,42 @@ class UdpSilControllerClient:
     def _rpc(self, msg_type: int, payload: bytes) -> tuple[int, bytes]:
         seq = self._seq
         self._seq += 1
-        self._sock.sendto(pack_udp_frame(msg_type, seq, payload), self._addr)
+        frame = (
+            pack_udp_frame_v43(msg_type, seq, payload)
+            if self._use_v43
+            else pack_udp_frame(msg_type, seq, payload)
+        )
+        self._sock.sendto(frame, self._addr)
         raw, _ = self._sock.recvfrom(4096)
-        r_type, r_seq, r_payload = unpack_udp_frame(raw)
+        r_type, r_seq, r_payload = (
+            unpack_udp_frame_v43(raw) if self._use_v43 else unpack_udp_frame(raw)
+        )
         if r_type == MSG_ERR_ACK:
             _, code, _, _ = STATUS_ACK_STRUCT.unpack(r_payload)
             raise RuntimeError(
                 f"FSW daemon returned error {ERR_NAMES.get(code, str(code))} (code={code})"
             )
         if r_seq != seq:
-            raise RuntimeError(f"Mismatched DM42 UDP reply seq: sent {seq}, got {r_seq}")
+            raise RuntimeError(f"Mismatched UDP reply seq: sent {seq}, got {r_seq}")
         return r_type, r_payload
+
+    def heartbeat(self) -> tuple[bool, int, int]:
+        """Send a non-advancing DM43/DM42 heartbeat check returning `(initialized, pid, abi)`."""
+        seq = self._seq
+        frame = (
+            pack_udp_frame_v43(MSG_HEARTBEAT_REQ, seq, b"")
+            if self._use_v43
+            else pack_udp_frame(MSG_HEARTBEAT_REQ, seq, b"")
+        )
+        self._sock.sendto(frame, self._addr)
+        raw, _ = self._sock.recvfrom(4096)
+        r_type, _r_seq, r_payload = (
+            unpack_udp_frame_v43(raw) if self._use_v43 else unpack_udp_frame(raw)
+        )
+        if r_type != MSG_HEARTBEAT_ACK:
+            raise RuntimeError(f"Unexpected HEARTBEAT reply type: {r_type}")
+        ok, pid_ack, abi_ack, _flags = INIT_ACK_STRUCT.unpack(r_payload)
+        return bool(ok), int(pid_ack), int(abi_ack)
 
     def step(self, telemetry: TelemetryPacket3D) -> ActuatorCommand3D:
         t0 = perf_counter()
@@ -1023,6 +1139,7 @@ class UdpSilControllerClient:
             mean_fsw_ms=float(np.mean(fsws)),
             max_fsw_ms=float(np.max(fsws)),
             native_cpp_daemon=self.native_cpp_daemon,
+            wire_protocol=self._wire_protocol_name,
         )
 
     def close(self) -> None:

@@ -7,7 +7,7 @@ inherit directly from DM100 2D (`DM100-2D-Rocket-Recovery`) and extend cleanly t
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import acos, cos, pi, sqrt
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ LEG_UNIT_DIRS: tuple[tuple[float, float], ...] = (
 )
 LEGACY_ASDS_ANCHOR_XY_M: tuple[float, float] = (358_000.0, -5_600.0)
 DM100R_BALLISTIC_ASDS_ANCHOR_XY_M: tuple[float, float] = (288_000.0, -4_400.0)
+DM100R_V60_ASDS_ANCHOR_XY_M: tuple[float, float] = (315_000.0, -4_800.0)
 
 
 def remap_asds_anchor_for_dm100_r(anchor_xy_m: tuple[float, float]) -> tuple[float, float]:
@@ -328,31 +329,10 @@ class DM100VehicleConfig:
         )
 
     @classmethod
-    def dm100_r(cls) -> DM100VehicleConfig:
-        """DM100-R Realistic 100-Ton Reusable Methalox Launch Vehicle (`1,500 kg @ 700 km`).
-
-        First-principles CDR-verified mass, propulsion, tank-dome, and thermal budget
-        (exact `100,000.0 kg` GLOW = `76,000 kg` Stage 1 + `24,000 kg` Stage 2 Stack):
-          - Stage 1 Dry `6,650 kg` (`IMF1 = 8.75%`): 7 x `190 kg` (`T/W = 118.8`) 260-bar
-            staged-combustion Methalox engines (`1,330 kg`), Al-Li 2195 cryo tanks + thrust
-            structure + interstage + `300 kg` Inconel/cork TPS + `+300 kg` unallocated NASA
-            growth margin (`3,770 kg`), crush-core/lockout legs (`950 kg`), and forged Ti
-            grid fins (`600 kg`, `0.95 m^2/fin`, `tau = 0.045 s`, `90 deg/s`).
-          - Stage 1 Propellants `69,350 kg`: `69,230 kg` LOX/LCH4 + `120 kg` Hot-gas
-            GOX/GCH4 RCS (`Isp = 260 s`, `10.5 kN`).
-          - Stage 1 Propulsion: `1,550 kN` SL (`TWR = 1.58`, `1.35` on 6/7 EO), `Isp_sl = 332 s`
-            (`Isp_vac = 362.6 s`), `36%` min single-engine throttle (`TWR_min = 0.80`).
-          - Stage 2 Stack `24,000 kg` (`9.2 m` = `4.6 m` elliptical-dome tank + `4.6 m` fairing,
-            total vehicle `33.2 m`, `L/D = 10.71`):
-              * Stage 2 Dry `1,450 kg` (`IMF2 = 6.51%`, incl. `320 kg` Vac engine + `+110 kg`
-                unallocated margin)
-              * Separable Carbon-Honeycomb Fairing `220 kg` (jettisoned at `110 km` vacuum)
-              * Stage 2 Propellant `20,830 kg` (`Isp_vac = 380 s` RVac realistic ceiling,
-                closed-loop PEG steering, `<= 4.5 g` throttle-down, `180 m/s` deorbit reserve)
-              * Payload `1,500 kg` (`1.50%` reusable payload fraction to `700 km` circular orbit)
-        """
+    def dm100_r_v53(cls) -> DM100VehicleConfig:
+        """Archived DM100-R v5.3.0 baseline (`1,500 kg @ 700 km`) for controlled A/B comparison."""
         return cls(
-            vehicle_name="DM100-R",
+            vehicle_name="DM100-R-v53",
             geometry=VehicleGeometry(
                 engine_mass_kg=1_330.0,
                 airframe_mass_kg=3_770.0,
@@ -391,7 +371,87 @@ class DM100VehicleConfig:
             ),
             use_v43_hoverslam_sep=True,
             use_v50_full_thermo_tvc=True,
+            use_v60_core_physics=False,
+        )
+
+    @classmethod
+    def dm100_r(cls) -> DM100VehicleConfig:
+        """DM100-R v6.0.0 100-Ton Reusable Methalox Vehicle (`1,700 kg @ 700 km` RTLS/Polar-SSO).
+
+        Exact `100,000.0 kg` GLOW = `73,930 kg` Stage 1 + `26,070 kg` Stage 2 Stack (B01):
+          - Stage 1 Dry `6,650 kg` (`IMF1 = 8.99%`): 7 x `190 kg` staged-combustion Methalox
+            engines (`1,330 kg`), Al-Li 2195 tanks/airframe/TPS (`3,770 kg`), crush-core/lockout
+            legs (`950 kg`), forged Ti grid fins (`600 kg`).
+          - Stage 1 Propellants `67,280 kg`: `67,140 kg` LOX/LCH4 (SpaceX-class 95-96.7% burn)
+            + `140 kg` Hot-gas GOX/GCH4 RCS (`Isp = 260 s`, worst-case reserve `>= 50 kg`).
+          - Stage 2 Stack `26,070 kg` (`9.5 m`, total vehicle `33.5 m`):
+              * Stage 2 Dry `1,550 kg` (+100 kg honest tank-growth structure), Fairing `220 kg`
+              * Stage 2 Propellant `22,600 kg` (`265 kN`, `Isp_vac = 380 s`, `TWR2 = 1.04`,
+                PEG steering, `<= 4.5 g` cap, `180 m/s` deorbit reserve)
+              * Payload `1,700 kg` (`1.70%` reusable payload fraction to `700 km` circular orbit)
+        """
+        return cls(
+            vehicle_name="DM100-R",
+            geometry=VehicleGeometry(
+                engine_mass_kg=1_330.0,
+                airframe_mass_kg=3_770.0,
+                gear_mass_kg=950.0,
+                upper_length_m=9.5,
+            ),
+            propellant=PropellantBudget(main_propellant_kg=67_140.0, rcs_propellant_kg=140.0),
+            propulsion=PropulsionConfig(sea_level_isp_s=332.0),
+            fins=GridFinConfig(
+                installed_area_m2=3.8,
+                per_fin_area_m2=0.95,
+                deflection_rate_deg_s=90.0,
+                actuator_time_constant_s=0.045,
+            ),
+            landing_gear=LandingGearConfig(
+                per_leg_stiffness_n_m=115_000.0,
+                per_leg_damping_n_s_m=26_000.0,
+            ),
+            upper_stage=UpperStageConfig(
+                dry_mass_kg=1_550.0,
+                fairing_mass_kg=220.0,
+                fairing_jettison_alt_m=110_000.0,
+                propellant_mass_kg=22_600.0,
+                payload_mass_kg=1_700.0,
+                vacuum_thrust_n=265_000.0,
+                vacuum_isp_s=380.0,
+                ignition_coast_s=4.8,
+                separation_rel_speed_m_s=2.2,
+                stage2_plume_impingement_enabled=True,
+                use_peg_guidance=True,
+                max_axial_g=4.5,
+                deorbit_dv_m_s=180.0,
+            ),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=12_000.0,
+                separation_min_speed_m_s=1_420.0,
+            ),
+            use_v43_hoverslam_sep=True,
+            use_v50_full_thermo_tvc=True,
             use_v60_core_physics=True,
+        )
+
+    @classmethod
+    def dm100_r_asds(cls) -> DM100VehicleConfig:
+        """DM100-R v6.0.0 Ocean ASDS (`2,100 kg @ 700 km`, `315 km` downrange barge, `+23.5%`).
+
+        Exact `100,000.0 kg` GLOW = `73,530 kg` Stage 1 (`66,740 kg` main + `140 kg` RCS)
+        + `26,470 kg` Stage 2 Stack (`1,550 kg` dry + `220 kg` fairing + `22,600 kg` prop
+        + `2,100 kg` payload), MECO at `11,000 kg` reserve.
+        """
+        base = cls.dm100_r()
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS",
+            propellant=PropellantBudget(main_propellant_kg=66_740.0, rcs_propellant_kg=140.0),
+            upper_stage=replace(base.upper_stage, payload_mass_kg=2_100.0),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=11_000.0,
+                separation_min_speed_m_s=1_420.0,
+            ),
         )
 
 
@@ -777,6 +837,37 @@ class PhysicsV2Config:
         )
 
     @classmethod
+    def dm100r_asds_wet_v60(
+        cls,
+        *,
+        sea_state: int = 3,
+        hs_m: float | None = None,
+        tp_s: float | None = None,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        wave_seed: int = 31001,
+        deck_friction_mu: float = 0.32,
+        directional_spread_deg: float = 28.0,
+        dp_drift_amp_m: float = 1.5,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v6.0.0 DM100-R-ASDS 2.1t payload 315 km ballistic ASDS station + 5-zone TPS."""
+        return cls.dm100r_asds_wet_v51(
+            sea_state=sea_state,
+            hs_m=hs_m,
+            tp_s=tp_s,
+            wave_heading_deg=wave_heading_deg,
+            barge_heading_deg=barge_heading_deg,
+            anchor_xy_m=anchor_xy_m,
+            wave_seed=wave_seed,
+            deck_friction_mu=deck_friction_mu,
+            directional_spread_deg=directional_spread_deg,
+            dp_drift_amp_m=dp_drift_amp_m,
+            **overrides,
+        )
+
+    @classmethod
     def full_v32(cls, **overrides: object) -> PhysicsV2Config:
         """v3.2.0 Full Real-World Launch, Propulsion, Aero-Thermal & Sensor-FDIR stack."""
         return cls(
@@ -1003,6 +1094,23 @@ class GncV2Config:
     ) -> GncV2Config:
         """v5.1.0 DM100-R natural ballistic ASDS station (288 km) GNC preset."""
         return cls.asds_wet_v31(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+        )
+
+    @classmethod
+    def dm100r_asds_wet_v60(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+    ) -> GncV2Config:
+        """v6.0.0 DM100-R-ASDS 2.1t payload 315 km ballistic ASDS station GNC preset."""
+        return cls.dm100r_asds_wet_v51(
             anchor_xy_m=anchor_xy_m,
             auto_select=auto_select,
             deck_mean_z_m=deck_mean_z_m,

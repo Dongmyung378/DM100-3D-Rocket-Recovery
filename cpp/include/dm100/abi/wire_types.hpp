@@ -427,6 +427,7 @@ struct VehicleConfigCpp {
     double ascent_separation_altitude_m{60000.0};
     double ascent_separation_tolerance_m{16000.0};
     double ascent_separation_min_main_propellant_kg{12300.0};
+    double ascent_separation_min_speed_m_s{1600.0};
 
     // Dual tank geometry
     DualTankGeomCpp dual_tank_geom{};

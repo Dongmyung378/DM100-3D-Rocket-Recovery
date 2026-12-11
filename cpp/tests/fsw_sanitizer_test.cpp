@@ -6,10 +6,11 @@
 ///   - `clang-tidy` static analysis across ALL `cpp/include/dm100/*` headers
 /// Links ONLY against `dm100_fsw` (ZERO MuJoCo, ZERO Python, ZERO Plant headers).
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <vector>
+#include <new>
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
@@ -19,8 +20,45 @@
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+
+namespace {
+std::atomic<bool> g_track_heap{false};
+std::atomic<std::size_t> g_heap_alloc_calls{0};
+std::atomic<std::size_t> g_heap_alloc_bytes{0};
+}  // namespace
+
+void* operator new(std::size_t sz) {
+    if (g_track_heap.load(std::memory_order_relaxed)) {
+        g_heap_alloc_calls.fetch_add(1, std::memory_order_relaxed);
+        g_heap_alloc_bytes.fetch_add(sz, std::memory_order_relaxed);
+    }
+    void* p = std::malloc(sz == 0 ? 1 : sz);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
+
+void* operator new[](std::size_t sz) {
+    return ::operator new(sz);
+}
+
+void operator delete[](void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete[](void* p, std::size_t) noexcept {
+    std::free(p);
+}
 
 namespace dm100::fsw {
 int fsw_abi_version() noexcept;
@@ -49,21 +87,19 @@ void check_cmd_finite(const dm100::abi::ActuatorCommand3DCpp& cmd, const char* s
     check(std::isfinite(cmd.ullage_thrust_n), stage);
 }
 
-dm100::fsw::MlpPolicyWeightsCpp make_test_mlp_weights() {
-    dm100::fsw::MlpPolicyWeightsCpp w{};
+void fill_test_mlp_weights(dm100::fsw::MlpPolicyWeightsCpp& w) noexcept {
     w.obs_dim = dm100::fsw::kRlObsDim;
     w.hidden1 = 32;
     w.hidden2 = 32;
     w.act_dim = dm100::fsw::kRlActDim;
-    w.obs_mean.assign(w.obs_dim, 0.0);
-    w.obs_std.assign(w.obs_dim, 1.0);
-    w.w1.assign(w.hidden1 * w.obs_dim, 0.01);
-    w.b1.assign(w.hidden1, 0.0);
-    w.w2.assign(w.hidden2 * w.hidden1, -0.005);
-    w.b2.assign(w.hidden2, 0.0);
-    w.w3.assign(w.act_dim * w.hidden2, 0.02);
-    w.b3.assign(w.act_dim, 0.0);
-    return w;
+    w.obs_mean.fill(0.0);
+    w.obs_std.fill(1.0);
+    w.w1.fill(0.01);
+    w.b1.fill(0.0);
+    w.w2.fill(-0.005);
+    w.b2.fill(0.0);
+    w.w3.fill(0.02);
+    w.b3.fill(0.0);
 }
 
 }  // namespace
@@ -154,9 +190,14 @@ int main() {
                   "Allocator fin-jam QP finite");
         }
 
-        // 5. Exercise MlpPolicyCpp (build_terminal_rl_obs + forward)
-        fsw::MlpPolicyCpp mlp{};
-        mlp.load(make_test_mlp_weights());
+        // 5. Exercise MlpPolicyCpp (build_terminal_rl_obs + forward) in static BSS (0 heap)
+        static fsw::MlpPolicyWeightsCpp mlp_w{};
+        static fsw::MlpPolicyCpp mlp{};
+        fill_test_mlp_weights(mlp_w);
+        g_heap_alloc_calls.store(0);
+        g_heap_alloc_bytes.store(0);
+        g_track_heap.store(true);
+        mlp.load(mlp_w);
         check(mlp.loaded(), "MLP policy weights must load");
         const auto rl_obs = fsw::build_terminal_rl_obs(
             {3.5, -2.1},
@@ -274,12 +315,14 @@ int main() {
             }
         }
 
-        // 7. Exercise full RtlsController3DCpp + CausalEstimator3DCpp across all 8 phases
-        atmo::AtmosphereLUTCORE atmo_lut{};
-        atmo::Wind3DLUTCORE wind_lut(
-            {0.0, 20'000.0}, {0.0, 0.0},
-            {0.0, 20'000.0}, {0.0, 0.0},
-            {0.0, 20'000.0}, {0.0, 0.0},
+        // 7. Exercise full RtlsController3DCpp + CausalEstimator3DCpp across all 8 phases (0 heap!)
+        static atmo::AtmosphereLUTCORE atmo_lut{};
+        atmo_lut.init();
+        static atmo::Wind3DLUTCORE wind_lut{};
+        const double z_knots[2] = {0.0, 20'000.0};
+        const double w_knots[2] = {0.0, 0.0};
+        wind_lut.init_from_spans(
+            z_knots, w_knots, 2, z_knots, w_knots, 2, z_knots, w_knots, 2,
             true, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 1.0
         );
         abi::SensorConfig3DCpp sc{};
@@ -290,12 +333,12 @@ int main() {
         gv2.use_asds_landing = false;
         gv2.rl_mode = abi::RlModeId::HybridCbf;
 
-        fsw::RtlsController3DCpp ctrl{};
-        ctrl.init(
+        static fsw::RtlsController3DCpp ctrl{};
+        ctrl.init_zero_heap(
             veh, &atmo_lut, &wind_lut, 37.0, true, false,
-            sc, gs, gv2, {}, {}, {}, {}, nullptr
+            sc, gs, gv2, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, nullptr
         );
-        ctrl.load_rl_policy(make_test_mlp_weights());
+        ctrl.load_rl_policy(mlp_w);
 
         struct PhaseProbe {
             const char* label;
@@ -370,17 +413,22 @@ int main() {
             }
         }
 
-        // 8. Exercise v4.3.0 / v5.0.0 DM100-R Pure-TVC, 5 Hz MPC, ascent opt & hoverslam path
-        abi::VehicleConfigCpp veh_v50 = veh;
-        veh_v50.use_v43_hoverslam_sep = true;
-        veh_v50.use_v50_full_thermo_tvc = true;
-        veh_v50.upper_ignition_coast_s = 4.8;
-        veh_v50.upper_sep_rel_speed_m_s = 2.2;
-        veh_v50.upper_plume_impingement_enabled = true;
-        fsw::RtlsController3DCpp ctrl_v50{};
-        ctrl_v50.init(
-            veh_v50, &atmo_lut, &wind_lut, 37.0, true, false,
-            sc, gs, gv2, {}, {}, {}, {}, nullptr
+        // 8. Exercise v6.0.0 DM100-R Pure-TVC, mass-scheduled CSI, Hopf flip & hoverslam (0 heap!)
+        abi::VehicleConfigCpp veh_v60 = veh;
+        veh_v60.use_v43_hoverslam_sep = true;
+        veh_v60.use_v50_full_thermo_tvc = true;
+        veh_v60.use_v60_core_physics = true;
+        veh_v60.upper_ignition_coast_s = 4.8;
+        veh_v60.upper_sep_rel_speed_m_s = 2.2;
+        veh_v60.upper_plume_impingement_enabled = true;
+        abi::GncV2ConfigCpp gv2_v60 = gv2;
+        gv2_v60.use_structural_filter = true;
+        const std::array<double, 6> dummy_sos[1] = {{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}};
+        const std::array<double, 2> dummy_zi[1] = {{0.0, 0.0}};
+        static fsw::RtlsController3DCpp ctrl_v60{};
+        ctrl_v60.init_zero_heap(
+            veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,
+            sc, gs, gv2_v60, dummy_sos, 1, dummy_sos, 1, dummy_zi, 1, dummy_zi, 1, nullptr
         );
         for (const auto& pr : probes) {
             for (int k = 0; k < 5; ++k) {
@@ -417,17 +465,28 @@ int main() {
                 pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
                 pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
 
-                const auto cmd = ctrl_v50.step(pkt);
+                const auto cmd = ctrl_v60.step(pkt);
                 check_cmd_finite(cmd, pr.label);
                 ++total_ctrl_ticks;
             }
         }
+        g_track_heap.store(false);
+        const std::size_t heap_calls = g_heap_alloc_calls.load();
+        const std::size_t heap_bytes = g_heap_alloc_bytes.load();
+        check(heap_calls == 0 && heap_bytes == 0,
+              "L14.2 JPL Rule 3 VIOLATION: dm100_fsw allocated heap memory during flight!");
+        check(fsw::fsw_assert_violation_count() == 0,
+              "L14.3 DM100_FSW_ASSERT violation count must be 0");
 
         std::printf(
-            "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | CBF=1000 | Wave=200 | "
-            "Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=%d ticks\n",
+            "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | HeapAllocs=%zu (%zu B) | "
+            "FswAsserts=%zu | CBF=1000 | Wave=200 | Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | "
+            "8-Phase Ctrl=%d ticks\n",
             fsw::fsw_abi_version(),
             fsw::fsw_controller_sizeof(),
+            heap_calls,
+            heap_bytes,
+            fsw::fsw_assert_violation_count(),
             total_ctrl_ticks
         );
         return 0;

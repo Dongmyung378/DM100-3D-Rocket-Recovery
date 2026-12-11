@@ -935,7 +935,7 @@ def evaluate_regime_loop_tf(
 
     # 6. Outer attitude PD controller (I_nom * (kd*kp + kd*s)) + Matched DOB
     kd_eff = (
-        2.45
+        (1.85 if veh.use_v60_core_physics else 2.45)
         if (honest_flight_mode and "landing_1eng" in regime.name and regime.axis == "pitch_yaw")
         else regime.kd
     )
@@ -984,6 +984,7 @@ def verify_all_nine_regimes(
     gm_min_db: float = 6.0,
     pm_min_deg: float = 35.0,
     flex_max_db: float = -10.0,
+    ms_max: float | None = None,
     use_v60_mass_scheduled_csi: bool = False,
     honest_flight_mode: bool = False,
 ) -> list[RegimeMarginReport]:
@@ -1077,6 +1078,7 @@ def verify_all_nine_regimes(
             and worst_pm >= pm_min_deg
             and worst_f1 <= flex_max_db
             and worst_f2 <= flex_max_db
+            and (ms_max is None or worst_ms <= ms_max)
             and nyq_all_ok
         )
         reports.append(
@@ -1097,22 +1099,50 @@ def verify_all_nine_regimes(
     return reports
 
 
+DM100_R_V60_TWELVE_REGIMES: tuple[FlightRegimeSpec, ...] = tuple(
+    FlightRegimeSpec(
+        name=r.name,
+        axis=r.axis,
+        actuator=r.actuator,
+        upper_attached=r.upper_attached,
+        main_prop_kg=min(r.main_prop_kg, 67_140.0) if r.upper_attached else r.main_prop_kg,
+        rcs_prop_kg=140.0 if r.upper_attached else r.rcs_prop_kg,
+        gear_ext=r.gear_ext,
+        thrust_n=r.thrust_n,
+        dynamic_pressure_pa=r.dynamic_pressure_pa,
+        axial_accel_m_s2=r.axial_accel_m_s2,
+        kp=(1.10 if r.axis == "roll" else (0.30 if r.upper_attached else 0.48)),
+        kd=(
+            2.70
+            if r.axis == "roll"
+            else (1.08 if r.upper_attached else (1.85 if "landing_1eng" in r.name else 1.42))
+        ),
+        tvc_share=r.tvc_share,
+        include_aero_stiffness=r.include_aero_stiffness,
+        air_density_kg_m3=r.air_density_kg_m3,
+    )
+    for r in DM100_R_TWELVE_REGIMES
+)
+
+
 def verify_dm100_r_v60_honest_csi_gate(
     *,
     vehicle: DM100VehicleConfig | None = None,
     filter_cfg: StructuralFilterConfig | None = None,
-    gm_min_db: float = 6.0,
-    pm_min_deg: float = 45.0,
+    gm_min_db: float = 8.0,
+    pm_min_deg: float = 50.0,
+    ms_max: float = 1.75,
     flex_max_db: float = -10.0,
 ) -> list[RegimeMarginReport]:
-    """L9.4: Run honest 12-regime DM100-R v6.0 CSI & Nyquist gate (actual flight tau_dob/kd/RHP)."""
+    """L9.4 + B04: Honest 12-regime DM100-R v6.0 CSI & RHP gate (GM>=8 dB, PM>=50, Ms<=1.75)."""
     return verify_all_nine_regimes(
         vehicle=vehicle or DM100VehicleConfig.dm100_r(),
         filter_cfg=filter_cfg,
-        regimes=DM100_R_TWELVE_REGIMES,
+        regimes=DM100_R_V60_TWELVE_REGIMES,
         gm_min_db=gm_min_db,
         pm_min_deg=pm_min_deg,
         flex_max_db=flex_max_db,
+        ms_max=ms_max,
         use_v60_mass_scheduled_csi=True,
         honest_flight_mode=True,
     )

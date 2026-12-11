@@ -7,6 +7,7 @@
 #include "dm100/atmosphere_wind.hpp"
 #include "dm100/earth_wgs84.hpp"
 #include "dm100/forces_3d.hpp"
+#include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/srp_ge_feed.hpp"
 
@@ -174,7 +175,9 @@ struct TrajectoryPredParams {
     const double b_xy_sq = boost_dir_xy[0] * boost_dir_xy[0] + boost_dir_xy[1] * boost_dir_xy[1];
     const double b_dir_z = (b_xy_sq < 0.999999) ? std::sqrt(std::max(0.0, 1.0 - b_xy_sq)) : 0.0;
 
-    while (z > handoff_z_m && elapsed < 580.0) {
+    for (int step_i = 0;
+         step_i < fsw::kMaxIipPredSteps && z > handoff_z_m && elapsed < 580.0;
+         ++step_i) {
         double step = dt;
         const bool boosting = elapsed < burn_duration_s - 1e-9;
         if (boosting && elapsed + step > burn_duration_s) {

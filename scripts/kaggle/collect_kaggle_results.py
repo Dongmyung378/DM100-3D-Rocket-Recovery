@@ -126,6 +126,19 @@ def merge_shard_reports(
 
     if len(presets_seen) > 1:
         raise ValueError(f"Inconsistent v2 presets across shards: {sorted(presets_seen)}")
+    if strict and len(repo_refs_seen) > 1:
+        raise ValueError(
+            f"Single-SHA integrity violation (L16.4): mixed repo_ref across shards: "
+            f"{repo_refs_seen}"
+        )
+    if strict and len(vehicle_presets_seen) > 1:
+        raise ValueError(
+            f"Inconsistent vehicle_preset across shards (L16.4): {vehicle_presets_seen}"
+        )
+    if strict and len(set(abi_versions_seen)) > 1:
+        raise ValueError(
+            f"Inconsistent fsw_abi_version across shards (L16.4): {sorted(set(abi_versions_seen))}"
+        )
 
     ordered = [by_name[k] for k in sorted(by_name)]
     total = len(ordered)

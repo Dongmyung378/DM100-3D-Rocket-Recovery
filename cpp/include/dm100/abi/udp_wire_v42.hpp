@@ -8,6 +8,8 @@
 ///   - Exact byte-for-byte mirror of `src/dm100_3d/sil_bridge.py` struct codecs.
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +19,7 @@
 namespace dm100::abi {
 
 inline constexpr std::array<char, 4> kUdpWireMagic{'D', 'M', '4', '2'};
+inline constexpr std::array<char, 4> kUdpWireMagicV43{'D', 'M', '4', '3'};
 inline constexpr std::size_t kUdpHeaderSize = 20;
 inline constexpr std::size_t kUdpMaxWindKnots = 8;
 
@@ -27,6 +30,8 @@ enum class UdpMsgType : std::uint16_t {
     StepAck = 4,
     ShutdownReq = 5,
     ShutdownAck = 6,
+    HeartbeatReq = 7,
+    HeartbeatAck = 8,
     ErrAck = 99,
 };
 
@@ -39,9 +44,11 @@ enum class UdpErrCode : std::uint32_t {
     OutOfOrderSeq = 5,
     NotInitialized = 6,
     UnknownMsg = 7,
+    NonFiniteFloat = 8,
+    AbiMismatch = 9,
 };
 
-/// Standard IEEE 802.3 CRC32 (matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
+/// Standard IEEE 802.3 CRC32 (DM42 legacy, matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
 [[nodiscard]] inline std::uint32_t udp_crc32(const std::uint8_t* data, std::size_t len) noexcept {
     std::uint32_t crc = 0xFFFFFFFFu;
     for (std::size_t i = 0; i < len; ++i) {
@@ -52,6 +59,71 @@ enum class UdpErrCode : std::uint32_t {
         }
     }
     return ~crc;
+}
+
+/// L14.4: Castagnoli CRC32C (0x82F63B78) over header bytes [0..15] + full payload (DM43).
+[[nodiscard]] inline std::uint32_t udp_crc32c_update(
+    std::uint32_t crc, const std::uint8_t* data, std::size_t len
+) noexcept {
+    for (std::size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<std::uint32_t>(data[i]);
+        for (int b = 0; b < 8; ++b) {
+            const std::uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0x82F63B78u & mask);
+        }
+    }
+    return crc;
+}
+
+[[nodiscard]] inline std::uint32_t udp_crc32c_frame_v43(
+    const std::uint8_t* hdr16, const std::uint8_t* payload, std::size_t payload_len
+) noexcept {
+    std::uint32_t crc = 0xFFFFFFFFu;
+    crc = udp_crc32c_update(crc, hdr16, 16);
+    if (payload_len > 0 && payload != nullptr) {
+        crc = udp_crc32c_update(crc, payload, payload_len);
+    }
+    return ~crc;
+}
+
+/// L14.4: Explicit endian-independent little-endian codecs (portable to big-endian LEON3/RAD750).
+[[nodiscard]] inline std::uint16_t read_le_u16(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8)
+    );
+}
+[[nodiscard]] inline std::uint32_t read_le_u32(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+[[nodiscard]] inline std::int32_t read_le_i32(const std::uint8_t* p) noexcept {
+    return std::bit_cast<std::int32_t>(read_le_u32(p));
+}
+[[nodiscard]] inline double read_le_f64(const std::uint8_t* p) noexcept {
+    const std::uint64_t u =
+        static_cast<std::uint64_t>(read_le_u32(p)) |
+        (static_cast<std::uint64_t>(read_le_u32(p + 4)) << 32);
+    return std::bit_cast<double>(u);
+}
+inline void write_le_u16(std::uint8_t* p, std::uint16_t v) noexcept {
+    p[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+}
+inline void write_le_u32(std::uint8_t* p, std::uint32_t v) noexcept {
+    p[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+    p[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+    p[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+}
+inline void write_le_i32(std::uint8_t* p, std::int32_t v) noexcept {
+    write_le_u32(p, std::bit_cast<std::uint32_t>(v));
+}
+inline void write_le_f64(std::uint8_t* p, double v) noexcept {
+    const std::uint64_t u = std::bit_cast<std::uint64_t>(v);
+    write_le_u32(p, static_cast<std::uint32_t>(u & 0xFFFFFFFFu));
+    write_le_u32(p + 4, static_cast<std::uint32_t>((u >> 32) & 0xFFFFFFFFu));
 }
 
 // All DM42 wire structs are naturally 8/4/2-byte aligned with ZERO internal padding
@@ -241,8 +313,11 @@ inline constexpr std::uint32_t kInitUseStructuralFilter = 1u << 6;
 inline constexpr std::uint32_t kInitUseWgs84Gravity = 1u << 7;
 inline constexpr std::uint32_t kInitUseSrpIipFf = 1u << 8;
 inline constexpr std::uint32_t kInitUseHoldDownSeq = 1u << 9;
-inline constexpr std::uint32_t kInitUseTmrImu = 1u << 10;
-inline constexpr std::uint32_t kInitUseBaroAlt = 1u << 11;
+inline constexpr std::uint32_t kInitUseStrapdownMekf = 1u << 10;
+inline constexpr std::uint32_t kInitUseGroundEffectFf = 1u << 11;
+// Legacy aliases kept for source compatibility (L14.1 fixed naming mismatch)
+inline constexpr std::uint32_t kInitUseTmrImu = kInitUseStrapdownMekf;
+inline constexpr std::uint32_t kInitUseBaroAlt = kInitUseGroundEffectFf;
 inline constexpr std::uint32_t kInitUseUllageSeq = 1u << 12;
 inline constexpr std::uint32_t kInitUseSensorFdir = 1u << 13;
 inline constexpr std::uint32_t kInitUseDualTank = 1u << 14;
@@ -388,6 +463,100 @@ inline UdpActuatorAckV42 encode_actuator_v42(
     if (diag.vertical_body) df |= (1u << 3);
     out.diag_flags = df;
     return out;
+}
+
+/// L14.4: Endian-independent header decode/encode helpers.
+[[nodiscard]] inline UdpFrameHeaderV42 decode_header_le(const std::uint8_t* buf) noexcept {
+    UdpFrameHeaderV42 hdr{};
+    for (int i = 0; i < 4; ++i) hdr.magic[i] = static_cast<char>(buf[i]);
+    hdr.msg_type = read_le_u16(buf + 4);
+    hdr.flags = read_le_u16(buf + 6);
+    hdr.seq = read_le_u32(buf + 8);
+    hdr.payload_len = read_le_u32(buf + 12);
+    hdr.crc32 = read_le_u32(buf + 16);
+    return hdr;
+}
+
+inline void encode_header_le(const UdpFrameHeaderV42& hdr, std::uint8_t* buf) noexcept {
+    for (int i = 0; i < 4; ++i) buf[i] = static_cast<std::uint8_t>(hdr.magic[i]);
+    write_le_u16(buf + 4, hdr.msg_type);
+    write_le_u16(buf + 6, hdr.flags);
+    write_le_u32(buf + 8, hdr.seq);
+    write_le_u32(buf + 12, hdr.payload_len);
+    write_le_u32(buf + 16, hdr.crc32);
+}
+
+/// L14.1: Endian-independent payload codecs & strict finite validation for InitReq/Telemetry.
+inline void decode_double_block_le(const std::uint8_t* src, double* dst, std::size_t n) noexcept {
+    for (std::size_t i = 0; i < n; ++i) {
+        dst[i] = read_le_f64(src + i * 8);
+    }
+}
+
+[[nodiscard]] inline bool decode_and_validate_init_req_le(
+    const std::uint8_t* buf, UdpInitReqV42& out
+) noexcept {
+    // UdpInitReqV42 layout: 98 doubles (784 B) + 4 int32 (16 B) + 4 uint32 (16 B) = 816 B
+    double vals[98]{};
+    decode_double_block_le(buf, vals, 98);
+    for (double x : vals) {
+        if (!std::isfinite(x)) return false;
+    }
+    std::memcpy(&out, vals, sizeof(vals));
+    const std::uint8_t* p = buf + 98 * 8;
+    out.obs_delay_steps = read_le_i32(p + 0);
+    out.act_delay_steps = read_le_i32(p + 4);
+    out.wind_n_knots = read_le_i32(p + 8);
+    out.sos_n_sections = read_le_i32(p + 12);
+    out.bool_flags = read_le_u32(p + 16);
+    out.rl_mode = read_le_u32(p + 20);
+    out.abi_version = read_le_u32(p + 24);
+    out.reserved_u0 = read_le_u32(p + 28);
+    return true;
+}
+
+[[nodiscard]] inline bool decode_and_validate_telemetry_le(
+    const std::uint8_t* buf, UdpTelemetryV42& out
+) noexcept {
+    // UdpTelemetryV42 layout: 69 doubles (552 B) + 2 int32 (8 B) + 2 uint32 (8 B) = 568 B
+    double vals[69]{};
+    decode_double_block_le(buf, vals, 69);
+    for (double x : vals) {
+        if (!std::isfinite(x)) return false;
+    }
+    std::memcpy(&out, vals, sizeof(vals));
+    const std::uint8_t* p = buf + 69 * 8;
+    out.active_engines = read_le_i32(p + 0);
+    out.restarts_used = read_le_i32(p + 4);
+    out.bool_flags = read_le_u32(p + 8);
+    out.reserved_u0 = read_le_u32(p + 12);
+    return true;
+}
+
+inline void encode_actuator_ack_le(const UdpActuatorAckV42& in, std::uint8_t* buf) noexcept {
+    double vals[25]{};
+    std::memcpy(vals, &in, sizeof(vals));
+    for (std::size_t i = 0; i < 25; ++i) {
+        write_le_f64(buf + i * 8, vals[i]);
+    }
+    std::uint8_t* p = buf + 25 * 8;
+    write_le_i32(p + 0, in.active_engines);
+    write_le_i32(p + 4, in.phase_id);
+    write_le_i32(p + 8, in.mission_mode_id);
+    write_le_i32(p + 12, in.fdir_state_id);
+    write_le_u32(p + 16, in.engine_mask_bits);
+    write_le_u32(p + 20, in.bool_flags);
+    write_le_u32(p + 24, in.diag_flags);
+    write_le_u32(p + 28, in.reserved_u0);
+}
+
+inline void encode_u32x4_le(
+    std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d, std::uint8_t* buf
+) noexcept {
+    write_le_u32(buf + 0, a);
+    write_le_u32(buf + 4, b);
+    write_le_u32(buf + 8, c);
+    write_le_u32(buf + 12, d);
 }
 
 }  // namespace dm100::abi

@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
+#include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/linalg.hpp"
 
 namespace dm100::gnc {
+
+inline constexpr std::size_t kMaxSosSections = fsw::kMaxSosSections;
 
 struct SosSection {
     double b0, b1, b2, a1, a2;
@@ -42,21 +46,22 @@ struct SosSection {
     };
 }
 
-/// L9.4: Mass-scheduled staggered dual-notch + 2nd-order Butterworth CSI filter (4 biquads).
-inline void build_mass_scheduled_csi_sos(
+/// L9.4 + L14.2: Zero-heap mass-scheduled staggered dual-notch + 2nd-order Butterworth CSI filter.
+inline std::size_t build_mass_scheduled_csi_sos(
     bool upper_attached,
     double main_prop_kg,
     double full_prop_ref_kg,
     double fs_hz,
-    std::vector<SosSection>& sos_out,
-    std::vector<std::array<double, 2>>& zi_u_out
+    std::array<SosSection, kMaxSosSections>& sos_out,
+    std::array<std::array<double, 2>, kMaxSosSections>& zi_u_out
 ) noexcept {
     const double m_main = std::max(0.0, main_prop_kg);
     const double m_full = std::max(full_prop_ref_kg, 1000.0);
     const double m_meco = std::clamp(0.177 * m_full, 500.0, m_full - 500.0);
     double f1 = 4.2, f2 = 10.5, fc = 1.60;
     if (upper_attached) {
-        const double s_fill = std::clamp((m_main - m_meco) / std::max(m_full - m_meco, 1.0), 0.0, 1.0);
+        const double s_fill =
+            std::clamp((m_main - m_meco) / std::max(m_full - m_meco, 1.0), 0.0, 1.0);
         f1 = 4.2 + s_fill * (2.4 - 4.2);
         f2 = 10.5 + s_fill * (6.2 - 10.5);
         fc = 1.60;
@@ -66,39 +71,97 @@ inline void build_mass_scheduled_csi_sos(
         f2 = 12.5 + s_fill * (10.5 - 12.5);
         fc = 2.95;
     }
-    sos_out.resize(4);
     sos_out[0] = design_butter2_biquad(fc, fs_hz);
     sos_out[1] = design_notch_biquad(f1 * 0.905, 0.015, 0.48, fs_hz);
     sos_out[2] = design_notch_biquad(f1 * 1.095, 0.015, 0.48, fs_hz);
     sos_out[3] = design_notch_biquad(f2, 0.020, 0.38, fs_hz);
     // Exact unit-step DC equilibrium for every unit-DC-gain DF-II Transposed biquad:
     // z0 = 1 - b0, z1 = b2 - a2
-    zi_u_out.resize(4);
     for (std::size_t k = 0; k < 4; ++k) {
         zi_u_out[k] = {1.0 - sos_out[k].b0, sos_out[k].b2 - sos_out[k].a2};
     }
+    return 4;
 }
 
+/// Zero-heap JPL Power-of-10 Rule 3 compliant SOS structural filter (fixed static arrays only).
 class StructuralFilter3DCpp {
 public:
+    StructuralFilter3DCpp() noexcept = default;
+
+    StructuralFilter3DCpp(
+        const std::array<double, 6>* sos_ascent,
+        std::size_t n_ascent,
+        const std::array<double, 6>* sos_booster,
+        std::size_t n_booster,
+        const std::array<double, 2>* zi_unit_ascent,
+        std::size_t n_zi_ascent,
+        const std::array<double, 2>* zi_unit_booster,
+        std::size_t n_zi_booster,
+        bool upper_attached
+    ) noexcept
+        : upper_attached_(upper_attached), initialized_(false) {
+        init_from_spans(
+            sos_ascent, n_ascent, sos_booster, n_booster, zi_unit_ascent, n_zi_ascent,
+            zi_unit_booster, n_zi_booster, upper_attached
+        );
+    }
+
+    /// Convenience constructor for pybind11 callers (copies into fixed arrays; zero internal heap).
     StructuralFilter3DCpp(
         const std::vector<std::array<double, 6>>& sos_ascent,
         const std::vector<std::array<double, 6>>& sos_booster,
         const std::vector<std::array<double, 2>>& zi_unit_ascent,
         const std::vector<std::array<double, 2>>& zi_unit_booster,
         bool upper_attached
-    )
-        : upper_attached_(upper_attached), initialized_(false) {
-        for (const auto& r : sos_ascent) {
-            sos_asc_.push_back({r[0], r[1], r[2], r[4], r[5]});
+    ) noexcept
+        : StructuralFilter3DCpp(
+              sos_ascent.data(),
+              sos_ascent.size(),
+              sos_booster.data(),
+              sos_booster.size(),
+              zi_unit_ascent.data(),
+              zi_unit_ascent.size(),
+              zi_unit_booster.data(),
+              zi_unit_booster.size(),
+              upper_attached
+          ) {}
+
+    void init_from_spans(
+        const std::array<double, 6>* sos_ascent,
+        std::size_t n_ascent,
+        const std::array<double, 6>* sos_booster,
+        std::size_t n_booster,
+        const std::array<double, 2>* zi_unit_ascent,
+        std::size_t n_zi_ascent,
+        const std::array<double, 2>* zi_unit_booster,
+        std::size_t n_zi_booster,
+        bool upper_attached
+    ) noexcept {
+        upper_attached_ = upper_attached;
+        initialized_ = false;
+        mass_scheduled_ = false;
+        has_sched_sos_ = false;
+        n_asc_ = std::min(n_ascent, kMaxSosSections);
+        n_bst_ = std::min(n_booster, kMaxSosSections);
+        const std::size_t nza = std::min(n_zi_ascent, kMaxSosSections);
+        const std::size_t nzb = std::min(n_zi_booster, kMaxSosSections);
+        n_asc_ = std::min(n_asc_, nza);
+        n_bst_ = std::min(n_bst_, nzb);
+        DM100_FSW_ASSERT(n_ascent <= kMaxSosSections && n_booster <= kMaxSosSections);
+        for (std::size_t i = 0; i < n_asc_; ++i) {
+            const auto& r = sos_ascent[i];
+            sos_asc_[i] = {r[0], r[1], r[2], r[4], r[5]};
+            zi_u_asc_[i] = zi_unit_ascent[i];
         }
-        for (const auto& r : sos_booster) {
-            sos_bst_.push_back({r[0], r[1], r[2], r[4], r[5]});
+        for (std::size_t i = 0; i < n_bst_; ++i) {
+            const auto& r = sos_booster[i];
+            sos_bst_[i] = {r[0], r[1], r[2], r[4], r[5]};
+            zi_u_bst_[i] = zi_unit_booster[i];
         }
-        zi_u_asc_ = zi_unit_ascent;
-        zi_u_bst_ = zi_unit_booster;
-        zi_x_.assign(zi_u_asc_.size(), {0.0, 0.0});
-        zi_y_.assign(zi_u_asc_.size(), {0.0, 0.0});
+        zi_x_.fill({0.0, 0.0});
+        zi_y_.fill({0.0, 0.0});
+        last_out_x_ = 0.0;
+        last_out_y_ = 0.0;
     }
 
     void enable_mass_scheduled(double full_prop_ref_kg, double sample_rate_hz = 50.0) noexcept {
@@ -106,7 +169,7 @@ public:
         full_prop_ref_kg_ = full_prop_ref_kg;
         sample_rate_hz_ = sample_rate_hz;
         last_sched_prop_kg_ = full_prop_ref_kg;
-        build_mass_scheduled_csi_sos(
+        n_sched_ = build_mass_scheduled_csi_sos(
             upper_attached_, last_sched_prop_kg_, full_prop_ref_kg_, sample_rate_hz_, sos_sched_,
             zi_u_sched_
         );
@@ -114,8 +177,8 @@ public:
         if (initialized_) {
             reset(last_out_x_, last_out_y_, -1);
         } else {
-            zi_x_.assign(zi_u_sched_.size(), {0.0, 0.0});
-            zi_y_.assign(zi_u_sched_.size(), {0.0, 0.0});
+            zi_x_.fill({0.0, 0.0});
+            zi_y_.fill({0.0, 0.0});
         }
     }
 
@@ -127,7 +190,7 @@ public:
             upper_attached_ = (upper_opt != 0);
         }
         if (mass_scheduled_) {
-            build_mass_scheduled_csi_sos(
+            n_sched_ = build_mass_scheduled_csi_sos(
                 upper_attached_, last_sched_prop_kg_, full_prop_ref_kg_, sample_rate_hz_,
                 sos_sched_, zi_u_sched_
             );
@@ -135,11 +198,15 @@ public:
         }
         const auto& zi_u =
             mass_scheduled_ ? zi_u_sched_ : (upper_attached_ ? zi_u_asc_ : zi_u_bst_);
-        zi_x_.resize(zi_u.size());
-        zi_y_.resize(zi_u.size());
-        for (std::size_t k = 0; k < zi_u.size(); ++k) {
+        const std::size_t n_sec =
+            mass_scheduled_ ? n_sched_ : (upper_attached_ ? n_asc_ : n_bst_);
+        for (std::size_t k = 0; k < n_sec; ++k) {
             zi_x_[k] = {zi_u[k][0] * x0, zi_u[k][1] * x0};
             zi_y_[k] = {zi_u[k][0] * y0, zi_u[k][1] * y0};
+        }
+        for (std::size_t k = n_sec; k < kMaxSosSections; ++k) {
+            zi_x_[k] = {0.0, 0.0};
+            zi_y_[k] = {0.0, 0.0};
         }
         last_out_x_ = x0;
         last_out_y_ = y0;
@@ -164,8 +231,10 @@ public:
         }
         const auto& sos =
             mass_scheduled_ ? sos_sched_ : (upper_attached_ ? sos_asc_ : sos_bst_);
-        const double yx = step_sos(sos, v[0], zi_x_);
-        const double yy = step_sos(sos, v[1], zi_y_);
+        const std::size_t n_sec =
+            mass_scheduled_ ? n_sched_ : (upper_attached_ ? n_asc_ : n_bst_);
+        const double yx = step_sos(sos, n_sec, v[0], zi_x_);
+        const double yy = step_sos(sos, n_sec, v[1], zi_y_);
         last_out_x_ = yx;
         last_out_y_ = yy;
         return {yx, yy, v[2]};
@@ -183,7 +252,7 @@ public:
                 set_regime(new_up, bx, by);
             } else if ((!has_sched_sos_) || std::abs(main_prop_kg - last_sched_prop_kg_) >= 500.0) {
                 last_sched_prop_kg_ = main_prop_kg;
-                build_mass_scheduled_csi_sos(
+                n_sched_ = build_mass_scheduled_csi_sos(
                     upper_attached_, main_prop_kg, full_prop_ref_kg_, sample_rate_hz_, sos_sched_,
                     zi_u_sched_
                 );
@@ -195,10 +264,13 @@ public:
 
 private:
     static double step_sos(
-        const std::vector<SosSection>& sos, double x, std::vector<std::array<double, 2>>& zi
+        const std::array<SosSection, kMaxSosSections>& sos,
+        std::size_t n_sec,
+        double x,
+        std::array<std::array<double, 2>, kMaxSosSections>& zi
     ) noexcept {
         double y = x;
-        for (std::size_t k = 0; k < sos.size(); ++k) {
+        for (std::size_t k = 0; k < n_sec; ++k) {
             const auto& s = sos[k];
             const double out = s.b0 * y + zi[k][0];
             zi[k][0] = s.b1 * y - s.a1 * out + zi[k][1];
@@ -208,11 +280,14 @@ private:
         return y;
     }
 
-    std::vector<SosSection> sos_asc_, sos_bst_, sos_sched_;
-    std::vector<std::array<double, 2>> zi_u_asc_, zi_u_bst_, zi_u_sched_;
-    std::vector<std::array<double, 2>> zi_x_, zi_y_;
-    bool upper_attached_;
-    bool initialized_;
+    std::array<SosSection, kMaxSosSections> sos_asc_{}, sos_bst_{}, sos_sched_{};
+    std::array<std::array<double, 2>, kMaxSosSections> zi_u_asc_{}, zi_u_bst_{}, zi_u_sched_{};
+    std::array<std::array<double, 2>, kMaxSosSections> zi_x_{}, zi_y_{};
+    std::size_t n_asc_{0};
+    std::size_t n_bst_{0};
+    std::size_t n_sched_{0};
+    bool upper_attached_{true};
+    bool initialized_{false};
     bool mass_scheduled_{false};
     bool has_sched_sos_{false};
     double full_prop_ref_kg_{69'230.0};

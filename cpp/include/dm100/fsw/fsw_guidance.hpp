@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -328,8 +329,8 @@ public:
     double fsw_zero_g_coast_s_{0.0};
     double ullage_remaining_s_{0.0};
 
-    void load_rl_policy(MlpPolicyWeightsCpp weights) noexcept {
-        rl_policy_.load(std::move(weights));
+    void load_rl_policy(const MlpPolicyWeightsCpp& weights) noexcept {
+        rl_policy_.load(weights);
     }
 
     // Healthy-fin causal command delay model
@@ -342,7 +343,7 @@ public:
     // Latest diagnostics snapshot (strictly separate channel)
     abi::FswDiagnosticsCpp last_diag{};
 
-    void init(
+    void init_zero_heap(
         const abi::VehicleConfigCpp& veh,
         const atmo::AtmosphereLUTCORE* atmo_ptr,
         const atmo::Wind3DLUTCORE* wind_ptr,
@@ -352,13 +353,18 @@ public:
         const abi::SensorConfig3DCpp& sc,
         const abi::Guidance3DSettingsCpp& gs,
         const abi::GncV2ConfigCpp& gv2,
-        const std::vector<std::array<double, 6>>& sos_ascent,
-        const std::vector<std::array<double, 6>>& sos_booster,
-        const std::vector<std::array<double, 2>>& zi_unit_ascent,
-        const std::vector<std::array<double, 2>>& zi_unit_booster,
+        const std::array<double, 6>* sos_ascent,
+        std::size_t n_sos_ascent,
+        const std::array<double, 6>* sos_booster,
+        std::size_t n_sos_booster,
+        const std::array<double, 2>* zi_unit_ascent,
+        std::size_t n_zi_ascent,
+        const std::array<double, 2>* zi_unit_booster,
+        std::size_t n_zi_booster,
         abi::IMpcSolver* mpc_ptr
-    ) {
-        *this = RtlsController3DCpp{};
+    ) noexcept {
+        std::destroy_at(this);
+        std::construct_at(this);
         vehicle = veh;
         force_params = make_force_params(veh);
         gnc_v2 = gv2;
@@ -372,7 +378,7 @@ public:
         mpc_solver = (gv2.use_online_mpc || gs.use_socp_reference) ? mpc_ptr : nullptr;
 
         allocator.init(veh);
-        estimator.init(
+        estimator.init_zero_heap(
             veh,
             atmo_ptr,
             wind_ptr,
@@ -383,9 +389,13 @@ public:
             gs.control_dt_s,
             gv2,
             sos_ascent,
+            n_sos_ascent,
             sos_booster,
+            n_sos_booster,
             zi_unit_ascent,
-            zi_unit_booster
+            n_zi_ascent,
+            zi_unit_booster,
+            n_zi_booster
         );
         fdir_enabled = gv2.use_fdir_v2;
         if (fdir_enabled) {
@@ -444,6 +454,44 @@ public:
         traj_params.srp_nominal_eta = gv2.srp_nominal_eta;
         traj_params.use_structural_filter = gv2.use_structural_filter;
         traj_params.use_v60_core_physics = veh.use_v60_core_physics;
+    }
+
+    void init(
+        const abi::VehicleConfigCpp& veh,
+        const atmo::AtmosphereLUTCORE* atmo_ptr,
+        const atmo::Wind3DLUTCORE* wind_ptr,
+        double lat_deg,
+        bool coriolis,
+        bool planar_coriolis,
+        const abi::SensorConfig3DCpp& sc,
+        const abi::Guidance3DSettingsCpp& gs,
+        const abi::GncV2ConfigCpp& gv2,
+        const std::vector<std::array<double, 6>>& sos_ascent,
+        const std::vector<std::array<double, 6>>& sos_booster,
+        const std::vector<std::array<double, 2>>& zi_unit_ascent,
+        const std::vector<std::array<double, 2>>& zi_unit_booster,
+        abi::IMpcSolver* mpc_ptr
+    ) noexcept {
+        init_zero_heap(
+            veh,
+            atmo_ptr,
+            wind_ptr,
+            lat_deg,
+            coriolis,
+            planar_coriolis,
+            sc,
+            gs,
+            gv2,
+            sos_ascent.data(),
+            sos_ascent.size(),
+            sos_booster.data(),
+            sos_booster.size(),
+            zi_unit_ascent.data(),
+            zi_unit_ascent.size(),
+            zi_unit_booster.data(),
+            zi_unit_booster.size(),
+            mpc_ptr
+        );
     }
 
     [[nodiscard]] abi::ActuatorCommand3DCpp step(const abi::TelemetryPacket3DCpp& pkt) {
@@ -2474,7 +2522,22 @@ private:
             const double stop_r = std::sqrt(2.0 * 0.78 * a_lims[ax] * std::abs(e));
             double kp = 0.0, kd = 0.0;
             if (gnc_v2.use_structural_filter) {
-                if (ax == 2) {
+                if (vehicle.use_v60_core_physics) {
+                    // B04: v6.0.0 12-regime honest CSI-certified gains
+                    // (all 12 regimes GM>=8.0 dB, PM>=50 deg, Ms<=1.75, F1/F2<=-10 dB)
+                    if (ax == 2) {
+                        kp = 1.10;
+                        kd = 2.70;
+                    } else if (est.upper_attached) {
+                        kp = 0.30;
+                        kd = 1.08;
+                    } else {
+                        kp = 0.48;
+                        kd = (gnc_v2.use_block2_margin_hardening && opts.has_fb_rate_limit)
+                                 ? (asds_mode_active_ ? 1.85 : 1.80)
+                                 : 1.42;
+                    }
+                } else if (ax == 2) {
                     kp = gnc_v2.use_block2_margin_hardening ? 1.35 : 1.20;
                     kd = gnc_v2.use_block2_margin_hardening ? 3.10 : 2.50;
                 } else if (est.upper_attached) {
@@ -2904,7 +2967,7 @@ private:
 
         constexpr double dt = 0.05;
         double h_stage_a = 0.0;
-        while (v > v_sw) {
+        for (int iter = 0; iter < kMaxHoverslamSteps && v > v_sw; ++iter) {
             const double drag = 0.5 * rho * v * v * cda;
             const double a_dec = std::max(2.0, (t_3 + 0.7 * drag) / m - g_loc);
             const double step_t = std::min(dt, (v - v_sw) / a_dec);

@@ -3169,6 +3169,38 @@ class MuJoCoPlant3D:
                     )
                     eng_thr_7 = tuple(per_e if m else 0.0 for m in mask_7)  # type: ignore[assignment]
             deck_rep = self.asds_wave.evaluate(self.time_s) if self.asds_wave is not None else None
+            # B18: Real Air-Data Computer AoA gating (q >= 150 Pa & V >= 15 m/s) & exact foot AGL
+            v_rep_mag = float(np.linalg.norm(v_com))
+            adc_aoa_ok = (last_ft.dynamic_pressure_pa >= 150.0) and (v_rep_mag >= 15.0)
+            rep_alpha_deg = (
+                (last_ft.total_alpha_deg if adc_aoa_ok else 0.0)
+                if self.vehicle.use_v60_core_physics
+                else last_ft.total_alpha_deg
+            )
+            foot_agl_val: float | None = None
+            if self.vehicle.use_v60_core_physics:
+                if self.on_pad or self._last_contact.any_contact:
+                    foot_agl_val = 0.0
+                else:
+                    r_wb_rep = quat_to_rotmat(q_b)
+                    ge_ext = self.gear_extension
+                    z_foot_rep = (
+                        float(p_base[2])
+                        + float(r_wb_rep[2, 2])
+                        * (self.vehicle.landing_gear.foot_station_m * ge_ext)
+                        - (abs(float(r_wb_rep[2, 0])) + abs(float(r_wb_rep[2, 1])))
+                        * (self.vehicle.landing_gear.half_span_m * ge_ext)
+                    )
+                    z_ref_rep = (
+                        float(deck_rep.pos_enu_m[2])
+                        if (
+                            deck_rep is not None
+                            and (not self.upper_attached)
+                            and float(p_base[2]) < 5_000.0
+                        )
+                        else 0.0
+                    )
+                    foot_agl_val = max(0.0, z_foot_rep - z_ref_rep)
             self.replay_frames.append(
                 ReplayFrame3D(
                     time_s=self.time_s,
@@ -3192,7 +3224,7 @@ class MuJoCoPlant3D:
                     leg_stroke_m=self._last_contact.leg_stroke_m,
                     dynamic_pressure_pa=last_ft.dynamic_pressure_pa,
                     mach=last_ft.mach,
-                    alpha_deg=last_ft.total_alpha_deg,
+                    alpha_deg=rep_alpha_deg,
                     main_propellant_kg=self.main_prop_kg,
                     rcs_propellant_kg=self.rcs_prop_kg,
                     upper_attached=self.upper_attached,
@@ -3238,6 +3270,8 @@ class MuJoCoPlant3D:
                         if (self.asds_wave is not None and self.vehicle.use_v50_full_thermo_tvc)
                         else None
                     ),
+                    foot_agl_m=foot_agl_val,
+                    adc_aoa_valid=adc_aoa_ok if self.vehicle.use_v60_core_physics else None,
                 )
             )
             self._next_replay_s += self._replay_dt_s

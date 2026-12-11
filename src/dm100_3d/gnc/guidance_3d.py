@@ -1272,8 +1272,26 @@ class RtlsController3D:
             e = float(err_vec[ax])
             stop_r = sqrt(2.0 * 0.78 * a_lims[ax] * abs(e))
             if self.gnc_v2.use_structural_filter:
-                # Locked CDR Rev 3.1 §3.1 CSI-certified gains (all 9 regimes GM>=6 dB, PM>=35 deg)
-                if ax == 2:
+                if self.vehicle.use_v60_core_physics:
+                    # B04: v6.0.0 12-regime honest CSI-certified gains
+                    # (all 12 regimes GM>=8.0 dB, PM>=50 deg, Ms<=1.75, F1/F2<=-10 dB)
+                    if ax == 2:
+                        kp = 1.10
+                        kd = 2.70
+                    elif est.upper_attached:
+                        kp = 0.30
+                        kd = 1.08
+                    else:
+                        kp = 0.48
+                        kd = (
+                            (1.85 if self._asds_mode_active else 1.80)
+                            if (
+                                self.gnc_v2.use_block2_margin_hardening
+                                and (fb_rate_limit_deg_s is not None)
+                            )
+                            else 1.42
+                        )
+                elif ax == 2:
                     kp = 1.35 if self.gnc_v2.use_block2_margin_hardening else 1.20
                     kd = 3.10 if self.gnc_v2.use_block2_margin_hardening else 2.50
                 elif est.upper_attached:

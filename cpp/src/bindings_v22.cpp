@@ -221,6 +221,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.ascent_separation_tolerance_m = nb::cast<double>(ag.attr("separation_tolerance_m"));
     v.ascent_separation_min_main_propellant_kg =
         nb::cast<double>(ag.attr("separation_min_main_propellant_kg"));
+    v.ascent_separation_min_speed_m_s = nb::cast<double>(ag.attr("separation_min_speed_m_s"));
 
     if (!dtg_override.is_none()) {
         v.dual_tank_geom = extract_dual_tank_geom(dtg_override);
@@ -286,26 +287,28 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     return g;
 }
 
-fsw::MlpPolicyWeightsCpp extract_mlp_weights(nb::handle w_obj) {
-    fsw::MlpPolicyWeightsCpp w{};
-    auto read_flat = [](nb::handle arr_h) {
+std::unique_ptr<fsw::MlpPolicyWeightsCpp> extract_mlp_weights(nb::handle w_obj) {
+    auto w = std::make_unique<fsw::MlpPolicyWeightsCpp>();
+    auto copy_flat = [](nb::handle arr_h, double* dst, std::size_t cap) -> std::size_t {
         auto arr = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
             nb::module_::import_("numpy").attr("ascontiguousarray")(arr_h, nb::arg("dtype") = "float64")
         );
-        return std::vector<double>(arr.data(), arr.data() + arr.size());
+        const std::size_t n = std::min(static_cast<std::size_t>(arr.size()), cap);
+        std::copy_n(arr.data(), n, dst);
+        return n;
     };
-    w.obs_dim = nb::cast<std::size_t>(w_obj.attr("obs_dim"));
-    w.hidden1 = nb::cast<std::size_t>(w_obj.attr("hidden1"));
-    w.hidden2 = nb::cast<std::size_t>(w_obj.attr("hidden2"));
-    w.act_dim = nb::cast<std::size_t>(w_obj.attr("act_dim"));
-    w.obs_mean = read_flat(w_obj.attr("obs_mean"));
-    w.obs_std = read_flat(w_obj.attr("obs_std"));
-    w.w1 = read_flat(w_obj.attr("w1"));
-    w.b1 = read_flat(w_obj.attr("b1"));
-    w.w2 = read_flat(w_obj.attr("w2"));
-    w.b2 = read_flat(w_obj.attr("b2"));
-    w.w3 = read_flat(w_obj.attr("w3"));
-    w.b3 = read_flat(w_obj.attr("b3"));
+    w->obs_dim = nb::cast<std::size_t>(w_obj.attr("obs_dim"));
+    w->hidden1 = nb::cast<std::size_t>(w_obj.attr("hidden1"));
+    w->hidden2 = nb::cast<std::size_t>(w_obj.attr("hidden2"));
+    w->act_dim = nb::cast<std::size_t>(w_obj.attr("act_dim"));
+    copy_flat(w_obj.attr("obs_mean"), w->obs_mean.data(), w->obs_mean.size());
+    copy_flat(w_obj.attr("obs_std"), w->obs_std.data(), w->obs_std.size());
+    copy_flat(w_obj.attr("w1"), w->w1.data(), w->w1.size());
+    copy_flat(w_obj.attr("b1"), w->b1.data(), w->b1.size());
+    copy_flat(w_obj.attr("w2"), w->w2.data(), w->w2.size());
+    copy_flat(w_obj.attr("b2"), w->b2.data(), w->b2.size());
+    copy_flat(w_obj.attr("w3"), w->w3.data(), w->w3.size());
+    copy_flat(w_obj.attr("b3"), w->b3.data(), w->b3.size());
     return w;
 }
 
@@ -702,7 +705,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     PythonMpcSolverAdapter mpc_adapter(ctrl_obj);
     nb::object fsw_fa = ctrl_obj.attr("forecast_atmo_settings");
 
-    fsw::RtlsController3DCpp cpp_ctrl{};
+    auto cpp_ctrl_ptr = std::make_unique<fsw::RtlsController3DCpp>();
+    auto& cpp_ctrl = *cpp_ctrl_ptr;
     cpp_ctrl.init(
         veh,
         fsw_atmo,
@@ -721,11 +725,13 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     );
     nb::object rl_w_obj = ctrl_obj.attr("_rl_weights");
     if (!rl_w_obj.is_none()) {
-        cpp_ctrl.load_rl_policy(extract_mlp_weights(rl_w_obj));
+        auto rl_w_ptr = extract_mlp_weights(rl_w_obj);
+        cpp_ctrl.load_rl_policy(*rl_w_ptr);
     }
 
     // 2. Setup C++20 Plant episode runner (dm100_plant)
-    plant::EpisodeRunnerCpp runner{};
+    auto runner_ptr = std::make_unique<plant::EpisodeRunnerCpp>();
+    auto& runner = *runner_ptr;
     runner.vehicle = veh;
     bind_body_bridge_from_python(runner.body, plant_obj.attr("body"), pv2.attr("dual_tank_geometry"));
     runner.plant_atmo =
@@ -1506,7 +1512,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
                 nb::arg("tps_temp_k") =
                     rf.has_tps_temp ? nb::cast(rf.tps_temp_k) : nb::none(),
                 nb::arg("octagrabber_engaged") =
-                    rf.has_octagrabber ? nb::cast(rf.octagrabber_engaged) : nb::none()
+                    rf.has_octagrabber ? nb::cast(rf.octagrabber_engaged) : nb::none(),
+                nb::arg("foot_agl_m") =
+                    rf.has_b18_telemetry ? nb::cast(rf.foot_agl_m) : nb::none(),
+                nb::arg("adc_aoa_valid") =
+                    rf.has_b18_telemetry ? nb::cast(rf.adc_aoa_valid) : nb::none()
             ));
         }
         plant_obj.attr("replay_frames") = frames;
@@ -1826,7 +1836,8 @@ void register_v22_bindings(nb::module_& m) {
     nb::class_<fsw::MlpPolicyCpp>(m, "MlpPolicyCpp")
         .def(nb::init<>())
         .def("load_from_weights", [](fsw::MlpPolicyCpp& self, nb::handle w_obj) {
-            self.load(extract_mlp_weights(w_obj));
+            auto w_ptr = extract_mlp_weights(w_obj);
+            self.load(*w_ptr);
         })
         .def("loaded", &fsw::MlpPolicyCpp::loaded)
         .def("forward_tuple", [](const fsw::MlpPolicyCpp& self, nb::handle obs_h) {

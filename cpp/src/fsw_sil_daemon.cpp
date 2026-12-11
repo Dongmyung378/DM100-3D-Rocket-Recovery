@@ -1,23 +1,22 @@
-/// DM100 3D v4.2.0 Standalone Native C++20 Binary UDP SIL FSW Daemon (`dm100_fsw_daemon`).
+/// DM100 3D v6.0.0 Standalone Native C++20 UDP SIL Flight Software Daemon (`dm100_fsw_daemon`).
 ///
-/// Links ONLY against `dm100_fsw` (+ platform sockets) — ZERO Python, ZERO MuJoCo, ZERO Plant!
-/// Speaks the fixed-size little-endian `DM42` binary UDP wire protocol with CRC32 validation.
+/// Architectural invariants (L14.1, L14.2, L14.4):
+///   - Links ONLY against `dm100_fsw` (ZERO Python, ZERO MuJoCo, ZERO `dm100/plant/*`).
+///   - ZERO dynamic heap allocation (all FSW state in static BSS + stack arrays, JPL Rule 3).
+///   - Speaks BOTH legacy `DM42` and hardened `DM43` (endian-independent explicit LE codecs,
+///     full header [0..15] + payload Castagnoli CRC32C, strict NaN/Inf + ABI validation,
+///     duplicate-ACK replay, bounded drop recovery, and HeartbeatReq/Ack).
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <memory>
-#include <string>
-#include <vector>
 
 #if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -26,8 +25,8 @@
 #include <ws2tcpip.h>
 using SockType = SOCKET;
 constexpr SockType kInvalidSock = INVALID_SOCKET;
-static inline void close_sock(SockType s) { closesocket(s); }
-static inline int get_pid_int() { return _getpid(); }
+inline void close_sock(SockType s) noexcept { closesocket(s); }
+inline int get_pid_int() noexcept { return _getpid(); }
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -35,8 +34,8 @@ static inline int get_pid_int() { return _getpid(); }
 #include <unistd.h>
 using SockType = int;
 constexpr SockType kInvalidSock = -1;
-static inline void close_sock(SockType s) { close(s); }
-static inline int get_pid_int() { return static_cast<int>(getpid()); }
+inline void close_sock(SockType s) noexcept { close(s); }
+inline int get_pid_int() noexcept { return static_cast<int>(getpid()); }
 #endif
 
 #include "dm100/abi/udp_wire_v42.hpp"
@@ -51,61 +50,92 @@ namespace {
 
 using namespace dm100;
 
-template <typename PayloadT>
-bool send_frame(
+bool send_raw_frame(
     SockType sock,
     const sockaddr_in& peer,
+    bool use_v43,
     abi::UdpMsgType msg_type,
     std::uint32_t seq,
-    const PayloadT& payload
+    const std::uint8_t* payload,
+    std::size_t payload_len
 ) noexcept {
-    std::array<std::uint8_t, abi::kUdpHeaderSize + sizeof(PayloadT)> buf{};
-    std::memcpy(buf.data() + abi::kUdpHeaderSize, &payload, sizeof(PayloadT));
+    if (payload_len > 1024) return false;
+    std::array<std::uint8_t, abi::kUdpHeaderSize + 1024> buf{};
+    if (payload_len > 0 && payload != nullptr) {
+        std::memcpy(buf.data() + abi::kUdpHeaderSize, payload, payload_len);
+    }
     abi::UdpFrameHeaderV42 hdr{};
-    std::memcpy(hdr.magic, abi::kUdpWireMagic.data(), 4);
+    const auto& magic = use_v43 ? abi::kUdpWireMagicV43 : abi::kUdpWireMagic;
+    for (int i = 0; i < 4; ++i) hdr.magic[i] = magic[static_cast<std::size_t>(i)];
     hdr.msg_type = static_cast<std::uint16_t>(msg_type);
-    hdr.flags = 0u;
+    hdr.flags = use_v43 ? 1u : 0u;
     hdr.seq = seq;
-    hdr.payload_len = static_cast<std::uint32_t>(sizeof(PayloadT));
-    hdr.crc32 = abi::udp_crc32(buf.data() + abi::kUdpHeaderSize, sizeof(PayloadT));
-    std::memcpy(buf.data(), &hdr, abi::kUdpHeaderSize);
+    hdr.payload_len = static_cast<std::uint32_t>(payload_len);
+    hdr.crc32 = 0u;
+    abi::encode_header_le(hdr, buf.data());
+    hdr.crc32 = use_v43 ? abi::udp_crc32c_frame_v43(
+                              buf.data(), buf.data() + abi::kUdpHeaderSize, payload_len
+                          )
+                        : abi::udp_crc32(buf.data() + abi::kUdpHeaderSize, payload_len);
+    abi::write_le_u32(buf.data() + 16, hdr.crc32);
+    const std::size_t total = abi::kUdpHeaderSize + payload_len;
 #if defined(_WIN32)
     const int sent = sendto(
         sock,
         reinterpret_cast<const char*>(buf.data()),
-        static_cast<int>(buf.size()),
+        static_cast<int>(total),
         0,
         reinterpret_cast<const sockaddr*>(&peer),
         static_cast<int>(sizeof(peer))
     );
-    return sent == static_cast<int>(buf.size());
+    return sent == static_cast<int>(total);
 #else
     const ssize_t sent = sendto(
         sock,
         buf.data(),
-        buf.size(),
+        total,
         0,
         reinterpret_cast<const sockaddr*>(&peer),
         static_cast<socklen_t>(sizeof(peer))
     );
-    return sent == static_cast<ssize_t>(buf.size());
+    return sent == static_cast<ssize_t>(total);
 #endif
 }
 
-void send_error(
-    SockType sock, const sockaddr_in& peer, std::uint32_t seq, abi::UdpErrCode code
+void send_status_u32x4(
+    SockType sock,
+    const sockaddr_in& peer,
+    bool use_v43,
+    abi::UdpMsgType msg_type,
+    std::uint32_t seq,
+    std::uint32_t a,
+    std::uint32_t b,
+    std::uint32_t c,
+    std::uint32_t d
 ) noexcept {
-    abi::UdpStatusAckV42 err{};
-    err.ok = 0u;
-    err.err_code = static_cast<std::uint32_t>(code);
-    err.flags = 1u;  // bit0=native_cpp, bit1=0 (no mujoco)
-    (void)send_frame(sock, peer, abi::UdpMsgType::ErrAck, seq, err);
+    std::array<std::uint8_t, 16> pay{};
+    abi::encode_u32x4_le(a, b, c, d, pay.data());
+    (void)send_raw_frame(sock, peer, use_v43, msg_type, seq, pay.data(), pay.size());
 }
+
+void send_error(
+    SockType sock, const sockaddr_in& peer, bool use_v43, std::uint32_t seq, abi::UdpErrCode code
+) noexcept {
+    send_status_u32x4(
+        sock, peer, use_v43, abi::UdpMsgType::ErrAck, seq, 0u, static_cast<std::uint32_t>(code), 1u,
+        0u
+    );
+}
+
+// Static BSS flight-software allocation (ZERO heap, < 4 KB stack!)
+atmo::AtmosphereLUTCORE g_atmo_lut{};
+atmo::Wind3DLUTCORE g_wind_lut{};
+fsw::RtlsController3DCpp g_ctrl{};
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string host = "127.0.0.1";
+    const char* host = "127.0.0.1";
     int port = 0;
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--host") == 0) {
@@ -137,8 +167,8 @@ int main(int argc, char** argv) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<std::uint16_t>(port));
-    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
-        std::fprintf(stderr, "dm100_fsw_daemon: invalid host '%s'\n", host.c_str());
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        std::fprintf(stderr, "dm100_fsw_daemon: invalid host '%s'\n", host);
         close_sock(sock);
 #if defined(_WIN32)
         WSACleanup();
@@ -167,19 +197,20 @@ int main(int argc, char** argv) {
     // Ready handshake line for parent Plant process
     std::printf(
         "{\"ready\": true, \"host\": \"%s\", \"port\": %d, \"pid\": %d, "
-        "\"native_cpp\": true, \"abi\": %d}\n",
-        host.c_str(),
+        "\"native_cpp\": true, \"abi\": %d, \"protocols\": [\"DM42\", \"DM43\"]}\n",
+        host,
         actual_port,
         get_pid_int(),
         fsw::fsw_abi_version()
     );
     std::fflush(stdout);
 
-    std::unique_ptr<atmo::AtmosphereLUTCORE> atmo_lut{};
-    std::unique_ptr<atmo::Wind3DLUTCORE> wind_lut{};
-    auto ctrl = std::make_unique<fsw::RtlsController3DCpp>();
     bool initialized = false;
+    bool has_last_step_ack = false;
     std::uint32_t expected_seq = 0u;
+    std::uint32_t last_step_seq = 0u;
+    std::uint32_t seq_gaps_recovered = 0u;
+    std::array<std::uint8_t, sizeof(abi::UdpActuatorAckV42)> last_step_ack_bytes{};
     std::array<std::uint8_t, 2048> rx{};
 
     while (true) {
@@ -210,43 +241,64 @@ int main(int argc, char** argv) {
         }
         const auto len = static_cast<std::size_t>(n_bytes);
         if (len < abi::kUdpHeaderSize) {
-            send_error(sock, peer, 0u, abi::UdpErrCode::Truncated);
+            send_error(sock, peer, false, 0u, abi::UdpErrCode::Truncated);
             continue;
         }
-        abi::UdpFrameHeaderV42 hdr{};
-        std::memcpy(&hdr, rx.data(), abi::kUdpHeaderSize);
-        if (std::memcmp(hdr.magic, abi::kUdpWireMagic.data(), 4) != 0) {
-            send_error(sock, peer, hdr.seq, abi::UdpErrCode::BadMagic);
+        const abi::UdpFrameHeaderV42 hdr = abi::decode_header_le(rx.data());
+        const bool is_v42 = (std::memcmp(hdr.magic, abi::kUdpWireMagic.data(), 4) == 0);
+        const bool is_v43 = (std::memcmp(hdr.magic, abi::kUdpWireMagicV43.data(), 4) == 0);
+        if (!is_v42 && !is_v43) {
+            send_error(sock, peer, false, hdr.seq, abi::UdpErrCode::BadMagic);
             continue;
         }
         if (len - abi::kUdpHeaderSize != static_cast<std::size_t>(hdr.payload_len)) {
-            send_error(sock, peer, hdr.seq, abi::UdpErrCode::BadLength);
+            send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::BadLength);
             continue;
         }
         const std::uint32_t calc_crc =
-            abi::udp_crc32(rx.data() + abi::kUdpHeaderSize, hdr.payload_len);
+            is_v43 ? abi::udp_crc32c_frame_v43(
+                         rx.data(), rx.data() + abi::kUdpHeaderSize, hdr.payload_len
+                     )
+                   : abi::udp_crc32(rx.data() + abi::kUdpHeaderSize, hdr.payload_len);
         if (calc_crc != hdr.crc32) {
-            send_error(sock, peer, hdr.seq, abi::UdpErrCode::BadCrc);
+            send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::BadCrc);
             continue;
         }
 
         const auto msg_type = static_cast<abi::UdpMsgType>(hdr.msg_type);
         if (msg_type == abi::UdpMsgType::ShutdownReq) {
-            abi::UdpStatusAckV42 ack{};
-            ack.ok = 1u;
-            ack.err_code = 0u;
-            ack.flags = 1u;  // native_cpp=1, mujoco_loaded=0
-            (void)send_frame(sock, peer, abi::UdpMsgType::ShutdownAck, hdr.seq, ack);
+            send_status_u32x4(
+                sock, peer, is_v43, abi::UdpMsgType::ShutdownAck, hdr.seq, 1u, 0u, 1u,
+                seq_gaps_recovered
+            );
             break;
+        }
+
+        if (msg_type == abi::UdpMsgType::HeartbeatReq) {
+            send_status_u32x4(
+                sock, peer, is_v43, abi::UdpMsgType::HeartbeatAck, hdr.seq,
+                initialized ? 1u : 0u, static_cast<std::uint32_t>(get_pid_int()),
+                static_cast<std::uint32_t>(fsw::fsw_abi_version()),
+                1u | (is_v43 ? 4u : 0u)
+            );
+            continue;
         }
 
         if (msg_type == abi::UdpMsgType::InitReq) {
             if (hdr.payload_len != sizeof(abi::UdpInitReqV42)) {
-                send_error(sock, peer, hdr.seq, abi::UdpErrCode::BadLength);
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::BadLength);
                 continue;
             }
             abi::UdpInitReqV42 req{};
-            std::memcpy(&req, rx.data() + abi::kUdpHeaderSize, sizeof(req));
+            if (!abi::decode_and_validate_init_req_le(rx.data() + abi::kUdpHeaderSize, req)) {
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::NonFiniteFloat);
+                continue;
+            }
+            if (req.abi_version != 0u &&
+                static_cast<int>(req.abi_version) != fsw::fsw_abi_version()) {
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::AbiMismatch);
+                continue;
+            }
 
             abi::VehicleConfigCpp veh{};
             veh.body_length_m = req.body_length_m;
@@ -270,49 +322,44 @@ int main(int argc, char** argv) {
             veh.upper_total_mass_kg = req.upper_dry_mass_kg + req.upper_fairing_mass_kg +
                                       req.upper_prop_mass_kg + req.upper_payload_mass_kg;
             veh.ascent_separation_min_main_propellant_kg = req.sep_min_main_prop_kg;
+            if (req.sep_min_speed_m_s > 0.0) {
+                veh.ascent_separation_min_speed_m_s = req.sep_min_speed_m_s;
+            }
             veh.use_v43_hoverslam_sep = (req.bool_flags & abi::kInitUseV43HoverslamSep) != 0u;
             veh.use_v50_full_thermo_tvc = (req.bool_flags & abi::kInitUseV50FullThermoTvc) != 0u;
             veh.use_v60_core_physics = (req.bool_flags & abi::kInitUseV60CorePhysics) != 0u;
 
-            atmo_lut = std::make_unique<atmo::AtmosphereLUTCORE>(
+            g_atmo_lut.init(
                 req.sea_level_temp_k,
                 req.sea_level_press_pa,
                 req.density_scale,
                 req.upper_air_density_scale
             );
 
-            const std::size_t n_knots = static_cast<std::size_t>(
+            std::size_t n_knots = static_cast<std::size_t>(
                 std::clamp<int>(req.wind_n_knots, 0, static_cast<int>(abi::kUdpMaxWindKnots))
             );
-            std::vector<double> zx(n_knots), wx(n_knots), zy(n_knots), wy(n_knots);
+            std::array<double, abi::kUdpMaxWindKnots> zx{}, wx{}, zy{}, wy{};
             for (std::size_t k = 0; k < n_knots; ++k) {
                 zx[k] = req.wind_zx[k];
                 wx[k] = req.wind_wx[k];
                 zy[k] = req.wind_zy[k];
                 wy[k] = req.wind_wy[k];
             }
-            if (zx.empty()) {
-                zx = {0.0, 20'000.0};
-                wx = {0.0, 0.0};
-                zy = {0.0, 20'000.0};
-                wy = {0.0, 0.0};
+            if (n_knots == 0) {
+                n_knots = 2;
+                zx[0] = 0.0;
+                zx[1] = 20'000.0;
+                zy[0] = 0.0;
+                zy[1] = 20'000.0;
             }
-            wind_lut = std::make_unique<atmo::Wind3DLUTCORE>(
-                std::move(zx),
-                std::move(wx),
-                std::move(zy),
-                std::move(wy),
-                std::vector<double>{0.0, 20'000.0},
-                std::vector<double>{0.0, 0.0},
-                true,
-                0.0,
-                0.0,
-                10.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                1.0
+            const double zz_def[2] = {0.0, 20'000.0};
+            const double wz_def[2] = {0.0, 0.0};
+            g_wind_lut.init_from_spans(
+                zx.data(), wx.data(), n_knots,
+                zy.data(), wy.data(), n_knots,
+                zz_def, wz_def, 2,
+                true, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 1.0
             );
 
             abi::SensorConfig3DCpp sc{};
@@ -332,8 +379,8 @@ int main(int argc, char** argv) {
             gv2.use_wgs84_gravity = (bf & abi::kInitUseWgs84Gravity) != 0u;
             gv2.use_srp_iip_feedforward = (bf & abi::kInitUseSrpIipFf) != 0u;
             gv2.use_hold_down_sequencer = (bf & abi::kInitUseHoldDownSeq) != 0u;
-            gv2.use_strapdown_mekf = (bf & abi::kInitUseTmrImu) != 0u;
-            gv2.use_ground_effect_feedforward = (bf & abi::kInitUseBaroAlt) != 0u;
+            gv2.use_strapdown_mekf = (bf & abi::kInitUseStrapdownMekf) != 0u;
+            gv2.use_ground_effect_feedforward = (bf & abi::kInitUseGroundEffectFf) != 0u;
             gv2.use_ullage_sequencer = (bf & abi::kInitUseUllageSeq) != 0u;
             gv2.use_sensor_fdir = (bf & abi::kInitUseSensorFdir) != 0u;
             gv2.use_dual_tank_mass_props = (bf & abi::kInitUseDualTank) != 0u;
@@ -348,8 +395,8 @@ int main(int argc, char** argv) {
             gv2.rl_mode = static_cast<abi::RlModeId>(req.rl_mode <= 2u ? req.rl_mode : 0u);
 
             const std::size_t n_sos = static_cast<std::size_t>(std::clamp<int>(req.sos_n_sections, 0, 2));
-            std::vector<std::array<double, 6>> sos_a(n_sos), sos_b(n_sos);
-            std::vector<std::array<double, 2>> zi_a(n_sos), zi_b(n_sos);
+            std::array<std::array<double, 6>, 2> sos_a{}, sos_b{};
+            std::array<std::array<double, 2>, 2> zi_a{}, zi_b{};
             for (std::size_t s_idx = 0; s_idx < n_sos; ++s_idx) {
                 for (std::size_t c = 0; c < 6; ++c) {
                     sos_a[s_idx][c] = req.sos_ascent[s_idx * 6 + c];
@@ -361,65 +408,96 @@ int main(int argc, char** argv) {
                 }
             }
 
-            ctrl->init(
+            g_ctrl.init_zero_heap(
                 veh,
-                atmo_lut.get(),
-                wind_lut.get(),
+                &g_atmo_lut,
+                &g_wind_lut,
                 req.latitude_deg,
                 (bf & abi::kInitCoriolis) != 0u,
                 (bf & abi::kInitPlanarCoriolis) != 0u,
                 sc,
                 gs,
                 gv2,
-                sos_a,
-                sos_b,
-                zi_a,
-                zi_b,
+                sos_a.data(),
+                n_sos,
+                sos_b.data(),
+                n_sos,
+                zi_a.data(),
+                n_sos,
+                zi_b.data(),
+                n_sos,
                 nullptr
             );
             initialized = true;
+            has_last_step_ack = false;
+            seq_gaps_recovered = 0u;
             expected_seq = hdr.seq + 1u;
 
-            abi::UdpInitAckV42 ack{};
-            ack.ok = 1u;
-            ack.pid = static_cast<std::uint32_t>(get_pid_int());
-            ack.abi_version = static_cast<std::uint32_t>(fsw::fsw_abi_version());
-            ack.flags = 1u;  // native_cpp=1, mujoco_loaded=0
-            (void)send_frame(sock, peer, abi::UdpMsgType::InitAck, hdr.seq, ack);
+            send_status_u32x4(
+                sock, peer, is_v43, abi::UdpMsgType::InitAck, hdr.seq, 1u,
+                static_cast<std::uint32_t>(get_pid_int()),
+                static_cast<std::uint32_t>(fsw::fsw_abi_version()), 1u | (is_v43 ? 4u : 0u)
+            );
             continue;
         }
 
         if (msg_type == abi::UdpMsgType::StepReq) {
             if (!initialized) {
-                send_error(sock, peer, hdr.seq, abi::UdpErrCode::NotInitialized);
-                continue;
-            }
-            if (hdr.seq != expected_seq) {
-                send_error(sock, peer, hdr.seq, abi::UdpErrCode::OutOfOrderSeq);
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::NotInitialized);
                 continue;
             }
             if (hdr.payload_len != sizeof(abi::UdpTelemetryV42)) {
-                send_error(sock, peer, hdr.seq, abi::UdpErrCode::BadLength);
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::BadLength);
                 continue;
             }
+            // L14.4: Duplicate retransmit -> replay cached StepAck without double-stepping FSW
+            if (is_v43 && has_last_step_ack && hdr.seq == last_step_seq) {
+                (void)send_raw_frame(
+                    sock, peer, is_v43, abi::UdpMsgType::StepAck, hdr.seq,
+                    last_step_ack_bytes.data(), last_step_ack_bytes.size()
+                );
+                continue;
+            }
+            // L14.4: Bounded forward drop recovery on DM43 (gap 1..3 packets); strict on DM42
+            if (hdr.seq != expected_seq) {
+                if (is_v43 && hdr.seq > expected_seq && hdr.seq <= expected_seq + 3u) {
+                    seq_gaps_recovered += (hdr.seq - expected_seq);
+                    expected_seq = hdr.seq;
+                } else {
+                    send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::OutOfOrderSeq);
+                    continue;
+                }
+            }
             abi::UdpTelemetryV42 wire_pkt{};
-            std::memcpy(&wire_pkt, rx.data() + abi::kUdpHeaderSize, sizeof(wire_pkt));
+            if (!abi::decode_and_validate_telemetry_le(
+                    rx.data() + abi::kUdpHeaderSize, wire_pkt
+                )) {
+                send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::NonFiniteFloat);
+                continue;
+            }
             const abi::TelemetryPacket3DCpp pkt = abi::decode_telemetry_v42(wire_pkt);
 
             const auto t0 = std::chrono::steady_clock::now();
-            const abi::ActuatorCommand3DCpp cmd = ctrl->step(pkt);
+            const abi::ActuatorCommand3DCpp cmd = g_ctrl.step(pkt);
             const auto t1 = std::chrono::steady_clock::now();
             const double fsw_ms =
                 std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-            ++expected_seq;
-            const abi::UdpActuatorAckV42 ack =
-                abi::encode_actuator_v42(cmd, ctrl->last_diag, fsw_ms);
-            (void)send_frame(sock, peer, abi::UdpMsgType::StepAck, hdr.seq, ack);
+            last_step_seq = hdr.seq;
+            expected_seq = hdr.seq + 1u;
+            abi::UdpActuatorAckV42 ack =
+                abi::encode_actuator_v42(cmd, g_ctrl.last_diag, fsw_ms);
+            ack.reserved_u0 = seq_gaps_recovered;
+            abi::encode_actuator_ack_le(ack, last_step_ack_bytes.data());
+            has_last_step_ack = true;
+            (void)send_raw_frame(
+                sock, peer, is_v43, abi::UdpMsgType::StepAck, hdr.seq,
+                last_step_ack_bytes.data(), last_step_ack_bytes.size()
+            );
             continue;
         }
 
-        send_error(sock, peer, hdr.seq, abi::UdpErrCode::UnknownMsg);
+        send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::UnknownMsg);
     }
 
     close_sock(sock);

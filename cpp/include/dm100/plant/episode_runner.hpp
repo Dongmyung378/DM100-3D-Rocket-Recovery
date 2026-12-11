@@ -314,6 +314,9 @@ struct ReplayFrameCpp {
     double tps_temp_k{288.15};
     bool has_octagrabber{false};
     bool octagrabber_engaged{false};
+    bool has_b18_telemetry{false};
+    double foot_agl_m{0.0};
+    bool adc_aoa_valid{false};
 };
 
 struct EpisodeResultCpp {
@@ -2920,7 +2923,12 @@ private:
             rf.leg_stroke_m = last_contact_.leg_stroke_m;
             rf.dynamic_pressure_pa = last_ft.dynamic_pressure_pa;
             rf.mach = last_ft.mach;
-            rf.alpha_deg = last_ft.total_alpha_deg;
+            const bool adc_aoa_ok =
+                (last_ft.dynamic_pressure_pa >= 150.0) && (norm3(v_com) >= 15.0);
+            rf.alpha_deg =
+                vehicle.use_v60_core_physics
+                    ? (adc_aoa_ok ? last_ft.total_alpha_deg : 0.0)
+                    : last_ft.total_alpha_deg;
             rf.main_propellant_kg = main_prop_kg;
             rf.rcs_propellant_kg = rcs_prop_kg;
             rf.upper_attached = upper_attached;
@@ -2965,6 +2973,25 @@ private:
             if (has_asds && vehicle.use_v50_full_thermo_tvc) {
                 rf.has_octagrabber = true;
                 rf.octagrabber_engaged = octagrabber_engaged_;
+            }
+            if (vehicle.use_v60_core_physics) {
+                rf.has_b18_telemetry = true;
+                rf.adc_aoa_valid = adc_aoa_ok;
+                if (on_pad || last_contact_.any_contact) {
+                    rf.foot_agl_m = 0.0;
+                } else {
+                    const Mat3 r_wb_rep = coords::quat_to_rotmat(q_b);
+                    const double z_foot_rep =
+                        p_base[2] +
+                        r_wb_rep[8] * (vehicle.gear_foot_station_m * gear_extension) -
+                        (std::abs(r_wb_rep[6]) + std::abs(r_wb_rep[7])) *
+                            (vehicle.gear_half_span_m * gear_extension);
+                    const double z_ref_rep =
+                        (rf.has_deck_state && (!upper_attached) && p_base[2] < 5'000.0)
+                            ? rf.deck_pos_enu_m[2]
+                            : 0.0;
+                    rf.foot_agl_m = std::max(0.0, z_foot_rep - z_ref_rep);
+                }
             }
             res.replay_frames.push_back(rf);
             next_replay_s_ += replay_dt_s_;

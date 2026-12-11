@@ -240,7 +240,7 @@ public:
                     for (int a = 1; a < n; ++a) {
                         const double key = arr[a];
                         int b = a - 1;
-                        while (b >= 0 && arr[b] > key) {
+                        for (int it = 0; it < 7 && b >= 0 && arr[b] > key; ++it) {
                             arr[b + 1] = arr[b];
                             --b;
                         }
