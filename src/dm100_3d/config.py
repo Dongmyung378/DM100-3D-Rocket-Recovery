@@ -681,6 +681,18 @@ class PhysicsV2Config:
     f107_sfu: float = 150.0
     ap_index: float = 15.0
     use_philox_rng: bool = False
+    # v7.0.0 Batch 7.0-B Ocean/Barge Cummins 6DOF + DP, Stribeck, B15 Ground Vortex,
+    # L1.4 Rubin POGO, L2.3 Mode-2 Slosh, L3.3/L3.4 SRP/4-Leg Aero, L4.3-L4.5 TPS, L5.3/L5.4
+    use_v70_ocean_physics: bool = False
+    asds_swell_hs_m: float = 0.0
+    asds_swell_tp_s: float = 14.0
+    asds_swell_heading_deg: float = -55.0
+    asds_water_depth_m: float = 250.0
+    asds_use_stokes_2nd_order: bool = False
+    asds_ocean_current_xy_m_s: tuple[float, float] = (0.45, -0.20)
+    asds_dp_thruster_fault_index: int = -1
+    pogo_accumulator_enabled: bool = True
+    leg_deploy_scale_4: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
 
     def any_enabled(self) -> bool:
         return any(
@@ -706,6 +718,7 @@ class PhysicsV2Config:
                 self.fts_corridor_enabled,
                 self.chopstick_catch_enabled,
                 self.use_v70_global_env,
+                self.use_v70_ocean_physics,
             )
         )
 
@@ -949,13 +962,14 @@ class PhysicsV2Config:
 
     @classmethod
     def dm100r_v70(cls, **overrides: object) -> PhysicsV2Config:
-        """v7.0.0 Batch 7.0-A: Global WGS-84 J2-J4, NRLMSISE-00, Wind-Frame Dryden & Philox."""
+        """v7.0.0 Full Physics: Global WGS-84 J2-J4, NRLMSISE-00, Dryden, Philox & Batch 7.0-B."""
         from dataclasses import replace as _dc_replace
 
         return _dc_replace(
             cls.full_v32(),
             use_v70_global_env=True,
             use_philox_rng=True,
+            use_v70_ocean_physics=True,
             **overrides,  # type: ignore[arg-type]
         )
 
@@ -967,13 +981,16 @@ class PhysicsV2Config:
         wave_seed: int = 31001,
         **overrides: object,
     ) -> PhysicsV2Config:
-        """v7.0.0 Batch 7.0-A Wet ASDS with Global ECEF J2-J4, NRLMSISE-00 & Wind-Frame Dryden."""
+        """v7.0.0 Full Wet ASDS: Cummins 6DOF Barge + DP, 2D TMA+Swell, Stribeck & Batch 7.0-B."""
         from dataclasses import replace as _dc_replace
 
         return _dc_replace(
             cls.dm100r_asds_wet_v60(sea_state=sea_state, wave_seed=wave_seed),
             use_v70_global_env=True,
             use_philox_rng=True,
+            use_v70_ocean_physics=True,
+            asds_swell_hs_m=0.45,
+            asds_use_stokes_2nd_order=True,
             **overrides,  # type: ignore[arg-type]
         )
 
@@ -1035,6 +1052,8 @@ class GncV2Config:
     use_v65_smooth_gnc: bool = False
     # v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
     use_v65_autonomy_fdir: bool = False
+    # v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
+    use_v70_ground_vortex_ff: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -1063,6 +1082,7 @@ class GncV2Config:
                 self.use_v65_thermo_prop,
                 self.use_v65_smooth_gnc,
                 self.use_v65_autonomy_fdir,
+                self.use_v70_ground_vortex_ff,
             )
         )
 
@@ -1279,6 +1299,34 @@ class GncV2Config:
         }
         params.update(overrides)
         return cls(**params)  # type: ignore[arg-type]
+
+    @classmethod
+    def dm100r_v70(cls, **overrides: object) -> GncV2Config:
+        """v7.0.0 RTLS/Polar-SSO GNC: v6.5 full stack + B15 causal ground-vortex feedforward."""
+        params: dict[str, object] = {"use_v70_ground_vortex_ff": True}
+        params.update(overrides)
+        return cls.dm100r_v65(**params)
+
+    @classmethod
+    def dm100r_asds_wet_v70(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v7.0.0 Wet-ASDS GNC: v6.5 full stack + B15 causal ground-vortex feedforward."""
+        params: dict[str, object] = {"use_v70_ground_vortex_ff": True}
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v65(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+            **params,
+        )
 
 
 @dataclass(frozen=True, slots=True)

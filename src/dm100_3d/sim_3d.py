@@ -559,6 +559,21 @@ class MuJoCoPlant3D:
         self.final_p_ch4_bar: float = 3.75
         self.total_vented_kg: float = 0.0
         self.passivation_completed: bool = False
+        # v7.0.0 Batch 7.0-B metrics
+        self.peak_ali_inner_wall_k: float = 288.15
+        self.cork_pyrolysis_absorbed_mj_m2: float = 0.0
+        self.peak_s2_sidewall_heat_w_m2: float = 0.0
+        self.peak_ground_vortex_n: float = 0.0
+        self.max_radial_scrub_m: float = 0.0
+        self.max_strut_binding_ratio: float = 0.0
+        self.flight_fatigue_damage_d: float = 0.0
+        self.peak_torsion_deg: float = 0.0
+        self.barge_dp_drift_m: float = 0.0
+        self.barge_dp_power_kw: float = 0.0
+        self.barge_peak_impact_heave_dip_m: float = 0.0
+        self.barge_peak_impact_heel_deg: float = 0.0
+        self.peak_slosh_mode2_freq_hz: float = 0.0
+        self.srp_spm_active: bool = False
         self._plant_liftoff_time_s: float | None = None
         self._last_saha_blackout: bool = False
         self.peak_tps_nozzle_k: float = 288.15
@@ -4184,6 +4199,26 @@ class MuJoCoPlant3D:
                     "contact_tilt_deg": self.chopstick_contact_tilt_deg,
                 }
                 if pv2.chopstick_catch_enabled
+                else None
+            ),
+            "v70_physics_metrics": (
+                {
+                    "peak_ali_inner_wall_k": self.peak_ali_inner_wall_k,
+                    "cork_pyrolysis_absorbed_mj_m2": self.cork_pyrolysis_absorbed_mj_m2,
+                    "peak_s2_sidewall_heat_w_m2": self.peak_s2_sidewall_heat_w_m2,
+                    "peak_ground_vortex_n": self.peak_ground_vortex_n,
+                    "max_radial_scrub_m": self.max_radial_scrub_m,
+                    "max_strut_binding_ratio": self.max_strut_binding_ratio,
+                    "flight_fatigue_damage_d": self.flight_fatigue_damage_d,
+                    "peak_torsion_deg": self.peak_torsion_deg,
+                    "barge_dp_drift_m": self.barge_dp_drift_m,
+                    "barge_dp_power_kw": self.barge_dp_power_kw,
+                    "barge_peak_impact_heave_dip_m": self.barge_peak_impact_heave_dip_m,
+                    "barge_peak_impact_heel_deg": self.barge_peak_impact_heel_deg,
+                    "peak_slosh_mode2_freq_hz": self.peak_slosh_mode2_freq_hz,
+                    "srp_spm_active": self.srp_spm_active,
+                }
+                if pv2.use_v70_ocean_physics
                 else None
             ),
             "physics_v2_metrics": (

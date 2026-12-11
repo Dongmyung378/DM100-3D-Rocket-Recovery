@@ -325,7 +325,8 @@ struct GroundEffectOut {
     double c_lat,
     double d_eff_m,
     double taper_start_m,
-    double taper_end_m
+    double taper_end_m,
+    double ocean_surface_z_m = 0.0
 ) noexcept {
     if (upper_attached || thrust_n <= 1.0 || c_ge <= 0.0) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, std::numeric_limits<double>::infinity(), 0.0};
@@ -349,7 +350,9 @@ struct GroundEffectOut {
         (1.0 - blend_outer) * n_deck[2] + blend_outer,
     };
     n_eff = v3_scale(n_eff, 1.0 / std::max(v3_norm(n_eff), 1e-12));
-    const double h_noz = (1.0 - blend_outer) * p_loc[2] + blend_outer * p_noz[2];
+    // L13.4: Real-time wave_elevation_at(p_noz) outer ocean reference instead of flat z = 0
+    const double h_ocean = p_noz[2] - ocean_surface_z_m;
+    const double h_noz = (1.0 - blend_outer) * p_loc[2] + blend_outer * h_ocean;
     if (h_noz >= taper_end_m) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, h_noz, 0.0};
     }
@@ -362,6 +365,55 @@ struct GroundEffectOut {
     const Vec3 f_body = m3_tmul_v3(rot_wb, f_world);
     const Vec3 tau_body = v3_cross(r_noz_b, f_body);
     return {f_world, tau_body, h_noz, f_mag};
+}
+
+// --- B15: Asymmetric Supersonic Ground Vortex Disturbance (h < 15 m) ---
+struct GroundVortexOut {
+    Vec3 force_world_n{0.0, 0.0, 0.0};
+    Vec3 torque_body_nm{0.0, 0.0, 0.0};
+    double heat_flux_surge_w_m2{0.0};
+    double vortex_intensity{0.0};
+};
+
+[[nodiscard]] inline GroundVortexOut compute_ground_vortex_3d(
+    double h_noz_m,
+    double thrust_n,
+    const Vec3& vel_air_enu_m_s,
+    const Mat3& rot_wb,
+    double cg_station_m,
+    double nozzle_station_m,
+    double time_s,
+    bool upper_attached
+) noexcept {
+    if (upper_attached || thrust_n <= 1.0 || h_noz_m >= 15.0 || h_noz_m < -1.0) {
+        return {};
+    }
+    const double h = std::max(0.25, h_noz_m);
+    const double w_h = (1.0 - smoothstep((h - 10.0) / 5.0)) * std::exp(-h / 4.8);
+    // Horizontal crossflow (wind + lateral vehicle motion) advects the radial wall jet into
+    // an asymmetric horseshoe ground vortex underneath the aft skirt.
+    const double vx_h = vel_air_enu_m_s[0];
+    const double vy_h = vel_air_enu_m_s[1];
+    const double v_cross = std::hypot(vx_h, vy_h);
+    const double u_cross = clamp_val(v_cross / 18.0, 0.0, 1.0);
+    const double intensity = w_h * (0.20 + 0.80 * u_cross);
+    if (intensity <= 1e-6) {
+        return {};
+    }
+    // Mean asymmetric lateral suction toward upwind side + bounded unsteady horseshoe vortex shedding
+    const double ux = (v_cross > 0.25) ? (-vx_h / v_cross) : std::cos(0.7 * time_s);
+    const double uy = (v_cross > 0.25) ? (-vy_h / v_cross) : std::sin(0.7 * time_s);
+    const double osc = 1.0 + 0.22 * std::sin(2.0 * kPi * 3.4 * time_s + 0.5) +
+                       0.14 * std::cos(2.0 * kPi * 5.7 * time_s + 1.4);
+    const double f_lat_mag = std::min(0.024 * thrust_n, 4'800.0) * intensity * osc;
+    // Slight ground-vortex suckdown offset partially offsetting static cushion at h ~ 3..8 m
+    const double f_z_suck = -std::min(0.012 * thrust_n, 2'400.0) * intensity * smoothstep((h - 1.5) / 2.5);
+    const Vec3 f_world{f_lat_mag * ux, f_lat_mag * uy, f_z_suck};
+    const Vec3 f_body = m3_tmul_v3(rot_wb, f_world);
+    const Vec3 r_vort_b{0.0, 0.0, (nozzle_station_m + 0.8) - cg_station_m};
+    const Vec3 tau_body = v3_cross(r_vort_b, f_body);
+    const double q_vort = 48'000.0 * intensity * std::min(1.0, thrust_n / 300'000.0);
+    return {f_world, tau_body, q_vort, intensity};
 }
 
 // --- SRP gating & nominal drag/CP ---

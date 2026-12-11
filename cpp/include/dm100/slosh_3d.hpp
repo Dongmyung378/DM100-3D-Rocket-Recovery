@@ -9,6 +9,7 @@
 namespace dm100::slosh {
 
 inline constexpr double kXi1Cyl = 1.841183781;
+inline constexpr double kXi2Cyl = 5.331442774;  // L2.3: 2nd antisymmetric cylindrical slosh mode
 
 struct PendulumKin {
     Vec3 u;
@@ -215,7 +216,22 @@ struct DualSloshParams {
     double min_pendulum_length_m;
     double max_pendulum_length_m;
     double dome_depth_m{0.0};
+    // L2.3: 2nd slosh mode, 3D Coriolis rotary swirl & Miles discrete ring-baffle depth damping
+    bool use_v70_slosh_v2{false};
 };
+
+/// L2.3: Miles discrete ring-baffle depth-dependent damping multiplier (peaks near baffle depth).
+[[nodiscard]] inline double miles_discrete_baffle_factor(double liquid_depth_m) noexcept {
+    // 4 internal ring baffles spaced every 1.65 m along the tank cylinder
+    static constexpr double kBaffleZ[4] = {1.35, 3.00, 4.65, 6.30};
+    double proximity = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const double dz = (liquid_depth_m - kBaffleZ[i]) / 0.45;
+        proximity += std::exp(-(dz * dz));
+    }
+    // Between baffles damping dips to 0.72x; near a ring baffle peaks at 1.45x
+    return clamp_val(0.72 + 0.73 * std::min(1.0, proximity), 0.70, 1.50);
+}
 
 struct DomeFillSloshGeom {
     double h_surf_m;
@@ -356,12 +372,16 @@ struct DualSlosh3DOut {
     const double freq1_sq = axial / lp1 + om_cap1_sq;
     const double freq2_sq = axial / lp2 + om_cap2_sq;
 
-    const double zeta1 = regularized_ring_baffle_damping(
+    double zeta1 = regularized_ring_baffle_damping(
         k1.theta, p.ring_baffle_zeta0, p.ring_baffle_kb, p.ring_baffle_eps_rad, p.damping_scale
     );
-    const double zeta2 = regularized_ring_baffle_damping(
+    double zeta2 = regularized_ring_baffle_damping(
         k2.theta, p.ring_baffle_zeta0, p.ring_baffle_kb, p.ring_baffle_eps_rad, p.damping_scale
     );
+    if (p.use_v70_slosh_v2) {
+        zeta1 *= miles_discrete_baffle_factor(g_lox.h_surf_m);
+        zeta2 *= miles_discrete_baffle_factor(g_ch4.h_surf_m);
+    }
     const double u_zg = clamp_val(1.0 - std::max(0.0, axial), 0.0, 1.0);
     const double visc_eff =
         p.viscous_decay_rate_s_inv + p.zero_g_wall_drag_s_inv * (u_zg * u_zg * (3.0 - 2.0 * u_zg));
@@ -462,8 +482,25 @@ struct DualSlosh3DOut {
         a_b[1], tau_ext[0], om[0], lox_st[3], ch4_st[3], fw1[1], fw2[1], -1.0
     );
 
-    const double tau_y_sl = xz[0], qdd1_x = xz[1], qdd2_x = xz[2], alpha_y = xz[3];
-    const double tau_x_sl = yz[0], qdd1_y = yz[1], qdd2_y = yz[2], alpha_x = yz[3];
+    const double tau_y_sl = xz[0];
+    double qdd1_x = xz[1], qdd2_x = xz[2];
+    const double alpha_y = xz[3];
+    const double tau_x_sl = yz[0];
+    double qdd1_y = yz[1], qdd2_y = yz[2];
+    const double alpha_x = yz[3];
+    double tau_z_swirl = 0.0;
+    if (p.use_v70_slosh_v2) {
+        // L2.3: 3D Coriolis rotary swirl coupling (-2 * omega_z x q_dot) + bounded swirl roll torque
+        const double om_z = om[2];
+        qdd1_x += 2.0 * om_z * lox_st[3];
+        qdd1_y -= 2.0 * om_z * lox_st[2];
+        qdd2_x += 2.0 * om_z * ch4_st[3];
+        qdd2_y -= 2.0 * om_z * ch4_st[2];
+        // Rotary swirl angular-momentum transfer to tank wall via anti-vortex baffles
+        const double h_swirl1 = m1 * (lox_st[0] * lox_st[3] - lox_st[1] * lox_st[2]);
+        const double h_swirl2 = m2 * (ch4_st[0] * ch4_st[3] - ch4_st[1] * ch4_st[2]);
+        tau_z_swirl = clamp_val(-0.18 * (h_swirl1 + h_swirl2), -650.0, 650.0);
+    }
 
     const Vec3 a_mode1{a_b[0] + alpha_y * d1 + qdd1_x, a_b[1] - alpha_x * d1 + qdd1_y, axial};
     const Vec3 a_mode2{a_b[0] + alpha_y * d2 + qdd2_x, a_b[1] - alpha_x * d2 + qdd2_y, axial};
@@ -478,7 +515,7 @@ struct DualSlosh3DOut {
     const double f1_hz = m1 > 1e-9 ? std::sqrt(std::max(0.0, freq1_sq)) / (2.0 * kPi) : 0.0;
     const double f2_hz = m2 > 1e-9 ? std::sqrt(std::max(0.0, freq2_sq)) / (2.0 * kPi) : 0.0;
     return {
-        {tau_x_sl, tau_y_sl, 0.0},
+        {tau_x_sl, tau_y_sl, tau_z_swirl},
         {qdd1_x, qdd1_y},
         {qdd2_x, qdd2_y},
         m1,
@@ -488,6 +525,78 @@ struct DualSlosh3DOut {
         c_force,
         valid,
     };
+}
+
+/// L2.3: Zero-heap 2nd lateral slosh mode (xi_2 = 5.33144) oscillator per tank (LOX + CH4).
+struct SloshMode2StateCpp {
+    Vec2 q_lox{0.0, 0.0};
+    Vec2 qd_lox{0.0, 0.0};
+    Vec2 q_ch4{0.0, 0.0};
+    Vec2 qd_ch4{0.0, 0.0};
+};
+
+struct SloshMode2OutCpp {
+    Vec3 torque_body_nm{0.0, 0.0, 0.0};
+    Vec2 lateral_force_xy_n{0.0, 0.0};
+    double mode2_freq_hz{0.0};
+};
+
+[[nodiscard]] inline SloshMode2OutCpp step_slosh_mode2_v70(
+    SloshMode2StateCpp& st,
+    double dt_s,
+    double main_propellant_kg,
+    double cg_station_m,
+    const Vec3& a_b,
+    double omega_z_rad_s,
+    const DualSloshParams& p
+) noexcept {
+    SloshMode2OutCpp out{};
+    if (main_propellant_kg <= 20.0) {
+        return out;
+    }
+    const double m_lox = main_propellant_kg * p.lox_mass_fraction;
+    const double m_ch4 = main_propellant_kg - m_lox;
+    const double r_in = std::max(p.tank_inner_radius_m, 0.3);
+    const double area = kPi * r_in * r_in;
+    const double a_ax = std::max(0.15, a_b[2]);
+    const double dt = clamp_val(dt_s, 1e-4, 0.02);
+
+    auto step_tank = [&](double m_liq, double rho, double z_bot, Vec2& q, Vec2& qd) noexcept -> double {
+        if (m_liq <= 10.0) return 0.0;
+        const double h = m_liq / (rho * area);
+        const double th = std::tanh(kXi2Cyl * h / r_in);
+        // Exact NASA SP-106 2nd-mode mass fraction (~3-5% of liquid mass, ~1.70x 1st-mode freq)
+        const double frac2 = clamp_val(
+            (2.0 * r_in / (kXi2Cyl * (kXi2Cyl * kXi2Cyl - 1.0) * std::max(h, 0.05))) * th, 0.0, 0.08
+        );
+        const double m2 = m_liq * frac2;
+        const double lp2 = clamp_val(r_in / std::max(kXi2Cyl * th, 1e-4), 0.12, 1.5);
+        const double wn = std::sqrt(a_ax / lp2);
+        const double zeta = clamp_val(
+            1.15 * p.ring_baffle_zeta0 * p.damping_scale * miles_discrete_baffle_factor(h), 0.04, 0.35
+        );
+        const double q_lim = 0.25 * r_in;
+        // Symplectic midpoint update with 3D Coriolis rotary swirl
+        const double ax_q = -a_b[0] - 2.0 * zeta * wn * qd[0] - wn * wn * q[0] + 2.0 * omega_z_rad_s * qd[1];
+        const double ay_q = -a_b[1] - 2.0 * zeta * wn * qd[1] - wn * wn * q[1] - 2.0 * omega_z_rad_s * qd[0];
+        qd[0] = clamp_val(qd[0] + ax_q * dt, -3.0, 3.0);
+        qd[1] = clamp_val(qd[1] + ay_q * dt, -3.0, 3.0);
+        q[0] = clamp_val(q[0] + qd[0] * dt, -q_lim, q_lim);
+        q[1] = clamp_val(q[1] + qd[1] * dt, -q_lim, q_lim);
+        const double fx = clamp_val(-m2 * (wn * wn * q[0] + 2.0 * zeta * wn * qd[0]), -25'000.0, 25'000.0);
+        const double fy = clamp_val(-m2 * (wn * wn * q[1] + 2.0 * zeta * wn * qd[1]), -25'000.0, 25'000.0);
+        const double z_act = z_bot + h - (r_in / kXi2Cyl) * th;
+        const double d_arm = z_act - cg_station_m;
+        out.lateral_force_xy_n[0] += fx;
+        out.lateral_force_xy_n[1] += fy;
+        out.torque_body_nm[0] += -d_arm * fy;
+        out.torque_body_nm[1] += d_arm * fx;
+        return wn / (2.0 * kPi);
+    };
+    const double f_l = step_tank(m_lox, p.lox_density_kg_m3, p.lox_bottom_m, st.q_lox, st.qd_lox);
+    const double f_c = step_tank(m_ch4, p.ch4_density_kg_m3, p.ch4_bottom_m, st.q_ch4, st.qd_ch4);
+    out.mode2_freq_hz = std::max(f_l, f_c);
+    return out;
 }
 
 }  // namespace dm100::slosh

@@ -175,9 +175,11 @@ struct PassiveRk4EvalContextCpp {
     int active_engines{7};
     bool upper_attached{true};
     bool earth_wgs84_j2{false};
+    bool use_v70_global_env{false};
     bool coriolis_enabled{true};
     bool planar_coriolis_only{false};
     double latitude_deg{37.0};
+    double launch_longitude_deg{0.0};
     double g_step_ref{9.80665};
     double total_mass_kg{0.0};
     double rho_ratio_ge{1.0};
@@ -922,6 +924,12 @@ public:
         }
     }
 
+    /// L13.4: Live Stribeck wet-deck sliding friction update on ASDS deck geom (zero-heap).
+    inline void set_asds_friction_mu(double mu_slide) noexcept {
+        if (!m || asds_gid < 0 || asds_gid >= m->ngeom) return;
+        m->geom_friction[3 * asds_gid + 0] = clamp_val(mu_slide, 0.15, 0.95);
+    }
+
     /// L15.4: Contact-zone A-stability guard (`implicitfast` integrator + `solref[0] >= 2*dt`).
     inline void set_contact_solver_guard(bool enable_implicitfast, double dt_s) noexcept {
         if (!m) return;
@@ -997,7 +1005,14 @@ inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept 
 
     Vec3 a_cor_s{};
     double g_live = ctx->g_step_ref;
-    if (ctx->earth_wgs84_j2) {
+    if (ctx->use_v70_global_env) {
+        const auto lv_s = earth::wgs84_local_vertical_j2_j4_and_transport(
+            cs.p_com, cs.v_com, ctx->latitude_deg, ctx->launch_longitude_deg,
+            ctx->coriolis_enabled, ctx->planar_coriolis_only
+        );
+        a_cor_s = lv_s.transport_coriolis_enu_m_s2;
+        g_live = lv_s.gravity_down_m_s2;
+    } else if (ctx->earth_wgs84_j2) {
         a_cor_s = earth::wgs84_coriolis_and_transport_enu(
             cs.p_com[2], cs.v_com, ctx->latitude_deg, ctx->coriolis_enabled,
             ctx->planar_coriolis_only

@@ -38,6 +38,13 @@ struct AsdsWaveConfigCpp {
     // v6.0.0 L13.2: 4.0 m freeboard lever-arm kinematics & dynamic yaw rotation
     double freeboard_z_m{0.0};
     bool use_dynamic_yaw{false};
+    // v7.0.0 L13.1: 2D directional JONSWAP (64x16) + bimodal swell + finite-depth TMA + 2nd Stokes
+    bool use_v70_ocean_v2{false};
+    double swell_hs_m{0.0};
+    double swell_tp_s{14.0};
+    double swell_heading_deg{-55.0};
+    double water_depth_m{250.0};
+    bool use_stokes_2nd_order{false};
 };
 
 struct DeckStateCpp {
@@ -84,30 +91,61 @@ inline void eval_rao_2nd_order(
     phase_out = -std::atan2(im, re);
 }
 
+/// Finite-depth TMA dispersion solver: omega^2 = g * k * tanh(k * depth).
+[[nodiscard]] inline double solve_dispersion_k(double omega, double depth_m) noexcept {
+    const double k_deep = (omega * omega) / kG0;
+    if (depth_m <= 0.0 || k_deep * depth_m > 12.0) {
+        return k_deep;
+    }
+    const double d = std::max(depth_m, 2.0);
+    double k = std::max(k_deep, omega / std::sqrt(kG0 * d));
+    for (int it = 0; it < 8; ++it) {
+        const double kd = k * d;
+        const double th = std::tanh(kd);
+        const double sech = 1.0 / std::cosh(kd);
+        const double f = kG0 * k * th - omega * omega;
+        const double df = kG0 * (th + kd * sech * sech);
+        k = std::max(1e-6, k - f / std::max(df, 1e-9));
+    }
+    return k;
+}
+
+/// Kitaigorodskii TMA finite-depth spectral attenuation factor Phi(omega_h).
+[[nodiscard]] inline double tma_depth_factor(double omega, double depth_m) noexcept {
+    if (depth_m <= 0.0) return 1.0;
+    const double wh = omega * std::sqrt(std::max(depth_m, 2.0) / kG0);
+    if (wh >= 2.0) return 1.0;
+    if (wh <= 1.0) return 0.5 * wh * wh;
+    const double t = 2.0 - wh;
+    return 1.0 - 0.5 * t * t;
+}
+
 class AsdsWaveModelCpp {
 public:
     static constexpr int kNumComp = 24;
+    static constexpr int kMaxComp = 80;
 
     AsdsWaveConfigCpp cfg{};
-    std::array<double, kNumComp> omega_{};
-    std::array<double, kNumComp> wavenumber_{};
-    std::array<double, kNumComp> amp_wave_{};
-    std::array<double, kNumComp> phase_wave_{};
+    int n_comp_{kNumComp};
+    std::array<double, kMaxComp> omega_{};
+    std::array<double, kMaxComp> wavenumber_{};
+    std::array<double, kMaxComp> amp_wave_{};
+    std::array<double, kMaxComp> phase_wave_{};
 
     // Precomputed per-component 6DOF response amplitudes & phases (local barge frame)
-    std::array<double, kNumComp> a_surge_{}, ph_surge_{};
-    std::array<double, kNumComp> a_sway_{}, ph_sway_{};
-    std::array<double, kNumComp> a_heave_{}, ph_heave_{};
-    std::array<double, kNumComp> a_roll_{}, ph_roll_{};
-    std::array<double, kNumComp> a_pitch_{}, ph_pitch_{};
-    std::array<double, kNumComp> a_yaw_{}, ph_yaw_{};
+    std::array<double, kMaxComp> a_surge_{}, ph_surge_{};
+    std::array<double, kMaxComp> a_sway_{}, ph_sway_{};
+    std::array<double, kMaxComp> a_heave_{}, ph_heave_{};
+    std::array<double, kMaxComp> a_roll_{}, ph_roll_{};
+    std::array<double, kMaxComp> a_pitch_{}, ph_pitch_{};
+    std::array<double, kMaxComp> a_yaw_{}, ph_yaw_{};
 
     double cos_barge_{1.0};
     double sin_barge_{0.0};
     double cos_wave_{1.0};
     double sin_wave_{0.0};
-    std::array<double, kNumComp> cos_wave_i_{};
-    std::array<double, kNumComp> sin_wave_i_{};
+    std::array<double, kMaxComp> cos_wave_i_{};
+    std::array<double, kMaxComp> sin_wave_i_{};
     double dp_amp_x_{0.0};
     double dp_amp_y_{0.0};
     double dp_w_x_{0.0};
@@ -151,7 +189,149 @@ public:
         const double fp = 1.0 / tp;
         const double gamma = std::max(1.0, cfg.gamma);
 
-        // Non-uniformly jittered frequency grid in [0.45*fp, 2.80*fp] (prevents periodicity)
+        // Marmac 304 (90 m x 52 m, ~5,000 t) hydrodynamic RAO natural frequencies & damping
+        const double wn_heave = (2.0 * kPi) / 7.5;
+        const double wn_roll = (2.0 * kPi) / 9.5;
+        const double wn_pitch = (2.0 * kPi) / 7.0;
+        const double L = 2.0 * cfg.deck_half_x_m;
+        const double B = 2.0 * cfg.deck_half_y_m;
+
+        auto fill_rao = [&](std::size_t ui, double w, double k, double a, double ph,
+                            double cos_wi, double sin_wi, double cos_rel_i, double sin_rel_i) noexcept {
+            omega_[ui] = w;
+            wavenumber_[ui] = k;
+            amp_wave_[ui] = a;
+            phase_wave_[ui] = ph;
+            cos_wave_i_[ui] = cos_wi;
+            sin_wave_i_[ui] = sin_wi;
+
+            const double kx = k * cos_rel_i;
+            const double ky = k * sin_rel_i;
+            const double diff_x = sinc_unnorm(0.5 * kx * L);
+            const double diff_y = sinc_unnorm(0.5 * ky * B);
+            const double diff_heave = std::abs(diff_x * diff_y);
+
+            double mag_h = 0.0, ph_h = 0.0;
+            eval_rao_2nd_order(w, wn_heave, 0.42, mag_h, ph_h);
+            a_heave_[ui] = cfg.rao_scale * a * std::min(1.05, mag_h * diff_heave);
+            ph_heave_[ui] = ph + ph_h;
+
+            const double ka = k * a;
+            double mag_r = 0.0, ph_r = 0.0;
+            eval_rao_2nd_order(w, wn_roll, 0.30, mag_r, ph_r);
+            const double diff_roll = std::abs(diff_x) * std::abs(sinc_unnorm(0.35 * ky * B));
+            a_roll_[ui] = cfg.rao_scale * 0.58 * ka * sin_rel_i * std::min(1.45, mag_r * diff_roll);
+            ph_roll_[ui] = ph + ph_r + 0.5 * kPi;
+
+            double mag_p = 0.0, ph_p = 0.0;
+            eval_rao_2nd_order(w, wn_pitch, 0.35, mag_p, ph_p);
+            const double diff_pitch = std::abs(diff_y) * std::abs(sinc_unnorm(0.35 * kx * L));
+            a_pitch_[ui] = -cfg.rao_scale * 0.42 * ka * cos_rel_i * std::min(1.25, mag_p * diff_pitch);
+            ph_pitch_[ui] = ph + ph_p + 0.5 * kPi;
+
+            const double surge_att = 0.30 * diff_heave / (1.0 + 0.12 * w * w);
+            a_surge_[ui] = cfg.rao_scale * a * cos_rel_i * surge_att;
+            ph_surge_[ui] = ph - 0.5 * kPi;
+
+            const double sway_att = 0.36 * diff_heave / (1.0 + 0.12 * w * w);
+            a_sway_[ui] = cfg.rao_scale * a * sin_rel_i * sway_att;
+            ph_sway_[ui] = ph - 0.5 * kPi;
+
+            const double yaw_gain = 0.08 * ka * sin_rel_i * cos_rel_i * diff_heave;
+            a_yaw_[ui] = cfg.rao_scale * yaw_gain;
+            ph_yaw_[ui] = ph + 0.25 * kPi;
+        };
+
+        if (cfg.use_v70_ocean_v2) {
+            // L13.1: 64 non-uniformly jittered wind-sea components across 16 directional bins
+            //        + 16 narrow-band bimodal ocean swell components = 80 non-repeating waves!
+            static constexpr int kNWind = 64;
+            static constexpr int kNSwell = 16;
+            n_comp_ = kNWind + kNSwell;
+            std::uint64_t rng_state = cfg.seed ^ 0xA5D5202670130001ULL;
+
+            const double f_min = 0.42 * fp;
+            const double f_max = 3.10 * fp;
+            const double df_w = (f_max - f_min) / static_cast<double>(kNWind);
+            std::array<double, kNWind> f_w{};
+            std::array<double, kNWind> e_w{};
+            double sum_ew = 0.0;
+            for (int i = 0; i < kNWind; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const double jit = (splitmix64_uniform01(rng_state) - 0.5) * 0.45 * df_w;
+                const double f = f_min + (static_cast<double>(i) + 0.5) * df_w + jit;
+                f_w[ui] = f;
+                const double w = 2.0 * kPi * f;
+                const double sigma = (f <= fp) ? 0.07 : 0.09;
+                const double u = (f - fp) / (sigma * fp);
+                const double pm = std::pow(f, -5.0) * std::exp(-1.25 * std::pow(fp / f, 4.0));
+                const double s_f =
+                    pm * std::pow(gamma, std::exp(-0.5 * u * u)) * tma_depth_factor(w, cfg.water_depth_m);
+                e_w[ui] = s_f * df_w;
+                sum_ew += e_w[ui];
+            }
+            const double m0_w = (hs / 4.0) * (hs / 4.0);
+            const double sc_w = (sum_ew > 1e-30 && hs > 0.0) ? (m0_w / sum_ew) : 0.0;
+            const double sp_rad =
+                deg2rad((cfg.directional_spread_deg > 1.0) ? cfg.directional_spread_deg : 22.0);
+            for (int i = 0; i < kNWind; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const double w = 2.0 * kPi * f_w[ui];
+                const double k = solve_dispersion_k(w, cfg.water_depth_m);
+                const double a = std::sqrt(2.0 * e_w[ui] * sc_w);
+                const double ph = 2.0 * kPi * splitmix64_uniform01(rng_state);
+                // 16 stratified cosine-squared directional bins with deterministic permutation
+                const int bin = (i * 5 + 3) % 16;
+                const double frac = (static_cast<double>(bin) + 0.5) / 16.0 - 0.5;
+                const double d_th = clamp_val(2.2 * sp_rad * frac, -0.48 * kPi, 0.48 * kPi);
+                const double w_rad_i = w_rad + d_th;
+                const double rel_i = w_rad_i - b_rad;
+                fill_rao(ui, w, k, a, ph, std::cos(w_rad_i), std::sin(w_rad_i),
+                         std::cos(rel_i), std::sin(rel_i));
+            }
+
+            // Bimodal long-period ocean swell (16 narrow-band components, default 0 when swell_hs <= 0)
+            const double hs_sw = std::max(0.0, cfg.swell_hs_m);
+            const double tp_sw = std::max(6.0, cfg.swell_tp_s);
+            const double fp_sw = 1.0 / tp_sw;
+            const double sw_rad = deg2rad(cfg.swell_heading_deg);
+            const double f_smin = 0.70 * fp_sw;
+            const double f_smax = 1.45 * fp_sw;
+            const double df_sw = (f_smax - f_smin) / static_cast<double>(kNSwell);
+            std::array<double, kNSwell> f_sw{};
+            std::array<double, kNSwell> e_sw{};
+            double sum_esw = 0.0;
+            for (int i = 0; i < kNSwell; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const double jit = (splitmix64_uniform01(rng_state) - 0.5) * 0.40 * df_sw;
+                const double f = f_smin + (static_cast<double>(i) + 0.5) * df_sw + jit;
+                f_sw[ui] = f;
+                const double w = 2.0 * kPi * f;
+                const double u = (f - fp_sw) / (0.06 * fp_sw);
+                const double s_f =
+                    std::exp(-0.5 * u * u) * tma_depth_factor(w, cfg.water_depth_m);
+                e_sw[ui] = s_f * df_sw;
+                sum_esw += e_sw[ui];
+            }
+            const double m0_sw = (hs_sw / 4.0) * (hs_sw / 4.0);
+            const double sc_sw = (sum_esw > 1e-30 && hs_sw > 0.0) ? (m0_sw / sum_esw) : 0.0;
+            for (int i = 0; i < kNSwell; ++i) {
+                const auto ui = static_cast<std::size_t>(kNWind + i);
+                const double w = 2.0 * kPi * f_sw[static_cast<std::size_t>(i)];
+                const double k = solve_dispersion_k(w, cfg.water_depth_m);
+                const double a = std::sqrt(2.0 * e_sw[static_cast<std::size_t>(i)] * sc_sw);
+                const double ph = 2.0 * kPi * splitmix64_uniform01(rng_state);
+                const double d_th = deg2rad(6.0) * ((static_cast<double>(i % 8) - 3.5) / 4.0);
+                const double w_rad_i = sw_rad + d_th;
+                const double rel_i = w_rad_i - b_rad;
+                fill_rao(ui, w, k, a, ph, std::cos(w_rad_i), std::sin(w_rad_i),
+                         std::cos(rel_i), std::sin(rel_i));
+            }
+            return;
+        }
+
+        // Legacy 24-component deep-water JONSWAP (100% bit-identical to v2.3.0..v6.5.0)
+        n_comp_ = kNumComp;
         std::uint64_t rng_state = cfg.seed ^ 0xA5D5202600000001ULL;
         const double f_min = 0.45 * fp;
         const double f_max = 2.80 * fp;
@@ -177,13 +357,6 @@ public:
         const double target_m0 = (hs / 4.0) * (hs / 4.0);
         const double norm_scale = (sum_e > 1e-30 && hs > 0.0) ? (target_m0 / sum_e) : 0.0;
 
-        // Marmac 304 (90 m x 52 m, ~5,000 t) hydrodynamic RAO natural frequencies & damping
-        const double wn_heave = (2.0 * kPi) / 7.5;
-        const double wn_roll = (2.0 * kPi) / 9.5;
-        const double wn_pitch = (2.0 * kPi) / 7.0;
-        const double L = 2.0 * cfg.deck_half_x_m;
-        const double B = 2.0 * cfg.deck_half_y_m;
-
         std::uint64_t dir_rng = cfg.seed ^ 0xA5D5202631000001ULL;
         const double spread_rad = (cfg.directional_spread_deg > 0.0)
                                       ? deg2rad(cfg.directional_spread_deg)
@@ -196,11 +369,8 @@ public:
             const double a = std::sqrt(2.0 * raw_e[ui] * norm_scale);
             const double ph = 2.0 * kPi * splitmix64_uniform01(rng_state);
 
-            omega_[ui] = w;
-            wavenumber_[ui] = k;
-            amp_wave_[ui] = a;
-            phase_wave_[ui] = ph;
-
+            double cos_wi = cos_wave_;
+            double sin_wi = sin_wave_;
             double cos_rel_i = cos_rel;
             double sin_rel_i = sin_rel;
             if (spread_rad > 0.0) {
@@ -211,73 +381,44 @@ public:
                     spread_rad * (2.0 * (u1 + u2 + u3 - 1.5)), -0.5 * kPi, 0.5 * kPi
                 );
                 const double w_rad_i = w_rad + d_th;
-                cos_wave_i_[ui] = std::cos(w_rad_i);
-                sin_wave_i_[ui] = std::sin(w_rad_i);
+                cos_wi = std::cos(w_rad_i);
+                sin_wi = std::sin(w_rad_i);
                 const double rel_i = w_rad_i - b_rad;
                 cos_rel_i = std::cos(rel_i);
                 sin_rel_i = std::sin(rel_i);
-            } else {
-                cos_wave_i_[ui] = cos_wave_;
-                sin_wave_i_[ui] = sin_wave_;
             }
-
-            // Spatial hull-footprint diffraction averaging (short waves average out over 90x52 m)
-            const double kx = k * cos_rel_i;
-            const double ky = k * sin_rel_i;
-            const double diff_x = sinc_unnorm(0.5 * kx * L);
-            const double diff_y = sinc_unnorm(0.5 * ky * B);
-            const double diff_heave = std::abs(diff_x * diff_y);
-
-            double mag_h = 0.0, ph_h = 0.0;
-            eval_rao_2nd_order(w, wn_heave, 0.42, mag_h, ph_h);
-            a_heave_[ui] = cfg.rao_scale * a * std::min(1.05, mag_h * diff_heave);
-            ph_heave_[ui] = ph + ph_h;
-
-            // Wave slope ka drives roll (beam component) and pitch (head component)
-            const double ka = k * a;
-            double mag_r = 0.0, ph_r = 0.0;
-            eval_rao_2nd_order(w, wn_roll, 0.30, mag_r, ph_r);
-            // Roll diffraction averages over length L and beam B
-            const double diff_roll = std::abs(diff_x) * std::abs(sinc_unnorm(0.35 * ky * B));
-            a_roll_[ui] = cfg.rao_scale * 0.58 * ka * sin_rel_i * std::min(1.45, mag_r * diff_roll);
-            ph_roll_[ui] = ph + ph_r + 0.5 * kPi;
-
-            double mag_p = 0.0, ph_p = 0.0;
-            eval_rao_2nd_order(w, wn_pitch, 0.35, mag_p, ph_p);
-            const double diff_pitch = std::abs(diff_y) * std::abs(sinc_unnorm(0.35 * kx * L));
-            a_pitch_[ui] = -cfg.rao_scale * 0.42 * ka * cos_rel_i * std::min(1.25, mag_p * diff_pitch);
-            ph_pitch_[ui] = ph + ph_p + 0.5 * kPi;
-
-            // Surge & sway wave-orbital response attenuated by DP thrusters + hull inertia
-            const double surge_att = 0.30 * diff_heave / (1.0 + 0.12 * w * w);
-            a_surge_[ui] = cfg.rao_scale * a * cos_rel_i * surge_att;
-            ph_surge_[ui] = ph - 0.5 * kPi;
-
-            const double sway_att = 0.36 * diff_heave / (1.0 + 0.12 * w * w);
-            a_sway_[ui] = cfg.rao_scale * a * sin_rel_i * sway_att;
-            ph_sway_[ui] = ph - 0.5 * kPi;
-
-            // Small quartering-sea yaw excursion (DP yaw-hold keeps < ~1 deg)
-            const double yaw_gain = 0.08 * ka * sin_rel_i * cos_rel_i * diff_heave;
-            a_yaw_[ui] = cfg.rao_scale * yaw_gain;
-            ph_yaw_[ui] = ph + 0.25 * kPi;
+            fill_rao(ui, w, k, a, ph, cos_wi, sin_wi, cos_rel_i, sin_rel_i);
         }
     }
 
     [[nodiscard]] double wave_elevation_at(double x_enu_m, double y_enu_m, double t_s) const noexcept {
-        if (!cfg.enabled || cfg.hs_m <= 0.0) return 0.0;
+        if (!cfg.enabled || (cfg.hs_m <= 0.0 && cfg.swell_hs_m <= 0.0)) return 0.0;
         const double dx = x_enu_m - cfg.anchor_xy_m[0];
         const double dy = y_enu_m - cfg.anchor_xy_m[1];
         double eta = 0.0;
-        for (int i = 0; i < kNumComp; ++i) {
+        const bool stokes2 = cfg.use_stokes_2nd_order || cfg.use_v70_ocean_v2;
+        for (int i = 0; i < n_comp_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
+            const double a = amp_wave_[ui];
+            if (a <= 0.0) continue;
             const double proj = dx * cos_wave_i_[ui] + dy * sin_wave_i_[ui];
-            eta += amp_wave_[ui] * std::cos(omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui]);
+            const double theta = omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui];
+            eta += a * std::cos(theta);
+            if (stokes2) {
+                // L13.1: 2nd-order Stokes wave asymmetry (sharper crests, flatter troughs)
+                eta += 0.5 * wavenumber_[ui] * a * a * std::cos(2.0 * theta);
+            }
         }
         return eta;
     }
 
     [[nodiscard]] DeckStateCpp evaluate(double t_s) const noexcept {
+        return evaluate_at_offset(t_s, 0.0, 0.0);
+    }
+
+    [[nodiscard]] DeckStateCpp evaluate_at_offset(
+        double t_s, double dx_barge_m, double dy_barge_m
+    ) const noexcept {
         DeckStateCpp out{};
         out.time_s = t_s;
         if (!cfg.enabled) {
@@ -292,11 +433,15 @@ public:
         double th = 0.0, th_d = 0.0, th_dd = 0.0;
         double psi = 0.0, psi_d = 0.0, psi_dd = 0.0;
 
-        for (int i = 0; i < kNumComp; ++i) {
+        const bool has_off = (dx_barge_m != 0.0) || (dy_barge_m != 0.0);
+        for (int i = 0; i < n_comp_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const double w = omega_[ui];
             const double w2 = w * w;
-            const double wt = w * t_s;
+            const double phase_shift =
+                has_off ? (-wavenumber_[ui] * (dx_barge_m * cos_wave_i_[ui] + dy_barge_m * sin_wave_i_[ui]))
+                        : 0.0;
+            const double wt = w * t_s + phase_shift;
 
             auto accum = [&](double amp, double ph, double& v0, double& v1, double& v2) noexcept {
                 if (amp == 0.0) return;

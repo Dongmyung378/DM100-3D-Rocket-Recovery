@@ -607,4 +607,138 @@ struct Sp8007BucklingOut {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// L5.3: A-Frame Inclined Landing Leg Radial Footpad Scrub & Strut Binding Audit
+// ---------------------------------------------------------------------------
+struct AFrameLegAuditOut {
+    double max_radial_scrub_m{0.0};
+    double max_strut_lateral_moment_nm{0.0};
+    double max_binding_ratio{0.0};  // < 1.0 safe (no telescoping cylinder bind)
+};
+
+[[nodiscard]] inline AFrameLegAuditOut compute_aframe_leg_kinematics_and_binding(
+    const Vec4& leg_stroke_m,
+    double max_leg_force_n,
+    double horiz_contact_speed_m_s,
+    double deck_friction_mu = 0.35,
+    double aframe_inclination_deg = 28.0,
+    double leg_strut_length_m = 5.4
+) noexcept {
+    AFrameLegAuditOut out{};
+    const double th = aframe_inclination_deg * kDegToRad;
+    const double tan_th = std::tan(th);
+    const double sin_th = std::sin(th);
+    const double max_s = std::max({leg_stroke_m[0], leg_stroke_m[1], leg_stroke_m[2], leg_stroke_m[3], 0.0});
+    // Inclined A-frame geometric footpad radial scrub displacement during vertical compression
+    out.max_radial_scrub_m = max_s * tan_th;
+    // Lateral friction shear at footpad + cross-speed shear induces telescoping strut bending
+    const double f_leg_per = 0.35 * std::max(max_leg_force_n, 0.0);
+    const double scrub_active = (max_s > 0.005 || std::abs(horiz_contact_speed_m_s) > 0.02) ? 1.0 : 0.0;
+    const double f_lat_foot =
+        scrub_active * f_leg_per * (clamp_val(deck_friction_mu, 0.15, 0.90) + 0.12 * std::min(std::abs(horiz_contact_speed_m_s), 2.5));
+    const double f_perp_cyl = f_lat_foot * std::cos(th) + f_leg_per * sin_th * 0.18;
+    const double lever = std::max(0.5, leg_strut_length_m - max_s);
+    out.max_strut_lateral_moment_nm = f_perp_cyl * lever;
+    // Telescoping carbon/Ti-6Al-4V strut allowable bending moment ~ 380 kN-m
+    out.max_binding_ratio = out.max_strut_lateral_moment_nm / 380'000.0;
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// L5.4: Zero-Heap Online Half-Cycle Miner's Rule Fatigue Accumulator & 1st Torsional Mode
+// ---------------------------------------------------------------------------
+class MinerFatigueTrackerCpp {
+public:
+    // Al-Li 2195 S-N HCF tracking (rainflow-like half-cycle peak/valley detector)
+    double prev_stress_mpa_{0.0};
+    double last_extremum_mpa_{0.0};
+    int prev_dir_{0};
+    double hcf_damage_{0.0};
+    double lcf_thermal_damage_{0.0};
+    double peak_stress_mpa_{0.0};
+    // 1st elastic torsional mode theta_z (14..22 Hz) driven by differential fin & RCS roll torque
+    double theta_z_rad_{0.0};
+    double theta_zd_rad_s_{0.0};
+    double peak_torsion_deg_{0.0};
+
+    void reset() noexcept {
+        prev_stress_mpa_ = 0.0;
+        last_extremum_mpa_ = 0.0;
+        prev_dir_ = 0;
+        hcf_damage_ = 0.0;
+        lcf_thermal_damage_ = 0.0;
+        peak_stress_mpa_ = 0.0;
+        theta_z_rad_ = 0.0;
+        theta_zd_rad_s_ = 0.0;
+        peak_torsion_deg_ = 0.0;
+    }
+
+    /// Update online Al-Li HCF damage + 1st torsional elastic mode; returns IMU roll-rate delta [rad/s].
+    [[nodiscard]] double step(
+        double dt_s,
+        double bending_moment_nm,
+        double body_radius_m,
+        double pogo_g,
+        double roll_torque_nm,
+        double roll_inertia_kg_m2,
+        double nozzle_temp_k,
+        double fin_temp_k
+    ) noexcept {
+        const double dt = clamp_val(dt_s, 1e-4, 0.05);
+        // Al-Li 2195 section modulus Z = pi * R^2 * t_shell (t_shell = 3.8 mm)
+        const double z_sec = kPi * body_radius_m * body_radius_m * 0.0038;
+        const double sig_bend_mpa = (std::abs(bending_moment_nm) / std::max(z_sec, 1e-4)) * 1e-6;
+        const double sig_pogo_mpa = 22.0 * std::abs(pogo_g);
+        const double sig_tot = sig_bend_mpa + sig_pogo_mpa;
+        if (sig_tot > peak_stress_mpa_) peak_stress_mpa_ = sig_tot;
+
+        // Half-cycle extremum detection -> Basquin Al-Li 2195 S-N curve (S_end ~ 115 MPa @ 1e7 cycles)
+        const double ds = sig_tot - prev_stress_mpa_;
+        const int dir = (ds > 0.25) ? 1 : ((ds < -0.25) ? -1 : prev_dir_);
+        if (prev_dir_ != 0 && dir != prev_dir_) {
+            const double amp_mpa = 0.5 * std::abs(prev_stress_mpa_ - last_extremum_mpa_);
+            last_extremum_mpa_ = prev_stress_mpa_;
+            if (amp_mpa > 20.0) {
+                // Basquin law: N_f = 1e7 * (115 / amp)^6.2
+                const double n_f = 1e7 * std::pow(115.0 / std::min(amp_mpa, 480.0), 6.2);
+                hcf_damage_ += 0.5 / std::max(n_f, 10.0);
+            }
+        }
+        prev_dir_ = dir;
+        prev_stress_mpa_ = sig_tot;
+
+        // Thermal low-cycle fatigue accumulation rate for hot Inconel nozzle / Ti-6Al-4V grid fin
+        if (nozzle_temp_k > 850.0) {
+            const double ex_n = (nozzle_temp_k - 850.0) / 700.0;
+            lcf_thermal_damage_ += 1.2e-5 * ex_n * ex_n * dt;
+        }
+        if (fin_temp_k > 800.0) {
+            const double ex_f = (fin_temp_k - 800.0) / 650.0;
+            lcf_thermal_damage_ += 1.0e-5 * ex_f * ex_f * dt;
+        }
+
+        // 1st torsional elastic mode (f_tors ~ 16..22 Hz, zeta = 0.015)
+        const double izz = std::max(roll_inertia_kg_m2, 8'000.0);
+        const double f_tors = clamp_val(22.0 - 6.0 * clamp_val((izz - 15'000.0) / 60'000.0, 0.0, 1.0), 14.0, 22.0);
+        const double wn = 2.0 * kPi * f_tors;
+        const double zeta = 0.018;
+        const double u_t = roll_torque_nm / (0.35 * izz);
+        const int n_sub = std::max(2, static_cast<int>(std::ceil(dt / 0.002)));
+        const double h = dt / static_cast<double>(n_sub);
+        for (int k = 0; k < n_sub; ++k) {
+            const double th_dd = u_t - 2.0 * zeta * wn * theta_zd_rad_s_ - wn * wn * theta_z_rad_;
+            theta_zd_rad_s_ = clamp_val(theta_zd_rad_s_ + th_dd * h, -1.5, 1.5);
+            theta_z_rad_ = clamp_val(theta_z_rad_ + theta_zd_rad_s_ * h, -0.05, 0.05);
+        }
+        const double td = std::abs(theta_z_rad_) * kRadToDeg;
+        if (td > peak_torsion_deg_) peak_torsion_deg_ = td;
+        return theta_zd_rad_s_;
+    }
+
+    [[nodiscard]] double total_flight_damage_d() const noexcept {
+        // Add baseline 1-flight pressurization/thermal cycle (D_cycle = 0.004 -> >= 250 cycle floor)
+        return 0.004 + hcf_damage_ + lcf_thermal_damage_;
+    }
+};
+
 }  // namespace dm100::flex

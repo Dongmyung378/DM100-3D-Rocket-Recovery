@@ -78,21 +78,86 @@ public:
     double qdot_m_s{0.0};
     double prev_thrust_n{0.0};
     double peak_pogo_g{0.0};
+    // L1.4: NASA SP-8055 2-DOF Rubin Coupled POGO (feedline hydraulic-acoustic mode + He suppressor)
+    bool use_rubin_v70{false};
+    bool accumulator_enabled{true};
+    double p_feed_pa{0.0};
+    double pdot_feed_pa_s{0.0};
+    double last_struct_freq_hz{17.5};
 
-    void reset(double f_hz = 17.5, double zeta = 0.065, double gain = 0.025) noexcept {
+    void reset(
+        double f_hz = 17.5,
+        double zeta = 0.065,
+        double gain = 0.025,
+        bool rubin_v70 = false,
+        bool acc_enabled = true
+    ) noexcept {
         freq_hz = clamp_val(f_hz, 8.0, 35.0);
         damping_zeta = clamp_val(zeta, 0.015, 0.30);
         coupling_gain = clamp_val(gain, 0.0, 0.15);
+        use_rubin_v70 = rubin_v70;
+        accumulator_enabled = acc_enabled;
         q_m = 0.0;
         qdot_m_s = 0.0;
         prev_thrust_n = 0.0;
         peak_pogo_g = 0.0;
+        p_feed_pa = 0.0;
+        pdot_feed_pa_s = 0.0;
+        last_struct_freq_hz = freq_hz;
     }
 
     [[nodiscard]] PogoStepOut step(
         double dt_s, double thrust_n, double mass_kg, double throttle, double time_s
     ) noexcept {
         const double m = std::max(mass_kg, 5'000.0);
+        if (use_rubin_v70) {
+            // L1.4: Mass-coupled longitudinal structural mode sweeping 13.0 Hz (100 t) -> 28.0 Hz (20 t)
+            const double fill_f = clamp_val((m - 20'000.0) / 80'000.0, 0.0, 1.0);
+            const double f_str = 28.0 - 15.0 * fill_f;
+            last_struct_freq_hz = f_str;
+            const double wn_s = 2.0 * kPi * f_str;
+            // LOX feedline hydraulic-acoustic mode (f_hyd ~ 19.5 Hz bare -> 11.2 Hz w/ He POGO suppressor)
+            const double f_hyd = accumulator_enabled ? 11.2 : 19.5;
+            const double wn_h = 2.0 * kPi * f_hyd;
+            const double zeta_h = accumulator_enabled ? 0.24 : 0.055;
+            const double zeta_s = std::max(0.022, damping_zeta);
+
+            const double d_thr = (thrust_n - prev_thrust_n) / std::max(dt_s, 1e-4);
+            prev_thrust_n = thrust_n;
+            const double drive_s =
+                (throttle > 0.02) ? (0.00010 * coupling_gain * d_thr / m) : 0.0;
+
+            const int n_sub = std::max(2, static_cast<int>(std::ceil(dt_s / 0.0015)));
+            const double h = dt_s / static_cast<double>(n_sub);
+            double qddot = 0.0;
+            const double pump_gain = (throttle > 0.02) ? (0.012 * coupling_gain * thrust_n) : 0.0;
+            const double m_modal = 0.28 * m;
+            for (int k = 0; k < n_sub; ++k) {
+                // Coupled Rubin 2-DOF equations:
+                // 1) Structure: q'' + 2*z_s*w_s*q' + w_s^2*q = drive_s + (A_p / m_modal) * p_feed
+                // 2) Feedline:  p'' + 2*z_h*w_h*p' + w_h^2*p = rho_lox * L_line * w_h^2 * q''
+                const double f_hyd_on_str = (pump_gain / m_modal) * (p_feed_pa * 1e-5);
+                qddot = drive_s + f_hyd_on_str - 2.0 * zeta_s * wn_s * qdot_m_s - wn_s * wn_s * q_m;
+                const double p_drive = (throttle > 0.02) ? (1'141.0 * 7.5 * wn_h * wn_h * qddot) : 0.0;
+                const double pddot =
+                    p_drive - 2.0 * zeta_h * wn_h * pdot_feed_pa_s - wn_h * wn_h * p_feed_pa;
+                qdot_m_s = clamp_val(qdot_m_s + qddot * h, -1.5, 1.5);
+                q_m = clamp_val(q_m + qdot_m_s * h, -0.015, 0.015);
+                pdot_feed_pa_s = clamp_val(pdot_feed_pa_s + pddot * h, -8.0e6, 8.0e6);
+                p_feed_pa = clamp_val(p_feed_pa + pdot_feed_pa_s * h, -1.5e5, 1.5e5);
+            }
+            const double a_ax = clamp_val(qddot, -10.0, 10.0);
+            const double pogo_g = std::abs(a_ax) / kG0;
+            if (pogo_g > peak_pogo_g) {
+                peak_pogo_g = pogo_g;
+            }
+            const double max_dt = 0.04 * thrust_n;
+            const double dt_pogo =
+                (throttle > 0.02 && thrust_n > 1.0)
+                    ? clamp_val(0.018 * thrust_n * (p_feed_pa / 100'000.0), -max_dt, max_dt)
+                    : 0.0;
+            return {dt_pogo, a_ax, pogo_g};
+        }
         const double wn = 2.0 * kPi * freq_hz;
         // Effective accumulator damping slightly reduced during high-throttle flight
         const double zeta_eff = std::max(0.015, damping_zeta - 0.12 * coupling_gain * throttle);
@@ -469,13 +534,15 @@ struct LegAeroOut {
     double rho_kg_m3,
     double gear_extension,
     double cg_station_m,
-    bool upper_attached
+    bool upper_attached,
+    bool use_4leg_v70 = false,
+    const Vec4& leg_deploy_scale_4 = {1.0, 1.0, 1.0, 1.0},
+    double engine_throttle = 0.0
 ) noexcept {
     if (upper_attached || gear_extension <= 0.005 || rho_kg_m3 <= 1e-6) {
         return {};
     }
     const double g_ext = clamp_val(gear_extension, 0.0, 1.0);
-    const double s_th = std::sin(0.5 * kPi * g_ext);
     const double vx = vel_air_enu_m_s[0];
     const double vy = vel_air_enu_m_s[1];
     const double vz = vel_air_enu_m_s[2];
@@ -486,6 +553,44 @@ struct LegAeroOut {
     if (spd <= 0.05) {
         return {};
     }
+    if (use_4leg_v70) {
+        // L3.4: 4 individual landing-leg stations with deployment dispersion & center-engine
+        // plume entrainment suction (captures asymmetric roll/pitch transients at 30..80 m AGL).
+        static constexpr double kLegUx[4] = {0.7071067811865476, -0.7071067811865476,
+                                             -0.7071067811865476, 0.7071067811865476};
+        static constexpr double kLegUy[4] = {0.7071067811865476, 0.7071067811865476,
+                                             -0.7071067811865476, -0.7071067811865476};
+        const double ent_boost = 1.0 + 0.14 * clamp_val(engine_throttle / 0.20, 0.0, 1.0);
+        const double q_half_cd = 0.5 * rho_kg_m3 * 1.15 * spd * ent_boost;
+        Vec3 fb_tot{0.0, 0.0, 0.0};
+        Vec3 tau_tot{0.0, 0.0, 0.0};
+        for (std::size_t i = 0; i < 4; ++i) {
+            const double gi = clamp_val(g_ext * leg_deploy_scale_4[i], 0.0, 1.0);
+            const double s_i = std::sin(0.5 * kPi * gi);
+            const double a_ax_i = 1.45 * (s_i * s_i);
+            const double a_lat_i = 0.7975 * s_i;
+            const double fxi = -q_half_cd * a_lat_i * vb_x;
+            const double fyi = -q_half_cd * a_lat_i * vb_y;
+            const double fzi = -q_half_cd * a_ax_i * vb_z;
+            const double r_rad = 1.70 + 1.85 * s_i;
+            const double rx = r_rad * kLegUx[i];
+            const double ry = r_rad * kLegUy[i];
+            const double rz = (1.4 - 1.1 * s_i) - cg_station_m;
+            fb_tot[0] += fxi;
+            fb_tot[1] += fyi;
+            fb_tot[2] += fzi;
+            tau_tot[0] += ry * fzi - rz * fyi;
+            tau_tot[1] += rz * fxi - rx * fzi;
+            tau_tot[2] += rx * fyi - ry * fxi;
+        }
+        const Vec3 fw{
+            rot_wb[0] * fb_tot[0] + rot_wb[1] * fb_tot[1] + rot_wb[2] * fb_tot[2],
+            rot_wb[3] * fb_tot[0] + rot_wb[4] * fb_tot[1] + rot_wb[5] * fb_tot[2],
+            rot_wb[6] * fb_tot[0] + rot_wb[7] * fb_tot[1] + rot_wb[8] * fb_tot[2],
+        };
+        return {fw, tau_tot, norm3(fb_tot)};
+    }
+    const double s_th = std::sin(0.5 * kPi * g_ext);
     const double q_half_cd = 0.5 * rho_kg_m3 * 1.15 * spd;
     const double a_ax = 5.80 * (s_th * s_th);
     const double a_lat = 3.19 * s_th;
@@ -744,6 +849,12 @@ public:
     double peak_fin_le_k{288.15};
     double peak_interstage_k{288.15};
     double peak_tank_wall_k{288.15};
+    // L4.3: 2-Node Al-Li 2195 Structural Back-Face Temperature Nodes (design limit <= 440 K)
+    double temp_base_back_k{288.15};
+    double temp_interstage_back_k{288.15};
+    double temp_tank_inner_k{288.15};
+    double peak_ali_inner_wall_k{288.15};
+    double cork_pyrolysis_absorbed_mj_m2{0.0};
     double total_heat_load_j_m2{0.0};
     double last_regen_cool_w_m2{0.0};
     double meco_soak_timer_s{1e6};
@@ -764,6 +875,11 @@ public:
         peak_fin_le_k = t_init_k;
         peak_interstage_k = t_init_k;
         peak_tank_wall_k = t_init_k;
+        temp_base_back_k = t_init_k;
+        temp_interstage_back_k = t_init_k;
+        temp_tank_inner_k = t_init_k;
+        peak_ali_inner_wall_k = t_init_k;
+        cork_pyrolysis_absorbed_mj_m2 = 0.0;
         total_heat_load_j_m2 = 0.0;
         last_regen_cool_w_m2 = 0.0;
         meco_soak_timer_s = 1e6;
@@ -784,7 +900,12 @@ public:
         double s2_plume_heat_w_m2,
         double alpha_deg = 0.0,
         double fin_defl_max_rad = 0.0,
-        int active_engines = 7
+        int active_engines = 7,
+        bool use_v70_2node = false,
+        double crosswind_speed_m_s = 0.0,
+        bool wet_asds_evap = false,
+        double s2_sidewall_heat_w_m2 = 0.0,
+        double ground_vortex_heat_w_m2 = 0.0
     ) noexcept {
         const auto sstep = [](double x) noexcept -> double {
             const double u = clamp_val(x, 0.0, 1.0);
@@ -809,7 +930,13 @@ public:
         const double h_stag =
             (std::max(0.0, heat_flux_w_m2) / dt_aw_ref) * sstep((t_aw - t_a) / 120.0);
 
-        const double q_plume_rad = 42'000.0 * thr;
+        double q_plume_rad = 42'000.0 * thr;
+        if (use_v70_2node && upper_attached && thr > 0.05) {
+            // L4.4: 15..45 km underexpanded 7-engine base plume impingement recirculation peak
+            const double p_ratio = clamp_val(p_amb_pa / 101'325.0, 1e-4, 1.0);
+            const double alt_bell = sstep((0.12 - p_ratio) / 0.11) * (1.0 - sstep((0.002 - p_ratio) / 0.0018));
+            q_plume_rad *= (1.0 + 0.85 * alt_bell);
+        }
         double q_srp_recirc = 0.0;
         if ((!upper_attached) && thr > 0.01 && m > 0.8 && q_dyn > 1.0) {
             q_srp_recirc = 380'000.0 * std::min(1.0, thr / 0.42) * sstep((m - 0.8) / 1.5) *
@@ -817,19 +944,45 @@ public:
         }
         double q_ge_recirc = 0.0;
         if ((!upper_attached) && thr > 0.01 && h_noz_m < 16.0) {
+            // L4.4: Crosswind plume drift attenuation + wet ASDS seawater evaporation cooling
+            const double wind_atten =
+                use_v70_2node ? (1.0 / (1.0 + 0.035 * std::max(0.0, crosswind_speed_m_s))) : 1.0;
+            const double wet_cool = (use_v70_2node && wet_asds_evap) ? 0.82 : 1.0;
             q_ge_recirc =
-                165'000.0 * std::min(1.0, thr / 0.14) * std::exp(-std::max(0.0, h_noz_m) / 4.2);
+                (165'000.0 * std::min(1.0, thr / 0.14) * std::exp(-std::max(0.0, h_noz_m) / 4.2) +
+                 (use_v70_2node ? std::max(0.0, ground_vortex_heat_w_m2) : 0.0)) *
+                wind_atten * wet_cool;
         }
 
-        // Zone 1: Base Heat Shield / Aft Skirt
+        // Zone 1: Base Heat Shield / Aft Skirt (+ L4.3 cork pyrolysis, cp(T)/eps(T), 2-node back-face)
         const double phi_base = 1.0 + 1.5 * sstep((m - 0.8) / 1.2);
         const double t1 = temp_base_k;
         const double q_aero_1 = (h_turb + phi_base * h_stag) * (t_aw - t1);
         const double q_ext_1 =
             (q_plume_rad + q_srp_recirc + q_ge_recirc) * clamp_val((3'350.0 - t1) / 3'060.0, 0.0, 1.0);
         total_heat_load_j_m2 += (std::max(0.0, q_aero_1) + q_ext_1) * dt_s;
-        const double q_rad1 = 0.85 * kStefanBoltzmann * (t1 * t1 * t1 * t1 - ta4);
-        temp_base_k = clamp_val(t1 + ((q_aero_1 + q_ext_1 - q_rad1) / 18'500.0) * dt_s, 180.0, 3'500.0);
+        const double eps1 = use_v70_2node
+                                ? clamp_val(0.85 - 0.05 * sstep((t1 - 600.0) / 900.0), 0.78, 0.88)
+                                : 0.85;
+        const double cp1_sc = use_v70_2node
+                                  ? (1.0 + 0.18 * sstep((t1 - 300.0) / 900.0))
+                                  : 1.0;
+        const double q_rad1 = eps1 * kStefanBoltzmann * (t1 * t1 * t1 * t1 - ta4);
+        double q_pyro1 = 0.0;
+        double q_back1 = 0.0;
+        if (use_v70_2node) {
+            if (t1 > 650.0) {
+                q_pyro1 = 35'000.0 * sstep((t1 - 650.0) / 350.0);
+                cork_pyrolysis_absorbed_mj_m2 += q_pyro1 * dt_s * 1e-6;
+            }
+            // Conductive link across 18 mm PICA/cork TPS insulation (k/L ~ 8.5 W/(m^2-K)) to Al-Li 2195
+            q_back1 = 8.5 * (t1 - temp_base_back_k);
+        }
+        temp_base_k = clamp_val(
+            t1 + ((q_aero_1 + q_ext_1 - q_rad1 - q_pyro1 - q_back1) / (18'500.0 * cp1_sc)) * dt_s,
+            180.0,
+            3'500.0
+        );
         if (temp_base_k > peak_base_k) peak_base_k = temp_base_k;
 
         // Zone 2 (L4.2): Coupled Bartz inner chamber wall + active CH4 regen channel +
@@ -908,17 +1061,55 @@ public:
             clamp_val(t4_n + ((q_aero_4 + q_s2_in - q_rad4) / 14'000.0) * dt_s, 180.0, 3'500.0);
         if (temp_interstage_k > peak_interstage_k) peak_interstage_k = temp_interstage_k;
 
-        // Zone 5: Forward Tank Wall / Ascent Fairing Skin (cryogenic internal sink)
+        // Zone 5: Forward Tank Wall / Ascent Fairing Skin (cryogenic internal sink + L4.5 S2 sidewall)
         const double phi_tw =
             (upper_attached ? 0.55 : 0.42) * (1.0 + 0.015 * std::min(alpha_abs, 30.0));
         const double t5 = temp_tank_wall_k;
         const double q_aero_5 = (0.80 * h_turb + phi_tw * h_stag) * (t_aw - t5);
+        const double q_s2_side =
+            use_v70_2node
+                ? (std::max(0.0, s2_sidewall_heat_w_m2) * clamp_val((3'350.0 - t5) / 3'060.0, 0.0, 1.0))
+                : 0.0;
         const double q_rad5 = 0.80 * kStefanBoltzmann * (t5 * t5 * t5 * t5 - ta4);
         const double q_cryo5 = 1.65 * std::max(0.0, t5 - 102.0);
         temp_tank_wall_k = clamp_val(
-            t5 + ((q_aero_5 - q_rad5 - q_cryo5) / 16'000.0) * dt_s, 180.0, 3'500.0
+            t5 + ((q_aero_5 + q_s2_side - q_rad5 - q_cryo5) / 16'000.0) * dt_s, 180.0, 3'500.0
         );
         if (temp_tank_wall_k > peak_tank_wall_k) peak_tank_wall_k = temp_tank_wall_k;
+
+        // L4.3: 2-Node Al-Li 2195 Structural Back-Face Temperatures & Inter-Zone Axial Conduction
+        if (use_v70_2node) {
+            // Al-Li 2195 structural skin thermal mass (~24,000 J/(m^2-K)) + internal air/cryo sink
+            const double q_inter_15 = 1.2 * (temp_base_back_k - temp_tank_inner_k);
+            const double q_inter_45 = 1.2 * (temp_interstage_back_k - temp_tank_inner_k);
+            const double q_in_b1 = 8.5 * (temp_base_k - temp_base_back_k);
+            const double q_in_b4 = 9.5 * (temp_interstage_k - temp_interstage_back_k);
+            const double q_in_b5 = 12.0 * (temp_tank_wall_k - temp_tank_inner_k);
+            const double q_sink_b1 = 3.2 * (temp_base_back_k - 288.15);
+            const double q_sink_b4 = 3.0 * (temp_interstage_back_k - 288.15);
+            const double q_sink_b5 = 8.0 * std::max(0.0, temp_tank_inner_k - 120.0);
+            temp_base_back_k = clamp_val(
+                temp_base_back_k + ((q_in_b1 - q_inter_15 - q_sink_b1) / 24'000.0) * dt_s,
+                160.0,
+                900.0
+            );
+            temp_interstage_back_k = clamp_val(
+                temp_interstage_back_k + ((q_in_b4 - q_inter_45 - q_sink_b4) / 22'000.0) * dt_s,
+                160.0,
+                900.0
+            );
+            temp_tank_inner_k = clamp_val(
+                temp_tank_inner_k +
+                    ((q_in_b5 + q_inter_15 + q_inter_45 - q_sink_b5) / 26'000.0) * dt_s,
+                120.0,
+                900.0
+            );
+            const double max_inner =
+                std::max({temp_base_back_k, temp_interstage_back_k, temp_tank_inner_k});
+            if (max_inner > peak_ali_inner_wall_k) {
+                peak_ali_inner_wall_k = max_inner;
+            }
+        }
 
         const double hot_frac_fin = clamp_val((temp_fin_le_k - 600.0) / 850.0, 0.0, 1.0);
         const double fin_scale = 1.0 - 0.045 * hot_frac_fin;

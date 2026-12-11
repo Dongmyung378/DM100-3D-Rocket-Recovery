@@ -1143,7 +1143,8 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("maximum_mode_force_n", &slosh::DualSloshParams::maximum_mode_force_n)
         .def_rw("min_pendulum_length_m", &slosh::DualSloshParams::min_pendulum_length_m)
         .def_rw("max_pendulum_length_m", &slosh::DualSloshParams::max_pendulum_length_m)
-        .def_rw("dome_depth_m", &slosh::DualSloshParams::dome_depth_m);
+        .def_rw("dome_depth_m", &slosh::DualSloshParams::dome_depth_m)
+        .def_rw("use_v70_slosh_v2", &slosh::DualSloshParams::use_v70_slosh_v2);
 
     m.def(
         "dual_slosh_body_offset_3d",

@@ -282,6 +282,8 @@ struct SrpSettingsCpp {
     double cm_rms_peak{0.0055};
     double buffet_f_low_hz{1.0};
     double buffet_f_high_hz{6.0};
+    // L3.3: Asymmetric AoA / 3-vs-1 engine SRP trim moment & LPM/SPM bifurcation hysteresis
+    bool use_v70_asym_srp{false};
 };
 
 struct SrpEffectCpp {
@@ -291,6 +293,8 @@ struct SrpEffectCpp {
     double delta_z_cp_m{0.0};
     double cm_rms{0.0};
     Vec3 buffet_torque_body_nm{0.0, 0.0, 0.0};
+    // L3.3: LPM/SPM bifurcation mode (0 = LPM, 1 = SPM) & asymmetric AoA trim moment
+    bool spm_mode{false};
 };
 
 class SrpBuffetFilterCpp {
@@ -301,6 +305,7 @@ public:
     Vec2 lp_{0.0, 0.0};
     Vec2 hp_prev_in_{0.0, 0.0};
     Vec2 hp_out_{0.0, 0.0};
+    bool lpm_spm_state_{false};  // L3.3 hysteresis memory (false = LPM, true = SPM)
 
     void init(IRngStream* r, double f_low = 1.0, double f_high = 6.0) noexcept {
         rng = r;
@@ -309,6 +314,7 @@ public:
         lp_ = {0.0, 0.0};
         hp_prev_in_ = {0.0, 0.0};
         hp_out_ = {0.0, 0.0};
+        lpm_spm_state_ = false;
     }
 
     [[nodiscard]] Vec2 step(double dt_s) {
@@ -341,7 +347,9 @@ public:
     double dt_s,
     bool upper_attached,
     const SrpSettingsCpp& s,
-    SrpBuffetFilterCpp* buffet
+    SrpBuffetFilterCpp* buffet,
+    const Vec2& v_air_xy_b = {0.0, 0.0},
+    int active_engines = 3
 ) {
     const double w = sys::srp_gating_weight(
         mach, v_air_zb_m_s, thrust_n, upper_attached,
@@ -354,11 +362,31 @@ public:
     const double diam = 2.0 * body_radius_m;
     const double c_t = thrust_n / std::max(dynamic_pressure_pa * s_ref, 1.0);
     const double eta_base = s.eta_min + (s.eta_max - s.eta_min) * smoothstep((mach - 1.0) / 2.2);
-    const double eta_eff = clamp_val(eta_base * s.shield_scale, 0.0, 0.85);
-    const double drag_mult = std::max(0.15, 1.0 - w * eta_eff * (c_t / (c_t + s.ct_drag_knee)));
+    // L3.3: 3-engine outer ring shields wider base area than single center engine (~1.08x vs 0.88x)
+    const double eng_aniso =
+        s.use_v70_asym_srp ? ((active_engines >= 3) ? 1.08 : 0.88) : 1.0;
+    const double eta_eff = clamp_val(eta_base * s.shield_scale * eng_aniso, 0.0, 0.85);
+    double drag_mult = std::max(0.15, 1.0 - w * eta_eff * (c_t / (c_t + s.ct_drag_knee)));
     const double dz_cp = s.max_cp_shift_m * w * (c_t / (c_t + s.ct_cp_knee));
+
+    bool spm = false;
+    double lpm_buffet_mult = 1.0;
+    if (s.use_v70_asym_srp && buffet != nullptr) {
+        // L3.3: LPM <-> SPM hysteresis bifurcation (LPM->SPM at Ct > 2.8; SPM->LPM at Ct < 1.9)
+        if (!buffet->lpm_spm_state_ && c_t > 2.8) {
+            buffet->lpm_spm_state_ = true;
+        } else if (buffet->lpm_spm_state_ && c_t < 1.9) {
+            buffet->lpm_spm_state_ = false;
+        }
+        spm = buffet->lpm_spm_state_;
+        // Long Penetration Mode exhibits higher unsteady plume oscillation than blunt SPM bow shock
+        lpm_buffet_mult = spm ? 0.78 : 1.25;
+        if (spm) {
+            drag_mult = std::max(0.15, drag_mult * 0.96);
+        }
+    }
     const double ct_shape = (4.0 * c_t) / ((c_t + 2.0) * (c_t + 2.0));
-    const double cm_rms = s.cm_rms_peak * ct_shape;
+    const double cm_rms = s.cm_rms_peak * ct_shape * lpm_buffet_mult;
 
     Vec3 buffet_tau{0.0, 0.0, 0.0};
     if (s.buffet_enabled && buffet != nullptr && cm_rms > 1e-9) {
@@ -366,7 +394,22 @@ public:
         const double amp = w * (dynamic_pressure_pa * s_ref * diam) * cm_rms;
         buffet_tau = {amp * xi[0], amp * xi[1], 0.0};
     }
-    return {w, c_t, drag_mult, dz_cp, cm_rms, buffet_tau};
+    if (s.use_v70_asym_srp) {
+        // L3.3: Asymmetric AoA retro-plume bow-shock deflection trim moment
+        const double v_perp = std::hypot(v_air_xy_b[0], v_air_xy_b[1]);
+        const double v_tot = std::max(std::hypot(v_perp, v_air_zb_m_s), 1.0);
+        const double sin_a = clamp_val(v_perp / v_tot, 0.0, 0.55);
+        if (v_perp > 0.5) {
+            const double cm_asym = 0.032 * sin_a * w * (c_t / (c_t + 1.5)) * (spm ? 1.15 : 0.85);
+            const double tau_asym = (dynamic_pressure_pa * s_ref * diam) * cm_asym;
+            const double ux = v_air_xy_b[0] / v_perp;
+            const double uy = v_air_xy_b[1] / v_perp;
+            // Pitch/yaw trim opposing/deflecting asymmetric plume wake
+            buffet_tau[0] += -tau_asym * uy;
+            buffet_tau[1] += tau_asym * ux;
+        }
+    }
+    return {w, c_t, drag_mult, dz_cp, cm_rms, buffet_tau, spm};
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,6 +1354,8 @@ struct Stage2PlumeStateCpp {
     double peak_force_n{0.0};
     double last_heat_flux_w_m2{0.0};
     double peak_heat_flux_w_m2{0.0};
+    double last_sidewall_heat_w_m2{0.0};
+    double peak_sidewall_heat_w_m2{0.0};
 };
 
 struct Stage2PlumeOutCpp {
@@ -1347,10 +1392,12 @@ inline void init_stage2_plume_state_cpp(
     double fairing_jettison_alt_m,
     double latitude_deg,
     bool use_wgs84_j2,
-    bool use_v50_peg = false
+    bool use_v50_peg = false,
+    bool use_v70_sidewall = false
 ) noexcept {
     Stage2PlumeOutCpp out{};
     st.last_heat_flux_w_m2 = 0.0;
+    st.last_sidewall_heat_w_m2 = 0.0;
     if ((!st.active) || st.elapsed_s > ignition_coast_s + 12.0) {
         st.active = false;
         return out;
@@ -1470,6 +1517,35 @@ inline void init_stage2_plume_state_cpp(
                 st.last_heat_flux_w_m2 = q_s2;
                 if (q_s2 > st.peak_heat_flux_w_m2) {
                     st.peak_heat_flux_w_m2 = q_s2;
+                }
+            }
+            if (use_v70_sidewall) {
+                // L4.5: Cylindrical sidewall tank + stowed-fin projection (active at flip > 45..135 deg)
+                // plus Knudsen-bridged CH(Kn) heat-transfer coefficient & 3-point rim off-center moment.
+                const double sin_inc = std::sqrt(std::max(0.0, 1.0 - u_dot_zb * u_dot_zb));
+                if (sin_inc > 0.15) {
+                    const double v_jet = vacuum_isp_s * kG0;
+                    const double rho_pl = p_plume / std::max(v_jet * v_jet, 1e4);
+                    const double kn_pl = 1e-6 / std::max(rho_pl * (2.0 * body_radius_m), 1e-12);
+                    const double ch_kn = 0.085 + (0.42 - 0.085) * (kn_pl / (1.0 + kn_pl));
+                    const double q_side = ch_kn * p_plume * v_jet * sin_inc * 0.45;
+                    st.last_sidewall_heat_w_m2 = q_side;
+                    if (q_side > st.peak_sidewall_heat_w_m2) {
+                        st.peak_sidewall_heat_w_m2 = q_side;
+                    }
+                    // Off-center lateral sidewall pressure moment on forward tank/stowed fins
+                    const double a_side = 2.0 * body_radius_m * 6.0 * sin_inc;
+                    const double f_side = 0.18 * p_plume * a_side;
+                    const double tx = udx - u_dot_zb * zbx;
+                    const double ty = udy - u_dot_zb * zby;
+                    const double tz = udz - u_dot_zb * zbz;
+                    const double t_n = std::max(std::sqrt(tx * tx + ty * ty + tz * tz), 1e-6);
+                    const Vec3 fs_w{f_side * tx / t_n, f_side * ty / t_n, f_side * tz / t_n};
+                    const Vec3 fs_b = mat3_t_vec(booster_rot_wb, fs_w);
+                    const double z_side_arm = (body_length_m - 4.0) - booster_cg_station_m;
+                    out.force_world_n = out.force_world_n + fs_w;
+                    out.torque_body_nm[0] += -z_side_arm * fs_b[1];
+                    out.torque_body_nm[1] += z_side_arm * fs_b[0];
                 }
             }
         }

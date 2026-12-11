@@ -52,6 +52,33 @@ namespace dm100::fsw {
     return w_ge * thrust_n * c_ge_nom * std::exp(-h_clamped / (2.4 * d_eff_m));
 }
 
+/// v7.0.0 B15: Strictly causal nominal ground-vortex mean force estimate (ENU) for FSW feedforward.
+[[nodiscard]] inline Vec3 ground_vortex_nominal_comp_enu(
+    double nozzle_height_m,
+    double thrust_n,
+    const Vec3& vel_air_est_enu_m_s
+) noexcept {
+    if (thrust_n <= 1.0 || nozzle_height_m >= 15.0 || nozzle_height_m < -1.0) {
+        return {0.0, 0.0, 0.0};
+    }
+    const double h = std::max(0.25, nozzle_height_m);
+    const double w_h = (1.0 - smoothstep((h - 10.0) / 5.0)) * std::exp(-h / 4.8);
+    const double vx = vel_air_est_enu_m_s[0];
+    const double vy = vel_air_est_enu_m_s[1];
+    const double v_cross = std::hypot(vx, vy);
+    const double u_cross = clamp_val(v_cross / 18.0, 0.0, 1.0);
+    const double intensity = w_h * (0.20 + 0.80 * u_cross);
+    if (intensity <= 1e-6) {
+        return {0.0, 0.0, 0.0};
+    }
+    const double f_lat = std::min(0.024 * thrust_n, 4'800.0) * intensity;
+    const double ux = (v_cross > 0.25) ? (-vx / v_cross) : 0.0;
+    const double uy = (v_cross > 0.25) ? (-vy / v_cross) : 0.0;
+    const double f_z_suck =
+        -std::min(0.012 * thrust_n, 2'400.0) * intensity * smoothstep((h - 1.5) / 2.5);
+    return {f_lat * ux, f_lat * uy, f_z_suck};
+}
+
 /// Exact C++20 mirror of `socp_gfold.py:_predict_zero_tilt_1d`.
 [[nodiscard]] inline std::pair<double, double> predict_zero_tilt_1d(
     double pos,
@@ -5823,6 +5850,19 @@ private:
                 }
             }
             f_xy_req = {mass * prop_xy[0] - aero_f[0], mass * prop_xy[1] - aero_f[1]};
+        }
+
+        // v7.0.0 B15: Strictly causal ground-vortex mean feedforward (h < 15 m, forecast wind only)
+        if (gnc_v2.use_v70_ground_vortex_ff && landing_single_engine && h < 15.0) {
+            const double h_noz_v = h + (vehicle.nozzle_station_m - vehicle.gear_foot_station_m);
+            const Vec3 w_fc =
+                forecast_wind ? forecast_wind->at(est.pos_enu_m[2], est.time_s) : Vec3{0.0, 0.0, 0.0};
+            const Vec3 v_air_est = est.vel_enu_m_s - w_fc;
+            const Vec3 f_vort_nom =
+                ground_vortex_nominal_comp_enu(h_noz_v, std::max(t_min, fz_req), v_air_est);
+            f_xy_req[0] -= 0.85 * f_vort_nom[0];
+            f_xy_req[1] -= 0.85 * f_vort_nom[1];
+            fz_req = std::max(t_min * 0.9, fz_req - 0.85 * f_vort_nom[2]);
         }
 
         // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled)

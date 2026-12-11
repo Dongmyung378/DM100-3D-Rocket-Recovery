@@ -570,6 +570,8 @@ struct GncV2ConfigCpp {
     bool use_v65_smooth_gnc{false};
     // v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
     bool use_v65_autonomy_fdir{false};
+    // v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
+    bool use_v70_ground_vortex_ff{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.
