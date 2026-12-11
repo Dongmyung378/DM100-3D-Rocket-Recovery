@@ -1636,10 +1636,8 @@ class RtlsController3D:
             and any(self.fdir.fin_jammed)
             and self.fdir.fin_jam_detected_time_s is not None
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
-        ):
+        ) or ign_roll_guard:
             tb[2] = 0.0
-        elif ign_roll_guard:
-            tb[2] = (0.50 * tb[2]) if self.gnc_v2.use_v70_ground_vortex_ff else 0.0
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -1987,12 +1985,11 @@ class RtlsController3D:
                 float(rcs_cmd[1]),
                 float(rcs_cmd[2]),
             )
-            vac_roll_cap_i_base = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
-            vac_roll_cap_i = min(vac_roll_cap_i_base, float(i_low[2]) * radians(accel_guard_deg_s2))
+            vac_roll_cap_i = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
             vac_bg_lim_i = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 ((not allow_fin) or q_pa < 250.0)
-                and sizing_t <= 1.0
+                and (sizing_t <= 1.0 or est.fin_extension < 0.05)
                 and (not has_fin_jam)
                 and abs(float(bg_tau[2])) < vac_bg_lim_i
             ):
@@ -2338,12 +2335,8 @@ class RtlsController3D:
             sep_min_prop_target = base_sep_min_prop
             if self.gnc_v2.use_v70_ground_vortex_ff and base_sep_min_prop > 10_000.0:
                 east_frac = sin(radians(self.gnc_v2.launch_azimuth_deg))
-                if east_frac < -0.10:
-                    sep_min_prop_target = base_sep_min_prop - 1_100.0 * max(
-                        0.0, min(1.0, -east_frac)
-                    )
-                elif east_frac > 0.50 and (not self.gnc_v2.use_asds_landing):
-                    sep_min_prop_target = base_sep_min_prop + 350.0 * max(
+                if east_frac > 0.50 and (not self.gnc_v2.use_asds_landing):
+                    sep_min_prop_target = base_sep_min_prop + 200.0 * max(
                         0.0, min(1.0, (east_frac - 0.50) / 0.50)
                     )
             if (
@@ -2436,21 +2429,23 @@ class RtlsController3D:
                     1.0,
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
+                is_polar_gt = (
+                    self.vehicle.use_v50_full_thermo_tvc
+                    and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+                )
                 target_gt_deg = (
-                    42.0
-                    if (
-                        self.vehicle.use_v50_full_thermo_tvc
-                        and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
-                    )
+                    (49.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
+                    if is_polar_gt
                     else 38.5
                 )
                 target_gt = radians(target_gt_deg) * frac
                 asds_b2 = self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active
-                trim_lim = (
-                    radians(2.3 + 22.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                trim_span_deg = (
+                    22.7
                     if asds_b2
-                    else radians(2.3 + 14.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                    else (20.7 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
                 )
+                trim_lim = radians(2.3 + trim_span_deg * _smoothstep((13_500.0 - q_pa) / 8_500.0))
                 gt_gain = 2.60 if (asds_b2 and q_pa < 9_500.0) else 1.60
                 pitch_x = flow_inert_x + max(
                     -trim_lim, min(trim_lim, gt_gain * (target_gt - flow_inert_x))
@@ -3703,14 +3698,6 @@ class RtlsController3D:
                             and (r_cap_h > r_latch_c or tilt_h_deg > tl_latch_c)
                         ):
                             self._hc_rescue_latched = True
-                        if (
-                            self.gnc_v2.use_v70_ground_vortex_ff
-                            and self._hc_rescue_latched
-                            and r_cap_h < 1.80
-                            and v_xy_h < 0.55
-                            and tilt_h_deg < 2.20
-                        ):
-                            self._hc_rescue_latched = False
                         h_low_c = (
                             15.5
                             if self.vehicle.use_v60_core_physics
@@ -3733,12 +3720,6 @@ class RtlsController3D:
                         w_tl_h = _smoothstep((tilt_h_deg - 4.6) / 2.0)
                         w_rescue = 1.0 if self._hc_rescue_latched else max(w_r_h, w_low_h, w_tl_h)
                         v_hold_down = (1.0 - w_rescue) * v_hold_cont + w_rescue * v_hold_legacy
-                        if self.gnc_v2.use_v70_ground_vortex_ff and self._hc_started_s is not None:
-                            el_hc_now = est.time_s - self._hc_started_s
-                            if el_hc_now > 14.0:
-                                v_hold_down = max(
-                                    v_hold_down, 1.35 * _smoothstep((el_hc_now - 14.0) / 4.0)
-                                )
                         if self._hc_rescue_latched or w_rescue > 0.60:
                             self._lb_v_mono_cap = 1e9
                             self._lb_h_mono_ref = 0.0
@@ -4275,7 +4256,11 @@ class RtlsController3D:
                             else (3.20 + 2.05 * w_v_hi)
                         )
                         if self._asds_mode_active
-                        else (2.25 + 1.75 * w_v_hi)
+                        else (
+                            (2.75 + 1.95 * w_v_hi)
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (2.25 + 1.75 * w_v_hi)
+                        )
                     )
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = (
@@ -4285,7 +4270,11 @@ class RtlsController3D:
                             else (1.95 + 1.15 * w_v_hi)
                         )
                         if self._asds_mode_active
-                        else (1.45 + 1.00 * w_v_hi)
+                        else (
+                            (1.75 + 1.10 * w_v_hi)
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (1.45 + 1.00 * w_v_hi)
+                        )
                     )
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
@@ -4474,8 +4463,8 @@ class RtlsController3D:
                 k_vb = (
                     (
                         (
-                            4.3
-                            if (self._asds_mode_active and self.gnc_v2.use_v70_ground_vortex_ff)
+                            (4.3 if self._asds_mode_active else 4.1)
+                            if self.gnc_v2.use_v70_ground_vortex_ff
                             else 3.7
                         )
                         + 0.9 * _smoothstep((h_vref - 1.5) / 4.0)
@@ -4571,37 +4560,24 @@ class RtlsController3D:
                     max_lat = a_t_sm * sin(max_tilt)
                 elif in_hover_capture:
                     r_lead_hc = hypot(p_lead[0], p_lead[1])
-                    v_des_hc = (
-                        min(10.5, 0.52 * r_lead_hc, sqrt(2.0 * 1.15 * r_lead_hc))
-                        if self.gnc_v2.use_v70_ground_vortex_ff
-                        else min(7.0, 0.35 * r_lead_hc, sqrt(2.0 * 0.65 * r_lead_hc))
-                    )
+                    v_des_hc = min(7.0, 0.35 * r_lead_hc, sqrt(2.0 * 0.65 * r_lead_hc))
                     if r_lead_hc > 1e-4:
                         vx_des_hc = (-p_lead[0] / r_lead_hc) * v_des_hc
                         vy_des_hc = (-p_lead[1] / r_lead_hc) * v_des_hc
                     else:
                         vx_des_hc = 0.0
                         vy_des_hc = 0.0
-                    k_hc_v = 1.15 if self.gnc_v2.use_v70_ground_vortex_ff else 0.90
                     a_xy_cmd = np.array(
-                        [k_hc_v * (vx_des_hc - v_lead[0]), k_hc_v * (vy_des_hc - v_lead[1])],
+                        [0.90 * (vx_des_hc - v_lead[0]), 0.90 * (vy_des_hc - v_lead[1])],
                         dtype=np.float64,
                     )
-                    hc_lat_deg = (
-                        8.5 + 4.0 * _smoothstep((r_lead_hc - 4.0) / 10.0)
-                        if self.gnc_v2.use_v70_ground_vortex_ff
-                        else 8.5
-                    )
-                    max_lat = a_t_sm * sin(radians(hc_lat_deg))
+                    max_lat = a_t_sm * sin(radians(8.5))
                     f_wind_hc = hypot(
                         mass * float(self._land_bxy_smooth[0]) + float(aero_f[0]),
                         mass * float(self._land_bxy_smooth[1]) + float(aero_f[1]),
                     )
                     th_wind_hc = min(radians(7.0), atan2(f_wind_hc, max(mass * a_t_sm, 1.0)))
-                    max_tilt = min(
-                        radians(17.0 if self.gnc_v2.use_v70_ground_vortex_ff else 15.5),
-                        radians(hc_lat_deg) + th_wind_hc,
-                    )
+                    max_tilt = min(radians(15.5), radians(8.5) + th_wind_hc)
                 else:
                     a_xy_cmd = np.array(
                         [
@@ -5124,7 +5100,8 @@ class RtlsController3D:
             and el_lb < 0.45
             and est.engine_throttle < 0.185
         ):
-            kick_thr = min(0.32, (3.90 * mass * 9.80665) / max(full_t, 1.0))
+            kick_g_lb = 3.35 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90
+            kick_thr = min(0.32, (kick_g_lb * mass * 9.80665) / max(full_t, 1.0))
             throttle = max(
                 throttle, self.vehicle.propulsion.quantize_throttle(kick_thr, active_engines)
             )
@@ -5188,17 +5165,12 @@ class RtlsController3D:
             if vertical_body
             else 1.0
         )
-        vb_acc = (
-            (2.15 + 0.35 * vb_blend)
-            if self.gnc_v2.use_v70_ground_vortex_ff
-            else (2.30 + 0.50 * vb_blend)
-        )
+        vb_acc = 2.30 + 0.50 * vb_blend
         if vertical_body:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
             ign_acc_ramp = _smoothstep((el_lb - 0.42) / 0.55)
-            lb_acc_span = 1.65 if self.gnc_v2.use_v70_ground_vortex_ff else 1.95
-            land_acc_lim = 0.85 + lb_acc_span * ign_acc_ramp * _smoothstep(
+            land_acc_lim = 0.85 + 1.95 * ign_acc_ramp * _smoothstep(
                 (est.engine_throttle - lit_thr) / 0.030
             )
         else:
@@ -6329,8 +6301,8 @@ class RtlsController3D:
                     if self.gnc_v2.use_v65_smooth_gnc:
                         coast_aguard = min(coast_aguard, 3.5)
                     if self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 250.0:
-                        coast_alim = 1.50
-                        coast_aguard = min(coast_aguard, 1.85)
+                        coast_alim = 1.80
+                        coast_aguard = min(coast_aguard, 2.65)
                 if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
@@ -6388,6 +6360,9 @@ class RtlsController3D:
                 self.last_peak_q_time_s = est.time_s
             pq = self.cached_unpowered_q_pa
             pqd = self.cached_unpowered_qdot_w_m2
+            eb_abort_mode = (
+                self.gnc_v2.use_v70_ground_vortex_ff and m_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
+            )
             eff_entry_q_cutoff = (
                 (
                     min(s.entry_q_cutoff_pa, 17_000.0)
@@ -6400,14 +6375,22 @@ class RtlsController3D:
                     if (
                         self.vehicle.use_v50_full_thermo_tvc
                         and (not self._asds_mode_active)
+                        and (not eb_abort_mode)
                         and est.main_propellant_kg > 5_000.0
                     )
                     else s.entry_q_cutoff_pa
                 )
             )
             eb_cut_cond = (
-                pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2
-            ) or est.pos_enu_m[2] <= 11_000.0
+                (pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2)
+                or (
+                    eb_abort_mode
+                    and est.pos_enu_m[2] <= 17_500.0
+                    and pq <= 32_000.0
+                    and pqd <= 55_000.0
+                )
+                or est.pos_enu_m[2] <= 11_000.0
+            )
             eb_finish_now = False
             if self.gnc_v2.use_v65_smooth_gnc:
                 if eb_cut_cond and (not self._eb_tailoff_active):
@@ -6513,7 +6496,7 @@ class RtlsController3D:
                         if self._asds_mode_active
                         else min(
                             eb_lim,
-                            (6.0 - 3.8 * _smoothstep((q_pa - 16_000.0) / 7_000.0))
+                            (6.0 - 4.8 * _smoothstep((q_pa - 12_000.0) / 7_000.0))
                             if self.gnc_v2.use_v70_ground_vortex_ff
                             else 6.0,
                         )
@@ -6945,7 +6928,7 @@ class RtlsController3D:
                     and (est.gps_blackout or ((int(self.estimator.sensor_health_mask) & 0x1F) != 0))
                 )
                 if nav_degraded_gl:
-                    deg_cap_gl = 6.5 - 3.0 * _smoothstep((q_pa - 5_000.0) / 5_000.0)
+                    deg_cap_gl = 4.2 - 2.2 * _smoothstep((q_pa - 4_000.0) / 5_000.0)
                     max_a_eff = min(max_a_eff, deg_cap_gl)
                 if a_nrm > max_a_eff and a_nrm > 1e-9:
                     raw_a_xy *= max_a_eff / a_nrm

@@ -792,6 +792,11 @@ private:
             nominal_srp_terms(p_mid[2], v_mid, q_mid, thr_mid, pkt.upper_attached, t_mid);
         const double tr_cp_mid =
             nominal_transonic_cp_shift_m(p_mid[2], v_mid, pkt.upper_attached, t_mid);
+        const int n_eng_dob =
+            (vehicle.use_v60_core_physics && gnc_v2.use_v70_ground_vortex_ff &&
+             pkt.active_engines > 0)
+                ? pkt.active_engines
+                : 7;
         const auto ft = forces::compute_forces_and_torques_3d(
             p_mid[2],
             v_mid,
@@ -814,7 +819,8 @@ private:
             {0.0, 0.0, 0.0},
             srp_drag_mid,
             srp_cp_mid + tr_cp_mid,
-            {0.0, 0.0, 0.0}
+            {0.0, 0.0, 0.0},
+            n_eng_dob
         );
         Vec3 tau_model = ft.torque_body_nm;
         if (gnc_v2.use_fdir_v2 && has_mask_exec && ft.thrust_n > 1.0) {
@@ -885,6 +891,7 @@ private:
 
         double tau_xy = 0.0, tau_z = 0.0;
         bool is_glide_dob = false;
+        bool is_land_lowq_dob = false;
         Vec3 bounds{};
         if (matched_dob) {
             const bool asds_glide_dob =
@@ -898,6 +905,11 @@ private:
             const bool block2_ign_dob =
                 gnc_v2.use_block2_margin_hardening && (!pkt.upper_attached) &&
                 (pkt.engine_throttle >= 0.01) && (ft.dynamic_pressure_pa > 3'500.0);
+            const bool land_low_q_dob =
+                gnc_v2.use_v70_ground_vortex_ff && (!pkt.upper_attached) &&
+                (pkt.engine_throttle >= 0.01) && (p[2] < 3'500.0) &&
+                (ft.dynamic_pressure_pa > 80.0);
+            is_land_lowq_dob = land_low_q_dob;
             const double u_q_gl = clamp_val((ft.dynamic_pressure_pa - 12'000.0) / 3'000.0, 0.0, 1.0);
             const double s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl);
             const double tau_gl =
@@ -911,7 +923,9 @@ private:
                     : (0.08 + 0.10 * s_q_gl);
             tau_xy = asds_eb_idle_dob
                          ? 0.08
-                         : (asds_glide_dob ? tau_gl : (block2_ign_dob ? 0.14 : 0.50));
+                         : (asds_glide_dob
+                                ? tau_gl
+                                : (block2_ign_dob ? 0.14 : (land_low_q_dob ? 0.11 : 0.50)));
             tau_z = 0.25;
             bounds = asds_eb_idle_dob ? Vec3{700'000.0, 700'000.0, 18'000.0}
                                       : (asds_glide_dob ? Vec3{680'000.0, 680'000.0, 18'000.0}
@@ -923,7 +937,10 @@ private:
         }
         if (gnc_v2.use_v65_smooth_gnc) {
             // L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
-            const double tau_xy_m = is_glide_dob ? std::max(tau_xy, 0.085) : std::max(tau_xy, 0.16);
+            const double tau_xy_m =
+                is_glide_dob
+                    ? std::max(tau_xy, 0.085)
+                    : (is_land_lowq_dob ? std::max(tau_xy, 0.11) : std::max(tau_xy, 0.16));
             const double tau_z_m = 0.22;
             const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
             const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};

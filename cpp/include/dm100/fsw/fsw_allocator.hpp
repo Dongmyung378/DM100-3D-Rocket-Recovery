@@ -760,9 +760,12 @@ public:
                 const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
                 const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
                 const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap_base = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
-                const double vac_roll_cap = std::min(vac_roll_cap_base, i_vec[2] * guard_rad_s2);
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
+                const bool low_bank_roll_ok =
+                    ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
+                    (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
+                    (!has_jam) && std::abs(bg[2]) < vac_bg_lim;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
                     const double b_lo = (ax_i < 2) ? 12'000.0 : roll_lo;
@@ -794,9 +797,7 @@ public:
                     } else {
                         rcs_sd_err_nm_[ai] *= 0.50;
                     }
-                    if (ax_i == 2 &&
-                        ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
-                        inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < vac_bg_lim) {
+                    if (ax_i == 2 && low_bank_roll_ok) {
                         u_r = clamp_val(u_r, -vac_roll_cap, vac_roll_cap);
                     }
                     rcs_cmd[ai] = clamp_val(u_r, -lims[ai], lims[ai]);
@@ -819,13 +820,12 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end_base = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
-            const double vac_roll_cap_end =
-                std::min(vac_roll_cap_end_base, i_vec[2] * guard_rad_s2);
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
-                inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {
+                (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
+                (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {
                 rcs_cmd[2] = clamp_val(rcs_cmd[2], -vac_roll_cap_end, vac_roll_cap_end);
             }
         }

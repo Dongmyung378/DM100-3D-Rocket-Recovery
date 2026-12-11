@@ -1670,6 +1670,15 @@ class CausalEstimator3D:
         tr_cp_mid = self._nominal_transonic_cp_shift_m(
             float(p_mid[2]), v_mid, pkt.upper_attached, t_mid
         )
+        n_eng_dob = (
+            int(pkt.active_engines)
+            if (
+                self.vehicle.use_v60_core_physics
+                and self.gnc_v2.use_v70_ground_vortex_ff
+                and int(pkt.active_engines) > 0
+            )
+            else 7
+        )
         ft = compute_forces_and_torques_3d(
             altitude_m=float(p_mid[2]),
             vel_enu_m_s=v_mid,
@@ -1688,6 +1697,7 @@ class CausalEstimator3D:
             upper_attached=pkt.upper_attached,
             axial_drag_multiplier=srp_drag_mid,
             cp_shift_m=srp_cp_mid + tr_cp_mid,
+            active_engines=n_eng_dob,
         )
         tau_model = np.asarray(ft.torque_body_nm, dtype=np.float64)
         if (
@@ -1747,6 +1757,7 @@ class CausalEstimator3D:
             dtype=np.float64,
         )
         res_3 = d_l_dt - tau_model
+        land_low_q_dob = False
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds
             asds_glide_dob = (
@@ -1767,6 +1778,13 @@ class CausalEstimator3D:
                 and (not pkt.upper_attached)
                 and (pkt.engine_throttle >= 0.01)
                 and (float(ft.dynamic_pressure_pa) > 3_500.0)
+            )
+            land_low_q_dob = (
+                self.gnc_v2.use_v70_ground_vortex_ff
+                and (not pkt.upper_attached)
+                and (pkt.engine_throttle >= 0.01)
+                and (float(self.p[2]) < 3_500.0)
+                and (float(ft.dynamic_pressure_pa) > 80.0)
             )
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
@@ -1790,7 +1808,11 @@ class CausalEstimator3D:
             tau_xy = (
                 0.08
                 if asds_eb_idle_dob
-                else (tau_gl if asds_glide_dob else (0.14 if block2_ign_dob else 0.50))
+                else (
+                    tau_gl
+                    if asds_glide_dob
+                    else (0.14 if block2_ign_dob else (0.11 if land_low_q_dob else 0.50))
+                )
             )
             tau_z = 0.25
             bounds = (
@@ -1809,7 +1831,11 @@ class CausalEstimator3D:
         if self.gnc_v2.use_v65_smooth_gnc:
             # L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
             is_glide_dob = matched_dob and asds_glide_dob
-            tau_xy_m = max(tau_xy, 0.085) if is_glide_dob else max(tau_xy, 0.16)
+            tau_xy_m = (
+                max(tau_xy, 0.085)
+                if is_glide_dob
+                else (max(tau_xy, 0.11) if (matched_dob and land_low_q_dob) else max(tau_xy, 0.16))
+            )
             tau_z_m = 0.22
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
