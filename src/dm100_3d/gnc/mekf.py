@@ -201,6 +201,19 @@ class CausalEstimator3D:
         self._last_clean_omega_b: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
         self.sensor_fdir_plume_mitigated: bool = False
         self._plume_mitigated_ticks: int = 0
+        # v6.5.0 L8.3/L8.4 NIS monitor, 2-state Mass/Thrust-Scale KF, 4-band Wind/Rho & Momentum DOB
+        self.last_gps_nis: float = 0.0
+        self.last_st_nis: float = 0.0
+        self.gps_chi2_rejects: int = 0
+        self.st_chi2_rejects: int = 0
+        self._has_m_kf: bool = False
+        self._m_kf_kg: float = 0.0
+        self._p_m_kf: float = 400.0
+        self._thrust_scale_kf: float = 1.0
+        self._wind_est_xy_4: list[list[float]] = [[0.0, 0.0] for _ in range(4)]
+        self._rho_scale_est: float = 1.0
+        self._has_mom_dob: bool = False
+        self._l_hat_body: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
         self._H_gps = np.zeros((6, 15), dtype=np.float64)
         self._H_gps[0:3, 0:3] = np.eye(3)
         self._H_gps[3:6, 3:6] = np.eye(3)
@@ -292,6 +305,30 @@ class CausalEstimator3D:
         )
         return drag_mult, cp_shift
 
+    def _nominal_transonic_cp_shift_m(
+        self,
+        altitude_m: float,
+        vel_enu_m_s: NDArray[np.float64],
+        upper_attached: bool,
+        time_s: float,
+    ) -> float:
+        if not self.gnc_v2.use_v65_smooth_gnc:
+            return 0.0
+        t_k, _, _ = self.forecast_atmo.at(altitude_m)
+        wx, wy, wz = self.forecast_wind.at(altitude_m, time_s)
+        v_rel = np.array(
+            [float(vel_enu_m_s[0]) - wx, float(vel_enu_m_s[1]) - wy, float(vel_enu_m_s[2]) - wz],
+            dtype=np.float64,
+        )
+        spd = float(np.linalg.norm(v_rel))
+        if spd <= 1.0:
+            return 0.0
+        mach = spd / sqrt(1.4 * R_AIR * max(t_k, 150.0))
+        if mach < 0.65 or mach > 1.65:
+            return 0.0
+        dm = (mach - 1.02) / 0.14
+        return (-1.0 if upper_attached else 0.55) * 0.85 * exp(-(dm * dm))
+
     def _nominal_world_accel(
         self, pkt: TelemetryPacket3D, q_wxyz: NDArray[np.float64], omega_b: NDArray[np.float64]
     ) -> NDArray[np.float64]:
@@ -305,6 +342,9 @@ class CausalEstimator3D:
             thr_cl,
             pkt.upper_attached,
             pkt.measurement_time_s,
+        )
+        tr_cp = self._nominal_transonic_cp_shift_m(
+            float(self.p[2]), self.v, pkt.upper_attached, pkt.measurement_time_s
         )
         ft = compute_forces_and_torques_3d(
             altitude_m=float(self.p[2]),
@@ -323,7 +363,7 @@ class CausalEstimator3D:
             vehicle=self.vehicle,
             upper_attached=pkt.upper_attached,
             axial_drag_multiplier=srp_drag_mult,
-            cp_shift_m=srp_cp_shift,
+            cp_shift_m=srp_cp_shift + tr_cp,
         )
         if self.gnc_v2.use_wgs84_gravity:
             g_loc = wgs84_normal_gravity(self.latitude_deg, float(self.p[2]))
@@ -389,8 +429,14 @@ class CausalEstimator3D:
         *,
         gain_scale: float = 1.0,
         ba_clip: float = 0.45,
-    ) -> None:
-        """Apply Joseph-stabilized MEKF measurement update with optional gain ramp."""
+        mask_roll_schmidt: bool = False,
+        chi2_gate: float = 0.0,
+    ) -> tuple[float, bool]:
+        """Apply Joseph-stabilized MEKF measurement update with optional gain ramp & chi^2 gate."""
+        s_mat = h_mat @ self.P @ h_mat.T + r_mat
+        s_inv = np.linalg.inv(s_mat)
+        nis = float(y_innov @ s_inv @ y_innov)
+        rejected = bool(chi2_gate > 0.0 and nis > 4.0 * chi2_gate)
         cpp = get_cpp_backend()
         if cpp is not None:
             self.p, self.v, self.q, self.b_a, self.b_g, self.P = cpp.mekf_joseph_update(
@@ -405,10 +451,19 @@ class CausalEstimator3D:
                 np.ascontiguousarray(y_innov, dtype=np.float64),
                 float(gain_scale),
                 float(ba_clip),
+                bool(mask_roll_schmidt),
+                float(chi2_gate),
             )
-            return
-        s_mat = h_mat @ self.P @ h_mat.T + r_mat
-        k_gain = float(gain_scale) * (self.P @ h_mat.T @ np.linalg.inv(s_mat))
+            return nis, rejected
+        if rejected:
+            return nis, True
+        eff_gain = float(gain_scale)
+        if chi2_gate > 0.0 and nis > chi2_gate:
+            eff_gain *= sqrt(chi2_gate / max(nis, 1e-12))
+        k_gain = eff_gain * (self.P @ h_mat.T @ s_inv)
+        if mask_roll_schmidt:
+            k_gain[8, :] = 0.0
+            k_gain[14, :] = 0.0
         dx = k_gain @ y_innov
 
         self.p += dx[0:3]
@@ -422,6 +477,7 @@ class CausalEstimator3D:
         i_kh = np.eye(15, dtype=np.float64) - k_gain @ h_mat
         self.P = i_kh @ self.P @ i_kh.T + k_gain @ r_mat @ k_gain.T
         self.P = 0.5 * (self.P + self.P.T)
+        return nis, False
 
     def _strapdown_world_accel(
         self, pkt: TelemetryPacket3D, q_wxyz: NDArray[np.float64], a_meas_b: NDArray[np.float64]
@@ -550,13 +606,49 @@ class CausalEstimator3D:
                         bool(pkt.gps_valid),
                         float(self.sensor_config.gyro_noise_deg_s),
                         bool(self.gnc_v2.use_block2_margin_hardening),
+                        bool(self.gnc_v2.use_v65_smooth_gnc),
                     )
                     self.last_meas_t = pkt.measurement_time_s
                 else:
                     om_corr = om_meas - self.b_g
                     a_w, r_wb, a_b_corr = self._strapdown_world_accel(pkt, self.q, a_meas)
-                    self.p = self.p + self.v * dt + 0.5 * a_w * (dt * dt)
-                    self.v = self.v + a_w * dt
+                    r_wb_jac = r_wb
+                    if self.gnc_v2.use_v65_smooth_gnc and (not (pkt.on_pad and pkt.upper_attached)):
+                        half = 0.5 * dt
+                        dq_half = axis_angle_to_quat_wxyz(
+                            om_corr, float(np.linalg.norm(om_corr)) * half
+                        )
+                        q_mid = normalize_quat_wxyz(
+                            quat_multiply_wxyz(self.q, dq_half), canonical=True
+                        )
+                        r_wb_jac = quat_to_rotmat(q_mid)
+                        v_mid = self.v + a_w * half
+                        z_mid = float(self.p[2]) + float(self.v[2]) * half
+                        if self.gnc_v2.use_wgs84_gravity:
+                            g_mid = wgs84_normal_gravity(self.latitude_deg, z_mid)
+                            a_cor_m = wgs84_coriolis_and_transport_enu(
+                                altitude_m=z_mid,
+                                vel_enu_m_s=v_mid,
+                                latitude_deg=self.latitude_deg,
+                                coriolis_enabled=self.coriolis_enabled,
+                                planar_coriolis_only=self.planar_coriolis_only,
+                            )
+                        else:
+                            g_mid = fast_gravity(z_mid)
+                            a_cor_m = compute_coriolis_and_centrifugal_3d(
+                                altitude_m=z_mid,
+                                vel_enu_m_s=v_mid,
+                                latitude_deg=self.latitude_deg,
+                                coriolis_enabled=self.coriolis_enabled,
+                                planar_coriolis_only=self.planar_coriolis_only,
+                            )
+                        a_w_mid = r_wb_jac @ a_b_corr + a_cor_m
+                        a_w_mid[2] -= g_mid
+                        self.p = self.p + v_mid * dt
+                        self.v = self.v + a_w_mid * dt
+                    else:
+                        self.p = self.p + self.v * dt + 0.5 * a_w * (dt * dt)
+                        self.v = self.v + a_w * dt
                     dq = axis_angle_to_quat_wxyz(om_corr, float(np.linalg.norm(om_corr)) * dt)
                     self.q = normalize_quat_wxyz(quat_multiply_wxyz(self.q, dq), canonical=True)
 
@@ -565,16 +657,22 @@ class CausalEstimator3D:
                     f_mat[0:3, 3:6] = np.eye(3) * dt
                     a_mag = float(np.linalg.norm(a_b_corr))
                     if not (pkt.on_pad and pkt.upper_attached):
+                        if self.gnc_v2.use_v65_smooth_gnc and self.coriolis_enabled:
+                            lat_r = radians(self.latitude_deg)
+                            om_y = 7.2921150e-5 * cos(lat_r)
+                            om_z = 0.0 if self.planar_coriolis_only else (7.2921150e-5 * sin(lat_r))
+                            f_mat[3, 4] += 2.0 * om_z * dt
+                            f_mat[3, 5] -= 2.0 * om_y * dt
+                            f_mat[4, 3] -= 2.0 * om_z * dt
+                            f_mat[5, 3] += 2.0 * om_y * dt
                         # Couple velocity->attitude only under >= 1.5 m/s^2 specific force;
                         # in zero-g vacuum coast attitude is unobservable from GPS velocity.
                         if a_mag >= 1.5:
                             if self.gnc_v2.use_block2_margin_hardening:
-                                # Decouple body-Z roll (col 8) from lateral flex/slosh accel so
-                                # GPS velocity noise never injects spurious roll drift via P[3:6,8].
-                                f_mat[3:6, 6:8] = (-r_wb @ _skew(a_b_corr))[:, 0:2] * dt
+                                f_mat[3:6, 6:8] = (-r_wb_jac @ _skew(a_b_corr))[:, 0:2] * dt
                             else:
-                                f_mat[3:6, 6:9] = -r_wb @ _skew(a_b_corr) * dt
-                        f_mat[3:6, 9:12] = -r_wb * dt
+                                f_mat[3:6, 6:9] = -r_wb_jac @ _skew(a_b_corr) * dt
+                        f_mat[3:6, 9:12] = -r_wb_jac * dt
                     f_mat[6:9, 6:9] = np.eye(3) - _skew(om_corr) * dt
                     f_mat[6:9, 12:15] = -np.eye(3) * dt
 
@@ -645,7 +743,7 @@ class CausalEstimator3D:
                             self._gps_reacq_start_s = None
 
                     if allow_gps_update:
-                        if (
+                        dec_roll_gps = (
                             self.vehicle.use_v43_hoverslam_sep
                             and self.gnc_v2.use_block2_margin_hardening
                             and (not pkt.upper_attached)
@@ -654,16 +752,36 @@ class CausalEstimator3D:
                                 or self.vehicle.use_v50_full_thermo_tvc
                                 or (pkt.engine_throttle > 0.01 and float(self.p[2]) < 2_500.0)
                             )
-                        ):
+                        )
+                        if dec_roll_gps and (not self.gnc_v2.use_v65_smooth_gnc):
                             for r_idx in (8, 14):
                                 for c_idx in range(15):
                                     if c_idx not in (8, 14):
                                         self.P[r_idx, c_idx] = 0.0
                                         self.P[c_idx, r_idx] = 0.0
                         y_gps = np.concatenate([dp_inn, dv_inn])
-                        self._joseph_update(
-                            self._H_gps, self._R_gps, y_gps, gain_scale=gain_scale, ba_clip=0.45
+                        gps_chi2 = (
+                            22.46
+                            if (
+                                self.gnc_v2.use_v65_smooth_gnc
+                                and (self._gps_reacq_start_s is None)
+                                and (not pkt.on_pad)
+                            )
+                            else 0.0
                         )
+                        g_nis, g_rej = self._joseph_update(
+                            self._H_gps,
+                            self._R_gps,
+                            y_gps,
+                            gain_scale=gain_scale,
+                            ba_clip=0.45,
+                            mask_roll_schmidt=bool(self.gnc_v2.use_v65_smooth_gnc and dec_roll_gps),
+                            chi2_gate=gps_chi2,
+                        )
+                        if self.gnc_v2.use_v65_smooth_gnc:
+                            self.last_gps_nis = g_nis
+                            if g_rej:
+                                self.gps_chi2_rejects += 1
 
                 # 2. Strictly causal attitude update (launchpad or vacuum star tracker only)
                 if pkt.attitude_valid:
@@ -679,9 +797,18 @@ class CausalEstimator3D:
                     dq_err = quat_multiply_wxyz(quat_conjugate_wxyz(self.q), q_st)
                     if dq_err[0] < 0.0:
                         dq_err = -dq_err
-                    self._joseph_update(
-                        self._H_att, self._R_att_st, 2.0 * dq_err[1:4], ba_clip=0.45
+                    st_chi2 = 16.27 if self.gnc_v2.use_v65_smooth_gnc else 0.0
+                    st_nis, st_rej = self._joseph_update(
+                        self._H_att,
+                        self._R_att_st,
+                        2.0 * dq_err[1:4],
+                        ba_clip=0.45,
+                        chi2_gate=st_chi2,
                     )
+                    if self.gnc_v2.use_v65_smooth_gnc:
+                        self.last_st_nis = st_nis
+                        if st_rej:
+                            self.st_chi2_rejects += 1
 
                 # 2b. Latch causal ASDS barge datalink packet when valid
                 if pkt.deck_datalink_valid:
@@ -1039,6 +1166,99 @@ class CausalEstimator3D:
                 self._a_dist_world = np.clip(
                     self._a_dist_world + a_lpf * (raw_dist - self._a_dist_world), -4.5, 4.5
                 )
+                if self.gnc_v2.use_v65_smooth_gnc:
+                    full_fl = self.vehicle.propulsion.sea_level_thrust_n / max(
+                        self.vehicle.propulsion.sea_level_isp_s * 9.80665, 1.0
+                    )
+                    flow_nom = max(0.0, min(1.0, pkt.engine_throttle)) * full_fl
+                    if not self._has_m_kf:
+                        self._m_kf_kg = float(pkt.main_propellant_kg)
+                        self._p_m_kf = 400.0
+                        self._thrust_scale_kf = 1.0
+                        self._has_m_kf = True
+                    else:
+                        self._m_kf_kg = max(
+                            0.0, self._m_kf_kg - flow_nom * self._thrust_scale_kf * dt
+                        )
+                        self._p_m_kf += 16.0 * dt
+                        k_m = self._p_m_kf / (self._p_m_kf + 25.0 * 25.0)
+                        self._m_kf_kg = max(
+                            max(0.0, pkt.main_propellant_kg - 120.0),
+                            min(
+                                pkt.main_propellant_kg + 120.0,
+                                self._m_kf_kg + k_m * (pkt.main_propellant_kg - self._m_kf_kg),
+                            ),
+                        )
+                        self._p_m_kf = (1.0 - k_m) * self._p_m_kf
+                    _, p_e, rho_e = self.forecast_atmo.at(float(self.p[2]))
+                    w_e = self.forecast_wind.at(float(self.p[2]), pkt.measurement_time_s)
+                    v_rel_e = (
+                        float(self.v[0]) - w_e[0],
+                        float(self.v[1]) - w_e[1],
+                        float(self.v[2]) - w_e[2],
+                    )
+                    spd_e = sqrt(
+                        v_rel_e[0] * v_rel_e[0] + v_rel_e[1] * v_rel_e[1] + v_rel_e[2] * v_rel_e[2]
+                    )
+                    q_e = 0.5 * rho_e * spd_e * spd_e
+                    if q_e < 250.0 and pkt.engine_throttle > 0.25:
+                        m_tot_kf = (
+                            self.vehicle.booster_dry_mass_kg
+                            + max(self._m_kf_kg, 0.0)
+                            + max(pkt.rcs_propellant_kg, 0.0)
+                            + (
+                                self.vehicle.upper_stage.total_mass_kg
+                                if pkt.upper_attached
+                                else 0.0
+                            )
+                        )
+                        t_nom_e = pkt.engine_throttle * (
+                            self.vehicle.propulsion.sea_level_thrust_n
+                            + self.vehicle.propulsion.nozzle_exit_area_m2 * (101_325.0 - p_e)
+                        )
+                        a_pred_z = t_nom_e / max(m_tot_kf, 1.0)
+                        if a_pred_z > 5.0:
+                            meas_ratio = max(
+                                0.90, min(1.10, (float(a_meas[2]) - float(self.b_a[2])) / a_pred_z)
+                            )
+                            a_ts = 1.0 - exp(-dt / 1.8)
+                            self._thrust_scale_kf = max(
+                                0.92,
+                                min(
+                                    1.08,
+                                    self._thrust_scale_kf
+                                    + a_ts * (meas_ratio - self._thrust_scale_kf),
+                                ),
+                            )
+                    elif (
+                        q_e > 1_500.0 and pkt.engine_throttle < 0.02 and float(self.p[2]) < 30_000.0
+                    ):
+                        pz_e = float(self.p[2])
+                        band = (
+                            0
+                            if pz_e < 3_000.0
+                            else (1 if pz_e < 8_000.0 else (2 if pz_e < 16_000.0 else 3))
+                        )
+                        a_w4 = 1.0 - exp(-dt / 1.5)
+                        m_e = max(self._nominal_mass(pkt), 1.0)
+                        s_ax = 3.14159265358979323846 * (self.vehicle.geometry.body_radius_m**2)
+                        a_drag_nom = (q_e * self.vehicle.aerodynamics.axial_cd_descent * s_ax) / m_e
+                        if a_drag_nom > 1.5 and float(self.v[2]) < -40.0:
+                            r_meas = max(
+                                0.75, min(1.30, 1.0 + float(self._a_dist_world[2]) / a_drag_nom)
+                            )
+                            self._rho_scale_est += a_w4 * (r_meas - self._rho_scale_est)
+                            k_w = max(spd_e, 40.0) / max(2.0 * a_drag_nom, 3.0)
+                            for ax_w in range(2):
+                                raw_w = max(-35.0, min(35.0, float(self._a_dist_world[ax_w]) * k_w))
+                                self._wind_est_xy_4[band][ax_w] = max(
+                                    -35.0,
+                                    min(
+                                        35.0,
+                                        self._wind_est_xy_4[band][ax_w]
+                                        + a_w4 * (raw_w - self._wind_est_xy_4[band][ax_w]),
+                                    ),
+                                )
 
         # Single-path CSI filter on Pitch/Yaw (Roll bypassed, alpha_om = 1.0!)
         om_now = om_meas - self.b_g
@@ -1087,7 +1307,11 @@ class CausalEstimator3D:
                 float(self.torque_bias_body_nm[1]),
                 float(self.torque_bias_body_nm[2]),
             ),
-            main_propellant_kg=pkt.main_propellant_kg,
+            main_propellant_kg=(
+                self._m_kf_kg
+                if (self.gnc_v2.use_v65_smooth_gnc and self._has_m_kf and (not pkt.on_pad))
+                else pkt.main_propellant_kg
+            ),
             rcs_propellant_kg=pkt.rcs_propellant_kg,
             gear_extension=pkt.gear_extension,
             fin_deflection_rad=fins_now,
@@ -1206,7 +1430,11 @@ class CausalEstimator3D:
                 float(self.torque_bias_body_nm[1]),
                 float(self.torque_bias_body_nm[2]),
             ),
-            main_propellant_kg=pkt.main_propellant_kg,
+            main_propellant_kg=(
+                self._m_kf_kg
+                if (self.gnc_v2.use_v65_smooth_gnc and self._has_m_kf and (not pkt.on_pad))
+                else pkt.main_propellant_kg
+            ),
             rcs_propellant_kg=pkt.rcs_propellant_kg,
             gear_extension=pkt.gear_extension,
             fin_deflection_rad=fins_now,
@@ -1232,6 +1460,7 @@ class CausalEstimator3D:
             or (self._sep_time_s is not None and pkt.measurement_time_s < self._sep_time_s + 0.35)
         ):
             self._prev_ang_sample = None
+            self._has_mom_dob = False
             self.torque_bias_body_nm[:] = 0.0
             if self._csi_dob_torque_filter is not None:
                 self._csi_dob_torque_filter.reset((0.0, 0.0), upper_attached=pkt.upper_attached)
@@ -1288,8 +1517,16 @@ class CausalEstimator3D:
         fext_mid = 0.5 * (prev[9] + cur[9])
 
         t_mid = 0.5 * (prev[0] + pkt.measurement_time_s)
+        if self.gnc_v2.use_v65_smooth_gnc and self.gnc_v2.use_v65_allocator:
+            for ax_p in range(3):
+                lo_pwm = 250.0 if ax_p < 2 else 60.0
+                u_p = max(0.0, min(1.0, (abs(float(rcs_avg[ax_p])) - 0.5 * lo_pwm) / lo_pwm))
+                rcs_avg[ax_p] *= u_p * u_p * (3.0 - 2.0 * u_p)
         srp_drag_mid, srp_cp_mid = self._nominal_srp_terms(
             float(p_mid[2]), v_mid, q_mid, thr_mid, pkt.upper_attached, t_mid
+        )
+        tr_cp_mid = self._nominal_transonic_cp_shift_m(
+            float(p_mid[2]), v_mid, pkt.upper_attached, t_mid
         )
         ft = compute_forces_and_torques_3d(
             altitude_m=float(p_mid[2]),
@@ -1308,7 +1545,7 @@ class CausalEstimator3D:
             vehicle=self.vehicle,
             upper_attached=pkt.upper_attached,
             axial_drag_multiplier=srp_drag_mid,
-            cp_shift_m=srp_cp_mid,
+            cp_shift_m=srp_cp_mid + tr_cp_mid,
         )
         tau_model = np.asarray(ft.torque_body_nm, dtype=np.float64)
         if (
@@ -1427,6 +1664,37 @@ class CausalEstimator3D:
             tau_xy = 0.26 if self.sensor_config.gyro_noise_deg_s > 0.0 else 0.14
             tau_z = 0.10
             bounds = (120_000.0, 120_000.0, 12_000.0)
+        if self.gnc_v2.use_v65_smooth_gnc:
+            # L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
+            tau_xy_m = max(tau_xy, 0.16)
+            tau_z_m = max(tau_z, 0.30)
+            tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
+            l_meas = (
+                float(i_vec[0]) * float(om_b[0]),
+                float(i_vec[1]) * float(om_b[1]),
+                float(i_vec[2]) * float(om_b[2]),
+            )
+            if not self._has_mom_dob:
+                self._l_hat_body = np.array(
+                    [
+                        float(prev[2][0]) * float(prev[1][0]),
+                        float(prev[2][1]) * float(prev[1][1]),
+                        float(prev[2][2]) * float(prev[1][2]),
+                    ],
+                    dtype=np.float64,
+                )
+                self._has_mom_dob = True
+            gyro_v = (gyro_x, gyro_y, gyro_z)
+            for ax_i in range(3):
+                self._l_hat_body[ax_i] = float(self._l_hat_body[ax_i]) + dt * (
+                    float(tau_model[ax_i]) - gyro_v[ax_i] + float(self.torque_bias_body_nm[ax_i])
+                )
+                d_raw = (l_meas[ax_i] - float(self._l_hat_body[ax_i])) / tau_obs[ax_i]
+                d_clamped = max(-bounds[ax_i], min(bounds[ax_i], d_raw))
+                self.torque_bias_body_nm[ax_i] = d_clamped
+                if d_clamped != d_raw:
+                    self._l_hat_body[ax_i] = l_meas[ax_i] - tau_obs[ax_i] * d_clamped
+            return
         alphas = (
             1.0 - exp(-dt / tau_xy),
             1.0 - exp(-dt / tau_xy),
@@ -1445,6 +1713,10 @@ class CausalEstimator3D:
         """Clear stale pre-isolation torque bias & Matched-DOB SOS filter state on FDIR switch."""
         if reset_roll:
             self.torque_bias_body_nm[2] = 0.0
+            if self._has_mom_dob and self._prev_ang_sample is not None:
+                self._l_hat_body[2] = float(self._prev_ang_sample[2][2]) * float(
+                    self._prev_ang_sample[1][2]
+                )
             if self.vehicle.use_v60_core_physics:
                 # L10.2: Keep _prev_ang_sample intact so pitch/yaw DOB is never frozen on Fin-Jam!
                 return
@@ -1452,11 +1724,16 @@ class CausalEstimator3D:
             self.torque_bias_body_nm[0:2] = 0.0
             if self._csi_dob_torque_filter is not None:
                 self._csi_dob_torque_filter.reset((0.0, 0.0), upper_attached=upper_attached)
+            self._has_mom_dob = False
         self._prev_ang_sample = None
 
     def damp_roll_torque_bias(self, factor: float) -> None:
         """L10.2: Smoothly damp roll DOB bias without disturbing pitch/yaw DOB state."""
-        self.torque_bias_body_nm[2] *= max(0.0, min(1.0, float(factor)))
+        f = max(0.0, min(1.0, float(factor)))
+        self.torque_bias_body_nm[2] *= f
+        if self._has_mom_dob and self._prev_ang_sample is not None:
+            l_z = float(self._prev_ang_sample[2][2]) * float(self._prev_ang_sample[1][2])
+            self._l_hat_body[2] = l_z - (l_z - float(self._l_hat_body[2])) * f
 
     def reset_for_separation(
         self, p_new: NDArray[np.float64], v_new: NDArray[np.float64], time_s: float = 0.0
@@ -1489,5 +1766,6 @@ class CausalEstimator3D:
                 self._csi_dob_torque_filter.reset((0.0, 0.0), upper_attached=False)
         self.torque_bias_body_nm[:] = 0.0
         self._prev_ang_sample = None
+        self._has_mom_dob = False
         self._sep_time_s = time_s
         _ = quat_to_rotmat(self.q)

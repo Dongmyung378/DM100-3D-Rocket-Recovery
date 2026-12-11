@@ -171,6 +171,20 @@ public:
     bool sensor_fdir_plume_mitigated{false};
     int plume_mitigated_ticks_{0};
 
+    // v6.5.0 L8.3/L8.4 NIS monitor, 2-state Mass/Thrust-Scale KF, 4-band Wind/Rho & Momentum DOB
+    double last_gps_nis_{0.0};
+    double last_st_nis_{0.0};
+    int gps_chi2_rejects_{0};
+    int st_chi2_rejects_{0};
+    bool has_m_kf_{false};
+    double m_kf_kg_{0.0};
+    double p_m_kf_{400.0};
+    double thrust_scale_kf_{1.0};
+    std::array<Vec2, 4> wind_est_xy_4_{};
+    double rho_scale_est_{1.0};
+    bool has_mom_dob_{false};
+    Vec3 l_hat_body_{0.0, 0.0, 0.0};
+
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
     }
@@ -333,6 +347,9 @@ public:
     void reset_torque_bias_on_reconfig(bool upper_attached, bool reset_roll = false) noexcept {
         if (reset_roll) {
             torque_bias_body_nm[2] = 0.0;
+            if (has_mom_dob_ && has_prev_ang_) {
+                l_hat_body_[2] = prev_ang_.i_vec[2] * prev_ang_.om_b[2];
+            }
             if (vehicle.use_v60_core_physics) {
                 // L10.2: Keep has_prev_ang_ intact so pitch/yaw DOB is never frozen on Fin-Jam!
                 return;
@@ -343,12 +360,18 @@ public:
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, upper_attached ? 1 : 0);
             }
+            has_mom_dob_ = false;
         }
         has_prev_ang_ = false;
     }
 
     void damp_roll_torque_bias(double factor) noexcept {
-        torque_bias_body_nm[2] *= clamp_val(factor, 0.0, 1.0);
+        const double f = clamp_val(factor, 0.0, 1.0);
+        torque_bias_body_nm[2] *= f;
+        if (has_mom_dob_ && has_prev_ang_) {
+            const double l_z = prev_ang_.i_vec[2] * prev_ang_.om_b[2];
+            l_hat_body_[2] = l_z - (l_z - l_hat_body_[2]) * f;
+        }
     }
 
     void reset_for_separation(const Vec3& p_new, const Vec3& v_new, double time_s = 0.0) noexcept {
@@ -390,6 +413,7 @@ public:
         }
         torque_bias_body_nm = {0.0, 0.0, 0.0};
         has_prev_ang_ = false;
+        has_mom_dob_ = false;
         has_sep_time_ = true;
         sep_time_s_ = time_s;
     }
@@ -478,6 +502,24 @@ private:
         return {drag_mult, cp_shift};
     }
 
+    [[nodiscard]] double nominal_transonic_cp_shift_m(
+        double altitude_m, const Vec3& vel_enu, bool upper_attached, double time_s
+    ) const noexcept {
+        if (!gnc_v2.use_v65_smooth_gnc) return 0.0;
+        const Vec3 atm = forecast_atmo->at(altitude_m);
+        const double t_k = atm[0];
+        const Vec3 w = forecast_wind->at(altitude_m, time_s);
+        const Vec3 v_rel{vel_enu[0] - w[0], vel_enu[1] - w[1], vel_enu[2] - w[2]};
+        const double spd = norm3(v_rel);
+        if (spd <= 1.0) return 0.0;
+        const double mach = spd / std::sqrt(1.4 * kRAir * std::max(t_k, 150.0));
+        if (mach < 0.65 || mach > 1.65) return 0.0;
+        const double dm = (mach - 1.02) / 0.14;
+        const double env = std::exp(-(dm * dm));
+        // L6.3: Causal nominal transonic CP feedforward (0.85 m nominal design schedule)
+        return (upper_attached ? -1.0 : 0.55) * 0.85 * env;
+    }
+
     [[nodiscard]] Vec3 nominal_world_accel(
         const abi::TelemetryPacket3DCpp& pkt, const Vec4& q_wxyz, const Vec3& omega_b
     ) const noexcept {
@@ -487,6 +529,8 @@ private:
         const auto [srp_drag_mult, srp_cp_shift] = nominal_srp_terms(
             p[2], v, q_wxyz, thr_cl, pkt.upper_attached, pkt.measurement_time_s
         );
+        const double tr_cp =
+            nominal_transonic_cp_shift_m(p[2], v, pkt.upper_attached, pkt.measurement_time_s);
         const auto ft = forces::compute_forces_and_torques_3d(
             p[2],
             v,
@@ -508,7 +552,7 @@ private:
             1.0,
             {0.0, 0.0, 0.0},
             srp_drag_mult,
-            srp_cp_shift,
+            srp_cp_shift + tr_cp,
             {0.0, 0.0, 0.0}
         );
         double g_loc = 0.0;
@@ -607,16 +651,19 @@ private:
         return {gim, clamp_val(thr, 0.0, 1.0), fins};
     }
 
-    void joseph_update(
+    gnc::MekfJosephOut joseph_update(
         const double* h_mat,
         const double* r_mat,
         const double* y_innov,
         int m,
         double gain_scale = 1.0,
-        double ba_clip = 0.45
+        double ba_clip = 0.45,
+        bool mask_roll_schmidt = false,
+        double chi2_gate = 0.0
     ) noexcept {
         const auto out = gnc::mekf_joseph_update(
-            p, v, q, b_a, b_g, P, h_mat, r_mat, y_innov, m, gain_scale, ba_clip
+            p, v, q, b_a, b_g, P, h_mat, r_mat, y_innov, m, gain_scale, ba_clip,
+            mask_roll_schmidt, chi2_gate
         );
         p = out.p;
         v = out.v;
@@ -624,6 +671,7 @@ private:
         b_a = out.b_a;
         b_g = out.b_g;
         P = out.P;
+        return out;
     }
 
     void update_torque_bias_3d(
@@ -633,6 +681,7 @@ private:
         if (((!matched_dob) && pkt.upper_attached) || pkt.on_pad || pkt.touchdown_detected ||
             (has_sep_time_ && pkt.measurement_time_s < sep_time_s_ + 0.35)) {
             has_prev_ang_ = false;
+            has_mom_dob_ = false;
             torque_bias_body_nm = {0.0, 0.0, 0.0};
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, pkt.upper_attached ? 1 : 0);
@@ -720,8 +769,18 @@ private:
         const double fext_mid = 0.5 * (prev.fext + cur.fext);
         const double t_mid = 0.5 * (prev.t + pkt.measurement_time_s);
 
+        if (gnc_v2.use_v65_smooth_gnc && gnc_v2.use_v65_allocator) {
+            // L8.4: PWM RCS quantization awareness for sub-MIB deadband
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                const double lo_pwm = (ax < 2) ? 250.0 : 60.0;
+                const double w_pwm = smoothstep((std::abs(rcs_avg[ax]) - 0.5 * lo_pwm) / lo_pwm);
+                rcs_avg[ax] *= w_pwm;
+            }
+        }
         const auto [srp_drag_mid, srp_cp_mid] =
             nominal_srp_terms(p_mid[2], v_mid, q_mid, thr_mid, pkt.upper_attached, t_mid);
+        const double tr_cp_mid =
+            nominal_transonic_cp_shift_m(p_mid[2], v_mid, pkt.upper_attached, t_mid);
         const auto ft = forces::compute_forces_and_torques_3d(
             p_mid[2],
             v_mid,
@@ -743,7 +802,7 @@ private:
             1.0,
             {0.0, 0.0, 0.0},
             srp_drag_mid,
-            srp_cp_mid,
+            srp_cp_mid + tr_cp_mid,
             {0.0, 0.0, 0.0}
         );
         Vec3 tau_model = ft.torque_body_nm;
@@ -848,6 +907,32 @@ private:
             tau_xy = (sensor_config.gyro_noise_deg_s > 0.0) ? 0.26 : 0.14;
             tau_z = 0.10;
             bounds = {120'000.0, 120'000.0, 12'000.0};
+        }
+        if (gnc_v2.use_v65_smooth_gnc) {
+            // L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
+            const double tau_xy_m = std::max(tau_xy, 0.16);
+            const double tau_z_m = std::max(tau_z, 0.30);
+            const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
+            const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};
+            if (!has_mom_dob_) {
+                l_hat_body_ = {
+                    prev.i_vec[0] * prev.om_b[0],
+                    prev.i_vec[1] * prev.om_b[1],
+                    prev.i_vec[2] * prev.om_b[2],
+                };
+                has_mom_dob_ = true;
+            }
+            const Vec3 gyro_v{gyro_x, gyro_y, gyro_z};
+            for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {
+                l_hat_body_[ax_i] += dt * (tau_model[ax_i] - gyro_v[ax_i] + torque_bias_body_nm[ax_i]);
+                const double d_raw = (l_meas[ax_i] - l_hat_body_[ax_i]) / tau_obs[ax_i];
+                const double d_clamped = clamp_val(d_raw, -bounds[ax_i], bounds[ax_i]);
+                torque_bias_body_nm[ax_i] = d_clamped;
+                if (d_clamped != d_raw) {
+                    l_hat_body_[ax_i] = l_meas[ax_i] - tau_obs[ax_i] * d_clamped;
+                }
+            }
+            return;
         }
         const Vec3 alphas{
             1.0 - std::exp(-dt / tau_xy),
@@ -960,7 +1045,8 @@ private:
                     pkt.on_pad && pkt.upper_attached,
                     pkt.gps_valid,
                     sensor_config.gyro_noise_deg_s,
-                    gnc_v2.use_block2_margin_hardening
+                    gnc_v2.use_block2_margin_hardening,
+                    gnc_v2.use_v65_smooth_gnc
                 );
                 p = prop.p;
                 v = prop.v;
@@ -1032,10 +1118,12 @@ private:
                     }
 
                     if (allow_gps) {
-                        if (vehicle.use_v43_hoverslam_sep && gnc_v2.use_block2_margin_hardening &&
+                        const bool dec_roll_gps =
+                            vehicle.use_v43_hoverslam_sep && gnc_v2.use_block2_margin_hardening &&
                             (!pkt.upper_attached) &&
                             ((!gnc_v2.use_asds_landing) || vehicle.use_v50_full_thermo_tvc ||
-                             (pkt.engine_throttle > 0.01 && p[2] < 2500.0))) {
+                             (pkt.engine_throttle > 0.01 && p[2] < 2500.0));
+                        if (dec_roll_gps && (!gnc_v2.use_v65_smooth_gnc)) {
                             for (std::size_t r_idx : {std::size_t{8}, std::size_t{14}}) {
                                 for (std::size_t c_idx = 0; c_idx < 15; ++c_idx) {
                                     if (c_idx != 8 && c_idx != 14) {
@@ -1048,7 +1136,24 @@ private:
                         const double y_gps[6] = {
                             dp_inn[0], dp_inn[1], dp_inn[2], dv_inn[0], dv_inn[1], dv_inn[2]
                         };
-                        joseph_update(H_gps, R_gps, y_gps, 6, gain_scale, 0.45);
+                        const double gps_chi2 =
+                            (gnc_v2.use_v65_smooth_gnc && (!has_gps_reacq_start_) && (!pkt.on_pad))
+                                ? 22.46
+                                : 0.0;
+                        const auto g_out = joseph_update(
+                            H_gps,
+                            R_gps,
+                            y_gps,
+                            6,
+                            gain_scale,
+                            0.45,
+                            gnc_v2.use_v65_smooth_gnc && dec_roll_gps,
+                            gps_chi2
+                        );
+                        if (gnc_v2.use_v65_smooth_gnc) {
+                            last_gps_nis_ = g_out.nis;
+                            if (g_out.rejected) ++gps_chi2_rejects_;
+                        }
                     }
                 }
 
@@ -1068,7 +1173,13 @@ private:
                         dq_err = {-dq_err[0], -dq_err[1], -dq_err[2], -dq_err[3]};
                     }
                     const double y_att[3] = {2.0 * dq_err[1], 2.0 * dq_err[2], 2.0 * dq_err[3]};
-                    joseph_update(H_att, R_att_st, y_att, 3, 1.0, 0.45);
+                    const double st_chi2 = gnc_v2.use_v65_smooth_gnc ? 16.27 : 0.0;
+                    const auto st_out =
+                        joseph_update(H_att, R_att_st, y_att, 3, 1.0, 0.45, false, st_chi2);
+                    if (gnc_v2.use_v65_smooth_gnc) {
+                        last_st_nis_ = st_out.nis;
+                        if (st_out.rejected) ++st_chi2_rejects_;
+                    }
                 }
 
                 // 2b. Latch causal ASDS barge datalink packet when valid
@@ -1448,6 +1559,85 @@ private:
                         a_dist_world_[i] + a_lpf * (raw_d - a_dist_world_[i]), -4.5, 4.5
                     );
                 }
+                if (gnc_v2.use_v65_smooth_gnc) {
+                    // L8.4: 2-state Mass & Thrust-Scale KF + 4-band Altitude Wind & Density Estimator
+                    const double full_fl =
+                        vehicle.sea_level_thrust_n / std::max(vehicle.sea_level_isp_s * kG0, 1.0);
+                    const double flow_nom = clamp_val(pkt.engine_throttle, 0.0, 1.0) * full_fl;
+                    if (!has_m_kf_) {
+                        m_kf_kg_ = pkt.main_propellant_kg;
+                        p_m_kf_ = 400.0;
+                        thrust_scale_kf_ = 1.0;
+                        has_m_kf_ = true;
+                    } else {
+                        m_kf_kg_ = std::max(0.0, m_kf_kg_ - flow_nom * thrust_scale_kf_ * dt);
+                        p_m_kf_ += 16.0 * dt;
+                        const double r_gauge = 25.0 * 25.0;
+                        const double k_m = p_m_kf_ / (p_m_kf_ + r_gauge);
+                        m_kf_kg_ = clamp_val(
+                            m_kf_kg_ + k_m * (pkt.main_propellant_kg - m_kf_kg_),
+                            std::max(0.0, pkt.main_propellant_kg - 120.0),
+                            pkt.main_propellant_kg + 120.0
+                        );
+                        p_m_kf_ = (1.0 - k_m) * p_m_kf_;
+                    }
+                    const Vec3 atm_e = forecast_atmo->at(p[2]);
+                    const double p_e = atm_e[1], rho_e = atm_e[2];
+                    const Vec3 w_e = forecast_wind->at(p[2], pkt.measurement_time_s);
+                    const Vec3 v_rel_e{v[0] - w_e[0], v[1] - w_e[1], v[2] - w_e[2]};
+                    const double spd_e = norm3(v_rel_e);
+                    const double q_e = 0.5 * rho_e * spd_e * spd_e;
+                    if (q_e < 250.0 && pkt.engine_throttle > 0.25) {
+                        const double m_tot_kf =
+                            vehicle.booster_dry_mass_kg() + std::max(m_kf_kg_, 0.0) +
+                            std::max(pkt.rcs_propellant_kg, 0.0) +
+                            (pkt.upper_attached ? vehicle.upper_total_mass_kg : 0.0);
+                        const double t_nom_e =
+                            pkt.engine_throttle *
+                            (vehicle.sea_level_thrust_n +
+                             vehicle.nozzle_exit_area_m2 * (101'325.0 - p_e));
+                        const double a_pred_z = t_nom_e / std::max(m_tot_kf, 1.0);
+                        if (a_pred_z > 5.0) {
+                            const double meas_ratio =
+                                clamp_val((a_meas[2] - b_a[2]) / a_pred_z, 0.90, 1.10);
+                            const double a_ts = 1.0 - std::exp(-dt / 1.8);
+                            thrust_scale_kf_ = clamp_val(
+                                thrust_scale_kf_ + a_ts * (meas_ratio - thrust_scale_kf_),
+                                0.92,
+                                1.08
+                            );
+                        }
+                    } else if (q_e > 1'500.0 && pkt.engine_throttle < 0.02 && p[2] < 30'000.0) {
+                        const std::size_t band =
+                            (p[2] < 3'000.0) ? 0 : ((p[2] < 8'000.0) ? 1 : ((p[2] < 16'000.0) ? 2 : 3));
+                        const double a_w4 = 1.0 - std::exp(-dt / 1.5);
+                        const double m_e = std::max(nominal_mass(pkt), 1.0);
+                        const double s_ax = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                        const double a_drag_nom =
+                            (q_e * vehicle.axial_cd_descent * s_ax) / m_e;
+                        if (a_drag_nom > 1.5 && v[2] < -40.0) {
+                            const double r_meas =
+                                clamp_val(1.0 + a_dist_world_[2] / a_drag_nom, 0.75, 1.30);
+                            rho_scale_est_ += a_w4 * (r_meas - rho_scale_est_);
+                            const double k_w =
+                                std::max(spd_e, 40.0) / std::max(2.0 * a_drag_nom, 3.0);
+                            wind_est_xy_4_[band][0] = clamp_val(
+                                wind_est_xy_4_[band][0] +
+                                    a_w4 * (clamp_val(a_dist_world_[0] * k_w, -35.0, 35.0) -
+                                            wind_est_xy_4_[band][0]),
+                                -35.0,
+                                35.0
+                            );
+                            wind_est_xy_4_[band][1] = clamp_val(
+                                wind_est_xy_4_[band][1] +
+                                    a_w4 * (clamp_val(a_dist_world_[1] * k_w, -35.0, 35.0) -
+                                            wind_est_xy_4_[band][1]),
+                                -35.0,
+                                35.0
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -1498,7 +1688,9 @@ private:
         out.accel_bias_world_m_s2 = a_dist_world_;
         out.gyro_bias_body_rad_s = b_g;
         out.torque_bias_body_nm = torque_bias_body_nm;
-        out.main_propellant_kg = pkt.main_propellant_kg;
+        out.main_propellant_kg =
+            (gnc_v2.use_v65_smooth_gnc && has_m_kf_ && (!pkt.on_pad)) ? m_kf_kg_
+                                                                      : pkt.main_propellant_kg;
         out.rcs_propellant_kg = pkt.rcs_propellant_kg;
         out.gear_extension = pkt.gear_extension;
         out.fin_deflection_rad = act.fins;
@@ -1606,7 +1798,9 @@ private:
         out.accel_bias_world_m_s2 = b_a;
         out.gyro_bias_body_rad_s = b_g;
         out.torque_bias_body_nm = torque_bias_body_nm;
-        out.main_propellant_kg = pkt.main_propellant_kg;
+        out.main_propellant_kg =
+            (gnc_v2.use_v65_smooth_gnc && has_m_kf_ && (!pkt.on_pad)) ? m_kf_kg_
+                                                                      : pkt.main_propellant_kg;
         out.rcs_propellant_kg = pkt.rcs_propellant_kg;
         out.gear_extension = pkt.gear_extension;
         out.fin_deflection_rad = act.fins;

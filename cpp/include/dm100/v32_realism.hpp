@@ -923,4 +923,290 @@ public:
     }
 };
 
+// --- L2.1 + B19 + B20: 2-Tank LOX/CH4 Autogenous Pressurization, Boiloff Conservation,
+//     Slosh Collapse, Relief Valve, Common-Bulkhead Conduction & Post-Landing Passivation ---
+struct AutogenousPressOut {
+    double p_lox_pa{380'000.0};
+    double p_ch4_pa{375'000.0};
+    double t_liq_lox_k{90.8};
+    double t_liq_ch4_k{111.8};
+    double dm_liq_lox_net_kg{0.0};  // positive => lost from liquid (boiloff - condensation)
+    double dm_liq_ch4_net_kg{0.0};
+    double vented_kg{0.0};
+    bool passivation_active{false};
+};
+
+class AutogenousPressSystemCpp {
+public:
+    static constexpr double kRHe = 2'077.1;    // J/(kg*K)
+    static constexpr double kRO2 = 259.84;     // J/(kg*K)
+    static constexpr double kRCh4 = 518.28;    // J/(kg*K)
+    static constexpr double kPTargetLoxPa = 380'000.0;
+    static constexpr double kPTargetCh4Pa = 375'000.0;
+    static constexpr double kPMinCoastPa = 345'000.0;
+    static constexpr double kPReliefCrackPa = 415'000.0;
+    static constexpr double kPPassivationTargetPa = 150'000.0;
+
+    double p_lox_pa{380'000.0};
+    double p_ch4_pa{375'000.0};
+    double m_gox_kg{12.0};
+    double m_he_lox_kg{2.0};
+    double m_gch4_kg{6.0};
+    double t_ull_lox_k{235.0};
+    double t_ull_ch4_k{245.0};
+    double t_liq_lox_k{90.8};
+    double t_liq_ch4_k{111.8};
+    double m_copv_he_kg{38.0};
+    double total_vented_kg{0.0};
+    double total_boiloff_conserved_kg{0.0};
+    double peak_p_lox_bar{3.80};
+    double min_p_lox_bar{3.80};
+    double peak_p_ch4_bar{3.75};
+    double min_p_ch4_bar{3.75};
+    bool passivation_completed{false};
+
+    void reset(
+        double m_lox_init_kg,
+        double m_ch4_init_kg,
+        double v_lox_tank_m3,
+        double v_ch4_tank_m3,
+        double rho_lox = 1'141.0,
+        double rho_ch4 = 422.0
+    ) noexcept {
+        t_ull_lox_k = 235.0;
+        t_ull_ch4_k = 245.0;
+        t_liq_lox_k = 90.8;
+        t_liq_ch4_k = 111.8;
+        p_lox_pa = kPTargetLoxPa;
+        p_ch4_pa = kPTargetCh4Pa;
+        const double v_ul = std::max(1.2, v_lox_tank_m3 - m_lox_init_kg / std::max(rho_lox, 100.0));
+        const double v_uc = std::max(1.2, v_ch4_tank_m3 - m_ch4_init_kg / std::max(rho_ch4, 100.0));
+        // Initial pad ullage: 80% GOX + 20% He pressure share in LOX, 100% GCH4 in CH4
+        m_gox_kg = (0.80 * p_lox_pa * v_ul) / (kRO2 * t_ull_lox_k);
+        m_he_lox_kg = (0.20 * p_lox_pa * v_ul) / (kRHe * t_ull_lox_k);
+        m_gch4_kg = (p_ch4_pa * v_uc) / (kRCh4 * t_ull_ch4_k);
+        m_copv_he_kg = 38.0;
+        total_vented_kg = 0.0;
+        total_boiloff_conserved_kg = 0.0;
+        peak_p_lox_bar = p_lox_pa * 1e-5;
+        min_p_lox_bar = p_lox_pa * 1e-5;
+        peak_p_ch4_bar = p_ch4_pa * 1e-5;
+        min_p_ch4_bar = p_ch4_pa * 1e-5;
+        passivation_completed = false;
+    }
+
+    [[nodiscard]] AutogenousPressOut step(
+        double dt_s,
+        double m_lox_kg,
+        double m_ch4_kg,
+        double v_lox_tank_m3,
+        double v_ch4_tank_m3,
+        double rho_lox,
+        double rho_ch4,
+        double tank_radius_m,
+        double delivered_flow_kg_s,
+        double tank_wall_temp_k,
+        double slosh_lox_amp_m,
+        double slosh_ch4_amp_m,
+        bool on_pad,
+        bool touchdown_detected,
+        double t_since_touchdown_s
+    ) noexcept {
+        if (on_pad) {
+            return {p_lox_pa, p_ch4_pa, t_liq_lox_k, t_liq_ch4_k, 0.0, 0.0, 0.0, false};
+        }
+        const double r_l = std::max(100.0, rho_lox);
+        const double r_c = std::max(100.0, rho_ch4);
+        const double v_ul = std::max(1.2, v_lox_tank_m3 - std::max(0.0, m_lox_kg) / r_l);
+        const double v_uc = std::max(1.2, v_ch4_tank_m3 - std::max(0.0, m_ch4_kg) / r_c);
+        const double r_tk = std::max(0.5, tank_radius_m);
+
+        // 1. Common-bulkhead conductive heat transfer (CH4 ~112 K -> LOX ~91 K)
+        const double a_cb = kPi * r_tk * r_tk * 1.15;
+        const double q_cb_w = 18.0 * a_cb * (t_liq_ch4_k - t_liq_lox_k);
+        if (m_lox_kg > 20.0) {
+            t_liq_lox_k = clamp_val(
+                t_liq_lox_k + (q_cb_w * dt_s) / (std::max(m_lox_kg, 50.0) * 1'699.0), 86.0, 99.0
+            );
+        }
+        if (m_ch4_kg > 10.0) {
+            t_liq_ch4_k = clamp_val(
+                t_liq_ch4_k - (q_cb_w * dt_s) / (std::max(m_ch4_kg, 30.0) * 3'480.0), 104.0, 120.0
+            );
+        }
+
+        // 2. Exact boiloff mass conservation (wall heat leak -> vapor mass added to ullage!)
+        const double f_l = clamp_val(m_lox_kg / 54'000.0, 0.0, 1.0);
+        const double f_c = clamp_val(m_ch4_kg / 15'200.0, 0.0, 1.0);
+        const double q_wl = 1.65 * (112.0 * f_l) * std::max(0.0, tank_wall_temp_k - t_liq_lox_k);
+        const double q_wc = 1.65 * (79.8 * f_c) * std::max(0.0, tank_wall_temp_k - t_liq_ch4_k);
+        const double dm_boil_l =
+            (m_lox_kg > 12.0) ? std::min(m_lox_kg - 12.0, (q_wl / 213'000.0) * dt_s) : 0.0;
+        const double dm_boil_c =
+            (m_ch4_kg > 6.0) ? std::min(m_ch4_kg - 6.0, (q_wc / 510'000.0) * dt_s) : 0.0;
+        total_boiloff_conserved_kg += dm_boil_l + dm_boil_c;
+
+        // 3. Slosh interface condensation collapse (exact mass conservation back to liquid)
+        const double sl_l_frac = clamp_val(slosh_lox_amp_m / r_tk, 0.0, 1.0);
+        const double sl_c_frac = clamp_val(slosh_ch4_amp_m / r_tk, 0.0, 1.0);
+        const double dm_cond_l =
+            std::min(0.25 * m_gox_kg, 0.045 * sl_l_frac * m_gox_kg *
+                                          clamp_val((t_ull_lox_k - t_liq_lox_k) / t_ull_lox_k, 0.0, 1.0) *
+                                          dt_s);
+        const double dm_cond_c =
+            std::min(0.25 * m_gch4_kg, 0.035 * sl_c_frac * m_gch4_kg *
+                                           clamp_val((t_ull_ch4_k - t_liq_ch4_k) / t_ull_ch4_k, 0.0, 1.0) *
+                                           dt_s);
+
+        m_gox_kg = std::max(0.05, m_gox_kg + dm_boil_l - dm_cond_l);
+        m_gch4_kg = std::max(0.05, m_gch4_kg + dm_boil_c - dm_cond_c);
+
+        // 4. Current tank pressures & ullage expansion/wall thermal relaxation
+        const double dv_l = std::max(0.0, delivered_flow_kg_s * (3.6 / 4.6)) / r_l;
+        const double dv_c = std::max(0.0, delivered_flow_kg_s * (1.0 / 4.6)) / r_c;
+        const double t_eq_l = 0.30 * clamp_val(tank_wall_temp_k, 180.0, 700.0) + 0.70 * t_liq_lox_k;
+        const double t_eq_c = 0.30 * clamp_val(tank_wall_temp_k, 180.0, 700.0) + 0.70 * t_liq_ch4_k;
+        const double dt_ul = clamp_val(
+            -((0.38 * t_ull_lox_k) / v_ul) * dv_l + (t_eq_l - t_ull_lox_k) / 40.0, -28.0, 28.0
+        );
+        const double dt_uc = clamp_val(
+            -((0.30 * t_ull_ch4_k) / v_uc) * dv_c + (t_eq_c - t_ull_ch4_k) / 40.0, -28.0, 28.0
+        );
+        t_ull_lox_k = clamp_val(t_ull_lox_k + dt_ul * dt_s, 175.0, 345.0);
+        t_ull_ch4_k = clamp_val(t_ull_ch4_k + dt_uc * dt_s, 185.0, 355.0);
+
+        p_lox_pa = (m_gox_kg * kRO2 + m_he_lox_kg * kRHe) * t_ull_lox_k / v_ul;
+        p_ch4_pa = (m_gch4_kg * kRCh4) * t_ull_ch4_k / v_uc;
+
+        // 5. Active Autogenous Pressurization (B19: 3.2..4.2 bar) OR Post-Landing Passivation (B20)
+        const bool passiv = touchdown_detected && (t_since_touchdown_s >= 1.0);
+        double dm_vent = 0.0;
+        if (passiv) {
+            // B20: Smooth T+1..5 s autonomous tank vent & purge down to 1.50 bar
+            const double ramp = clamp_val((t_since_touchdown_s - 1.0) / 0.5, 0.0, 1.0);
+            if (p_lox_pa > kPPassivationTargetPa) {
+                const double frac_v = clamp_val(
+                    ramp * 0.65 * (p_lox_pa - kPPassivationTargetPa) / std::max(p_lox_pa, 50'000.0) *
+                        dt_s * 1.4,
+                    0.0,
+                    0.25
+                );
+                const double dv_gox = m_gox_kg * frac_v;
+                const double dv_he = m_he_lox_kg * frac_v;
+                m_gox_kg = std::max(0.05, m_gox_kg - dv_gox);
+                m_he_lox_kg = std::max(0.01, m_he_lox_kg - dv_he);
+                dm_vent += dv_gox + dv_he;
+            }
+            if (p_ch4_pa > kPPassivationTargetPa) {
+                const double frac_v = clamp_val(
+                    ramp * 0.65 * (p_ch4_pa - kPPassivationTargetPa) / std::max(p_ch4_pa, 50'000.0) *
+                        dt_s * 1.4,
+                    0.0,
+                    0.25
+                );
+                const double dv_gc = m_gch4_kg * frac_v;
+                m_gch4_kg = std::max(0.05, m_gch4_kg - dv_gc);
+                dm_vent += dv_gc;
+            }
+        } else if (!touchdown_detected) {
+            const bool engines_lit = delivered_flow_kg_s > 5.0;
+            if (engines_lit) {
+                // Autogenous GOX (360 K) & GCH4 (380 K) heat-exchanger tap regulation -> 3.80/3.75 bar
+                const double err_l = kPTargetLoxPa - p_lox_pa;
+                const double dm_gox_ff = (kPTargetLoxPa * dv_l) / (kRO2 * 360.0);
+                const double dm_gox_fb = (err_l > 0.0) ? ((err_l * v_ul) / (kRO2 * 360.0 * 0.45)) : 0.0;
+                const double dm_gox_in = clamp_val(dm_gox_ff + dm_gox_fb, 0.0, 22.0) * dt_s;
+                if (dm_gox_in > 0.0) {
+                    const double m_tot_l = m_gox_kg + dm_gox_in;
+                    t_ull_lox_k = clamp_val(
+                        (m_gox_kg * t_ull_lox_k + dm_gox_in * 360.0) / m_tot_l, 175.0, 345.0
+                    );
+                    m_gox_kg = m_tot_l;
+                }
+                const double err_c = kPTargetCh4Pa - p_ch4_pa;
+                const double dm_gc_ff = (kPTargetCh4Pa * dv_c) / (kRCh4 * 380.0);
+                const double dm_gc_fb = (err_c > 0.0) ? ((err_c * v_uc) / (kRCh4 * 380.0 * 0.45)) : 0.0;
+                const double dm_gc_in = clamp_val(dm_gc_ff + dm_gc_fb, 0.0, 14.0) * dt_s;
+                if (dm_gc_in > 0.0) {
+                    const double m_tot_c = m_gch4_kg + dm_gc_in;
+                    t_ull_ch4_k = clamp_val(
+                        (m_gch4_kg * t_ull_ch4_k + dm_gc_in * 380.0) / m_tot_c, 185.0, 355.0
+                    );
+                    m_gch4_kg = m_tot_c;
+                }
+            } else {
+                // Coast/flip: adiabatic COPV He makeup keeps both tanks >= 3.45 bar against slosh collapse
+                if (p_lox_pa < kPMinCoastPa && m_copv_he_kg > 0.2) {
+                    const double dm_he = std::min(
+                        m_copv_he_kg - 0.2,
+                        clamp_val((kPMinCoastPa - p_lox_pa) * v_ul / (kRHe * 260.0 * 0.65), 0.0, 1.8) *
+                            dt_s
+                    );
+                    m_he_lox_kg += dm_he;
+                    m_copv_he_kg -= dm_he;
+                }
+                if (p_ch4_pa < (kPMinCoastPa - 5'000.0) && m_copv_he_kg > 0.2) {
+                    const double dm_eq = std::min(
+                        m_copv_he_kg - 0.2,
+                        clamp_val(
+                            ((kPMinCoastPa - 5'000.0) - p_ch4_pa) * v_uc / (kRCh4 * 260.0 * 0.65),
+                            0.0,
+                            1.5
+                        ) * dt_s
+                    );
+                    m_gch4_kg += dm_eq;
+                    m_copv_he_kg = std::max(0.2, m_copv_he_kg - 0.25 * dm_eq);
+                }
+            }
+        }
+
+        // Recompute pressures and apply proportional overpressure relief valve (> 4.15 bar)
+        p_lox_pa = (m_gox_kg * kRO2 + m_he_lox_kg * kRHe) * t_ull_lox_k / v_ul;
+        p_ch4_pa = (m_gch4_kg * kRCh4) * t_ull_ch4_k / v_uc;
+        if (p_lox_pa > kPReliefCrackPa) {
+            const double frac_r = clamp_val(
+                2.8 * (p_lox_pa - kPReliefCrackPa) / p_lox_pa * dt_s, 0.0, 0.30
+            );
+            const double dv_l_g = m_gox_kg * frac_r;
+            const double dv_l_h = m_he_lox_kg * frac_r;
+            m_gox_kg = std::max(0.05, m_gox_kg - dv_l_g);
+            m_he_lox_kg = std::max(0.01, m_he_lox_kg - dv_l_h);
+            dm_vent += dv_l_g + dv_l_h;
+            p_lox_pa = (m_gox_kg * kRO2 + m_he_lox_kg * kRHe) * t_ull_lox_k / v_ul;
+        }
+        if (p_ch4_pa > kPReliefCrackPa) {
+            const double frac_r = clamp_val(
+                2.8 * (p_ch4_pa - kPReliefCrackPa) / p_ch4_pa * dt_s, 0.0, 0.30
+            );
+            const double dv_c_g = m_gch4_kg * frac_r;
+            m_gch4_kg = std::max(0.05, m_gch4_kg - dv_c_g);
+            dm_vent += dv_c_g;
+            p_ch4_pa = (m_gch4_kg * kRCh4) * t_ull_ch4_k / v_uc;
+        }
+        total_vented_kg += dm_vent;
+
+        const double pl_bar = p_lox_pa * 1e-5;
+        const double pc_bar = p_ch4_pa * 1e-5;
+        if (!passiv) {
+            if (pl_bar > peak_p_lox_bar) peak_p_lox_bar = pl_bar;
+            if (pl_bar < min_p_lox_bar) min_p_lox_bar = pl_bar;
+            if (pc_bar > peak_p_ch4_bar) peak_p_ch4_bar = pc_bar;
+            if (pc_bar < min_p_ch4_bar) min_p_ch4_bar = pc_bar;
+        }
+        if (passiv && pl_bar <= 1.65 && pc_bar <= 1.65) {
+            passivation_completed = true;
+        }
+        return {
+            p_lox_pa,
+            p_ch4_pa,
+            t_liq_lox_k,
+            t_liq_ch4_k,
+            dm_boil_l - dm_cond_l,
+            dm_boil_c - dm_cond_c,
+            dm_vent,
+            passiv,
+        };
+    }
+};
+
 }  // namespace dm100::v32

@@ -330,6 +330,8 @@ inline constexpr std::uint32_t kInitUseNativeCppMpc = 1u << 20;
 inline constexpr std::uint32_t kInitUse3RateAvionics = 1u << 21;
 inline constexpr std::uint32_t kInitUseV65Allocator = 1u << 22;
 inline constexpr std::uint32_t kInitUseV65NumHardening = 1u << 23;
+inline constexpr std::uint32_t kInitUseV65ThermoProp = 1u << 24;
+inline constexpr std::uint32_t kInitUseV65SmoothGnc = 1u << 25;
 
 // Actuator bool_flags bit assignments
 inline constexpr std::uint32_t kActDeployFins = 1u << 0;

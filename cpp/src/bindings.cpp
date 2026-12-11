@@ -1211,7 +1211,8 @@ NB_MODULE(_dm100_cpp, m) {
            bool on_pad_upper,
            bool gps_valid,
            double gyro_noise_deg_s,
-           bool decouple_roll_accel) {
+           bool decouple_roll_accel,
+           bool use_v65_rk2) {
             const auto out = gnc::mekf_strapdown_propagate(
                 read_vec<3>(p),
                 read_vec<3>(v),
@@ -1229,7 +1230,8 @@ NB_MODULE(_dm100_cpp, m) {
                 on_pad_upper,
                 gps_valid,
                 gyro_noise_deg_s,
-                decouple_roll_accel
+                decouple_roll_accel,
+                use_v65_rk2
             );
             return std::make_tuple(to_np3(out.p), to_np3(out.v), to_np4(out.q), to_np15x15(out.P));
         },
@@ -1249,7 +1251,8 @@ NB_MODULE(_dm100_cpp, m) {
         nb::arg("on_pad_upper"),
         nb::arg("gps_valid"),
         nb::arg("gyro_noise_deg_s"),
-        nb::arg("decouple_roll_accel") = false
+        nb::arg("decouple_roll_accel") = false,
+        nb::arg("use_v65_rk2") = false
     );
 
     m.def("mekf_v1_propagate_cov", [](nb::handle P, nb::handle om_corr, double dt) {
@@ -1268,7 +1271,9 @@ NB_MODULE(_dm100_cpp, m) {
            nb::ndarray<const double, nb::c_contig, nb::device::cpu> R,
            nb::ndarray<const double, nb::c_contig, nb::device::cpu> y,
            double gain_scale,
-           double ba_clip) {
+           double ba_clip,
+           bool mask_roll_schmidt,
+           double chi2_gate) {
             const int m_dim = static_cast<int>(y.size());
             const auto out = gnc::mekf_joseph_update(
                 read_vec<3>(p),
@@ -1282,7 +1287,9 @@ NB_MODULE(_dm100_cpp, m) {
                 y.data(),
                 m_dim,
                 gain_scale,
-                ba_clip
+                ba_clip,
+                mask_roll_schmidt,
+                chi2_gate
             );
             return std::make_tuple(
                 to_np3(out.p),
@@ -1292,7 +1299,20 @@ NB_MODULE(_dm100_cpp, m) {
                 to_np3(out.b_g),
                 to_np15x15(out.P)
             );
-        }
+        },
+        nb::arg("p"),
+        nb::arg("v"),
+        nb::arg("q"),
+        nb::arg("b_a"),
+        nb::arg("b_g"),
+        nb::arg("P"),
+        nb::arg("H"),
+        nb::arg("R"),
+        nb::arg("y"),
+        nb::arg("gain_scale") = 1.0,
+        nb::arg("ba_clip") = 0.45,
+        nb::arg("mask_roll_schmidt") = false,
+        nb::arg("chi2_gate") = 0.0
     );
 
     m.def(
@@ -1344,7 +1364,9 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("use_srp_iip_feedforward", &gnc::TrajectoryPredParams::use_srp_iip_feedforward)
         .def_rw("srp_nominal_eta", &gnc::TrajectoryPredParams::srp_nominal_eta)
         .def_rw("use_structural_filter", &gnc::TrajectoryPredParams::use_structural_filter)
-        .def_rw("use_v60_core_physics", &gnc::TrajectoryPredParams::use_v60_core_physics);
+        .def_rw("use_v60_core_physics", &gnc::TrajectoryPredParams::use_v60_core_physics)
+        .def_rw("use_v65_rk2", &gnc::TrajectoryPredParams::use_v65_rk2)
+        .def_rw("boostback_engines", &gnc::TrajectoryPredParams::boostback_engines);
 
     m.def(
         "predict_unpowered_peak_q_3d",

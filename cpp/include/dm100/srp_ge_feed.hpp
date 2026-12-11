@@ -187,6 +187,60 @@ struct PropellantUtilizationOut {
     };
 }
 
+// --- L1.3: Hydrostatic + Antoine Cryogenic Vapor-Pressure NPSHa Cavitation Margin ---
+struct NpshaOut {
+    double npsha_m{25.0};
+    double vapor_pressure_pa{101'325.0};
+    double cavitation_margin_m{18.5};
+    bool cavitating{false};
+};
+
+[[nodiscard]] inline NpshaOut compute_npsha_3d(
+    double tank_pressure_pa,
+    double liquid_temp_k,
+    double liquid_mass_kg,
+    double liquid_density_kg_m3,
+    double tank_inner_radius_m,
+    double dome_depth_m,
+    double axial_accel_m_s2,
+    double line_flow_kg_s,
+    bool is_lox
+) noexcept {
+    const double rho = std::max(100.0, liquid_density_kg_m3);
+    const double t_k = clamp_val(liquid_temp_k, 65.0, 145.0);
+    // Antoine-calibrated saturation vapor pressure (LOX NBP=90.2 K, CH4 NBP=111.7 K)
+    const double t_nbp = is_lox ? 90.2 : 111.7;
+    const double a_ant = is_lox ? 7.85 : 8.10;
+    const double p_vap = 101'325.0 * std::exp(clamp_val(a_ant * (1.0 - t_nbp / t_k), -8.0, 3.5));
+
+    const double area = kPi * tank_inner_radius_m * tank_inner_radius_m;
+    const double v_dome = (2.0 / 3.0) * area * std::max(0.0, dome_depth_m);
+    const double v_liq = std::max(0.0, liquid_mass_kg) / rho;
+    double h_liq = 0.0;
+    if (dome_depth_m <= 1e-9) {
+        h_liq = v_liq / std::max(area, 1e-6);
+    } else if (v_liq <= v_dome) {
+        const double w = clamp_val(v_liq / std::max(v_dome, 1e-9), 0.0, 1.0);
+        const double eta = clamp_val(
+            1.0 + 2.0 * std::cos((2.0 * kPi - std::acos(clamp_val(1.0 - w, -1.0, 1.0))) / 3.0),
+            0.0,
+            1.0
+        );
+        h_liq = eta * dome_depth_m;
+    } else {
+        h_liq = dome_depth_m + (v_liq - v_dome) / std::max(area, 1e-6);
+    }
+
+    const double a_ax = std::max(0.0, axial_accel_m_s2);
+    const double k_line = is_lox ? 0.12 : 0.95;
+    const double dp_line = k_line * line_flow_kg_s * line_flow_kg_s;
+    const double p_inlet = tank_pressure_pa + rho * a_ax * h_liq - dp_line;
+    const double npsha_m = (p_inlet - p_vap) / (rho * kG0);
+    constexpr double kNpshrM = 6.5;  // Inducer required NPSHr
+    const double margin_m = npsha_m - kNpshrM;
+    return {npsha_m, p_vap, margin_m, (line_flow_kg_s > 2.0) && (margin_m < 0.0)};
+}
+
 // --- Ground Effect 3D ---
 struct GroundEffectOut {
     Vec3 force_world_n;

@@ -128,6 +128,8 @@ class EngineClusterFaultModel3D:
         self._rng = np.random.default_rng(ss)
 
         self.engine_throttles = np.zeros(7, dtype=np.float64)
+        self._pump_spool_7 = np.zeros(7, dtype=np.float64)
+        self._manifold_tail_7 = np.zeros(7, dtype=np.float64)
         self.engine_failed = [False] * 7
         self._eng_cmd_on_time: list[float | None] = [None] * 7
         self._eng_ign_pulse_start: list[float | None] = [None] * 7
@@ -192,6 +194,7 @@ class EngineClusterFaultModel3D:
         main_prop_kg: float,
         touchdown_detected: bool,
         body_offset_body_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        use_v65_thermo_prop: bool = False,
     ) -> ClusterStepOutput3D:
         """Advance 7 individual engine throttles, side-loads, and asymmetric EO moments."""
         s = self.settings
@@ -241,6 +244,10 @@ class EngineClusterFaultModel3D:
         tau_fail = max(float(s.engine_out_spindown_tau_s), 0.05)
         alpha_nom = 1.0 - exp(-dt_s / tau_nom)
         alpha_fail = 1.0 - exp(-dt_s / tau_fail)
+        alpha_up = 1.0 - exp(-dt_s / max(tau_nom, 0.045))
+        alpha_dn = 1.0 - exp(-dt_s / max(tau_nom * 1.65, 0.075))
+        alpha_ch = 1.0 - exp(-dt_s / 0.025)
+        decay_tail = exp(-dt_s / 0.15)
         min_ign = min(s.engine_ign_delay_s_7)
 
         n_new_ign = sum(1 for j in range(7) if mask[j] and not self._prev_mask[j])
@@ -253,6 +260,10 @@ class EngineClusterFaultModel3D:
                 self._eng_ign_pulse_start[i] = None
                 self._eng_ign_batch_n[i] = max(1, n_new_ign)
             elif not mask[i]:
+                if use_v65_thermo_prop and self._prev_mask[i] and (not self.engine_failed[i]):
+                    self._manifold_tail_7[i] = max(
+                        self._manifold_tail_7[i], 0.08 * self.engine_throttles[i]
+                    )
                 self._eng_cmd_on_time[i] = None
                 self._eng_ign_pulse_start[i] = None
                 self._eng_ign_batch_n[i] = 1
@@ -260,6 +271,8 @@ class EngineClusterFaultModel3D:
             if self.engine_failed[i]:
                 # Realistic turbopump spindown to zero thrust
                 self.engine_throttles[i] += (0.0 - self.engine_throttles[i]) * alpha_fail
+                self._pump_spool_7[i] = self.engine_throttles[i]
+                self._manifold_tail_7[i] = 0.0
                 if self.engine_throttles[i] < 1e-5:
                     self.engine_throttles[i] = 0.0
             elif mask[i]:
@@ -267,16 +280,38 @@ class EngineClusterFaultModel3D:
                 if t_start is None or time_s >= t_start - 1e-9:
                     if self._eng_ign_pulse_start[i] is None and self.engine_throttles[i] < 0.05:
                         self._eng_ign_pulse_start[i] = time_s
-                    self.engine_throttles[i] += (cmd_per[i] - self.engine_throttles[i]) * alpha_nom
+                    if use_v65_thermo_prop:
+                        a_sp = alpha_up if cmd_per[i] >= self._pump_spool_7[i] else alpha_dn
+                        self._pump_spool_7[i] += (cmd_per[i] - self._pump_spool_7[i]) * a_sp
+                        self._manifold_tail_7[i] *= decay_tail
+                        self.engine_throttles[i] += (
+                            self._pump_spool_7[i] - self.engine_throttles[i]
+                        ) * alpha_ch
+                    else:
+                        self.engine_throttles[i] += (
+                            cmd_per[i] - self.engine_throttles[i]
+                        ) * alpha_nom
             else:
-                self.engine_throttles[i] += (0.0 - self.engine_throttles[i]) * alpha_nom
-                if self.engine_throttles[i] < 1e-6:
-                    self.engine_throttles[i] = 0.0
+                if use_v65_thermo_prop:
+                    self._pump_spool_7[i] += (0.0 - self._pump_spool_7[i]) * alpha_dn
+                    self._manifold_tail_7[i] *= decay_tail
+                    target_i = max(float(self._pump_spool_7[i]), float(self._manifold_tail_7[i]))
+                    self.engine_throttles[i] += (target_i - self.engine_throttles[i]) * alpha_ch
+                    if self.engine_throttles[i] < 1e-5 and self._pump_spool_7[i] < 1e-5:
+                        self.engine_throttles[i] = 0.0
+                        self._pump_spool_7[i] = 0.0
+                        self._manifold_tail_7[i] = 0.0
+                else:
+                    self.engine_throttles[i] += (0.0 - self.engine_throttles[i]) * alpha_nom
+                    if self.engine_throttles[i] < 1e-6:
+                        self.engine_throttles[i] = 0.0
 
             self._prev_mask[i] = mask[i]
 
         if main_prop_kg <= 0.0 or touchdown_detected:
             self.engine_throttles[:] = 0.0
+            self._pump_spool_7[:] = 0.0
+            self._manifold_tail_7[:] = 0.0
 
         # 4. Compute exact per-engine thrust, flow, asymmetric CG moment, and side-load pulse
         full_t_7, full_flow_7 = compute_engine_thrust_3d(

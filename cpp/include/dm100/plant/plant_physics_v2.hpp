@@ -308,6 +308,8 @@ public:
 
     std::array<bool, 8> phase_seen_{};
     std::array<double, 8> phase_entry_time_{};
+    std::array<double, 7> pump_spool_7_{};
+    std::array<double, 7> manifold_tail_7_{};
     bool has_eo_triggered{false};
     double engine_out_triggered_time_s{0.0};
     bool has_fj_triggered{false};
@@ -387,7 +389,8 @@ public:
         double delivered_ratio,
         double main_prop_kg,
         bool touchdown_detected,
-        const Vec3& body_offset_body_m
+        const Vec3& body_offset_body_m,
+        bool use_v65_thermo_prop = false
     ) noexcept {
         record_phase(phase, time_s);
         const auto& s = settings;
@@ -435,6 +438,11 @@ public:
         const double tau_fail = std::max(s.engine_out_spindown_tau_s, 0.05);
         const double alpha_nom = 1.0 - std::exp(-dt_s / tau_nom);
         const double alpha_fail = 1.0 - std::exp(-dt_s / tau_fail);
+        // L1.3: 2-state asymmetric turbopump spool + 0.15 s manifold tailoff
+        const double alpha_up = 1.0 - std::exp(-dt_s / std::max(tau_nom, 0.045));
+        const double alpha_dn = 1.0 - std::exp(-dt_s / std::max(tau_nom * 1.65, 0.075));
+        const double alpha_ch = 1.0 - std::exp(-dt_s / 0.025);
+        const double decay_tail = std::exp(-dt_s / 0.15);
         double min_ign = s.engine_ign_delay_s_7[0];
         for (std::size_t i = 1; i < 7; ++i) min_ign = std::min(min_ign, s.engine_ign_delay_s_7[i]);
 
@@ -450,6 +458,9 @@ public:
                 has_ign_pulse_start_[i] = false;
                 eng_ign_batch_n_[i] = std::max(1, n_new_ign);
             } else if (!mask[i]) {
+                if (use_v65_thermo_prop && prev_mask_[i] && (!engine_failed[i])) {
+                    manifold_tail_7_[i] = std::max(manifold_tail_7_[i], 0.08 * engine_throttles[i]);
+                }
                 has_cmd_on_time_[i] = false;
                 has_ign_pulse_start_[i] = false;
                 eng_ign_batch_n_[i] = 1;
@@ -457,6 +468,8 @@ public:
 
             if (engine_failed[i]) {
                 engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_fail;
+                pump_spool_7_[i] = engine_throttles[i];
+                manifold_tail_7_[i] = 0.0;
                 if (engine_throttles[i] < 1e-5) engine_throttles[i] = 0.0;
             } else if (mask[i]) {
                 if (!has_cmd_on_time_[i] || time_s >= eng_cmd_on_time_[i] - 1e-9) {
@@ -464,17 +477,39 @@ public:
                         has_ign_pulse_start_[i] = true;
                         eng_ign_pulse_start_[i] = time_s;
                     }
-                    engine_throttles[i] += (cmd_per[i] - engine_throttles[i]) * alpha_nom;
+                    if (use_v65_thermo_prop) {
+                        const double a_sp =
+                            (cmd_per[i] >= pump_spool_7_[i]) ? alpha_up : alpha_dn;
+                        pump_spool_7_[i] += (cmd_per[i] - pump_spool_7_[i]) * a_sp;
+                        manifold_tail_7_[i] *= decay_tail;
+                        engine_throttles[i] += (pump_spool_7_[i] - engine_throttles[i]) * alpha_ch;
+                    } else {
+                        engine_throttles[i] += (cmd_per[i] - engine_throttles[i]) * alpha_nom;
+                    }
                 }
             } else {
-                engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_nom;
-                if (engine_throttles[i] < 1e-6) engine_throttles[i] = 0.0;
+                if (use_v65_thermo_prop) {
+                    pump_spool_7_[i] += (0.0 - pump_spool_7_[i]) * alpha_dn;
+                    manifold_tail_7_[i] *= decay_tail;
+                    const double target_i = std::max(pump_spool_7_[i], manifold_tail_7_[i]);
+                    engine_throttles[i] += (target_i - engine_throttles[i]) * alpha_ch;
+                    if (engine_throttles[i] < 1e-5 && pump_spool_7_[i] < 1e-5) {
+                        engine_throttles[i] = 0.0;
+                        pump_spool_7_[i] = 0.0;
+                        manifold_tail_7_[i] = 0.0;
+                    }
+                } else {
+                    engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_nom;
+                    if (engine_throttles[i] < 1e-6) engine_throttles[i] = 0.0;
+                }
             }
             prev_mask_[i] = mask[i];
         }
 
         if (main_prop_kg <= 0.0 || touchdown_detected) {
             engine_throttles = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            pump_spool_7_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            manifold_tail_7_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         }
 
         const double full_t_7 =

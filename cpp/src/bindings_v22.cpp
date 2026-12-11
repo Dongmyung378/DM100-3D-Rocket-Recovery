@@ -290,6 +290,8 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_3rate_avionics = nb::cast<bool>(gv2_obj.attr("use_3rate_avionics"));
     g.use_v65_allocator = nb::cast<bool>(gv2_obj.attr("use_v65_allocator"));
     g.use_v65_numerical_hardening = nb::cast<bool>(gv2_obj.attr("use_v65_numerical_hardening"));
+    g.use_v65_thermo_prop = nb::cast<bool>(gv2_obj.attr("use_v65_thermo_prop"));
+    g.use_v65_smooth_gnc = nb::cast<bool>(gv2_obj.attr("use_v65_smooth_gnc"));
     return g;
 }
 
@@ -821,6 +823,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::cast<double>(pv2.attr("chopstick_capture_radius_m"));
     runner.flags.use_3rate_avionics = gnc_v2.use_3rate_avionics;
     runner.flags.use_v65_numerical_hardening = gnc_v2.use_v65_numerical_hardening;
+    runner.flags.use_v65_thermo_prop = gnc_v2.use_v65_thermo_prop;
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1320,6 +1323,16 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("peak_plasma_freq_ghz") = r.peak_plasma_freq_ghz;
     plant_obj.attr("peak_s2_plume_heat_w_m2") = r.peak_s2_plume_heat_w_m2;
     plant_obj.attr("min_ground_rho_ratio") = r.min_ground_rho_ratio;
+    plant_obj.attr("peak_p_lox_bar") = r.peak_p_lox_bar;
+    plant_obj.attr("min_p_lox_bar") = r.min_p_lox_bar;
+    plant_obj.attr("peak_p_ch4_bar") = r.peak_p_ch4_bar;
+    plant_obj.attr("min_p_ch4_bar") = r.min_p_ch4_bar;
+    plant_obj.attr("final_p_lox_bar") = r.final_p_lox_bar;
+    plant_obj.attr("final_p_ch4_bar") = r.final_p_ch4_bar;
+    plant_obj.attr("min_npsha_m") = r.min_npsha_m;
+    plant_obj.attr("cavitation_events") = r.cavitation_events;
+    plant_obj.attr("total_vented_kg") = r.total_vented_kg;
+    plant_obj.attr("passivation_completed") = r.passivation_completed;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;

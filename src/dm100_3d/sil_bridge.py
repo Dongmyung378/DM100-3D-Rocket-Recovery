@@ -153,6 +153,8 @@ _INIT_USE_NATIVE_CPP_MPC = 1 << 20
 _INIT_USE_3RATE_AVIONICS = 1 << 21
 _INIT_USE_V65_ALLOCATOR = 1 << 22
 _INIT_USE_V65_NUM_HARDENING = 1 << 23
+_INIT_USE_V65_THERMO_PROP = 1 << 24
+_INIT_USE_V65_SMOOTH_GNC = 1 << 25
 
 _ACT_DEPLOY_FINS = 1 << 0
 _ACT_DEPLOY_GEAR = 1 << 1
@@ -335,6 +337,10 @@ def encode_init_req(
         bf |= _INIT_USE_V65_ALLOCATOR
     if gnc_v2.use_v65_numerical_hardening:
         bf |= _INIT_USE_V65_NUM_HARDENING
+    if gnc_v2.use_v65_thermo_prop:
+        bf |= _INIT_USE_V65_THERMO_PROP
+    if gnc_v2.use_v65_smooth_gnc:
+        bf |= _INIT_USE_V65_SMOOTH_GNC
 
     return INIT_REQ_STRUCT.pack(
         float(atmo.latitude_deg),
@@ -492,6 +498,8 @@ def decode_init_req(
         use_3rate_avionics=bool(bf & _INIT_USE_3RATE_AVIONICS),
         use_v65_allocator=bool(bf & _INIT_USE_V65_ALLOCATOR),
         use_v65_numerical_hardening=bool(bf & _INIT_USE_V65_NUM_HARDENING),
+        use_v65_thermo_prop=bool(bf & _INIT_USE_V65_THERMO_PROP),
+        use_v65_smooth_gnc=bool(bf & _INIT_USE_V65_SMOOTH_GNC),
     )
     return veh, atmo, wind, sc, gs, gv2
 

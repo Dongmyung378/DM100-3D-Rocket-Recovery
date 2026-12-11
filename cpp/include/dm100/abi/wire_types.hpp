@@ -546,6 +546,9 @@ struct GncV2ConfigCpp {
     bool use_3rate_avionics{false};
     bool use_v65_allocator{false};
     bool use_v65_numerical_hardening{false};
+    // v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
+    bool use_v65_thermo_prop{false};
+    bool use_v65_smooth_gnc{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

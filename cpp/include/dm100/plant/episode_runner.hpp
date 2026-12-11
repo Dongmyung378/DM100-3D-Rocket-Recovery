@@ -187,9 +187,10 @@ struct PlantPhysicsFlagsCpp {
     double chopstick_rail_height_m{32.0};
     double chopstick_pin_station_m{23.2};
     double chopstick_capture_radius_m{2.40};
-    // v6.5.0 3-Rate 200 Hz Avionics (B14) & Numerical Hardening (L15.4)
+    // v6.5.0 3-Rate 200 Hz Avionics (B14), Numerical Hardening (L15.4) & Thermo-Prop (L1.3/L2.1/B19/B20)
     bool use_3rate_avionics{false};
     bool use_v65_numerical_hardening{false};
+    bool use_v65_thermo_prop{false};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
@@ -440,6 +441,17 @@ struct EpisodeResultCpp {
     double peak_plasma_freq_ghz{0.0};
     double peak_s2_plume_heat_w_m2{0.0};
     double min_ground_rho_ratio{1.0};
+    // v6.5.0 Batch 6.5-B L1.3/L2.1/B19/B20 propulsion & 2-tank autogenous press telemetry
+    double peak_p_lox_bar{3.80};
+    double min_p_lox_bar{3.80};
+    double peak_p_ch4_bar{3.75};
+    double min_p_ch4_bar{3.75};
+    double final_p_lox_bar{3.80};
+    double final_p_ch4_bar{3.75};
+    double min_npsha_m{25.0};
+    int cavitation_events{0};
+    double total_vented_kg{0.0};
+    bool passivation_completed{false};
 
     // Records
     bool has_separation_time{false};
@@ -579,6 +591,10 @@ public:
     v32::RcsPwmActuatorCpp rcs_pwm_{};
     v32::CryoTankThermoCpp cryo_thermo_{};
     v32::MultiZoneTpsModelCpp tps_5zone_{};
+    v32::AutogenousPressSystemCpp auto_press_{};
+    double pump_temp_k_{115.0};
+    double min_npsha_m_{100.0};
+    int cavitation_events_{0};
     bool has_plant_liftoff_time_{false};
     double plant_liftoff_time_s_{0.0};
     bool last_saha_blackout_{false};
@@ -637,6 +653,17 @@ public:
         octagrabber_anchor_loc_xy_ = {0.0, 0.0};
         m_lox_kg_ = main_prop_kg * vehicle.dual_tank_geom.lox_mass_fraction();
         m_ch4_kg_ = std::max(0.0, main_prop_kg - m_lox_kg_);
+        auto_press_.reset(
+            m_lox_kg_,
+            m_ch4_kg_,
+            vehicle.dual_tank_geom.lox_tank_volume_m3,
+            vehicle.dual_tank_geom.ch4_tank_volume_m3,
+            vehicle.dual_tank_geom.lox_density_kg_m3,
+            vehicle.dual_tank_geom.ch4_density_kg_m3
+        );
+        pump_temp_k_ = 115.0;
+        min_npsha_m_ = 100.0;
+        cavitation_events_ = 0;
         pu_cstar_eff_ = 1.0;
         last_of_actual_ = vehicle.dual_tank_geom.of_ratio;
         single_prop_dryout_ = false;
@@ -723,8 +750,21 @@ public:
             res.peak_tps_temp_k = tps_model_.peak_temp_k;
             res.total_heat_load_mj_m2 = tps_model_.total_heat_load_j_m2 * 1e-6;
         }
-        res.total_cryo_boiloff_kg = cryo_thermo_.total_boiloff_kg;
+        res.total_cryo_boiloff_kg =
+            (flags.use_v65_thermo_prop && flags.dual_tank_slosh)
+                ? auto_press_.total_boiloff_conserved_kg
+                : cryo_thermo_.total_boiloff_kg;
         res.min_ullage_temp_k = cryo_thermo_.min_ullage_temp_k;
+        res.peak_p_lox_bar = auto_press_.peak_p_lox_bar;
+        res.min_p_lox_bar = auto_press_.min_p_lox_bar;
+        res.peak_p_ch4_bar = auto_press_.peak_p_ch4_bar;
+        res.min_p_ch4_bar = auto_press_.min_p_ch4_bar;
+        res.final_p_lox_bar = auto_press_.p_lox_pa * 1e-5;
+        res.final_p_ch4_bar = auto_press_.p_ch4_pa * 1e-5;
+        res.min_npsha_m = (min_npsha_m_ < 99.0) ? min_npsha_m_ : 25.0;
+        res.cavitation_events = cavitation_events_;
+        res.total_vented_kg = auto_press_.total_vented_kg;
+        res.passivation_completed = auto_press_.passivation_completed;
         res.peak_rcs_xy_nm = rcs_pwm_.peak_xy_nm;
         res.peak_landing_rcs_xy_nm = rcs_pwm_.peak_landing_xy_nm;
         res.rcs_pwm_pulse_count = rcs_pwm_.pulse_count;
@@ -1518,7 +1558,7 @@ private:
                 }
                 if (ignition_requested_ && time_s >= ignition_ready_s_ - 1e-9) {
                     ++restarts_used;
-                    if (vehicle.use_v50_full_thermo_tvc) {
+                    if (vehicle.use_v50_full_thermo_tvc && (!flags.use_v65_thermo_prop)) {
                         const double bleed_kg = std::min(14.0, std::max(0.0, main_prop_kg - 10.0));
                         main_prop_kg -= bleed_kg;
                         if (vehicle.use_v60_core_physics && flags.dual_tank_slosh) {
@@ -1701,7 +1741,8 @@ private:
                     cmd.has_engine_mask_7, cmd.engine_mask_7,
                     cmd.has_engine_throttles_7, cmd.engine_throttles_7,
                     engine_tau_s, p_pa, mp.cg_station_m, gimbal,
-                    dist.thrust_scale, 1.0, main_prop_kg, res.has_touchdown_time, b_off
+                    dist.thrust_scale, 1.0, main_prop_kg, res.has_touchdown_time, b_off,
+                    flags.use_v65_thermo_prop
                 );
                 engine_throttle = cl_out.total_throttle_equiv;
                 last_engine_throttles_7 = cl_out.engine_throttles_7;
@@ -2167,7 +2208,11 @@ private:
                 flex_eta_y = last_fs.eta_y;
                 flex_etad_y = last_fs.etad_y;
                 if (vehicle.use_v60_core_physics) {
-                    const double p_ull_g = std::max(0.0, fr.tank_pressure_pa - p_pa);
+                    const double p_ull_eff =
+                        (flags.use_v65_thermo_prop && flags.dual_tank_slosh)
+                            ? std::min(auto_press_.p_lox_pa, auto_press_.p_ch4_pa)
+                            : fr.tank_pressure_pa;
+                    const double p_ull_g = std::max(0.0, p_ull_eff - p_pa);
                     const double t_wall_k =
                         vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_tank_wall_k : 288.15;
                     const double aero_ax_comp = std::max(0.0, -body_aero_b[2]);
@@ -2349,7 +2394,78 @@ private:
             } else {
                 main_prop_kg = std::max(0.0, main_prop_kg - fr.delivered_flow_kg_s * dt);
             }
-            if (vehicle.use_v50_full_thermo_tvc) {
+            if (flags.use_v65_thermo_prop && vehicle.use_v50_full_thermo_tvc) {
+                // L1.3: Continuous pump-node bleed chilldown (zero -14 kg single-tick step!)
+                if (ignition_requested_ && (!on_pad) && main_prop_kg > 10.0) {
+                    const double warm_f = clamp_val((pump_temp_k_ - 110.0) / 140.0, 0.15, 1.0);
+                    const double dm_ch =
+                        std::min(main_prop_kg - 10.0, 62.0 * warm_f * dt);
+                    pump_temp_k_ =
+                        std::max(110.0, pump_temp_k_ - 620.0 * warm_f * dt);
+                    if (vehicle.use_v60_core_physics && flags.dual_tank_slosh) {
+                        const double dm_l =
+                            std::min(m_lox_kg_, dm_ch * vehicle.dual_tank_geom.lox_mass_fraction());
+                        const double dm_c = std::min(m_ch4_kg_, std::max(0.0, dm_ch - dm_l));
+                        m_lox_kg_ = std::max(0.0, m_lox_kg_ - dm_l);
+                        m_ch4_kg_ = std::max(0.0, m_ch4_kg_ - dm_c);
+                        main_prop_kg = m_lox_kg_ + m_ch4_kg_;
+                    } else {
+                        main_prop_kg = std::max(0.0, main_prop_kg - dm_ch);
+                    }
+                    res.total_chilldown_bleed_kg += dm_ch;
+                    feed_state.buffer_kg = std::min(feed_state.buffer_kg, main_prop_kg);
+                } else if (active_engines > 0) {
+                    pump_temp_k_ = std::max(108.0, pump_temp_k_ + (108.0 - pump_temp_k_) * (dt / 0.5));
+                } else if (!on_pad) {
+                    pump_temp_k_ = clamp_val(pump_temp_k_ + (255.0 - pump_temp_k_) * (dt / 55.0), 108.0, 260.0);
+                }
+            }
+            if (flags.use_v65_thermo_prop && flags.dual_tank_slosh) {
+                // L2.1 + B19 + B20: 2-tank LOX/CH4 autogenous pressurization + passivation + NPSHa
+                const auto& dtg = vehicle.dual_tank_geom;
+                const double sl_l_amp = std::hypot(dual_lox_state[0], dual_lox_state[1]);
+                const double sl_c_amp = std::hypot(dual_ch4_state[0], dual_ch4_state[1]);
+                const double t_wall_ap =
+                    vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_tank_wall_k : 288.15;
+                const double t_td_el =
+                    res.has_touchdown_time ? std::max(0.0, time_s - res.touchdown_time_s) : 0.0;
+                const auto ap_o = auto_press_.step(
+                    dt,
+                    m_lox_kg_,
+                    m_ch4_kg_,
+                    dtg.lox_tank_volume_m3,
+                    dtg.ch4_tank_volume_m3,
+                    dtg.lox_density_kg_m3,
+                    dtg.ch4_density_kg_m3,
+                    dtg.tank_inner_radius_m,
+                    fr.delivered_flow_kg_s,
+                    t_wall_ap,
+                    sl_l_amp,
+                    sl_c_amp,
+                    on_pad,
+                    res.has_touchdown_time,
+                    t_td_el
+                );
+                m_lox_kg_ = std::max(0.0, m_lox_kg_ - ap_o.dm_liq_lox_net_kg);
+                m_ch4_kg_ = std::max(0.0, m_ch4_kg_ - ap_o.dm_liq_ch4_net_kg);
+                main_prop_kg = m_lox_kg_ + m_ch4_kg_;
+                if (fr.delivered_flow_kg_s > 2.0) {
+                    const double f_l_n = dtg.lox_mass_fraction();
+                    const auto np_l = sys::compute_npsha_3d(
+                        ap_o.p_lox_pa, ap_o.t_liq_lox_k, m_lox_kg_, dtg.lox_density_kg_m3,
+                        dtg.tank_inner_radius_m, dtg.common_bulkhead_dome_depth_m,
+                        a_proper_b[2], fr.delivered_flow_kg_s * f_l_n, true
+                    );
+                    const auto np_c = sys::compute_npsha_3d(
+                        ap_o.p_ch4_pa, ap_o.t_liq_ch4_k, m_ch4_kg_, dtg.ch4_density_kg_m3,
+                        dtg.tank_inner_radius_m, dtg.common_bulkhead_dome_depth_m,
+                        a_proper_b[2], fr.delivered_flow_kg_s * (1.0 - f_l_n), false
+                    );
+                    const double np_min = std::min(np_l.npsha_m, np_c.npsha_m);
+                    if (np_min < min_npsha_m_) min_npsha_m_ = np_min;
+                    if (np_l.cavitating || np_c.cavitating) ++cavitation_events_;
+                }
+            } else if (vehicle.use_v50_full_thermo_tvc) {
                 const auto cryo_o = cryo_thermo_.step(
                     dt,
                     main_prop_kg,

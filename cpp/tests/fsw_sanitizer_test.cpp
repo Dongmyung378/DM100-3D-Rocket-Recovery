@@ -548,12 +548,15 @@ int main() {
                   "v6.5 L9.3 outer differential throttling must preserve net total thrust");
         }
         {
-            // Full v6.5 RtlsController3DCpp (native ADMM MPC + 200 Hz inner loop + L9.3) 0-heap!
+            // Full v6.5 RtlsController3DCpp (Batch 6.5-A + 6.5-B: ADMM MPC, 200 Hz inner loop,
+            // L9.3 allocator, smooth ascent/boostback/entry/glide/landing, RK2 MEKF, chi2, DOB) 0-heap!
             abi::GncV2ConfigCpp gv2_v65 = gv2_v60;
             gv2_v65.use_native_cpp_mpc = true;
             gv2_v65.use_3rate_avionics = true;
             gv2_v65.use_v65_allocator = true;
             gv2_v65.use_v65_numerical_hardening = true;
+            gv2_v65.use_v65_thermo_prop = true;
+            gv2_v65.use_v65_smooth_gnc = true;
             static fsw::RtlsController3DCpp ctrl_v65{};
             ctrl_v65.init_zero_heap(
                 veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,

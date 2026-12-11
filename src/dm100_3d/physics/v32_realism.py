@@ -911,3 +911,309 @@ class MultiZoneTpsModel3D:
         hot_frac_fin = _clamp((self.temp_fin_le_k - 600.0) / 850.0, 0.0, 1.0)
         fin_scale = 1.0 - 0.045 * hot_frac_fin
         return (self.temp_base_k, self.total_heat_load_j_m2 * 1e-6, fin_scale)
+
+
+class AutogenousPressSystem3D:
+    """L2.1 + B19 + B20: 2-tank LOX/CH4 autogenous pressurization & post-landing passivation.
+
+    Exact IEEE-754 float64 mirror of `dm100::v32::AutogenousPressSystemCpp`.
+    """
+
+    R_HE: float = 2_077.1
+    R_O2: float = 259.84
+    R_CH4: float = 518.28
+    P_TARGET_LOX_PA: float = 380_000.0
+    P_TARGET_CH4_PA: float = 375_000.0
+    P_MIN_COAST_PA: float = 345_000.0
+    P_RELIEF_CRACK_PA: float = 415_000.0
+    P_PASSIVATION_TARGET_PA: float = 150_000.0
+
+    def __init__(self) -> None:
+        self.p_lox_pa: float = 380_000.0
+        self.p_ch4_pa: float = 375_000.0
+        self.m_gox_kg: float = 12.0
+        self.m_he_lox_kg: float = 2.0
+        self.m_gch4_kg: float = 6.0
+        self.t_ull_lox_k: float = 235.0
+        self.t_ull_ch4_k: float = 245.0
+        self.t_liq_lox_k: float = 90.8
+        self.t_liq_ch4_k: float = 111.8
+        self.m_copv_he_kg: float = 38.0
+        self.total_vented_kg: float = 0.0
+        self.total_boiloff_conserved_kg: float = 0.0
+        self.peak_p_lox_bar: float = 3.80
+        self.min_p_lox_bar: float = 3.80
+        self.peak_p_ch4_bar: float = 3.75
+        self.min_p_ch4_bar: float = 3.75
+        self.passivation_completed: bool = False
+
+    def reset(
+        self,
+        m_lox_init_kg: float,
+        m_ch4_init_kg: float,
+        v_lox_tank_m3: float,
+        v_ch4_tank_m3: float,
+        rho_lox: float = 1_141.0,
+        rho_ch4: float = 422.0,
+    ) -> None:
+        self.t_ull_lox_k = 235.0
+        self.t_ull_ch4_k = 245.0
+        self.t_liq_lox_k = 90.8
+        self.t_liq_ch4_k = 111.8
+        self.p_lox_pa = self.P_TARGET_LOX_PA
+        self.p_ch4_pa = self.P_TARGET_CH4_PA
+        v_ul = max(1.2, float(v_lox_tank_m3) - float(m_lox_init_kg) / max(float(rho_lox), 100.0))
+        v_uc = max(1.2, float(v_ch4_tank_m3) - float(m_ch4_init_kg) / max(float(rho_ch4), 100.0))
+        self.m_gox_kg = (0.80 * self.p_lox_pa * v_ul) / (self.R_O2 * self.t_ull_lox_k)
+        self.m_he_lox_kg = (0.20 * self.p_lox_pa * v_ul) / (self.R_HE * self.t_ull_lox_k)
+        self.m_gch4_kg = (self.p_ch4_pa * v_uc) / (self.R_CH4 * self.t_ull_ch4_k)
+        self.m_copv_he_kg = 38.0
+        self.total_vented_kg = 0.0
+        self.total_boiloff_conserved_kg = 0.0
+        self.peak_p_lox_bar = self.p_lox_pa * 1e-5
+        self.min_p_lox_bar = self.p_lox_pa * 1e-5
+        self.peak_p_ch4_bar = self.p_ch4_pa * 1e-5
+        self.min_p_ch4_bar = self.p_ch4_pa * 1e-5
+        self.passivation_completed = False
+
+    def step(
+        self,
+        dt_s: float,
+        m_lox_kg: float,
+        m_ch4_kg: float,
+        v_lox_tank_m3: float,
+        v_ch4_tank_m3: float,
+        rho_lox: float,
+        rho_ch4: float,
+        tank_radius_m: float,
+        delivered_flow_kg_s: float,
+        tank_wall_temp_k: float,
+        slosh_lox_amp_m: float,
+        slosh_ch4_amp_m: float,
+        on_pad: bool,
+        touchdown_detected: bool,
+        t_since_touchdown_s: float,
+    ) -> tuple[float, float, float, float, float, float, float, bool]:
+        if on_pad:
+            return (
+                self.p_lox_pa,
+                self.p_ch4_pa,
+                self.t_liq_lox_k,
+                self.t_liq_ch4_k,
+                0.0,
+                0.0,
+                0.0,
+                False,
+            )
+        r_l = max(100.0, float(rho_lox))
+        r_c = max(100.0, float(rho_ch4))
+        v_ul = max(1.2, float(v_lox_tank_m3) - max(0.0, float(m_lox_kg)) / r_l)
+        v_uc = max(1.2, float(v_ch4_tank_m3) - max(0.0, float(m_ch4_kg)) / r_c)
+        r_tk = max(0.5, float(tank_radius_m))
+
+        a_cb = pi * r_tk * r_tk * 1.15
+        q_cb_w = 18.0 * a_cb * (self.t_liq_ch4_k - self.t_liq_lox_k)
+        if m_lox_kg > 20.0:
+            self.t_liq_lox_k = _clamp(
+                self.t_liq_lox_k + (q_cb_w * dt_s) / (max(m_lox_kg, 50.0) * 1_699.0),
+                86.0,
+                99.0,
+            )
+        if m_ch4_kg > 10.0:
+            self.t_liq_ch4_k = _clamp(
+                self.t_liq_ch4_k - (q_cb_w * dt_s) / (max(m_ch4_kg, 30.0) * 3_480.0),
+                104.0,
+                120.0,
+            )
+
+        f_l = _clamp(m_lox_kg / 54_000.0, 0.0, 1.0)
+        f_c = _clamp(m_ch4_kg / 15_200.0, 0.0, 1.0)
+        q_wl = 1.65 * (112.0 * f_l) * max(0.0, tank_wall_temp_k - self.t_liq_lox_k)
+        q_wc = 1.65 * (79.8 * f_c) * max(0.0, tank_wall_temp_k - self.t_liq_ch4_k)
+        dm_boil_l = min(m_lox_kg - 12.0, (q_wl / 213_000.0) * dt_s) if m_lox_kg > 12.0 else 0.0
+        dm_boil_c = min(m_ch4_kg - 6.0, (q_wc / 510_000.0) * dt_s) if m_ch4_kg > 6.0 else 0.0
+        self.total_boiloff_conserved_kg += dm_boil_l + dm_boil_c
+
+        sl_l_frac = _clamp(slosh_lox_amp_m / r_tk, 0.0, 1.0)
+        sl_c_frac = _clamp(slosh_ch4_amp_m / r_tk, 0.0, 1.0)
+        dm_cond_l = min(
+            0.25 * self.m_gox_kg,
+            0.045
+            * sl_l_frac
+            * self.m_gox_kg
+            * _clamp((self.t_ull_lox_k - self.t_liq_lox_k) / self.t_ull_lox_k, 0.0, 1.0)
+            * dt_s,
+        )
+        dm_cond_c = min(
+            0.25 * self.m_gch4_kg,
+            0.035
+            * sl_c_frac
+            * self.m_gch4_kg
+            * _clamp((self.t_ull_ch4_k - self.t_liq_ch4_k) / self.t_ull_ch4_k, 0.0, 1.0)
+            * dt_s,
+        )
+
+        self.m_gox_kg = max(0.05, self.m_gox_kg + dm_boil_l - dm_cond_l)
+        self.m_gch4_kg = max(0.05, self.m_gch4_kg + dm_boil_c - dm_cond_c)
+
+        dv_l = max(0.0, delivered_flow_kg_s * (3.6 / 4.6)) / r_l
+        dv_c = max(0.0, delivered_flow_kg_s * (1.0 / 4.6)) / r_c
+        t_eq_l = 0.30 * _clamp(tank_wall_temp_k, 180.0, 700.0) + 0.70 * self.t_liq_lox_k
+        t_eq_c = 0.30 * _clamp(tank_wall_temp_k, 180.0, 700.0) + 0.70 * self.t_liq_ch4_k
+        dt_ul = _clamp(
+            -((0.38 * self.t_ull_lox_k) / v_ul) * dv_l + (t_eq_l - self.t_ull_lox_k) / 40.0,
+            -28.0,
+            28.0,
+        )
+        dt_uc = _clamp(
+            -((0.30 * self.t_ull_ch4_k) / v_uc) * dv_c + (t_eq_c - self.t_ull_ch4_k) / 40.0,
+            -28.0,
+            28.0,
+        )
+        self.t_ull_lox_k = _clamp(self.t_ull_lox_k + dt_ul * dt_s, 175.0, 345.0)
+        self.t_ull_ch4_k = _clamp(self.t_ull_ch4_k + dt_uc * dt_s, 185.0, 355.0)
+
+        self.p_lox_pa = (
+            (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+        )
+        self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+
+        passiv = bool(touchdown_detected) and (t_since_touchdown_s >= 1.0)
+        dm_vent = 0.0
+        if passiv:
+            ramp = _clamp((t_since_touchdown_s - 1.0) / 0.5, 0.0, 1.0)
+            if self.p_lox_pa > self.P_PASSIVATION_TARGET_PA:
+                frac_v = _clamp(
+                    ramp
+                    * 0.65
+                    * (self.p_lox_pa - self.P_PASSIVATION_TARGET_PA)
+                    / max(self.p_lox_pa, 50_000.0)
+                    * dt_s
+                    * 1.4,
+                    0.0,
+                    0.25,
+                )
+                dv_gox = self.m_gox_kg * frac_v
+                dv_he = self.m_he_lox_kg * frac_v
+                self.m_gox_kg = max(0.05, self.m_gox_kg - dv_gox)
+                self.m_he_lox_kg = max(0.01, self.m_he_lox_kg - dv_he)
+                dm_vent += dv_gox + dv_he
+            if self.p_ch4_pa > self.P_PASSIVATION_TARGET_PA:
+                frac_v = _clamp(
+                    ramp
+                    * 0.65
+                    * (self.p_ch4_pa - self.P_PASSIVATION_TARGET_PA)
+                    / max(self.p_ch4_pa, 50_000.0)
+                    * dt_s
+                    * 1.4,
+                    0.0,
+                    0.25,
+                )
+                dv_gc = self.m_gch4_kg * frac_v
+                self.m_gch4_kg = max(0.05, self.m_gch4_kg - dv_gc)
+                dm_vent += dv_gc
+        elif not touchdown_detected:
+            if delivered_flow_kg_s > 5.0:
+                err_l = self.P_TARGET_LOX_PA - self.p_lox_pa
+                dm_gox_ff = (self.P_TARGET_LOX_PA * dv_l) / (self.R_O2 * 360.0)
+                dm_gox_fb = (err_l * v_ul) / (self.R_O2 * 360.0 * 0.45) if err_l > 0.0 else 0.0
+                dm_gox_in = _clamp(dm_gox_ff + dm_gox_fb, 0.0, 22.0) * dt_s
+                if dm_gox_in > 0.0:
+                    m_tot_l = self.m_gox_kg + dm_gox_in
+                    self.t_ull_lox_k = _clamp(
+                        (self.m_gox_kg * self.t_ull_lox_k + dm_gox_in * 360.0) / m_tot_l,
+                        175.0,
+                        345.0,
+                    )
+                    self.m_gox_kg = m_tot_l
+                err_c = self.P_TARGET_CH4_PA - self.p_ch4_pa
+                dm_gc_ff = (self.P_TARGET_CH4_PA * dv_c) / (self.R_CH4 * 380.0)
+                dm_gc_fb = (err_c * v_uc) / (self.R_CH4 * 380.0 * 0.45) if err_c > 0.0 else 0.0
+                dm_gc_in = _clamp(dm_gc_ff + dm_gc_fb, 0.0, 14.0) * dt_s
+                if dm_gc_in > 0.0:
+                    m_tot_c = self.m_gch4_kg + dm_gc_in
+                    self.t_ull_ch4_k = _clamp(
+                        (self.m_gch4_kg * self.t_ull_ch4_k + dm_gc_in * 380.0) / m_tot_c,
+                        185.0,
+                        355.0,
+                    )
+                    self.m_gch4_kg = m_tot_c
+            else:
+                if self.p_lox_pa < self.P_MIN_COAST_PA and self.m_copv_he_kg > 0.2:
+                    dm_he = min(
+                        self.m_copv_he_kg - 0.2,
+                        _clamp(
+                            (self.P_MIN_COAST_PA - self.p_lox_pa)
+                            * v_ul
+                            / (self.R_HE * 260.0 * 0.65),
+                            0.0,
+                            1.8,
+                        )
+                        * dt_s,
+                    )
+                    self.m_he_lox_kg += dm_he
+                    self.m_copv_he_kg -= dm_he
+                if self.p_ch4_pa < (self.P_MIN_COAST_PA - 5_000.0) and self.m_copv_he_kg > 0.2:
+                    dm_eq = min(
+                        self.m_copv_he_kg - 0.2,
+                        _clamp(
+                            ((self.P_MIN_COAST_PA - 5_000.0) - self.p_ch4_pa)
+                            * v_uc
+                            / (self.R_CH4 * 260.0 * 0.65),
+                            0.0,
+                            1.5,
+                        )
+                        * dt_s,
+                    )
+                    self.m_gch4_kg += dm_eq
+                    self.m_copv_he_kg = max(0.2, self.m_copv_he_kg - 0.25 * dm_eq)
+
+        self.p_lox_pa = (
+            (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+        )
+        self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+        if self.p_lox_pa > self.P_RELIEF_CRACK_PA:
+            frac_r = _clamp(
+                2.8 * (self.p_lox_pa - self.P_RELIEF_CRACK_PA) / self.p_lox_pa * dt_s, 0.0, 0.30
+            )
+            dv_l_g = self.m_gox_kg * frac_r
+            dv_l_h = self.m_he_lox_kg * frac_r
+            self.m_gox_kg = max(0.05, self.m_gox_kg - dv_l_g)
+            self.m_he_lox_kg = max(0.01, self.m_he_lox_kg - dv_l_h)
+            dm_vent += dv_l_g + dv_l_h
+            self.p_lox_pa = (
+                (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+            )
+        if self.p_ch4_pa > self.P_RELIEF_CRACK_PA:
+            frac_r = _clamp(
+                2.8 * (self.p_ch4_pa - self.P_RELIEF_CRACK_PA) / self.p_ch4_pa * dt_s, 0.0, 0.30
+            )
+            dv_c_g = self.m_gch4_kg * frac_r
+            self.m_gch4_kg = max(0.05, self.m_gch4_kg - dv_c_g)
+            dm_vent += dv_c_g
+            self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+        self.total_vented_kg += dm_vent
+
+        pl_bar = self.p_lox_pa * 1e-5
+        pc_bar = self.p_ch4_pa * 1e-5
+        if not passiv:
+            if pl_bar > self.peak_p_lox_bar:
+                self.peak_p_lox_bar = pl_bar
+            if pl_bar < self.min_p_lox_bar:
+                self.min_p_lox_bar = pl_bar
+            if pc_bar > self.peak_p_ch4_bar:
+                self.peak_p_ch4_bar = pc_bar
+            if pc_bar < self.min_p_ch4_bar:
+                self.min_p_ch4_bar = pc_bar
+        if passiv and pl_bar <= 1.65 and pc_bar <= 1.65:
+            self.passivation_completed = True
+        return (
+            self.p_lox_pa,
+            self.p_ch4_pa,
+            self.t_liq_lox_k,
+            self.t_liq_ch4_k,
+            dm_boil_l - dm_cond_l,
+            dm_boil_c - dm_cond_c,
+            dm_vent,
+            passiv,
+        )

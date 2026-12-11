@@ -960,6 +960,9 @@ class GncV2Config:
     use_3rate_avionics: bool = False
     use_v65_allocator: bool = False
     use_v65_numerical_hardening: bool = False
+    # v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
+    use_v65_thermo_prop: bool = False
+    use_v65_smooth_gnc: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -985,6 +988,8 @@ class GncV2Config:
                 self.use_3rate_avionics,
                 self.use_v65_allocator,
                 self.use_v65_numerical_hardening,
+                self.use_v65_thermo_prop,
+                self.use_v65_smooth_gnc,
             )
         )
 
@@ -1158,6 +1163,8 @@ class GncV2Config:
             "use_3rate_avionics": True,
             "use_v65_allocator": True,
             "use_v65_numerical_hardening": True,
+            "use_v65_thermo_prop": True,
+            "use_v65_smooth_gnc": True,
         }
         params.update(overrides)
         return cls.full_v32(**params)  # type: ignore[arg-type]
@@ -1192,6 +1199,8 @@ class GncV2Config:
             "use_3rate_avionics": True,
             "use_v65_allocator": True,
             "use_v65_numerical_hardening": True,
+            "use_v65_thermo_prop": True,
+            "use_v65_smooth_gnc": True,
         }
         params.update(overrides)
         return cls(**params)  # type: ignore[arg-type]

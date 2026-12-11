@@ -7,7 +7,7 @@ inventory (`vehicle_systems.py`) and extends cold separation to full 6DOF moment
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import acos, atan2, cos, hypot, isfinite, pi, radians, sin, sqrt
+from math import acos, atan2, cos, exp, hypot, isfinite, pi, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -285,6 +285,49 @@ def step_propellant_utilization(
     dm_c = dm_tot - dm_l
     dryout = (dm_tot > 1e-9) and ((dm_l > m_l + 1e-9) or (dm_c > m_c + 1e-9))
     return (max(0.0, m_l - dm_l), max(0.0, m_c - dm_c), of_act, cstar_eff, pu_trim, dryout)
+
+
+def compute_npsha_3d(
+    tank_pressure_pa: float,
+    liquid_temp_k: float,
+    liquid_mass_kg: float,
+    liquid_density_kg_m3: float,
+    tank_inner_radius_m: float,
+    dome_depth_m: float,
+    axial_accel_m_s2: float,
+    line_flow_kg_s: float,
+    is_lox: bool,
+) -> tuple[float, float, float, bool]:
+    """L1.3 hydrostatic + Antoine cryogenic vapor-pressure NPSHa (exact C++20 mirror)."""
+    rho = max(100.0, float(liquid_density_kg_m3))
+    t_k = max(65.0, min(145.0, float(liquid_temp_k)))
+    t_nbp = 90.2 if is_lox else 111.7
+    a_ant = 7.85 if is_lox else 8.10
+    p_vap = 101_325.0 * exp(max(-8.0, min(3.5, a_ant * (1.0 - t_nbp / t_k))))
+
+    area = pi * tank_inner_radius_m * tank_inner_radius_m
+    v_dome = (2.0 / 3.0) * area * max(0.0, dome_depth_m)
+    v_liq = max(0.0, float(liquid_mass_kg)) / rho
+    if dome_depth_m <= 1e-9:
+        h_liq = v_liq / max(area, 1e-6)
+    elif v_liq <= v_dome:
+        w = max(0.0, min(1.0, v_liq / max(v_dome, 1e-9)))
+        eta = max(
+            0.0,
+            min(1.0, 1.0 + 2.0 * cos((2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0)),
+        )
+        h_liq = eta * dome_depth_m
+    else:
+        h_liq = dome_depth_m + (v_liq - v_dome) / max(area, 1e-6)
+
+    a_ax = max(0.0, float(axial_accel_m_s2))
+    k_line = 0.12 if is_lox else 0.95
+    dp_line = k_line * float(line_flow_kg_s) * float(line_flow_kg_s)
+    p_inlet = float(tank_pressure_pa) + rho * a_ax * h_liq - dp_line
+    npsha_m = (p_inlet - p_vap) / (rho * G0)
+    margin_m = npsha_m - 6.5
+    cavitating = (float(line_flow_kg_s) > 2.0) and (margin_m < 0.0)
+    return (npsha_m, p_vap, margin_m, cavitating)
 
 
 def ignition_ready(

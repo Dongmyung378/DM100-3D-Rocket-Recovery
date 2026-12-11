@@ -54,6 +54,7 @@ from dm100_3d.physics.feed_3d import (
     IgnitionSettings,
     Separation3DSettings,
     Stage2PlumeState3D,
+    compute_npsha_3d,
     feed_rates,
     ignition_ready,
     init_stage2_plume_state_3d,
@@ -128,6 +129,7 @@ from dm100_3d.physics.turbulence_3d import (
 )
 from dm100_3d.physics.v32_realism import (
     GPS_L1_FREQ_HZ,
+    AutogenousPressSystem3D,
     CryoTankThermo3D,
     MultiZoneTpsModel3D,
     PogoOscillator3D,
@@ -164,6 +166,8 @@ __all__ = [
     "AsdsWaveModel3D",
     "Atmosphere3DSettings",
     "AtmosphereLUT",
+    "AutogenousPressSystem3D",
+    "compute_npsha_3d",
     "DeckDatalinkPacket3D",
     "DeckState3D",
     "DrydenTurbulence3D",

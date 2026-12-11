@@ -54,6 +54,7 @@ from dm100_3d.physics import (
     AsdsWaveModel3D,
     Atmosphere3DSettings,
     AtmosphereLUT,
+    AutogenousPressSystem3D,
     ChopstickCatchArms3D,
     ChopstickCatchConfig3D,
     CryoTankThermo3D,
@@ -96,6 +97,7 @@ from dm100_3d.physics import (
     compute_ground_hotgas_density_ratio,
     compute_leg_deploy_aero_3d,
     compute_liftoff_iop_3d,
+    compute_npsha_3d,
     compute_saha_plasma_freq_hz,
     compute_sp8007_buckling_envelope,
     compute_srp_effects,
@@ -523,6 +525,26 @@ class MuJoCoPlant3D:
         self._cryo_thermo.reset(self.feed_settings.gas_temperature_k)
         self._tps_5zone = MultiZoneTpsModel3D()
         self._tps_5zone.reset(288.15)
+        self._auto_press = AutogenousPressSystem3D()
+        self._auto_press.reset(
+            self._m_lox_kg,
+            self._m_ch4_kg,
+            pv2.dual_tank_geometry.lox_tank_volume_m3,
+            pv2.dual_tank_geometry.ch4_tank_volume_m3,
+            pv2.dual_tank_geometry.lox_density_kg_m3,
+            pv2.dual_tank_geometry.ch4_density_kg_m3,
+        )
+        self._pump_temp_k: float = 115.0
+        self.min_npsha_m: float = 100.0
+        self.cavitation_events: int = 0
+        self.peak_p_lox_bar: float = 3.80
+        self.min_p_lox_bar: float = 3.80
+        self.peak_p_ch4_bar: float = 3.75
+        self.min_p_ch4_bar: float = 3.75
+        self.final_p_lox_bar: float = 3.80
+        self.final_p_ch4_bar: float = 3.75
+        self.total_vented_kg: float = 0.0
+        self.passivation_completed: bool = False
         self._plant_liftoff_time_s: float | None = None
         self._last_saha_blackout: bool = False
         self.peak_tps_nozzle_k: float = 288.15
@@ -1483,7 +1505,9 @@ class MuJoCoPlant3D:
                         self._ignition_ready_s = self.time_s + self.ignition_settings.delay_s
                 if self._ignition_requested and self.time_s >= self._ignition_ready_s - 1e-9:
                     self.restarts_used += 1
-                    if self.vehicle.use_v50_full_thermo_tvc:
+                    if self.vehicle.use_v50_full_thermo_tvc and (
+                        not self.config.gnc_v2.use_v65_thermo_prop
+                    ):
                         bleed_kg = min(14.0, max(0.0, self.main_prop_kg - 10.0))
                         self.main_prop_kg -= bleed_kg
                         if self.vehicle.use_v60_core_physics and self.physics_v2.dual_tank_slosh:
@@ -1714,6 +1738,7 @@ class MuJoCoPlant3D:
                     main_prop_kg=self.main_prop_kg,
                     touchdown_detected=self.touchdown_time_s is not None,
                     body_offset_body_m=b_off,
+                    use_v65_thermo_prop=self.config.gnc_v2.use_v65_thermo_prop,
                 )
                 self.engine_throttle = cl_out.total_throttle_equiv
                 self._last_engine_throttles_7 = cl_out.engine_throttles_7
@@ -2298,7 +2323,12 @@ class MuJoCoPlant3D:
                 )
                 self.flex_state = flex_samples[-1].state
                 if self.vehicle.use_v60_core_physics:
-                    p_ull_g = max(0.0, fr.tank_pressure_pa - p_pa)
+                    p_ull_eff = (
+                        min(self._auto_press.p_lox_pa, self._auto_press.p_ch4_pa)
+                        if (self.config.gnc_v2.use_v65_thermo_prop and pv2.dual_tank_slosh)
+                        else fr.tank_pressure_pa
+                    )
+                    p_ull_g = max(0.0, p_ull_eff - p_pa)
                     t_wall_k = (
                         self._tps_5zone.temp_tank_wall_k
                         if self.vehicle.use_v50_full_thermo_tvc
@@ -2518,7 +2548,122 @@ class MuJoCoPlant3D:
                 self.main_prop_kg = self._m_lox_kg + self._m_ch4_kg
             else:
                 self.main_prop_kg = max(0.0, self.main_prop_kg - fr.delivered_flow_kg_s * dt)
-            if self.vehicle.use_v50_full_thermo_tvc:
+            if self.config.gnc_v2.use_v65_thermo_prop and self.vehicle.use_v50_full_thermo_tvc:
+                # L1.3: Continuous pump-node bleed chilldown (zero -14 kg single-tick step!)
+                if self._ignition_requested and (not self.on_pad) and self.main_prop_kg > 10.0:
+                    warm_f = max(0.15, min(1.0, (self._pump_temp_k - 110.0) / 140.0))
+                    dm_ch = min(self.main_prop_kg - 10.0, 62.0 * warm_f * dt)
+                    self._pump_temp_k = max(110.0, self._pump_temp_k - 620.0 * warm_f * dt)
+                    if self.vehicle.use_v60_core_physics and pv2.dual_tank_slosh:
+                        dm_l = min(
+                            self._m_lox_kg,
+                            dm_ch * pv2.dual_tank_geometry.lox_mass_fraction,
+                        )
+                        dm_c = min(self._m_ch4_kg, max(0.0, dm_ch - dm_l))
+                        self._m_lox_kg = max(0.0, self._m_lox_kg - dm_l)
+                        self._m_ch4_kg = max(0.0, self._m_ch4_kg - dm_c)
+                        self.main_prop_kg = self._m_lox_kg + self._m_ch4_kg
+                    else:
+                        self.main_prop_kg = max(0.0, self.main_prop_kg - dm_ch)
+                    self.total_chilldown_bleed_kg += dm_ch
+                    if self.feed_state.buffer_kg > self.main_prop_kg:
+                        self.feed_state = FeedState(
+                            buffer_kg=self.main_prop_kg,
+                            acquisition=self.feed_state.acquisition,
+                            tank_gas_kg=self.feed_state.tank_gas_kg,
+                            bottle_gas_kg=self.feed_state.bottle_gas_kg,
+                        )
+                elif self.active_engines > 0:
+                    self._pump_temp_k = max(
+                        108.0, self._pump_temp_k + (108.0 - self._pump_temp_k) * (dt / 0.5)
+                    )
+                elif not self.on_pad:
+                    self._pump_temp_k = max(
+                        108.0,
+                        min(260.0, self._pump_temp_k + (255.0 - self._pump_temp_k) * (dt / 55.0)),
+                    )
+            if self.config.gnc_v2.use_v65_thermo_prop and pv2.dual_tank_slosh:
+                dtg_ap = pv2.dual_tank_geometry
+                sl_l_amp = hypot(self.dual_slosh_state.lox.qx_m, self.dual_slosh_state.lox.qy_m)
+                sl_c_amp = hypot(self.dual_slosh_state.ch4.qx_m, self.dual_slosh_state.ch4.qy_m)
+                t_wall_ap = (
+                    self._tps_5zone.temp_tank_wall_k
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else 288.15
+                )
+                t_td_el = (
+                    max(0.0, self.time_s - self.touchdown_time_s)
+                    if self.touchdown_time_s is not None
+                    else 0.0
+                )
+                (
+                    p_lox_ap,
+                    p_ch4_ap,
+                    t_ll_ap,
+                    t_lc_ap,
+                    dm_ll_net,
+                    dm_lc_net,
+                    _,
+                    _,
+                ) = self._auto_press.step(
+                    dt,
+                    self._m_lox_kg,
+                    self._m_ch4_kg,
+                    dtg_ap.lox_tank_volume_m3,
+                    dtg_ap.ch4_tank_volume_m3,
+                    dtg_ap.lox_density_kg_m3,
+                    dtg_ap.ch4_density_kg_m3,
+                    dtg_ap.tank_inner_radius_m,
+                    fr.delivered_flow_kg_s,
+                    t_wall_ap,
+                    sl_l_amp,
+                    sl_c_amp,
+                    self.on_pad,
+                    self.touchdown_time_s is not None,
+                    t_td_el,
+                )
+                self._m_lox_kg = max(0.0, self._m_lox_kg - dm_ll_net)
+                self._m_ch4_kg = max(0.0, self._m_ch4_kg - dm_lc_net)
+                self.main_prop_kg = self._m_lox_kg + self._m_ch4_kg
+                self.total_cryo_boiloff_kg = self._auto_press.total_boiloff_conserved_kg
+                self.peak_p_lox_bar = self._auto_press.peak_p_lox_bar
+                self.min_p_lox_bar = self._auto_press.min_p_lox_bar
+                self.peak_p_ch4_bar = self._auto_press.peak_p_ch4_bar
+                self.min_p_ch4_bar = self._auto_press.min_p_ch4_bar
+                self.final_p_lox_bar = p_lox_ap * 1e-5
+                self.final_p_ch4_bar = p_ch4_ap * 1e-5
+                self.total_vented_kg = self._auto_press.total_vented_kg
+                self.passivation_completed = self._auto_press.passivation_completed
+                if fr.delivered_flow_kg_s > 2.0:
+                    f_l_n = dtg_ap.lox_mass_fraction
+                    np_l = compute_npsha_3d(
+                        p_lox_ap,
+                        t_ll_ap,
+                        self._m_lox_kg,
+                        dtg_ap.lox_density_kg_m3,
+                        dtg_ap.tank_inner_radius_m,
+                        dtg_ap.common_bulkhead_dome_depth_m,
+                        float(a_proper_b[2]),
+                        fr.delivered_flow_kg_s * f_l_n,
+                        True,
+                    )
+                    np_c = compute_npsha_3d(
+                        p_ch4_ap,
+                        t_lc_ap,
+                        self._m_ch4_kg,
+                        dtg_ap.ch4_density_kg_m3,
+                        dtg_ap.tank_inner_radius_m,
+                        dtg_ap.common_bulkhead_dome_depth_m,
+                        float(a_proper_b[2]),
+                        fr.delivered_flow_kg_s * (1.0 - f_l_n),
+                        False,
+                    )
+                    np_min = min(np_l[0], np_c[0])
+                    if np_min < self.min_npsha_m:
+                        self.min_npsha_m = np_min
+                    if np_l[3] or np_c[3]:
+                        self.cavitation_events += 1
+            elif self.vehicle.use_v50_full_thermo_tvc:
                 _, dm_boil_kg = self._cryo_thermo.step(
                     dt_s=dt,
                     main_prop_kg=self.main_prop_kg,
@@ -3752,6 +3897,24 @@ class MuJoCoPlant3D:
                             "peak_plasma_freq_ghz": self.peak_plasma_freq_ghz,
                             "peak_s2_plume_heat_w_m2": self.peak_s2_plume_heat_w_m2,
                             "min_ground_rho_ratio": self.min_ground_rho_ratio,
+                            **(
+                                {
+                                    "peak_p_lox_bar": self.peak_p_lox_bar,
+                                    "min_p_lox_bar": self.min_p_lox_bar,
+                                    "peak_p_ch4_bar": self.peak_p_ch4_bar,
+                                    "min_p_ch4_bar": self.min_p_ch4_bar,
+                                    "final_p_lox_bar": self.final_p_lox_bar,
+                                    "final_p_ch4_bar": self.final_p_ch4_bar,
+                                    "min_npsha_m": (
+                                        self.min_npsha_m if self.min_npsha_m < 99.0 else 25.0
+                                    ),
+                                    "cavitation_events": self.cavitation_events,
+                                    "total_vented_kg": self.total_vented_kg,
+                                    "passivation_completed": self.passivation_completed,
+                                }
+                                if self.config.gnc_v2.use_v65_thermo_prop
+                                else {}
+                            ),
                         }
                         if self.vehicle.use_v50_full_thermo_tvc
                         else {}
