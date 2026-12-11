@@ -626,10 +626,10 @@ def plot_sobol_evt_report(
     )
     ax_r.text(
         0.03,
-        0.04 if not evt_result.lower_tail else 0.96,
+        0.04 if not evt_result.lower_tail else 0.46,
         summary_txt,
         transform=ax_r.transAxes,
-        va="bottom" if not evt_result.lower_tail else "top",
+        va="bottom" if not evt_result.lower_tail else "center",
         ha="left",
         fontsize=8.2,
         color=pal["ink"],

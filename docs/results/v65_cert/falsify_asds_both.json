@@ -1,0 +1,1360 @@
+{
+  "mode": "asds",
+  "dim": 12,
+  "budget": 40,
+  "seed": 65001,
+  "runs": {
+    "cma_es": {
+      "method": "cma_es",
+      "dim": 12,
+      "n_evals": 40,
+      "best_score": -1.7727264047935072,
+      "best_u": [
+        0.2592392962879542,
+        0.8797330814210904,
+        0.9454589694904336,
+        0.6861045205715213,
+        0.3855590774783502,
+        0.6988488145777834,
+        0.9598417879086785,
+        0.3734260082300419,
+        0.487488288224437,
+        0.4648030515427983,
+        0.633556986202555,
+        0.6591004498904207
+      ],
+      "best_metadata": {
+        "outcome": "landed",
+        "requirements_passed": false,
+        "failed_criteria": [
+          "touchdown"
+        ],
+        "worst_criterion": "position_error",
+        "min_safety_margin": -1.7727264047935072,
+        "position_error_m": 6.931816011983768,
+        "tilt_deg": 1.7163420334583852,
+        "peak_dynamic_pressure_pa": 29576.30626953732,
+        "params": {
+          "wind_ground_m_s": -4.57445337052887,
+          "wind_aloft_m_s": 16.708255582527975,
+          "wind_ground_az_deg": 340.3652290165561,
+          "wind_upper_az_deg": 246.99762740574766,
+          "dryden_sigma_m_s": 1.8024536014437105,
+          "jet_shear_peak_m_s": 27.953952583111334,
+          "jet_shear_az_deg": 345.54304364712425,
+          "thrust_scale": 0.9949370403292017,
+          "drag_scale": 0.9977478918803987,
+          "asds_hs_m": 1.669047018548436,
+          "asds_deck_friction_mu": 0.33404025751645994,
+          "gps_blackout_s": 26.364017995616827
+        }
+      },
+      "counterexamples": [
+        {
+          "u": [
+            0.2592392962879542,
+            0.8797330814210904,
+            0.9454589694904336,
+            0.6861045205715213,
+            0.3855590774783502,
+            0.6988488145777834,
+            0.9598417879086785,
+            0.3734260082300419,
+            0.487488288224437,
+            0.4648030515427983,
+            0.633556986202555,
+            0.6591004498904207
+          ],
+          "score": -1.7727264047935072,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "touchdown"
+            ],
+            "worst_criterion": "position_error",
+            "min_safety_margin": -1.7727264047935072,
+            "position_error_m": 6.931816011983768,
+            "tilt_deg": 1.7163420334583852,
+            "peak_dynamic_pressure_pa": 29576.30626953732,
+            "params": {
+              "wind_ground_m_s": -4.57445337052887,
+              "wind_aloft_m_s": 16.708255582527975,
+              "wind_ground_az_deg": 340.3652290165561,
+              "wind_upper_az_deg": 246.99762740574766,
+              "dryden_sigma_m_s": 1.8024536014437105,
+              "jet_shear_peak_m_s": 27.953952583111334,
+              "jet_shear_az_deg": 345.54304364712425,
+              "thrust_scale": 0.9949370403292017,
+              "drag_scale": 0.9977478918803987,
+              "asds_hs_m": 1.669047018548436,
+              "asds_deck_friction_mu": 0.33404025751645994,
+              "gps_blackout_s": 26.364017995616827
+            }
+          }
+        },
+        {
+          "u": [
+            0.4476200178240064,
+            0.9508994207920907,
+            0.5437111564451148,
+            0.5407513822711457,
+            0.7831352273637057,
+            0.97281795596124,
+            0.38479720610338775,
+            0.4856645673747392,
+            0.5834847618582301,
+            0.7378679372608211,
+            0.4285532993869102,
+            0.4247726465842369
+          ],
+          "score": -0.45536064495189843,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.45536064495189843,
+            "position_error_m": 0.1740070727752042,
+            "tilt_deg": 0.7285385359308407,
+            "peak_dynamic_pressure_pa": 30438.362176552502,
+            "params": {
+              "wind_ground_m_s": -0.995219661343878,
+              "wind_aloft_m_s": 19.83957451485199,
+              "wind_ground_az_deg": 195.73601632024133,
+              "wind_upper_az_deg": 194.67049761761245,
+              "dryden_sigma_m_s": 2.8361515911456348,
+              "jet_shear_peak_m_s": 38.9127182384496,
+              "jet_shear_az_deg": 138.52699419721958,
+              "thrust_scale": 0.9994265826949895,
+              "drag_scale": 1.0150272571344814,
+              "asds_hs_m": 2.2970962556998886,
+              "asds_deck_friction_mu": 0.29713959388964384,
+              "gps_blackout_s": 16.990905863369477
+            }
+          }
+        },
+        {
+          "u": [
+            0.2786194554866085,
+            0.868158855220302,
+            0.8818326493550777,
+            0.44709378746726486,
+            0.9273802525621231,
+            0.8091173535900436,
+            0.30833830635247284,
+            0.0798576257563322,
+            0.7502111861216715,
+            0.8722266399307028,
+            0.46059830378469324,
+            0.6002240266026666
+          ],
+          "score": -0.41237576144810895,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.41237576144810895,
+            "position_error_m": 0.23956022329519308,
+            "tilt_deg": 0.17192152352253112,
+            "peak_dynamic_pressure_pa": 29958.86380979618,
+            "params": {
+              "wind_ground_m_s": -4.206230345754439,
+              "wind_aloft_m_s": 16.198989629693287,
+              "wind_ground_az_deg": 317.459753767828,
+              "wind_upper_az_deg": 160.95376348821534,
+              "dryden_sigma_m_s": 3.2111886566615198,
+              "jet_shear_peak_m_s": 32.36469414360174,
+              "jet_shear_az_deg": 111.00179028689023,
+              "thrust_scale": 0.9831943050302533,
+              "drag_scale": 1.0450380135019008,
+              "asds_hs_m": 2.6061212718406166,
+              "asds_deck_friction_mu": 0.3029076946812448,
+              "gps_blackout_s": 24.008961064106664
+            }
+          }
+        },
+        {
+          "u": [
+            0.28205158661913293,
+            0.40968830238769005,
+            0.9595060185587032,
+            0.2688356458679607,
+            0.9111799150958015,
+            0.975527110876401,
+            0.9468925341841711,
+            0.15599469958766152,
+            0.10727212831385424,
+            0.6635457058818484,
+            0.2829584268981322,
+            0.7177544317579535
+          ],
+          "score": -0.3871116871495161,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.3871116871495161,
+            "position_error_m": 0.1989284142363439,
+            "tilt_deg": 0.8996395508788223,
+            "peak_dynamic_pressure_pa": 29111.09050127905,
+            "params": {
+              "wind_ground_m_s": -4.1410198542364745,
+              "wind_aloft_m_s": -3.9737146949416378,
+              "wind_ground_az_deg": 345.42216668113315,
+              "wind_upper_az_deg": 96.78083251246586,
+              "dryden_sigma_m_s": 3.169067779249084,
+              "jet_shear_peak_m_s": 39.02108443505604,
+              "jet_shear_az_deg": 340.8813123063016,
+              "thrust_scale": 0.9862397879835064,
+              "drag_scale": 0.9293089830964938,
+              "asds_hs_m": 2.126155123528251,
+              "asds_deck_friction_mu": 0.2709325168416638,
+              "gps_blackout_s": 28.71017727031814
+            }
+          }
+        },
+        {
+          "u": [
+            0.16760043787407025,
+            0.9281584632971764,
+            0.8336062312471735,
+            0.695630702895549,
+            0.6539184259579998,
+            0.870775892118397,
+            0.6177131843583792,
+            0.3859351942846428,
+            0.7192123698676474,
+            0.8600187462591362,
+            0.9924844176468113,
+            0.31974353690398927
+          ],
+          "score": -0.33963958939063943,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.33963958939063943,
+            "position_error_m": 0.1943944034811317,
+            "tilt_deg": 1.718234692151411,
+            "peak_dynamic_pressure_pa": 30235.35885649862,
+            "params": {
+              "wind_ground_m_s": -6.315591680392665,
+              "wind_aloft_m_s": 18.838972385075763,
+              "wind_ground_az_deg": 300.09824324898244,
+              "wind_upper_az_deg": 250.42705304239763,
+              "dryden_sigma_m_s": 2.5001879074907993,
+              "jet_shear_peak_m_s": 34.83103568473588,
+              "jet_shear_az_deg": 222.3767463690165,
+              "thrust_scale": 0.9954374077713857,
+              "drag_scale": 1.0394582265761767,
+              "asds_hs_m": 2.578043116396013,
+              "asds_deck_friction_mu": 0.39864719517642605,
+              "gps_blackout_s": 12.78974147615957
+            }
+          }
+        },
+        {
+          "u": [
+            0.6706688363362674,
+            0.7169936524216649,
+            0.7631020232157918,
+            0.674698554747764,
+            0.8287111143272077,
+            0.8551660732951447,
+            0.7948214816786009,
+            0.4299842151982578,
+            0.21835370587760894,
+            0.5118989188273366,
+            0.6057864340811911,
+            0.4560913314814819
+          ],
+          "score": -0.29617909751894744,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.29617909751894744,
+            "position_error_m": 0.16201113519216215,
+            "tilt_deg": 0.09897165568032432,
+            "peak_dynamic_pressure_pa": 29504.54501122124,
+            "params": {
+              "wind_ground_m_s": 3.242707890389081,
+              "wind_aloft_m_s": 9.547720706553257,
+              "wind_ground_az_deg": 274.71672835768504,
+              "wind_upper_az_deg": 242.89147970919504,
+              "dryden_sigma_m_s": 2.95464889725074,
+              "jet_shear_peak_m_s": 34.20664293180579,
+              "jet_shear_az_deg": 286.13573340429633,
+              "thrust_scale": 0.9971993686079303,
+              "drag_scale": 0.9493036670579696,
+              "asds_hs_m": 1.777367513302874,
+              "asds_deck_friction_mu": 0.32904155813461444,
+              "gps_blackout_s": 18.243653259259276
+            }
+          }
+        },
+        {
+          "u": [
+            0.4377899267561149,
+            0.7483975262049358,
+            0.9100752114300596,
+            0.34141883069217105,
+            0.4396999876863734,
+            0.988135888760908,
+            0.1548026521175741,
+            0.09859900074386407,
+            0.7086379254092767,
+            0.3946194246124639,
+            0.9690136058864238,
+            0.7603326268224444
+          ],
+          "score": -0.2735125332649785,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.2735125332649785,
+            "position_error_m": 0.043356087775513946,
+            "tilt_deg": 0.1328046192036644,
+            "peak_dynamic_pressure_pa": 29619.70664913399,
+            "params": {
+              "wind_ground_m_s": -1.181991391633817,
+              "wind_aloft_m_s": 10.929491153017175,
+              "wind_ground_az_deg": 327.6270761148215,
+              "wind_upper_az_deg": 122.91077904918157,
+              "dryden_sigma_m_s": 1.9432199679845708,
+              "jet_shear_peak_m_s": 39.52543555043632,
+              "jet_shear_az_deg": 55.72895476232668,
+              "thrust_scale": 0.9839439600297546,
+              "drag_scale": 1.0375548265736698,
+              "asds_hs_m": 1.507624676608667,
+              "asds_deck_friction_mu": 0.3944224490595563,
+              "gps_blackout_s": 30.413305072897778
+            }
+          }
+        },
+        {
+          "u": [
+            0.5796998863495545,
+            0.8753419878508595,
+            0.5067119822947537,
+            0.35849923125480426,
+            0.44724125337802967,
+            0.8865454437057825,
+            0.4940222552074738,
+            0.4183482857585833,
+            0.6015801716453523,
+            0.5479858919810946,
+            0.5688569026450305,
+            0.8973365059306737
+          ],
+          "score": -0.24546257473244495,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.24546257473244495,
+            "position_error_m": 0.24172034041387178,
+            "tilt_deg": 0.18853447075154459,
+            "peak_dynamic_pressure_pa": 30400.980705279402,
+            "params": {
+              "wind_ground_m_s": 1.514297840641536,
+              "wind_aloft_m_s": 16.515047465437817,
+              "wind_ground_az_deg": 182.41631362611133,
+              "wind_upper_az_deg": 129.05972325172954,
+              "dryden_sigma_m_s": 1.962827258782877,
+              "jet_shear_peak_m_s": 35.4618177482313,
+              "jet_shear_az_deg": 177.84801187469057,
+              "thrust_scale": 0.9967339314303433,
+              "drag_scale": 1.0182844308961634,
+              "asds_hs_m": 1.8603675515565175,
+              "asds_deck_friction_mu": 0.3223942424761055,
+              "gps_blackout_s": 35.89346023722695
+            }
+          }
+        },
+        {
+          "u": [
+            0.33371934039421075,
+            0.9793562713069659,
+            0.9668282107556438,
+            0.46595657079524283,
+            0.4266181333736992,
+            0.703796452880842,
+            0.6488877870517911,
+            0.09372236196303257,
+            0.2521781931832743,
+            0.22362289419663695,
+            0.45494097918579485,
+            0.3033607483386625
+          ],
+          "score": -0.21110975793668613,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.21110975793668613,
+            "position_error_m": 0.13419138882171677,
+            "tilt_deg": 0.43535127972406573,
+            "peak_dynamic_pressure_pa": 29685.203379044233,
+            "params": {
+              "wind_ground_m_s": -3.159332532509996,
+              "wind_aloft_m_s": 21.0916759375065,
+              "wind_ground_az_deg": 348.05815587203176,
+              "wind_upper_az_deg": 167.74436548628742,
+              "dryden_sigma_m_s": 1.9092071467716178,
+              "jet_shear_peak_m_s": 28.15185811523368,
+              "jet_shear_az_deg": 233.59960333864478,
+              "thrust_scale": 0.9837488944785213,
+              "drag_scale": 0.9553920747729894,
+              "asds_hs_m": 1.1143326566522649,
+              "asds_deck_friction_mu": 0.3018893762534431,
+              "gps_blackout_s": 12.1344299335465
+            }
+          }
+        },
+        {
+          "u": [
+            0.8146065235356299,
+            0.6768831186345153,
+            0.7621264651086734,
+            0.585124225919039,
+            0.6607597632209213,
+            0.82712718972487,
+            0.8510325283245435,
+            0.3099326705567,
+            0.23694686250367256,
+            0.21040131962183162,
+            0.9125036048047368,
+            0.5874233709072135
+          ],
+          "score": -0.17558297522773342,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.17558297522773342,
+            "position_error_m": 0.5715216534248663,
+            "tilt_deg": 1.2646974442453764,
+            "peak_dynamic_pressure_pa": 29417.54104425873,
+            "params": {
+              "wind_ground_m_s": 5.977523947176968,
+              "wind_aloft_m_s": 7.782857219918675,
+              "wind_ground_az_deg": 274.36552743912245,
+              "wind_upper_az_deg": 210.64472133085405,
+              "dryden_sigma_m_s": 2.5179753843743953,
+              "jet_shear_peak_m_s": 33.085087588994796,
+              "jet_shear_az_deg": 306.37171019683564,
+              "thrust_scale": 0.992397306822268,
+              "drag_scale": 0.9526504352506611,
+              "asds_hs_m": 1.0839230351302127,
+              "asds_deck_friction_mu": 0.3842506488648526,
+              "gps_blackout_s": 23.496934836288542
+            }
+          }
+        },
+        {
+          "u": [
+            0.310439533199795,
+            0.7496024473211729,
+            0.9826533951526533,
+            0.4262856308650613,
+            0.5951278359404353,
+            0.9235352003104045,
+            0.29708128263422856,
+            0.48565887587586287,
+            0.27614858033125483,
+            0.4890134519388613,
+            0.7991519550122071,
+            0.6165653385588705
+          ],
+          "score": -0.13151405691713408,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.13151405691713408,
+            "position_error_m": 0.05731753427166333,
+            "tilt_deg": 1.2100610108336103,
+            "peak_dynamic_pressure_pa": 29877.765608694182,
+            "params": {
+              "wind_ground_m_s": -3.6016488692038946,
+              "wind_aloft_m_s": 10.982507682131605,
+              "wind_ground_az_deg": 353.7552222549552,
+              "wind_upper_az_deg": 153.4628271114221,
+              "dryden_sigma_m_s": 2.3473323734451315,
+              "jet_shear_peak_m_s": 36.941408012416176,
+              "jet_shear_az_deg": 106.94926174832229,
+              "thrust_scale": 0.9994263550350345,
+              "drag_scale": 0.9597067444596259,
+              "asds_hs_m": 1.724730939459381,
+              "asds_deck_friction_mu": 0.3638473519021973,
+              "gps_blackout_s": 24.66261354235482
+            }
+          }
+        },
+        {
+          "u": [
+            0.4490986206778067,
+            0.2960017435257424,
+            0.4356477046320574,
+            0.3358815475221192,
+            0.674367306946657,
+            0.7578593405260029,
+            0.7730956873775814,
+            0.7441059246281716,
+            0.28760734089811457,
+            0.5999583863276704,
+            0.23336188379856512,
+            0.7216873460813726
+          ],
+          "score": -0.11962502190642166,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.11962502190642166,
+            "position_error_m": 0.15858791466048006,
+            "tilt_deg": 0.7549845806655374,
+            "peak_dynamic_pressure_pa": 30090.996779948673,
+            "params": {
+              "wind_ground_m_s": -0.9671262071216731,
+              "wind_aloft_m_s": -8.975923284867335,
+              "wind_ground_az_deg": 156.83317366754065,
+              "wind_upper_az_deg": 120.9173571079629,
+              "dryden_sigma_m_s": 2.553354998061308,
+              "jet_shear_peak_m_s": 30.314373621040115,
+              "jet_shear_az_deg": 278.3144474559293,
+              "thrust_scale": 1.009764236985127,
+              "drag_scale": 0.9617693213616607,
+              "asds_hs_m": 1.9799042885536418,
+              "asds_deck_friction_mu": 0.26200513908374173,
+              "gps_blackout_s": 28.867493843254906
+            }
+          }
+        },
+        {
+          "u": [
+            0.3871873924257494,
+            0.9995874337513655,
+            0.9703324540687929,
+            0.5312518662539463,
+            0.09104166085204468,
+            0.7284254047934988,
+            0.3676444420852141,
+            0.16756938940111016,
+            0.3794379668617629,
+            0.34936031960043135,
+            0.7847963721295921,
+            0.6743439870878823
+          ],
+          "score": -0.09028869771199872,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.09028869771199872,
+            "position_error_m": 0.16995626833772634,
+            "tilt_deg": 0.6081489797520682,
+            "peak_dynamic_pressure_pa": 29608.77996923666,
+            "params": {
+              "wind_ground_m_s": -2.1434395439107616,
+              "wind_aloft_m_s": 21.981847085060082,
+              "wind_ground_az_deg": 349.31968346476543,
+              "wind_upper_az_deg": 191.25067185142066,
+              "dryden_sigma_m_s": 1.0367083182153163,
+              "jet_shear_peak_m_s": 29.137016191739953,
+              "jet_shear_az_deg": 132.35199915067707,
+              "thrust_scale": 0.9867027755760444,
+              "drag_scale": 0.9782988340351174,
+              "asds_hs_m": 1.403528735080992,
+              "asds_deck_friction_mu": 0.3612633469833266,
+              "gps_blackout_s": 26.973759483515295
+            }
+          }
+        },
+        {
+          "u": [
+            0.8268331738765131,
+            0.8884135282236085,
+            0.6576099918239061,
+            0.6644499395925629,
+            0.6178350750081578,
+            0.4952791116267459,
+            0.7644425316081991,
+            0.46616849353090417,
+            0.13505087416041361,
+            0.3545154303253094,
+            0.3389409922162352,
+            0.4471929846273446
+          ],
+          "score": -0.08717417512884093,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.08717417512884093,
+            "position_error_m": 0.3032584265879858,
+            "tilt_deg": 1.1331695139982076,
+            "peak_dynamic_pressure_pa": 29509.52872589868,
+            "params": {
+              "wind_ground_m_s": 6.209830303653749,
+              "wind_aloft_m_s": 17.090195241838778,
+              "wind_ground_az_deg": 236.73959705660621,
+              "wind_upper_az_deg": 239.20197825332266,
+              "dryden_sigma_m_s": 2.40637119502121,
+              "jet_shear_peak_m_s": 19.811164465069837,
+              "jet_shear_az_deg": 275.1993113789517,
+              "thrust_scale": 0.9986467397412362,
+              "drag_scale": 0.9343091573488745,
+              "asds_hs_m": 1.4153854897482114,
+              "asds_deck_friction_mu": 0.28100937859892233,
+              "gps_blackout_s": 17.88771938509378
+            }
+          }
+        },
+        {
+          "u": [
+            0.23985704379254313,
+            0.5363250129340178,
+            0.7337552635042576,
+            0.9000729601945568,
+            0.9497264319227734,
+            0.8841083812670238,
+            0.7518821391802746,
+            0.4813466190978254,
+            0.36455067327235435,
+            0.3375301326872164,
+            0.42939612170781594,
+            0.8677404313113337
+          ],
+          "score": -0.0653033999991706,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "angular_acceleration"
+            ],
+            "worst_criterion": "angular_acceleration",
+            "min_safety_margin": -0.0653033999991706,
+            "position_error_m": 0.16252092840829782,
+            "tilt_deg": 0.7781522159916681,
+            "peak_dynamic_pressure_pa": 29480.49569737551,
+            "params": {
+              "wind_ground_m_s": -4.942716167941681,
+              "wind_aloft_m_s": 1.5983005690967822,
+              "wind_ground_az_deg": 264.15189486153275,
+              "wind_upper_az_deg": 324.02626567004046,
+              "dryden_sigma_m_s": 3.2692887229992103,
+              "jet_shear_peak_m_s": 35.36433525068095,
+              "jet_shear_az_deg": 270.67757010489885,
+              "thrust_scale": 0.999253864763913,
+              "drag_scale": 0.9756191211890238,
+              "asds_hs_m": 1.3763193051805978,
+              "asds_deck_friction_mu": 0.2972913019074069,
+              "gps_blackout_s": 34.70961725245335
+            }
+          }
+        },
+        {
+          "u": [
+            0.5366731404521298,
+            0.9912930674612965,
+            0.6540427239856865,
+            0.36271653680388816,
+            0.7981308140874559,
+            0.7289545060374047,
+            0.7270641185951726,
+            0.15376998815185838,
+            0.28934240926662785,
+            0.49960347490487866,
+            0.6880788130793228,
+            0.9877409271498863
+          ],
+          "score": -0.06451268564644472,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "angular_acceleration"
+            ],
+            "worst_criterion": "angular_acceleration",
+            "min_safety_margin": -0.06451268564644472,
+            "position_error_m": 0.03762872233063683,
+            "tilt_deg": 0.058486765717245134,
+            "peak_dynamic_pressure_pa": 29783.91567377488,
+            "params": {
+              "wind_ground_m_s": 0.6967896685904655,
+              "wind_aloft_m_s": 21.616894968297046,
+              "wind_ground_az_deg": 235.45538063484716,
+              "wind_upper_az_deg": 130.57795324939974,
+              "dryden_sigma_m_s": 2.875140116627385,
+              "jet_shear_peak_m_s": 29.15818024149619,
+              "jet_shear_az_deg": 261.7430826942621,
+              "thrust_scale": 0.9861507995260743,
+              "drag_scale": 0.962081633667993,
+              "asds_hs_m": 1.749087992281221,
+              "asds_deck_friction_mu": 0.3438541863542781,
+              "gps_blackout_s": 39.50963708599545
+            }
+          }
+        },
+        {
+          "u": [
+            0.152057370483209,
+            0.5353864460288045,
+            0.2293393434531542,
+            0.7893367919924421,
+            0.15356429824010748,
+            0.7198579883472306,
+            0.8190811032029123,
+            0.4523509309904656,
+            0.21210790190953743,
+            0.33156292036834345,
+            0.182414378790013,
+            0.766245903804684
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.10003440851091515,
+            "tilt_deg": 1.5394288923535002,
+            "peak_dynamic_pressure_pa": 29518.5006373424,
+            "params": {
+              "wind_ground_m_s": -6.610909960819029,
+              "wind_aloft_m_s": 1.5570036252673987,
+              "wind_ground_az_deg": 82.56216364313552,
+              "wind_upper_az_deg": 284.1612451172792,
+              "dryden_sigma_m_s": 1.1992671754242794,
+              "jet_shear_peak_m_s": 28.794319533889222,
+              "jet_shear_az_deg": 294.86919715304845,
+              "thrust_scale": 0.9980940372396186,
+              "drag_scale": 0.9481794223437168,
+              "asds_hs_m": 1.3625947168471897,
+              "asds_deck_friction_mu": 0.25283458818220234,
+              "gps_blackout_s": 30.649836152187362
+            }
+          }
+        },
+        {
+          "u": [
+            0.41610438274786976,
+            0.5726551079716056,
+            0.9708062401406439,
+            0.6896080226958408,
+            0.9475238029743567,
+            0.8309222263463671,
+            0.44070390061606635,
+            0.014933723861980996,
+            0.8039954575555127,
+            0.1039061859384457,
+            0.8960153472267759,
+            0.8877388024317572
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "angular_acceleration"
+            ],
+            "worst_criterion": "angular_acceleration",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.13964010932961196,
+            "tilt_deg": 1.0155168471144835,
+            "peak_dynamic_pressure_pa": 30634.821543220984,
+            "params": {
+              "wind_ground_m_s": -1.5940167277904749,
+              "wind_aloft_m_s": 3.1968247507506433,
+              "wind_ground_az_deg": 349.4902464506318,
+              "wind_upper_az_deg": 248.25888817050267,
+              "dryden_sigma_m_s": 3.263561887733327,
+              "jet_shear_peak_m_s": 33.23688905385468,
+              "jet_shear_az_deg": 158.6534042217839,
+              "thrust_scale": 0.9805973489544793,
+              "drag_scale": 1.0547191823599924,
+              "asds_hs_m": 0.8389842276584251,
+              "asds_deck_friction_mu": 0.3812827625008197,
+              "gps_blackout_s": 35.50955209727029
+            }
+          }
+        },
+        {
+          "u": [
+            0.7149858393408666,
+            0.6703078314742463,
+            0.9626475867790627,
+            0.3850544825779675,
+            0.6334749386061937,
+            0.8887089856423995,
+            0.46292286285868217,
+            0.41451531373477724,
+            0.19833233536945238,
+            0.6264211790290811,
+            0.5054198077754511,
+            0.4759196548582373
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.011897214317834838,
+            "tilt_deg": 0.7591265486955003,
+            "peak_dynamic_pressure_pa": 30261.51184646728,
+            "params": {
+              "wind_ground_m_s": 4.084730947476466,
+              "wind_aloft_m_s": 7.493544584866839,
+              "wind_ground_az_deg": 346.55313124046256,
+              "wind_upper_az_deg": 138.6196137280683,
+              "dryden_sigma_m_s": 2.4470348403761033,
+              "jet_shear_peak_m_s": 35.54835942569598,
+              "jet_shear_az_deg": 166.65223062912557,
+              "thrust_scale": 0.9965806125493911,
+              "drag_scale": 0.9456998203665015,
+              "asds_hs_m": 2.0407687117668862,
+              "asds_deck_friction_mu": 0.3109755653995812,
+              "gps_blackout_s": 19.03678619432949
+            }
+          }
+        },
+        {
+          "u": [
+            0.41002245393572223,
+            0.44996000121518975,
+            0.9192904995808322,
+            0.48779352686150707,
+            0.9557675782873054,
+            0.9500674639222764,
+            0.29334381088431666,
+            0.024769022671098262,
+            0.5574947584480352,
+            0.648955411938448,
+            0.2504606254471295,
+            0.7504842842828608
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.051776319566969035,
+            "tilt_deg": 0.2667720875124647,
+            "peak_dynamic_pressure_pa": 29619.61119223329,
+            "params": {
+              "wind_ground_m_s": -1.7095733752212778,
+              "wind_aloft_m_s": -2.201759946531652,
+              "wind_ground_az_deg": 330.94457984909957,
+              "wind_upper_az_deg": 175.60566967014253,
+              "dryden_sigma_m_s": 3.2849957035469934,
+              "jet_shear_peak_m_s": 38.002698556891055,
+              "jet_shear_az_deg": 105.603771918354,
+              "thrust_scale": 0.9809907609068439,
+              "drag_scale": 1.0103490565206463,
+              "asds_hs_m": 2.0925974474584303,
+              "asds_deck_friction_mu": 0.26508291258048333,
+              "gps_blackout_s": 30.019371371314435
+            }
+          }
+        }
+      ],
+      "history_min_score": [
+        0.17564482861725267,
+        -0.33963958939063943,
+        -0.33963958939063943,
+        -0.33963958939063943,
+        -0.33963958939063943,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.41237576144810895,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -0.45536064495189843,
+        -1.7727264047935072,
+        -1.7727264047935072,
+        -1.7727264047935072,
+        -1.7727264047935072,
+        -1.7727264047935072,
+        -1.7727264047935072
+      ],
+      "failure_threshold": 0.0,
+      "failure_prob_estimate": null,
+      "level_thresholds": []
+    },
+    "subset_simulation": {
+      "method": "subset_simulation",
+      "dim": 12,
+      "n_evals": 23,
+      "best_score": -0.30478728032855856,
+      "best_u": [
+        0.8317479076135244,
+        0.26596914219344103,
+        0.7756367762619291,
+        0.5302688459955371,
+        0.6934930312054546,
+        0.9613562741992998,
+        0.050300407820538275,
+        0.11346994534174384,
+        0.06169215112746093,
+        0.353029227042008,
+        0.3186723445359777,
+        0.10421739154272884
+      ],
+      "best_metadata": {
+        "outcome": "landed",
+        "requirements_passed": false,
+        "failed_criteria": [
+          "ascent_q_alpha",
+          "ascent_high_q_alpha"
+        ],
+        "worst_criterion": "ascent_high_q_alpha",
+        "min_safety_margin": -0.30478728032855856,
+        "position_error_m": 0.07143934022720137,
+        "tilt_deg": 1.367104622024042,
+        "peak_dynamic_pressure_pa": 28890.474287681816,
+        "params": {
+          "wind_ground_m_s": 6.303210244656963,
+          "wind_aloft_m_s": -10.297357743488595,
+          "wind_ground_az_deg": 279.2292394542945,
+          "wind_upper_az_deg": 190.89678455839336,
+          "dryden_sigma_m_s": 2.6030818811341816,
+          "jet_shear_peak_m_s": 38.454250967971994,
+          "jet_shear_az_deg": 18.10814681539378,
+          "thrust_scale": 0.9845387978136697,
+          "drag_scale": 0.921104587202943,
+          "asds_hs_m": 1.4119672221966182,
+          "asds_deck_friction_mu": 0.277361022016476,
+          "gps_blackout_s": 4.168695661709154
+        }
+      },
+      "counterexamples": [
+        {
+          "u": [
+            0.8317479076135244,
+            0.26596914219344103,
+            0.7756367762619291,
+            0.5302688459955371,
+            0.6934930312054546,
+            0.9613562741992998,
+            0.050300407820538275,
+            0.11346994534174384,
+            0.06169215112746093,
+            0.353029227042008,
+            0.3186723445359777,
+            0.10421739154272884
+          ],
+          "score": -0.30478728032855856,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.30478728032855856,
+            "position_error_m": 0.07143934022720137,
+            "tilt_deg": 1.367104622024042,
+            "peak_dynamic_pressure_pa": 28890.474287681816,
+            "params": {
+              "wind_ground_m_s": 6.303210244656963,
+              "wind_aloft_m_s": -10.297357743488595,
+              "wind_ground_az_deg": 279.2292394542945,
+              "wind_upper_az_deg": 190.89678455839336,
+              "dryden_sigma_m_s": 2.6030818811341816,
+              "jet_shear_peak_m_s": 38.454250967971994,
+              "jet_shear_az_deg": 18.10814681539378,
+              "thrust_scale": 0.9845387978136697,
+              "drag_scale": 0.921104587202943,
+              "asds_hs_m": 1.4119672221966182,
+              "asds_deck_friction_mu": 0.277361022016476,
+              "gps_blackout_s": 4.168695661709154
+            }
+          }
+        },
+        {
+          "u": [
+            0.32140124226730954,
+            0.9377564506971,
+            0.7477154693501487,
+            0.09949035282887883,
+            0.16136334949283432,
+            0.8721472202531009,
+            0.24765932873434457,
+            0.6056240329453951,
+            0.5813431407078868,
+            0.49047179583265954,
+            0.4190935503323662,
+            0.07416581736166374
+          ],
+          "score": -0.2694955125268166,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.2694955125268166,
+            "position_error_m": 0.5003533395891787,
+            "tilt_deg": 0.5272121840384708,
+            "peak_dynamic_pressure_pa": 29522.824041601943,
+            "params": {
+              "wind_ground_m_s": -3.393376396921119,
+              "wind_aloft_m_s": 19.261283830672397,
+              "wind_ground_az_deg": 269.1775689660535,
+              "wind_upper_az_deg": 35.81652701839638,
+              "dryden_sigma_m_s": 1.219544708681369,
+              "jet_shear_peak_m_s": 34.88588881012404,
+              "jet_shear_az_deg": 89.15735834436404,
+              "thrust_scale": 1.0042249613178158,
+              "drag_scale": 1.0146417653274198,
+              "asds_hs_m": 1.728085130415117,
+              "asds_deck_friction_mu": 0.29543683905982593,
+              "gps_blackout_s": 2.9666326944665493
+            }
+          }
+        },
+        {
+          "u": [
+            0.8746924012310349,
+            0.8003433000030005,
+            0.9158354363663059,
+            0.10811753531698182,
+            0.6563273607900661,
+            0.9963464281113521,
+            0.35842791455869893,
+            0.6708987929345243,
+            0.5664478380587313,
+            0.115935112744399,
+            0.46190672677225175,
+            0.6944059757623576
+          ],
+          "score": -0.19816197645179354,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.19816197645179354,
+            "position_error_m": 0.22156642860010123,
+            "tilt_deg": 2.077553234193466,
+            "peak_dynamic_pressure_pa": 29394.865295728054,
+            "params": {
+              "wind_ground_m_s": 7.119155623389663,
+              "wind_aloft_m_s": 13.215105200132022,
+              "wind_ground_az_deg": 329.7007570918701,
+              "wind_upper_az_deg": 38.92231271411345,
+              "dryden_sigma_m_s": 2.506451138054172,
+              "jet_shear_peak_m_s": 39.85385712445408,
+              "jet_shear_az_deg": 129.0340492411316,
+              "thrust_scale": 1.006835951717381,
+              "drag_scale": 1.0119606108505717,
+              "asds_hs_m": 0.8666507593121177,
+              "asds_deck_friction_mu": 0.3031432108190053,
+              "gps_blackout_s": 27.776239030494306
+            }
+          }
+        },
+        {
+          "u": [
+            0.6940138906088408,
+            0.9925454303760534,
+            0.5142710054669131,
+            0.1414060683146186,
+            0.29887744425717694,
+            0.6564758024532773,
+            0.1477098159955771,
+            0.3223817511573414,
+            0.5609336105819666,
+            0.8643476644419767,
+            0.2839337357994608,
+            0.15585755023977488
+          ],
+          "score": -0.09156219413012004,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_q_alpha",
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.09156219413012004,
+            "position_error_m": 0.5132328747171842,
+            "tilt_deg": 0.678047041791413,
+            "peak_dynamic_pressure_pa": 29414.281510410656,
+            "params": {
+              "wind_ground_m_s": 3.6862639215679742,
+              "wind_aloft_m_s": 21.671998936546345,
+              "wind_ground_az_deg": 185.1375619680887,
+              "wind_upper_az_deg": 50.9061845932627,
+              "dryden_sigma_m_s": 1.57708135506866,
+              "jet_shear_peak_m_s": 26.259032098131094,
+              "jet_shear_az_deg": 53.17553375840775,
+              "thrust_scale": 0.9928952700462936,
+              "drag_scale": 1.010968049904754,
+              "asds_hs_m": 2.5879996282165463,
+              "asds_deck_friction_mu": 0.27110807244390295,
+              "gps_blackout_s": 6.234302009590995
+            }
+          }
+        },
+        {
+          "u": [
+            0.8379652217813482,
+            0.6167839899695812,
+            0.9311947307689755,
+            0.10811753531698182,
+            0.7209616324850865,
+            0.9776472602616207,
+            0.35842791455869893,
+            0.561874896329446,
+            0.18351320975983082,
+            0.353029227042008,
+            0.31867234453597765,
+            0.004888812189593836
+          ],
+          "score": -0.07454016245179691,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.07454016245179691,
+            "position_error_m": 0.14809817568822703,
+            "tilt_deg": 0.9800670629779226,
+            "peak_dynamic_pressure_pa": 30070.025937252612,
+            "params": {
+              "wind_ground_m_s": 6.4213392138456165,
+              "wind_aloft_m_s": 5.138495558661571,
+              "wind_ground_az_deg": 335.2301030768312,
+              "wind_upper_az_deg": 38.92231271411345,
+              "dryden_sigma_m_s": 2.6745002444612247,
+              "jet_shear_peak_m_s": 39.10589041046483,
+              "jet_shear_az_deg": 129.0340492411316,
+              "thrust_scale": 1.0024749958531778,
+              "drag_scale": 0.9430323777567696,
+              "asds_hs_m": 1.4119672221966182,
+              "asds_deck_friction_mu": 0.277361022016476,
+              "gps_blackout_s": 0.19555248758375343
+            }
+          }
+        },
+        {
+          "u": [
+            0.6940138906088408,
+            0.9501230267115889,
+            0.6719821360390126,
+            0.0994903528288788,
+            0.16136334949283432,
+            0.7358888022193665,
+            0.20492763463378594,
+            0.3804705418099616,
+            0.5813431407078868,
+            0.6567199967770747,
+            0.5220398740790647,
+            0.298886997334593
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "ascent_high_q_alpha"
+            ],
+            "worst_criterion": "ascent_high_q_alpha",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.11100493463864768,
+            "tilt_deg": 0.5125370457676208,
+            "peak_dynamic_pressure_pa": 29354.525373631237,
+            "params": {
+              "wind_ground_m_s": 3.6862639215679742,
+              "wind_aloft_m_s": 19.80541317530991,
+              "wind_ground_az_deg": 241.91356897404452,
+              "wind_upper_az_deg": 35.81652701839637,
+              "dryden_sigma_m_s": 1.219544708681369,
+              "jet_shear_peak_m_s": 29.43555208877466,
+              "jet_shear_az_deg": 73.77394846816294,
+              "thrust_scale": 0.9952188216723985,
+              "drag_scale": 1.0146417653274198,
+              "asds_hs_m": 2.110455992587272,
+              "asds_deck_friction_mu": 0.31396717733423163,
+              "gps_blackout_s": 11.955479893383721
+            }
+          }
+        },
+        {
+          "u": [
+            0.8760187342099407,
+            0.5821766348075831,
+            0.8409203070332278,
+            0.10811753531698182,
+            0.315316797790114,
+            0.979610607656481,
+            0.35842791455869893,
+            0.6708987929345243,
+            0.5664478380587313,
+            0.34536687908879604,
+            0.6189519835186449,
+            0.0703079408103287
+          ],
+          "score": -0.05,
+          "metadata": {
+            "outcome": "landed",
+            "requirements_passed": false,
+            "failed_criteria": [
+              "angular_acceleration"
+            ],
+            "worst_criterion": "angular_acceleration",
+            "min_safety_margin": -0.05,
+            "position_error_m": 0.10771472674770187,
+            "tilt_deg": 1.0912093085381298,
+            "peak_dynamic_pressure_pa": 29572.871169691934,
+            "params": {
+              "wind_ground_m_s": 7.144355949988874,
+              "wind_aloft_m_s": 3.6157719315336543,
+              "wind_ground_az_deg": 302.73131053196204,
+              "wind_upper_az_deg": 38.92231271411345,
+              "dryden_sigma_m_s": 1.6198236742542964,
+              "jet_shear_peak_m_s": 39.18442430625924,
+              "jet_shear_az_deg": 129.0340492411316,
+              "thrust_scale": 1.006835951717381,
+              "drag_scale": 1.0119606108505717,
+              "asds_hs_m": 1.3943438219042308,
+              "asds_deck_friction_mu": 0.3314113570333561,
+              "gps_blackout_s": 2.8123176324131482
+            }
+          }
+        }
+      ],
+      "history_min_score": [
+        0.15637724061315733,
+        0.14995122517096499,
+        0.14995122517096499,
+        0.14995122517096499,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856,
+        -0.30478728032855856
+      ],
+      "failure_threshold": 0.0,
+      "failure_prob_estimate": 0.15976331360946747,
+      "level_thresholds": [
+        7.2433141175073e-05,
+        0.0
+      ]
+    }
+  }
+}
