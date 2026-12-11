@@ -241,6 +241,7 @@ struct MpcSolutionCpp {
     double flight_time_s{0.0};
     double dt_s{0.0};
     int n_steps{0};  // number of control intervals (pos/vel have n_steps + 1)
+    bool is_foh{false};  // v6.5.0 L9.1: true => accel_enu_m_s2 stores n_steps+1 FOH nodes
     std::array<Vec3, 17> pos_enu_m{};
     std::array<Vec3, 17> vel_enu_m_s{};
     std::array<Vec3, 16> accel_enu_m_s2{};
@@ -303,6 +304,9 @@ struct FswDiagnosticsCpp {
     double cbf_total_solve_ms{0.0};
     double cbf_max_solve_ms{0.0};
     double cbf_max_correction_m_s2{0.0};
+    // v6.5.0 3-Rate Avionics (B14) & Native C++20 ADMM MPC (B13) diagnostics
+    int inner_loop_ticks{0};
+    bool native_mpc_used{false};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.
@@ -537,6 +541,11 @@ struct GncV2ConfigCpp {
     bool use_chopstick_catch{false};
     double chopstick_rail_height_m{32.0};
     double chopstick_pin_station_m{23.2};
+    // v6.5.0 Native C++20 5 Hz FOH ADMM MPC, 3-Rate Avionics, L9.3 Allocator & L15.4 Hardening
+    bool use_native_cpp_mpc{false};
+    bool use_3rate_avionics{false};
+    bool use_v65_allocator{false};
+    bool use_v65_numerical_hardening{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

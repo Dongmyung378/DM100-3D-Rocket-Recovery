@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -26,7 +25,10 @@
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
+#include "dm100/fsw/rt_platform.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+#include "dm100/gnc/gfold_mpc_admm.hpp"
+#include "dm100/gnc/notch_filter.hpp"
 #include "dm100/gnc/trajectory_pred.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/srp_ge_feed.hpp"
@@ -271,6 +273,9 @@ public:
 
     bool has_mpc_valid_sol{false};
     abi::MpcSolutionCpp mpc_last_valid_sol{};
+    bool has_mpc_prev_sol_{false};
+    abi::MpcSolutionCpp mpc_prev_sol_{};
+    double mpc_blend_start_s_{-1e9};
     double mpc_last_solve_time_s{-1e9};
     double mpc_last_valid_solve_time_s{-1e9};
     int mpc_total_solves{0};
@@ -280,6 +285,36 @@ public:
     static constexpr double kMpcReplanPeriodS = 0.50;
     static constexpr double kMpcLeadTimeS = 0.02;
     static constexpr double kMpcMaxFallbackHoldS = 1.50;
+    static constexpr double kMpcReplanBlendS = 0.15;
+
+    // v6.5.0 B13/L9.1 Embedded zero-heap pure C++20 5 Hz FOH ADMM GFOLD MPC
+    gnc::GfoldMpcAdmmCpp native_mpc_{};
+
+    // v6.5.0 B14 200 Hz inner attitude loop snapshot & 200 Hz mass-scheduled CSI notch
+    struct InnerAttitudeStateCpp {
+        bool valid{false};
+        bool upper_attached{true};
+        bool on_pad{true};
+        bool touchdown_detected{false};
+        bool rcs_available{true};
+        bool has_thrust_tilt{false};
+        double main_prop_kg{0.0};
+        double lever_arm_m{10.0};
+        double sizing_thrust_n{0.0};
+        double eff_rcs_xy{55'000.0};
+        double eff_rcs_z{12'000.0};
+        Vec3 i_low{1.0, 1.0, 1.0};
+        Vec3 kd_vec{1.0, 1.0, 2.0};
+        Vec3 a_lims{0.05, 0.05, 0.04};
+        Vec3 last_om_50hz{0.0, 0.0, 0.0};
+        Vec3 gyro_bias_body_rad_s{0.0, 0.0, 0.0};
+    };
+    mutable InnerAttitudeStateCpp inner_state_{};
+    gnc::StructuralFilter3DCpp inner_csi_200hz_{};
+    bool inner_csi_200hz_ready_{false};
+    int inner_loop_ticks_{0};
+    mutable bool has_last_diff_thr_7_{false};
+    mutable std::array<double, 7> last_diff_thr_7_{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     bool was_upper_attached_{true};
     bool has_sep_detected_time_{false};
@@ -375,7 +410,24 @@ public:
         latitude_deg = lat_deg;
         coriolis_enabled = coriolis;
         planar_coriolis_only = planar_coriolis;
-        mpc_solver = (gv2.use_online_mpc || gs.use_socp_reference) ? mpc_ptr : nullptr;
+        if (gv2.use_native_cpp_mpc) {
+            gnc::GfoldAdmmConfigCpp mcfg{};
+            mcfg.moving_deck_enabled = gv2.use_asds_landing;
+            native_mpc_.reset(mcfg);
+            mpc_solver = (gv2.use_online_mpc || gv2.use_native_cpp_mpc || gs.use_socp_reference)
+                             ? &native_mpc_
+                             : nullptr;
+        } else {
+            mpc_solver = (gv2.use_online_mpc || gs.use_socp_reference) ? mpc_ptr : nullptr;
+        }
+        if (gv2.use_3rate_avionics) {
+            inner_csi_200hz_.init_from_spans(
+                sos_ascent, n_sos_ascent, sos_booster, n_sos_booster, zi_unit_ascent, n_zi_ascent,
+                zi_unit_booster, n_zi_booster, true
+            );
+            inner_csi_200hz_.enable_mass_scheduled(veh.main_propellant_kg, 200.0);
+            inner_csi_200hz_ready_ = true;
+        }
 
         allocator.init(veh);
         estimator.init_zero_heap(
@@ -499,6 +551,8 @@ public:
         last_diag.last_step_mpc_solve_ms = 0.0;
         last_diag.has_mpc_traj = false;
         last_diag.mpc_traj_len = 0;
+        has_last_diff_thr_7_ = false;
+        inner_state_.valid = false;
 
         if (was_upper_attached_ && !pkt.upper_attached) {
             if (vehicle.use_v60_core_physics) {
@@ -593,6 +647,13 @@ public:
         }
 
         auto finish = [&](abi::ActuatorCommand3DCpp cmd_out) noexcept {
+            if (gnc_v2.use_v65_allocator && has_last_diff_thr_7_ && (!cmd_out.has_engine_throttles_7) &&
+                cmd_out.throttle_cmd > 1e-3) {
+                cmd_out.has_engine_throttles_7 = true;
+                cmd_out.engine_throttles_7 = last_diff_thr_7_;
+            }
+            last_diag.inner_loop_ticks = inner_loop_ticks_;
+            last_diag.native_mpc_used = gnc_v2.use_native_cpp_mpc && (mpc_total_valid_solves > 0);
             estimator.record_command(est.time_s, cmd_out);
             if (fdir_enabled) {
                 fdir.record_command(cmd_out);
@@ -724,7 +785,8 @@ public:
             cmd.mission_mode = m_mode;
             cmd.fdir_state = f_state;
 
-            const bool mpc_used = gnc_v2.use_online_mpc && mpc_total_valid_solves > 0;
+            const bool mpc_used =
+            (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) && mpc_total_valid_solves > 0;
             last_diag.phase = abi::PhaseId::TouchdownSettle;
             last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
             last_diag.socp_solver_used = mpc_used || (has_socp_solution && socp_solution.feasible);
@@ -2517,6 +2579,7 @@ private:
             opts.has_fb_rate_limit ? std::min(r_lim_xy, deg2rad(opts.fb_rate_limit_deg_s)) : r_lim_xy;
         const Vec3 fb_lims{fb_lim_xy, fb_lim_xy, r_lim_z};
         Vec3 des_alpha{0.0, 0.0, 0.0};
+        Vec3 kd_used{1.0, 1.0, 2.0};
         for (std::size_t ax = 0; ax < 3; ++ax) {
             const double e = err_vec[ax];
             const double stop_r = std::sqrt(2.0 * 0.78 * a_lims[ax] * std::abs(e));
@@ -2553,6 +2616,7 @@ private:
                 kp = (ax == 2) ? 3.2 : 1.8;
                 kd = (ax == 2) ? 5.5 : 4.2;
             }
+            kd_used[ax] = kd;
             const double fb_r =
                 (e >= 0.0 ? 1.0 : -1.0) * std::min({fb_lims[ax], kp * std::abs(e), stop_r});
             const double des_r =
@@ -2800,8 +2864,47 @@ private:
             alloc_in.has_fin_jam_elapsed = true;
             alloc_in.fin_jam_elapsed_s = std::max(0.0, est.time_s - fdir.fin_jam_detected_time_s);
         }
+        if (gnc_v2.use_v65_allocator) {
+            alloc_in.use_v65_allocator = true;
+            if (throttle_cmd > 1e-3 && (!tvc_jammed)) {
+                alloc_in.has_engine_mask_7 = true;
+                alloc_in.engine_mask_7 = opts.has_engine_mask_7
+                                             ? opts.engine_mask_7
+                                             : abi::default_engine_mask_for_count(cmd_eng_a);
+                alloc_in.base_throttle_total = throttle_cmd;
+                alloc_in.single_engine_full_thrust_n =
+                    engine_thrust_n(1.0, p_pa_a, vehicle.total_engines) /
+                    static_cast<double>(std::max(vehicle.total_engines, 1));
+            }
+        }
 
         Allocation3DOutputCpp out = allocator.allocate(alloc_in);
+        if (gnc_v2.use_v65_allocator && out.has_engine_throttles_7) {
+            has_last_diff_thr_7_ = true;
+            last_diff_thr_7_ = out.engine_throttles_7;
+        }
+        if (gnc_v2.use_3rate_avionics) {
+            inner_state_.valid = true;
+            inner_state_.upper_attached = est.upper_attached;
+            inner_state_.on_pad = est.on_pad;
+            inner_state_.touchdown_detected = est.touchdown_detected;
+            inner_state_.rcs_available = (est.rcs_propellant_kg > 0.0);
+            inner_state_.has_thrust_tilt = opts.has_thrust_tilt;
+            inner_state_.main_prop_kg = est.main_propellant_kg;
+            inner_state_.lever_arm_m = cg - vehicle.nozzle_station_m;
+            inner_state_.sizing_thrust_n = sizing_t;
+            inner_state_.eff_rcs_xy = vehicle.use_v50_full_thermo_tvc
+                                          ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
+                                          : vehicle.rcs_torque_limit_nm;
+            inner_state_.eff_rcs_z = vehicle.use_v50_full_thermo_tvc
+                                         ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
+                                         : vehicle.rcs_roll_torque_limit_nm;
+            inner_state_.i_low = i_low;
+            inner_state_.kd_vec = kd_used;
+            inner_state_.a_lims = a_lims;
+            inner_state_.last_om_50hz = om_b;
+            inner_state_.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s;
+        }
         if ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening) && opts.allow_fin &&
             (!any_fj) && (!est.upper_attached) && q_pa > 6'000.0 && est.fin_extension > 0.5 &&
             est.engine_throttle < 0.12) {
@@ -2829,6 +2932,89 @@ private:
         return out;
     }
 
+    public:
+    /// B14: 200 Hz inner attitude rate-damping loop (5 ms update using causal 200 Hz IMU gyro
+    /// + 200 Hz mass-scheduled CSI notch filter). Strictly zero heap, 0% effect when disabled.
+    void step_inner_attitude_200hz(
+        const Vec3& omega_imu_raw_rad_s, double dt_inner_s, abi::ActuatorCommand3DCpp& cmd_io
+    ) noexcept {
+        if (!gnc_v2.use_3rate_avionics || !inner_state_.valid || inner_state_.on_pad ||
+            inner_state_.touchdown_detected || dt_inner_s <= 0.0) {
+            return;
+        }
+        ++inner_loop_ticks_;
+        last_diag.inner_loop_ticks = inner_loop_ticks_;
+
+        Vec3 om_corr{
+            omega_imu_raw_rad_s[0] - inner_state_.gyro_bias_body_rad_s[0],
+            omega_imu_raw_rad_s[1] - inner_state_.gyro_bias_body_rad_s[1],
+            omega_imu_raw_rad_s[2] - inner_state_.gyro_bias_body_rad_s[2],
+        };
+        if (inner_csi_200hz_ready_) {
+            om_corr = inner_csi_200hz_.filter_sample_scheduled(
+                om_corr, inner_state_.upper_attached ? 1 : 0, inner_state_.main_prop_kg
+            );
+        }
+
+        // Fast incremental rate-damping correction relative to 50 Hz operating rate
+        const Vec3 d_om{
+            om_corr[0] - inner_state_.last_om_50hz[0],
+            om_corr[1] - inner_state_.last_om_50hz[1],
+            om_corr[2] - inner_state_.last_om_50hz[2],
+        };
+        Vec3 d_tau{0.0, 0.0, 0.0};
+        for (std::size_t ax = 0; ax < 3; ++ax) {
+            const double d_lim = 0.35 * inner_state_.a_lims[ax];
+            const double d_alpha = clamp_val(-inner_state_.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
+            d_tau[ax] = inner_state_.i_low[ax] * d_alpha;
+        }
+
+        // 1. Apply pitch/yaw rate-damping delta to 2-axis TVC gimbal (zero RCS burn while lit!)
+        const double t_lev =
+            (inner_state_.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3)
+                ? (inner_state_.lever_arm_m * inner_state_.sizing_thrust_n)
+                : 0.0;
+        const double g_lim = deg2rad(vehicle.gimbal_limit_deg);
+        const double g_step_max = deg2rad(vehicle.gimbal_rate_deg_s) * dt_inner_s;
+        Vec2 d_tau_tvc{0.0, 0.0};
+        if (t_lev > 1.0 && (!inner_state_.has_thrust_tilt)) {
+            // tau_y = -t_lev * sin(gy), tau_x = +t_lev * sin(gx)
+            const double d_gy = clamp_val(-d_tau[1] / t_lev, -g_step_max, g_step_max);
+            const double d_gx = clamp_val(d_tau[0] / t_lev, -g_step_max, g_step_max);
+            double new_gy = cmd_io.gimbal_rad[0] + d_gy;
+            double new_gx = cmd_io.gimbal_rad[1] + d_gx;
+            const double g_mag = std::hypot(new_gy, new_gx);
+            if (g_mag > g_lim && g_mag > 1e-12) {
+                new_gy *= g_lim / g_mag;
+                new_gx *= g_lim / g_mag;
+            }
+            d_tau_tvc[0] = t_lev * (new_gx - cmd_io.gimbal_rad[1]);
+            d_tau_tvc[1] = -t_lev * (new_gy - cmd_io.gimbal_rad[0]);
+            cmd_io.gimbal_rad = {new_gy, new_gx};
+        }
+
+        // 2. Apply residual delta to RCS ONLY when unpowered or in vertical-body/roll damping
+        if (inner_state_.rcs_available && (!inner_state_.upper_attached)) {
+            const Vec3 r_lims{
+                inner_state_.eff_rcs_xy, inner_state_.eff_rcs_xy, inner_state_.eff_rcs_z
+            };
+            const Vec3 res_d{d_tau[0] - d_tau_tvc[0], d_tau[1] - d_tau_tvc[1], d_tau[2]};
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                const bool allow_ax =
+                    (t_lev <= 1.0) || (ax == 2 && std::abs(cmd_io.rcs_torque_nm[2]) > 1.0) ||
+                    (inner_state_.has_thrust_tilt && ax < 2);
+                if (!allow_ax) continue;
+                // Only adjust active RCS pulses or large rate transients (> 1.5 kN-m / 250 N-m)
+                const double thresh = (ax < 2) ? 1'500.0 : 250.0;
+                if (std::abs(cmd_io.rcs_torque_nm[ax]) > 1.0 || std::abs(res_d[ax]) > thresh) {
+                    cmd_io.rcs_torque_nm[ax] =
+                        clamp_val(cmd_io.rcs_torque_nm[ax] + res_d[ax], -r_lims[ax], r_lims[ax]);
+                }
+            }
+        }
+    }
+
+private:
     [[nodiscard]] double compute_hoverslam_ignition_height(
         const abi::EstimatedState3DCpp& est, double mass
     ) const noexcept {
@@ -3538,23 +3724,49 @@ private:
         Vec3 a_ref{};
     };
 
-    [[nodiscard]] MpcRefSample sample_mpc_reference(double time_s) const noexcept {
-        if (!has_mpc_valid_sol || (time_s - mpc_last_valid_solve_time_s) > kMpcMaxFallbackHoldS) {
-            return {};
-        }
-        const auto& sol = mpc_last_valid_sol;
+    [[nodiscard]] static MpcRefSample eval_mpc_sol(
+        const abi::MpcSolutionCpp& sol, double time_s
+    ) noexcept {
         double t_q = (time_s - sol.plan_start_s) + kMpcLeadTimeS;
         if (t_q < 0.0) t_q = 0.0;
         if (t_q >= sol.flight_time_s || sol.n_steps <= 0) return {};
         const int n = sol.n_steps;
-        const double dt = sol.dt_s;
-        const int k = std::min(n - 1, std::max(0, static_cast<int>(t_q / std::max(dt, 1e-6))));
-        const double tau = clamp_val((t_q - static_cast<double>(k) * dt) / std::max(dt, 1e-6), 0.0, 1.0);
+        const double dt = std::max(sol.dt_s, 1e-6);
+        const int k = std::min(n - 1, std::max(0, static_cast<int>(t_q / dt)));
+        const double tau = clamp_val((t_q - static_cast<double>(k) * dt) / dt, 0.0, 1.0);
         const auto k_idx = static_cast<std::size_t>(k);
         const Vec3& p0 = sol.pos_enu_m[k_idx];
         const Vec3& p1 = sol.pos_enu_m[k_idx + 1];
         const Vec3& v0 = sol.vel_enu_m_s[k_idx];
         const Vec3& v1 = sol.vel_enu_m_s[k_idx + 1];
+        if (sol.is_foh) {
+            const Vec3& a0 = sol.accel_enu_m_s2[k_idx];
+            const Vec3& a1 = sol.accel_enu_m_s2[k_idx + 1];
+            const double t2 = tau * tau;
+            const double t3 = t2 * tau;
+            const double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            const double h10 = t3 - 2.0 * t2 + tau;
+            const double h01 = -2.0 * t3 + 3.0 * t2;
+            const double h11 = t3 - t2;
+            return {
+                true,
+                {
+                    h00 * p0[0] + h10 * dt * v0[0] + h01 * p1[0] + h11 * dt * v1[0],
+                    h00 * p0[1] + h10 * dt * v0[1] + h01 * p1[1] + h11 * dt * v1[1],
+                    h00 * p0[2] + h10 * dt * v0[2] + h01 * p1[2] + h11 * dt * v1[2],
+                },
+                {
+                    v0[0] + tau * (v1[0] - v0[0]),
+                    v0[1] + tau * (v1[1] - v0[1]),
+                    v0[2] + tau * (v1[2] - v0[2]),
+                },
+                {
+                    a0[0] + tau * (a1[0] - a0[0]),
+                    a0[1] + tau * (a1[1] - a0[1]),
+                    a0[2] + tau * (a1[2] - a0[2]),
+                },
+            };
+        }
         const Vec3& a_ref = sol.accel_enu_m_s2[k_idx];
         return {
             true,
@@ -3562,6 +3774,43 @@ private:
             {v0[0] + tau * (v1[0] - v0[0]), v0[1] + tau * (v1[1] - v0[1]), v0[2] + tau * (v1[2] - v0[2])},
             a_ref,
         };
+    }
+
+    [[nodiscard]] MpcRefSample sample_mpc_reference(double time_s) const noexcept {
+        if (!has_mpc_valid_sol || (time_s - mpc_last_valid_solve_time_s) > kMpcMaxFallbackHoldS) {
+            return {};
+        }
+        const MpcRefSample cur = eval_mpc_sol(mpc_last_valid_sol, time_s);
+        if (!cur.valid) return {};
+        if (mpc_last_valid_sol.is_foh && has_mpc_prev_sol_) {
+            const double el_b = time_s - mpc_blend_start_s_;
+            if (el_b >= 0.0 && el_b < kMpcReplanBlendS) {
+                const MpcRefSample prev = eval_mpc_sol(mpc_prev_sol_, time_s);
+                if (prev.valid) {
+                    const double w = smoothstep(el_b / kMpcReplanBlendS);
+                    const double ow = 1.0 - w;
+                    return {
+                        true,
+                        {
+                            ow * prev.p_ref[0] + w * cur.p_ref[0],
+                            ow * prev.p_ref[1] + w * cur.p_ref[1],
+                            ow * prev.p_ref[2] + w * cur.p_ref[2],
+                        },
+                        {
+                            ow * prev.v_ref[0] + w * cur.v_ref[0],
+                            ow * prev.v_ref[1] + w * cur.v_ref[1],
+                            ow * prev.v_ref[2] + w * cur.v_ref[2],
+                        },
+                        {
+                            ow * prev.a_ref[0] + w * cur.a_ref[0],
+                            ow * prev.a_ref[1] + w * cur.a_ref[1],
+                            ow * prev.a_ref[2] + w * cur.a_ref[2],
+                        },
+                    };
+                }
+            }
+        }
+        return cur;
     }
 
     [[nodiscard]] abi::ActuatorCommand3DCpp landing_burn_guidance(
@@ -4200,7 +4449,8 @@ private:
             );
 
             const bool allow_online_mpc =
-                gnc_v2.use_online_mpc && (gnc_v2.rl_mode != abi::RlModeId::PureRl);
+                (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
+                (gnc_v2.rl_mode != abi::RlModeId::PureRl);
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > 12.0) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -4261,8 +4511,10 @@ private:
                     }
                 }
                 const double mpc_replan_dt =
-                    vehicle.use_v50_full_thermo_tvc ? ((h_vref > 120.0) ? 0.20 : 0.50)
-                                                    : kMpcReplanPeriodS;
+                    gnc_v2.use_native_cpp_mpc
+                        ? 0.20
+                        : (vehicle.use_v50_full_thermo_tvc ? ((h_vref > 120.0) ? 0.20 : 0.50)
+                                                           : kMpcReplanPeriodS);
                 if (h_vref > mpc_min_h && (!mpc_terminal_latched_) &&
                     est.time_s >= mpc_last_solve_time_s + mpc_replan_dt - 1e-9) {
                     const Vec3 a_aero_est{
@@ -4362,10 +4614,16 @@ private:
                     mpc_max_solve_ms = sol.max_solve_ms;
                     last_diag.last_step_mpc_solved = true;
                     if (sol.feasible) {
+                        if (has_mpc_valid_sol) {
+                            has_mpc_prev_sol_ = true;
+                            mpc_prev_sol_ = mpc_last_valid_sol;
+                            mpc_blend_start_s_ = est.time_s;
+                        }
                         has_mpc_valid_sol = true;
                         mpc_last_valid_sol = sol;
                         mpc_last_valid_solve_time_s = est.time_s;
                         last_diag.last_step_mpc_solve_ms = sol.solve_ms;
+                        last_diag.native_mpc_used = gnc_v2.use_native_cpp_mpc;
                         last_diag.has_mpc_traj = true;
                         last_diag.mpc_traj_len = std::min(sol.n_steps + 1, 16);
                         for (int k = 0; k < last_diag.mpc_traj_len; ++k) {
@@ -4385,7 +4643,8 @@ private:
                 p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]
             );
             bool vb_trigger = false;
-            if (gnc_v2.use_online_mpc && mpc_solver != nullptr && (!is_abort)) {
+            if ((gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) && mpc_solver != nullptr &&
+                (!is_abort)) {
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (vehicle.use_v50_full_thermo_tvc) {
                     const double h_vb_v5 = asds_mode_active_ ? 22.0 : 18.0;
@@ -5024,11 +5283,9 @@ private:
             if (gnc_v2.rl_mode == abi::RlModeId::PureRl && rl_policy_.loaded()) {
                 // Controller (B): Pure RL PPO directly drives 3D terminal thrust vector
                 vertical_body = false;
-                const auto t0 = std::chrono::steady_clock::now();
+                const std::uint64_t t0 = rt::monotonic_ns();
                 const auto rl_res = rl_policy_.forward(obs_rl);
-                const double ms =
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-                        .count();
+                const double ms = rt::elapsed_ms(t0, rt::monotonic_ns());
                 last_diag.rl_inference_calls += 1;
                 last_diag.rl_total_inference_ms += ms;
                 if (ms > last_diag.rl_max_inference_ms) last_diag.rl_max_inference_ms = ms;
@@ -5047,11 +5304,9 @@ private:
                 }
             } else if (gnc_v2.rl_mode == abi::RlModeId::HybridCbf && rl_policy_.loaded()) {
                 // Controller (C): Bounded RL residual correction on top of GFOLD MPC
-                const auto t0 = std::chrono::steady_clock::now();
+                const std::uint64_t t0 = rt::monotonic_ns();
                 const auto rl_res = rl_policy_.forward(obs_rl);
-                const double ms =
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-                        .count();
+                const double ms = rt::elapsed_ms(t0, rt::monotonic_ns());
                 last_diag.rl_inference_calls += 1;
                 last_diag.rl_total_inference_ms += ms;
                 if (ms > last_diag.rl_max_inference_ms) last_diag.rl_max_inference_ms = ms;
@@ -5094,11 +5349,9 @@ private:
                 cbf_in.body_tilt_xy_rad = {tilt_x, tilt_y};
                 cbf_in.body_tilt_rate_xy_rad_s = {rate_tx, rate_ty};
 
-                const auto tc0 = std::chrono::steady_clock::now();
+                const std::uint64_t tc0 = rt::monotonic_ns();
                 const auto cbf_out = CbfSafetyFilter3DCpp::filter(cbf_in);
-                const double cbf_ms =
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0)
-                        .count();
+                const double cbf_ms = rt::elapsed_ms(tc0, rt::monotonic_ns());
                 last_diag.cbf_active_steps += 1;
                 last_diag.cbf_total_solve_ms += cbf_ms;
                 if (cbf_ms > last_diag.cbf_max_solve_ms) last_diag.cbf_max_solve_ms = cbf_ms;
@@ -5451,7 +5704,8 @@ private:
             att.gimbal_rad = {0.0, 0.0};
         }
 
-        const bool mpc_used = gnc_v2.use_online_mpc && mpc_total_valid_solves > 0;
+        const bool mpc_used =
+            (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) && mpc_total_valid_solves > 0;
         last_diag.phase = abi::PhaseId::LandingBurn;
         last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
         last_diag.socp_solver_used = mpc_used || (has_socp_solution && socp_solution.feasible);

@@ -21,7 +21,9 @@
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/rt_host_os.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+#include "dm100/gnc/gfold_mpc_admm.hpp"
 #include "dm100/plant/episode_runner.hpp"
 #include "dm100/plant/mujoco_c_bridge.hpp"
 #include "dm100/plant/plant_physics_v2.hpp"
@@ -284,6 +286,10 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_chopstick_catch = nb::cast<bool>(gv2_obj.attr("use_chopstick_catch"));
     g.chopstick_rail_height_m = nb::cast<double>(gv2_obj.attr("chopstick_rail_height_m"));
     g.chopstick_pin_station_m = nb::cast<double>(gv2_obj.attr("chopstick_pin_station_m"));
+    g.use_native_cpp_mpc = nb::cast<bool>(gv2_obj.attr("use_native_cpp_mpc"));
+    g.use_3rate_avionics = nb::cast<bool>(gv2_obj.attr("use_3rate_avionics"));
+    g.use_v65_allocator = nb::cast<bool>(gv2_obj.attr("use_v65_allocator"));
+    g.use_v65_numerical_hardening = nb::cast<bool>(gv2_obj.attr("use_v65_numerical_hardening"));
     return g;
 }
 
@@ -702,7 +708,10 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         zi_bst = read_mat2(csi_obj.attr("_zi_unit_booster"));
     }
 
-    PythonMpcSolverAdapter mpc_adapter(ctrl_obj);
+    std::unique_ptr<PythonMpcSolverAdapter> mpc_adapter_ptr{};
+    if (!gnc_v2.use_native_cpp_mpc) {
+        mpc_adapter_ptr = std::make_unique<PythonMpcSolverAdapter>(ctrl_obj);
+    }
     nb::object fsw_fa = ctrl_obj.attr("forecast_atmo_settings");
 
     auto cpp_ctrl_ptr = std::make_unique<fsw::RtlsController3DCpp>();
@@ -721,7 +730,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         sos_bst,
         zi_asc,
         zi_bst,
-        &mpc_adapter
+        mpc_adapter_ptr.get()
     );
     nb::object rl_w_obj = ctrl_obj.attr("_rl_weights");
     if (!rl_w_obj.is_none()) {
@@ -810,6 +819,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.chopstick_pin_station_m = nb::cast<double>(pv2.attr("chopstick_pin_station_m"));
     runner.flags.chopstick_capture_radius_m =
         nb::cast<double>(pv2.attr("chopstick_capture_radius_m"));
+    runner.flags.use_3rate_avionics = gnc_v2.use_3rate_avionics;
+    runner.flags.use_v65_numerical_hardening = gnc_v2.use_v65_numerical_hardening;
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -1524,7 +1535,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
 
     // Sync FSW diagnostics channel & FDIR metrics back to `ctrl_obj`
     nb::object iface_mod = nb::module_::import_("dm100_3d.interfaces");
-    const bool mpc_used = gnc_v2.use_online_mpc && r.fsw_diag.mpc_valid_solves > 0;
+    const bool mpc_used =
+        (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) && r.fsw_diag.mpc_valid_solves > 0;
     const char* socp_st_str =
         mpc_used ? "mpc_optimal"
                  : (r.socp_has_solution ? (r.socp_status_code == 1 ? "optimal" : "infeasible")
@@ -1536,6 +1548,16 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::arg("socp_solver_status") = socp_st_str,
         nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
     );
+    ctrl_obj.attr("_inner_loop_ticks") = r.fsw_diag.inner_loop_ticks;
+    if (gnc_v2.use_native_cpp_mpc) {
+        nb::object mpc_obj = ctrl_obj.attr("online_mpc");
+        if (!mpc_obj.is_none()) {
+            mpc_obj.attr("total_solves") = r.fsw_diag.mpc_solves;
+            mpc_obj.attr("total_valid_solves") = r.fsw_diag.mpc_valid_solves;
+            mpc_obj.attr("max_iterations") = r.fsw_diag.mpc_max_iter;
+            mpc_obj.attr("max_solve_ms") = r.fsw_diag.socp_solve_ms;
+        }
+    }
     if (gnc_v2.rl_mode != abi::RlModeId::None || gnc_v2.cbf_enabled) {
         nb::dict ai_m;
         ai_m["rl_mode"] =
@@ -1581,6 +1603,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
 }  // namespace
 
 void register_v22_bindings(nb::module_& m) {
+    fsw::rt_os::install_host_steady_clock();
     m.def("fsw_abi_version", &fsw::fsw_abi_version);
     m.def("mujoco_bridge_version", []() {
         nb::module_::import_("mujoco");
@@ -2203,4 +2226,131 @@ void register_v22_bindings(nb::module_& m) {
         nb::arg("scenario"),
         nb::arg("record_trace") = false
     );
+
+    // v6.5.0 B13/L9.1 Native Pure C++20 Zero-Heap 5 Hz FOH ADMM GFOLD MPC direct binding
+    nb::class_<gnc::GfoldMpcAdmmCpp>(m, "GfoldMpcAdmmCpp")
+        .def(nb::init<>())
+        .def(
+            "reset",
+            [](gnc::GfoldMpcAdmmCpp& self,
+               double max_tilt_deg,
+               double glide_slope_max_deg,
+               double rho_u,
+               double w_du,
+               int admm_iters_pass0,
+               int admm_iters_pass1,
+               bool moving_deck_enabled) {
+                gnc::GfoldAdmmConfigCpp cfg{};
+                cfg.max_tilt_deg = max_tilt_deg;
+                cfg.glide_slope_max_deg = glide_slope_max_deg;
+                cfg.rho_u = rho_u;
+                cfg.w_du = w_du;
+                cfg.admm_iters_pass0 = admm_iters_pass0;
+                cfg.admm_iters_pass1 = admm_iters_pass1;
+                cfg.moving_deck_enabled = moving_deck_enabled;
+                self.reset(cfg);
+            },
+            nb::arg("max_tilt_deg") = 11.5,
+            nb::arg("glide_slope_max_deg") = 65.0,
+            nb::arg("rho_u") = 1.8,
+            nb::arg("w_du") = 0.08,
+            nb::arg("admm_iters_pass0") = 55,
+            nb::arg("admm_iters_pass1") = 30,
+            nb::arg("moving_deck_enabled") = false
+        )
+        .def(
+            "solve_tuple",
+            [](gnc::GfoldMpcAdmmCpp& self,
+               double time_s,
+               nb::handle pos0,
+               nb::handle vel0,
+               double mass0_kg,
+               double dry_mass_kg,
+               double t_min_n,
+               double t_max_n,
+               double isp_eff_s,
+               double gravity_m_s2,
+               double v_touchdown_m_s,
+               nb::handle a_aero_now,
+               double ground_effect_coeff,
+               double z_target_m,
+               nb::object deck_probes_obj,
+               double wave_sync_weight) {
+                abi::MpcRequestCpp req{};
+                req.time_s = time_s;
+                req.pos0_enu_m = read_vec_v22<3>(pos0);
+                req.vel0_enu_m_s = read_vec_v22<3>(vel0);
+                req.mass0_kg = mass0_kg;
+                req.dry_mass_kg = dry_mass_kg;
+                req.t_min_n = t_min_n;
+                req.t_max_n = t_max_n;
+                req.isp_eff_s = isp_eff_s;
+                req.gravity_m_s2 = gravity_m_s2;
+                req.v_touchdown_m_s = v_touchdown_m_s;
+                req.a_aero_now_enu_m_s2 = read_vec_v22<3>(a_aero_now);
+                req.ground_effect_coeff = ground_effect_coeff;
+                req.z_target_m = z_target_m;
+                req.wave_sync_weight = wave_sync_weight;
+                if (!deck_probes_obj.is_none()) {
+                    nb::sequence seq = nb::cast<nb::sequence>(deck_probes_obj);
+                    const int np = std::min<int>(static_cast<int>(nb::len(seq)), 5);
+                    req.moving_deck = (np > 0);
+                    req.n_deck_probes = np;
+                    for (int i = 0; i < np; ++i) {
+                        nb::sequence pr = nb::cast<nb::sequence>(seq[i]);
+                        const auto ui = static_cast<std::size_t>(i);
+                        req.probe_tfs_s[ui] = nb::cast<double>(pr[0]);
+                        req.probe_deck_pos_enu[ui] = read_vec_v22<3>(pr[1]);
+                        req.probe_deck_vel_enu[ui] = read_vec_v22<3>(pr[2]);
+                        req.probe_deck_normal_enu[ui] = read_vec_v22<3>(pr[3]);
+                    }
+                }
+                const auto sol = self.solve_online_mpc(req);
+                nb::list pos_l, vel_l, acc_l;
+                if (sol.feasible) {
+                    for (int k = 0; k <= sol.n_steps; ++k) {
+                        const auto uk = static_cast<std::size_t>(k);
+                        pos_l.append(std::make_tuple(
+                            sol.pos_enu_m[uk][0], sol.pos_enu_m[uk][1], sol.pos_enu_m[uk][2]
+                        ));
+                        vel_l.append(std::make_tuple(
+                            sol.vel_enu_m_s[uk][0], sol.vel_enu_m_s[uk][1], sol.vel_enu_m_s[uk][2]
+                        ));
+                        acc_l.append(std::make_tuple(
+                            sol.accel_enu_m_s2[uk][0],
+                            sol.accel_enu_m_s2[uk][1],
+                            sol.accel_enu_m_s2[uk][2]
+                        ));
+                    }
+                }
+                return std::make_tuple(
+                    sol.feasible,
+                    sol.solve_ms,
+                    sol.iterations,
+                    sol.plan_start_s,
+                    sol.flight_time_s,
+                    sol.dt_s,
+                    sol.n_steps,
+                    sol.is_foh,
+                    pos_l,
+                    vel_l,
+                    acc_l
+                );
+            },
+            nb::arg("time_s"),
+            nb::arg("pos0_enu_m"),
+            nb::arg("vel0_enu_m_s"),
+            nb::arg("mass0_kg"),
+            nb::arg("dry_mass_kg"),
+            nb::arg("t_min_n"),
+            nb::arg("t_max_n"),
+            nb::arg("isp_eff_s"),
+            nb::arg("gravity_m_s2"),
+            nb::arg("v_touchdown_m_s"),
+            nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(0.0, 0.0, 0.0),
+            nb::arg("ground_effect_coeff") = 0.0,
+            nb::arg("z_target_m") = 10.6,
+            nb::arg("deck_probes") = nb::none(),
+            nb::arg("wave_sync_weight") = 12.0
+        );
 }

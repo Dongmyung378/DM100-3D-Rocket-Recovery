@@ -47,8 +47,10 @@ from dm100_3d.coords import (
 )
 from dm100_3d.gnc.allocation_3d import Allocation3DInput, PriorityControlAllocator3D
 from dm100_3d.gnc.fdir_3d import CausalFdir3D, FdirStatus3D
+from dm100_3d.gnc.gfold_mpc_admm import GfoldAdmmConfig, OnlineGfoldMpcAdmm3D
 from dm100_3d.gnc.mekf import CausalEstimator3D, EstimatedState3D, SensorConfig3D
 from dm100_3d.gnc.mpc_gfold_3d import MpcGfold3DConfig, OnlineGfoldMpc3D
+from dm100_3d.gnc.notch_filter import StructuralFilter3D, StructuralFilterConfig
 from dm100_3d.gnc.socp_gfold import (
     Gfold3DProblem,
     Gfold3DSolution,
@@ -308,16 +310,30 @@ class RtlsController3D:
             if self.gnc_v2.use_fdir_v2
             else None
         )
-        self.online_mpc: OnlineGfoldMpc3D | None = (
-            OnlineGfoldMpc3D(
+        self.online_mpc: OnlineGfoldMpc3D | OnlineGfoldMpcAdmm3D | None = None
+        if self.gnc_v2.use_native_cpp_mpc:
+            self.online_mpc = OnlineGfoldMpcAdmm3D(
+                GfoldAdmmConfig(moving_deck_enabled=bool(self.gnc_v2.use_asds_landing))
+            )
+        elif self.gnc_v2.use_online_mpc:
+            self.online_mpc = OnlineGfoldMpc3D(
                 MpcGfold3DConfig(
                     moving_deck_enabled=bool(self.gnc_v2.use_asds_landing),
                     deterministic_asds_probes=bool(self.gnc_v2.use_block2_margin_hardening),
                 )
             )
-            if self.gnc_v2.use_online_mpc
-            else None
-        )
+        # v6.5.0 B14 200 Hz inner attitude loop state & 200 Hz mass-scheduled CSI notch
+        self._inner_csi_200hz: StructuralFilter3D | None = None
+        if self.gnc_v2.use_3rate_avionics:
+            self._inner_csi_200hz = StructuralFilter3D(
+                StructuralFilterConfig(sample_rate_hz=200.0), upper_attached=True
+            )
+            self._inner_csi_200hz.enable_mass_scheduled(
+                self.vehicle.propellant.main_propellant_kg, sample_rate_hz=200.0
+            )
+        self._inner_state: dict[str, object] | None = None
+        self._inner_loop_ticks: int = 0
+        self._last_diff_thr_7: tuple[float, ...] | None = None
         # v2.3.0 ASDS 6DOF moving-deck wave predictor & RTLS/ASDS auto-selector
         self.wave_predictor: CausalWavePredictor3D | None = (
             CausalWavePredictor3D(
@@ -1262,6 +1278,7 @@ class RtlsController3D:
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_alpha = np.zeros(3, dtype=np.float64)
+        kd_used = [1.0, 1.0, 2.0]
         fb_lim_xy = (
             min(r_lim_xy, radians(fb_rate_limit_deg_s))
             if fb_rate_limit_deg_s is not None
@@ -1316,6 +1333,7 @@ class RtlsController3D:
                 min(r_lims[ax], float(target_omega_body_rad_s[ax]) + fb_r),
             )
             des_alpha[ax] = max(-a_lims[ax], min(a_lims[ax], kd * (des_r - float(om_b[ax]))))
+            kd_used[ax] = kd
 
         # Clamp pitch/yaw norm to a_lim_xy, and full 3D vector norm inside accel_guard_deg_s2
         xy_norm = hypot(float(des_alpha[0]), float(des_alpha[1]))
@@ -1534,6 +1552,23 @@ class RtlsController3D:
 
         lever = cg - self.vehicle.geometry.nozzle_station_m
         fin_arm_z = self.vehicle.fins.station_m - cg
+        v65_mask_7: tuple[bool, ...] | None = None
+        v65_base_thr = 0.0
+        v65_f1_n = 0.0
+        if self.gnc_v2.use_v65_allocator and throttle_cmd > 1e-3 and (not tvc_jammed):
+            if engine_mask_7 is not None:
+                v65_mask_7 = tuple(bool(b) for b in engine_mask_7)
+            elif cmd_eng_a >= 7:
+                v65_mask_7 = (True, True, True, True, True, True, True)
+            elif cmd_eng_a >= 3:
+                v65_mask_7 = (True, True, False, False, True, False, False)
+            elif cmd_eng_a >= 1:
+                v65_mask_7 = (True, False, False, False, False, False, False)
+            else:
+                v65_mask_7 = (False, False, False, False, False, False, False)
+            v65_base_thr = float(throttle_cmd)
+            full_t_v65, _ = compute_engine_thrust_3d(1.0, p_pa_a, self.vehicle)
+            v65_f1_n = full_t_v65 / max(self.vehicle.propulsion.engine_count, 1)
         out = self.allocator.allocate(
             Allocation3DInput(
                 requested_torque_body_nm=(float(req_tau[0]), float(req_tau[1]), float(req_tau[2])),
@@ -1596,8 +1631,45 @@ class RtlsController3D:
                     if vb_gimbal_max_step_deg is not None
                     else (1.0 if self.gnc_v2.use_structural_filter else 1.6)
                 ),
+                use_v65_allocator=bool(self.gnc_v2.use_v65_allocator),
+                engine_mask_7=v65_mask_7,
+                base_throttle_total=v65_base_thr,
+                single_engine_full_thrust_n=v65_f1_n,
             )
         )
+        if self.gnc_v2.use_v65_allocator and out.engine_throttles_7 is not None:
+            self._last_diff_thr_7 = out.engine_throttles_7
+        if self.gnc_v2.use_3rate_avionics:
+            prop_c = self.vehicle.propulsion
+            self._inner_state = {
+                "upper_attached": bool(est.upper_attached),
+                "on_pad": bool(est.on_pad),
+                "touchdown_detected": bool(est.touchdown_detected),
+                "rcs_available": bool(est.rcs_propellant_kg > 0.0),
+                "has_thrust_tilt": thrust_tilt_cmd_body_xy is not None,
+                "main_prop_kg": float(est.main_propellant_kg),
+                "lever_arm_m": float(lever),
+                "sizing_thrust_n": float(sizing_t),
+                "eff_rcs_xy": (
+                    min(prop_c.rcs_torque_limit_nm, 55_000.0)
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else prop_c.rcs_torque_limit_nm
+                ),
+                "eff_rcs_z": (
+                    min(prop_c.rcs_roll_torque_limit_nm, 12_000.0)
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else prop_c.rcs_roll_torque_limit_nm
+                ),
+                "i_low": (float(i_low[0]), float(i_low[1]), float(i_low[2])),
+                "kd_vec": (float(kd_used[0]), float(kd_used[1]), float(kd_used[2])),
+                "a_lims": (float(a_lims[0]), float(a_lims[1]), float(a_lims[2])),
+                "last_om_50hz": (float(om_b[0]), float(om_b[1]), float(om_b[2])),
+                "gyro_bias": (
+                    float(est.gyro_bias_body_rad_s[0]),
+                    float(est.gyro_bias_body_rad_s[1]),
+                    float(est.gyro_bias_body_rad_s[2]),
+                ),
+            }
         # Guard pre-separation RCS torque against lighter post-separation booster inertia
         fin_cmd_out = out.fin_deflection_rad
         if (
@@ -1643,6 +1715,91 @@ class RtlsController3D:
                 max(-lims_sep[2], min(lims_sep[2], rcs_cmd[2])),
             )
         return out.gimbal_rad, rcs_cmd, fin_cmd_out
+
+    def step_inner_attitude_200hz(
+        self,
+        omega_imu_raw_rad_s: tuple[float, float, float],
+        dt_inner_s: float,
+        cmd_io: ActuatorCommand3D,
+    ) -> ActuatorCommand3D:
+        """B14: 200 Hz inner attitude rate-damping loop (exact mirror of C++20 FSW)."""
+        st = self._inner_state
+        if (
+            (not self.gnc_v2.use_3rate_avionics)
+            or st is None
+            or bool(st["on_pad"])
+            or bool(st["touchdown_detected"])
+            or dt_inner_s <= 0.0
+        ):
+            return cmd_io
+        self._inner_loop_ticks += 1
+        gb = st["gyro_bias"]  # type: ignore[assignment]
+        om_corr = np.array(
+            [
+                float(omega_imu_raw_rad_s[0]) - float(gb[0]),
+                float(omega_imu_raw_rad_s[1]) - float(gb[1]),
+                float(omega_imu_raw_rad_s[2]) - float(gb[2]),
+            ],
+            dtype=np.float64,
+        )
+        if self._inner_csi_200hz is not None:
+            om_corr = self._inner_csi_200hz.filter_sample(
+                om_corr,
+                upper_attached=bool(st["upper_attached"]),
+                main_prop_kg=float(st["main_prop_kg"]),
+            )
+        last_om = st["last_om_50hz"]  # type: ignore[assignment]
+        kd_vec = st["kd_vec"]  # type: ignore[assignment]
+        a_lims = st["a_lims"]  # type: ignore[assignment]
+        i_low = st["i_low"]  # type: ignore[assignment]
+        d_tau = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            d_om = float(om_corr[ax]) - float(last_om[ax])
+            d_lim = 0.35 * float(a_lims[ax])
+            d_alpha = max(-d_lim, min(d_lim, -float(kd_vec[ax]) * d_om))
+            d_tau[ax] = float(i_low[ax]) * d_alpha
+
+        gim = list(cmd_io.gimbal_rad)
+        rcs = list(cmd_io.rcs_torque_nm)
+        sizing_t = float(st["sizing_thrust_n"])
+        lever = float(st["lever_arm_m"])
+        t_lev = (lever * sizing_t) if (sizing_t > 1.0 and cmd_io.throttle_cmd > 1e-3) else 0.0
+        g_lim = radians(self.vehicle.propulsion.gimbal_limit_deg)
+        g_step_max = radians(self.vehicle.propulsion.gimbal_rate_deg_s) * dt_inner_s
+        d_tau_tvc = [0.0, 0.0]
+        if t_lev > 1.0 and (not bool(st["has_thrust_tilt"])):
+            d_gy = max(-g_step_max, min(g_step_max, -d_tau[1] / t_lev))
+            d_gx = max(-g_step_max, min(g_step_max, d_tau[0] / t_lev))
+            new_gy = gim[0] + d_gy
+            new_gx = gim[1] + d_gx
+            g_mag = hypot(new_gy, new_gx)
+            if g_mag > g_lim and g_mag > 1e-12:
+                new_gy *= g_lim / g_mag
+                new_gx *= g_lim / g_mag
+            d_tau_tvc[0] = t_lev * (new_gx - gim[1])
+            d_tau_tvc[1] = -t_lev * (new_gy - gim[0])
+            gim = [new_gy, new_gx]
+
+        if bool(st["rcs_available"]) and (not bool(st["upper_attached"])):
+            r_lims = (float(st["eff_rcs_xy"]), float(st["eff_rcs_xy"]), float(st["eff_rcs_z"]))
+            res_d = (d_tau[0] - d_tau_tvc[0], d_tau[1] - d_tau_tvc[1], d_tau[2])
+            for ax in range(3):
+                allow_ax = (
+                    (t_lev <= 1.0)
+                    or (ax == 2 and abs(rcs[2]) > 1.0)
+                    or (bool(st["has_thrust_tilt"]) and ax < 2)
+                )
+                if not allow_ax:
+                    continue
+                thresh = 1_500.0 if ax < 2 else 250.0
+                if abs(rcs[ax]) > 1.0 or abs(res_d[ax]) > thresh:
+                    rcs[ax] = max(-r_lims[ax], min(r_lims[ax], rcs[ax] + res_d[ax]))
+
+        return replace(
+            cmd_io,
+            gimbal_rad=(float(gim[0]), float(gim[1])),
+            rcs_torque_nm=(float(rcs[0]), float(rcs[1]), float(rcs[2])),
+        )
 
     def _compute_hoverslam_ignition_height(self, est: EstimatedState3D, mass: float) -> float:
         s = self.settings
@@ -3128,9 +3285,13 @@ class RtlsController3D:
                         self._mpc_terminal_latched = True
                     mpc_min_h = 22.0
                 mpc_replan_dt = (
-                    (0.20 if h_vref > 120.0 else 0.50)
-                    if self.vehicle.use_v50_full_thermo_tvc
-                    else self.online_mpc.cfg.replan_period_s
+                    0.20
+                    if self.gnc_v2.use_native_cpp_mpc
+                    else (
+                        (0.20 if h_vref > 120.0 else 0.50)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else self.online_mpc.cfg.replan_period_s
+                    )
                 )
                 if (
                     h_vref > mpc_min_h
@@ -4538,6 +4699,8 @@ class RtlsController3D:
         self._last_step_mpc_solved = False
         self._last_step_mpc_solve_ms = 0.0
         self._last_step_mpc_traj_enu = None
+        self._last_diff_thr_7 = None
+        self._inner_state = None
         # Cleanly reset MEKF linear bias across stage-separation COM shift
         if self._was_upper_attached and not telemetry.upper_attached:
             if self.vehicle.use_v60_core_physics:
@@ -4669,6 +4832,13 @@ class RtlsController3D:
                 self._prev_fj_count = fj_cnt
 
         def _finish(cmd_out: ActuatorCommand3D) -> ActuatorCommand3D:
+            if (
+                self.gnc_v2.use_v65_allocator
+                and self._last_diff_thr_7 is not None
+                and cmd_out.engine_throttles_7 is None
+                and cmd_out.throttle_cmd > 1e-3
+            ):
+                cmd_out = replace(cmd_out, engine_throttles_7=self._last_diff_thr_7)
             self.estimator.record_command(est.time_s, cmd_out)
             if self.fdir is not None:
                 self.fdir.record_command(cmd_out)

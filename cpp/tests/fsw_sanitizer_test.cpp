@@ -22,7 +22,9 @@
 #include "dm100/fsw/fsw_guidance.hpp"
 #include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
+#include "dm100/fsw/rt_platform.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+#include "dm100/gnc/gfold_mpc_admm.hpp"
 
 namespace {
 std::atomic<bool> g_track_heap{false};
@@ -469,6 +471,145 @@ int main() {
                 check_cmd_finite(cmd, pr.label);
                 ++total_ctrl_ticks;
             }
+        }
+
+        // 9. Exercise v6.5.0 Batch 6.5-A: Pure C++20 5 Hz FOH ADMM MPC, 3-Rate 200 Hz Inner Loop,
+        //    L9.3 3x4 Fin Box QP / Outer Diff-Throttle / PWM Sigma-Delta RCS, & L14.5 WCET (0 heap!)
+        static gnc::GfoldMpcAdmmCpp admm_mpc{};
+        {
+            gnc::GfoldAdmmConfigCpp mcfg{};
+            mcfg.moving_deck_enabled = false;
+            admm_mpc.reset(mcfg);
+            abi::MpcRequestCpp req{};
+            req.time_s = 355.0;
+            req.pos0_enu_m = {18.0, -6.0, 420.0};
+            req.vel0_enu_m_s = {-4.0, 1.5, -58.0};
+            req.mass0_kg = 12'800.0;
+            req.dry_mass_kg = 10'000.0;
+            req.t_min_n = 75'000.0;
+            req.t_max_n = 285'000.0;
+            req.isp_eff_s = 310.0;
+            req.gravity_m_s2 = kG0;
+            req.v_touchdown_m_s = 0.65;
+            req.a_aero_now_enu_m_s2 = {0.2, -0.1, 1.8};
+            req.ground_effect_coeff = 0.04;
+            req.z_target_m = 10.6;
+            const auto sol_rtls = admm_mpc.solve_online_mpc(req);
+            check(sol_rtls.feasible && sol_rtls.is_foh && sol_rtls.n_steps == 12,
+                  "v6.5 ADMM GFOLD MPC RTLS must be feasible FOH N=12");
+            check(std::isfinite(sol_rtls.pos_enu_m[12][2]) &&
+                      std::isfinite(sol_rtls.accel_enu_m_s2[12][2]),
+                  "v6.5 ADMM GFOLD MPC RTLS finite nodes");
+
+            // Moving-deck 5-probe ASDS wave sync
+            mcfg.moving_deck_enabled = true;
+            admm_mpc.reset(mcfg);
+            req.pos0_enu_m = {315'014.0, -8.0, 380.0};
+            req.moving_deck = true;
+            req.n_deck_probes = 5;
+            for (int pi = 0; pi < 5; ++pi) {
+                const auto upi = static_cast<std::size_t>(pi);
+                req.probe_tfs_s[upi] = 9.0 + 1.0 * pi;
+                req.probe_deck_pos_enu[upi] = {315'000.0, 0.0, 4.0 + 0.35 * std::sin(0.8 * pi)};
+                req.probe_deck_vel_enu[upi] = {0.1, -0.05, 0.25 * std::cos(0.8 * pi)};
+                req.probe_deck_normal_enu[upi] = {0.02, -0.015, 0.9996874};
+            }
+            const auto sol_asds = admm_mpc.solve_online_mpc(req);
+            check(sol_asds.feasible && sol_asds.is_foh,
+                  "v6.5 ADMM GFOLD MPC 5-probe ASDS must be feasible");
+        }
+        {
+            // L9.3 Allocator: 3x4 Fin Box QP roll isolation + diff-throttle + PWM Sigma-Delta RCS
+            fsw::Allocation3DInputCpp inp65{};
+            inp65.use_v65_allocator = true;
+            inp65.requested_torque_body_nm = {95'000.0, -48'000.0, 2'800.0};
+            inp65.background_torque_body_nm = {-2'000.0, 1'500.0, -300.0};
+            inp65.inertia_diag_kg_m2 = {4.2e5, 4.2e5, 1.8e4};
+            inp65.lever_arm_m = 10.5;
+            inp65.sizing_thrust_n = veh_v60.sea_level_thrust_n;
+            inp65.current_thrust_n = veh_v60.sea_level_thrust_n;
+            inp65.has_engine_mask_7 = true;
+            inp65.engine_mask_7 = {true, true, true, true, true, true, true};
+            inp65.base_throttle_total = 0.85;
+            inp65.single_engine_full_thrust_n = veh_v60.sea_level_thrust_n / 7.0;
+            inp65.fin_arm_z_m = 13.5;
+            inp65.dynamic_pressure_pa = 18'000.0;
+            inp65.fin_extension = 1.0;
+            inp65.rcs_available = true;
+            inp65.allow_fin_allocation = true;
+            const auto out65 = alloc.allocate(inp65);
+            check(out65.has_engine_throttles_7 && std::isfinite(out65.allocated_torque_body_nm[2]),
+                  "v6.5 L9.3 allocator diff-throttle + 3x4 Fin QP finite");
+            double sum_t7 = 0.0;
+            for (int e = 0; e < 7; ++e) {
+                sum_t7 += out65.engine_throttles_7[static_cast<std::size_t>(e)];
+            }
+            check(std::abs(sum_t7 - 7.0 * 0.85) < 1e-6,
+                  "v6.5 L9.3 outer differential throttling must preserve net total thrust");
+        }
+        {
+            // Full v6.5 RtlsController3DCpp (native ADMM MPC + 200 Hz inner loop + L9.3) 0-heap!
+            abi::GncV2ConfigCpp gv2_v65 = gv2_v60;
+            gv2_v65.use_native_cpp_mpc = true;
+            gv2_v65.use_3rate_avionics = true;
+            gv2_v65.use_v65_allocator = true;
+            gv2_v65.use_v65_numerical_hardening = true;
+            static fsw::RtlsController3DCpp ctrl_v65{};
+            ctrl_v65.init_zero_heap(
+                veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,
+                sc, gs, gv2_v65, dummy_sos, 1, dummy_sos, 1, dummy_zi, 1, dummy_zi, 1, nullptr
+            );
+            fsw::rt::WcetHistogramCpp wcet{};
+            for (const auto& pr : probes) {
+                for (int k = 0; k < 5; ++k) {
+                    const double t = pr.t0 + k * 0.02;
+                    abi::TelemetryPacket3DCpp pkt{};
+                    pkt.time_s = t;
+                    pkt.measurement_time_s = t;
+                    pkt.pos_enu_m = pr.pos;
+                    pkt.vel_enu_m_s = pr.vel;
+                    pkt.quat_wxyz = pr.quat;
+                    pkt.omega_body_rad_s = {0.015, -0.012, 0.004};
+                    pkt.accel_body_m_s2 = {0.0, 0.0, pr.thr > 0.0 ? 22.0 : 0.5};
+                    pkt.main_propellant_kg = pr.prop;
+                    pkt.rcs_propellant_kg = 120.0;
+                    pkt.upper_attached = pr.upper;
+                    pkt.on_pad = pr.on_pad;
+                    pkt.touchdown_detected = pr.td;
+                    pkt.fin_extension = pr.fin_ext;
+                    pkt.gear_extension = pr.gear_ext;
+                    pkt.active_engines = pr.engines;
+                    pkt.engine_throttle = pr.thr;
+                    pkt.gps_valid = pr.gps_ok;
+                    pkt.has_gps_pos = pr.gps_ok;
+                    pkt.gps_pos_enu_m = pr.pos;
+                    pkt.has_gps_vel = pr.gps_ok;
+                    pkt.gps_vel_enu_m_s = pr.vel;
+                    pkt.attitude_valid = true;
+                    pkt.radar_alt_valid = (pr.pos[2] < 2'000.0);
+                    pkt.radar_range_m = std::max(0.1, pr.pos[2] - 10.4);
+                    pkt.radar_range_rate_m_s = pr.vel[2];
+                    pkt.baro_alt_valid = (pr.pos[2] < 25'000.0);
+                    pkt.baro_alt_m = pr.pos[2];
+                    pkt.has_tmr_imu = true;
+                    pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
+                    pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
+
+                    auto cmd = ctrl_v65.step(pkt);
+                    check_cmd_finite(cmd, pr.label);
+                    for (int sub = 0; sub < 3; ++sub) {
+                        ctrl_v65.step_inner_attitude_200hz(
+                            {0.016, -0.011, 0.004}, 0.005, cmd
+                        );
+                        check_cmd_finite(cmd, pr.label);
+                    }
+                    wcet.record_us(120.0 + static_cast<double>(k) * 5.0);
+                    ++total_ctrl_ticks;
+                }
+            }
+            check(ctrl_v65.last_diag.inner_loop_ticks > 0, "v6.5 B14 inner loop must tick");
+            check(wcet.samples == 40 && wcet.p99_us() >= wcet.p50_us(),
+                  "v6.5 L14.5 WCET histogram valid");
         }
         g_track_heap.store(false);
         const std::size_t heap_calls = g_heap_alloc_calls.load();

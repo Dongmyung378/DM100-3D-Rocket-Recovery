@@ -54,7 +54,7 @@ enum class UdpErrCode : std::uint32_t {
     for (std::size_t i = 0; i < len; ++i) {
         crc ^= static_cast<std::uint32_t>(data[i]);
         for (int b = 0; b < 8; ++b) {
-            const std::uint32_t mask = -(crc & 1u);
+            const std::uint32_t mask = 0u - (crc & 1u);
             crc = (crc >> 1) ^ (0xEDB88320u & mask);
         }
     }
@@ -68,7 +68,7 @@ enum class UdpErrCode : std::uint32_t {
     for (std::size_t i = 0; i < len; ++i) {
         crc ^= static_cast<std::uint32_t>(data[i]);
         for (int b = 0; b < 8; ++b) {
-            const std::uint32_t mask = -(crc & 1u);
+            const std::uint32_t mask = 0u - (crc & 1u);
             crc = (crc >> 1) ^ (0x82F63B78u & mask);
         }
     }
@@ -326,6 +326,10 @@ inline constexpr std::uint32_t kInitUseCatchTower = 1u << 16;
 inline constexpr std::uint32_t kInitUseV43HoverslamSep = 1u << 17;
 inline constexpr std::uint32_t kInitUseV50FullThermoTvc = 1u << 18;
 inline constexpr std::uint32_t kInitUseV60CorePhysics = 1u << 19;
+inline constexpr std::uint32_t kInitUseNativeCppMpc = 1u << 20;
+inline constexpr std::uint32_t kInitUse3RateAvionics = 1u << 21;
+inline constexpr std::uint32_t kInitUseV65Allocator = 1u << 22;
+inline constexpr std::uint32_t kInitUseV65NumHardening = 1u << 23;
 
 // Actuator bool_flags bit assignments
 inline constexpr std::uint32_t kActDeployFins = 1u << 0;

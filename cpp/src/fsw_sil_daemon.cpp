@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -27,8 +26,10 @@ using SockType = SOCKET;
 constexpr SockType kInvalidSock = INVALID_SOCKET;
 inline void close_sock(SockType s) noexcept { closesocket(s); }
 inline int get_pid_int() noexcept { return _getpid(); }
+inline bool is_sock_timeout() noexcept { return WSAGetLastError() == WSAETIMEDOUT; }
 #else
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -36,11 +37,14 @@ using SockType = int;
 constexpr SockType kInvalidSock = -1;
 inline void close_sock(SockType s) noexcept { close(s); }
 inline int get_pid_int() noexcept { return static_cast<int>(getpid()); }
+inline bool is_sock_timeout() noexcept { return errno == EAGAIN || errno == EWOULDBLOCK; }
 #endif
 
 #include "dm100/abi/udp_wire_v42.hpp"
 #include "dm100/atmosphere_wind.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/rt_host_os.hpp"
+#include "dm100/fsw/rt_platform.hpp"
 
 namespace dm100::fsw {
 int fsw_abi_version() noexcept;
@@ -127,25 +131,111 @@ void send_error(
     );
 }
 
+// L14.5: Concrete UDP/IPv4 TransportInterface adapter with SO_RCVTIMEO watchdog
+class UdpSocketTransport final : public fsw::rt::TransportInterface {
+public:
+    SockType sock{kInvalidSock};
+    sockaddr_in peer{};
+
+    [[nodiscard]] fsw::rt::TransportKind kind() const noexcept override {
+        return fsw::rt::TransportKind::UdpIpv4;
+    }
+
+    [[nodiscard]] bool send_frame(const std::uint8_t* data, std::size_t len) noexcept override {
+        if (sock == kInvalidSock || data == nullptr || len == 0) return false;
+#if defined(_WIN32)
+        const int sent = sendto(
+            sock,
+            reinterpret_cast<const char*>(data),
+            static_cast<int>(len),
+            0,
+            reinterpret_cast<const sockaddr*>(&peer),
+            static_cast<int>(sizeof(peer))
+        );
+        return sent == static_cast<int>(len);
+#else
+        const ssize_t sent = sendto(
+            sock, data, len, 0, reinterpret_cast<const sockaddr*>(&peer),
+            static_cast<socklen_t>(sizeof(peer))
+        );
+        return sent == static_cast<ssize_t>(len);
+#endif
+    }
+
+    [[nodiscard]] fsw::rt::RecvStatus recv_frame_timeout(
+        std::uint8_t* buf, std::size_t cap, int timeout_ms, std::size_t& out_len
+    ) noexcept override {
+        out_len = 0;
+        if (sock == kInvalidSock || buf == nullptr || cap == 0) return fsw::rt::RecvStatus::Error;
+        if (timeout_ms != last_timeout_ms_) {
+            (void)fsw::rt_os::set_socket_recv_timeout_ms(sock, timeout_ms);
+            last_timeout_ms_ = timeout_ms;
+        }
+#if defined(_WIN32)
+        int peer_len = static_cast<int>(sizeof(peer));
+        const int n_bytes = recvfrom(
+            sock,
+            reinterpret_cast<char*>(buf),
+            static_cast<int>(cap),
+            0,
+            reinterpret_cast<sockaddr*>(&peer),
+            &peer_len
+        );
+#else
+        socklen_t peer_len = static_cast<socklen_t>(sizeof(peer));
+        const ssize_t n_bytes = recvfrom(
+            sock, buf, cap, 0, reinterpret_cast<sockaddr*>(&peer), &peer_len
+        );
+#endif
+        if (n_bytes < 0) {
+            return is_sock_timeout() ? fsw::rt::RecvStatus::Timeout : fsw::rt::RecvStatus::Error;
+        }
+        if (n_bytes == 0) return fsw::rt::RecvStatus::Error;
+        out_len = static_cast<std::size_t>(n_bytes);
+        return fsw::rt::RecvStatus::Ok;
+    }
+
+private:
+    int last_timeout_ms_{-1};
+};
+
 // Static BSS flight-software allocation (ZERO heap, < 4 KB stack!)
 atmo::AtmosphereLUTCORE g_atmo_lut{};
 atmo::Wind3DLUTCORE g_wind_lut{};
 fsw::RtlsController3DCpp g_ctrl{};
+fsw::rt::WcetHistogramCpp g_wcet_hist{};
 
 }  // namespace
 
 int main(int argc, char** argv) {
     const char* host = "127.0.0.1";
     int port = 0;
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::strcmp(argv[i], "--host") == 0) {
-            host = argv[i + 1];
-            ++i;
-        } else if (std::strcmp(argv[i], "--port") == 0) {
-            port = std::atoi(argv[i + 1]);
-            ++i;
+    int watchdog_ms = 0;
+    int cpu_core = -1;
+    bool enable_rt = false;
+    bool wcet_report = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
+            host = argv[++i];
+        } else if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            port = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--watchdog-ms") == 0 && i + 1 < argc) {
+            watchdog_ms = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
+            cpu_core = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--rt") == 0) {
+            enable_rt = true;
+        } else if (std::strcmp(argv[i], "--wcet-report") == 0) {
+            wcet_report = true;
         }
     }
+
+    fsw::rt_os::install_host_steady_clock();
+    fsw::rt_os::RtConfigStatus rt_st{};
+    if (enable_rt || cpu_core >= 0) {
+        rt_st = fsw::rt_os::configure_realtime_process(enable_rt ? 80 : 0, cpu_core, enable_rt);
+    }
+    g_wcet_hist.reset(5'000.0);
 
 #if defined(_WIN32)
     WSADATA wsa{};
@@ -169,7 +259,21 @@ int main(int argc, char** argv) {
     addr.sin_port = htons(static_cast<std::uint16_t>(port));
     if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
         std::fprintf(stderr, "dm100_fsw_daemon: invalid host '%s'\n", host);
-        close_sock(sock);
+        if (wcet_report && g_wcet_hist.samples > 0u) {
+        std::fprintf(
+            stderr,
+            "{\"wcet_samples\": %llu, \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, "
+            "\"max_us\": %.2f, \"deadline_misses\": %llu}\n",
+            static_cast<unsigned long long>(g_wcet_hist.samples),
+            g_wcet_hist.p50_us(),
+            g_wcet_hist.p95_us(),
+            g_wcet_hist.p99_us(),
+            g_wcet_hist.max_us,
+            static_cast<unsigned long long>(g_wcet_hist.deadline_misses)
+        );
+    }
+
+    close_sock(sock);
 #if defined(_WIN32)
         WSACleanup();
 #endif
@@ -178,7 +282,21 @@ int main(int argc, char** argv) {
 
     if (bind(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
         std::fprintf(stderr, "dm100_fsw_daemon: bind() failed\n");
-        close_sock(sock);
+        if (wcet_report && g_wcet_hist.samples > 0u) {
+        std::fprintf(
+            stderr,
+            "{\"wcet_samples\": %llu, \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, "
+            "\"max_us\": %.2f, \"deadline_misses\": %llu}\n",
+            static_cast<unsigned long long>(g_wcet_hist.samples),
+            g_wcet_hist.p50_us(),
+            g_wcet_hist.p95_us(),
+            g_wcet_hist.p99_us(),
+            g_wcet_hist.max_us,
+            static_cast<unsigned long long>(g_wcet_hist.deadline_misses)
+        );
+    }
+
+    close_sock(sock);
 #if defined(_WIN32)
         WSACleanup();
 #endif
@@ -197,49 +315,44 @@ int main(int argc, char** argv) {
     // Ready handshake line for parent Plant process
     std::printf(
         "{\"ready\": true, \"host\": \"%s\", \"port\": %d, \"pid\": %d, "
-        "\"native_cpp\": true, \"abi\": %d, \"protocols\": [\"DM42\", \"DM43\"]}\n",
+        "\"native_cpp\": true, \"abi\": %d, \"protocols\": [\"DM42\", \"DM43\"], "
+        "\"rt_sched\": %s, \"watchdog_ms\": %d, \"native_admm_mpc\": true}\n",
         host,
         actual_port,
         get_pid_int(),
-        fsw::fsw_abi_version()
+        fsw::fsw_abi_version(),
+        rt_st.scheduler_applied ? "true" : "false",
+        watchdog_ms
     );
     std::fflush(stdout);
+
+    UdpSocketTransport transport{};
+    transport.sock = sock;
 
     bool initialized = false;
     bool has_last_step_ack = false;
     std::uint32_t expected_seq = 0u;
     std::uint32_t last_step_seq = 0u;
     std::uint32_t seq_gaps_recovered = 0u;
+    std::uint32_t watchdog_timeouts = 0u;
     std::array<std::uint8_t, sizeof(abi::UdpActuatorAckV42)> last_step_ack_bytes{};
     std::array<std::uint8_t, 2048> rx{};
 
     while (true) {
-        sockaddr_in peer{};
-#if defined(_WIN32)
-        int peer_len = static_cast<int>(sizeof(peer));
-        const int n_bytes = recvfrom(
-            sock,
-            reinterpret_cast<char*>(rx.data()),
-            static_cast<int>(rx.size()),
-            0,
-            reinterpret_cast<sockaddr*>(&peer),
-            &peer_len
-        );
-#else
-        socklen_t peer_len = static_cast<socklen_t>(sizeof(peer));
-        const ssize_t n_bytes = recvfrom(
-            sock,
-            rx.data(),
-            rx.size(),
-            0,
-            reinterpret_cast<sockaddr*>(&peer),
-            &peer_len
-        );
-#endif
-        if (n_bytes <= 0) {
+        std::size_t len = 0;
+        const auto rstat = transport.recv_frame_timeout(rx.data(), rx.size(), watchdog_ms, len);
+        if (rstat == fsw::rt::RecvStatus::Timeout) {
+            ++watchdog_timeouts;
+            if (watchdog_ms > 0 && watchdog_timeouts >= 4u) {
+                break;  // Watchdog trip: peer silent for 4x timeout -> clean exit
+            }
+            continue;
+        }
+        if (rstat != fsw::rt::RecvStatus::Ok) {
             break;
         }
-        const auto len = static_cast<std::size_t>(n_bytes);
+        watchdog_timeouts = 0u;
+        const sockaddr_in& peer = transport.peer;
         if (len < abi::kUdpHeaderSize) {
             send_error(sock, peer, false, 0u, abi::UdpErrCode::Truncated);
             continue;
@@ -385,7 +498,12 @@ int main(int argc, char** argv) {
             gv2.use_sensor_fdir = (bf & abi::kInitUseSensorFdir) != 0u;
             gv2.use_dual_tank_mass_props = (bf & abi::kInitUseDualTank) != 0u;
             gv2.use_chopstick_catch = (bf & abi::kInitUseCatchTower) != 0u;
-            gv2.use_online_mpc = false;  // Standalone native daemon runs pure C++20 FSW
+            gv2.use_native_cpp_mpc = (bf & abi::kInitUseNativeCppMpc) != 0u;
+            gv2.use_3rate_avionics = (bf & abi::kInitUse3RateAvionics) != 0u;
+            gv2.use_v65_allocator = (bf & abi::kInitUseV65Allocator) != 0u;
+            gv2.use_v65_numerical_hardening = (bf & abi::kInitUseV65NumHardening) != 0u;
+            // Standalone native daemon enables pure C++20 5 Hz ADMM MPC when requested (0% Python!)
+            gv2.use_online_mpc = gv2.use_native_cpp_mpc;
             gv2.asds_anchor_xy_m = {req.asds_anchor_x_m, req.asds_anchor_y_m};
             gv2.asds_deck_mean_z_m = req.asds_deck_mean_z_m;
             gv2.asds_rtls_min_prop_kg = req.asds_rtls_min_prop_kg;
@@ -477,11 +595,12 @@ int main(int argc, char** argv) {
             }
             const abi::TelemetryPacket3DCpp pkt = abi::decode_telemetry_v42(wire_pkt);
 
-            const auto t0 = std::chrono::steady_clock::now();
+            const std::uint64_t t0_ns = fsw::rt::monotonic_ns();
             const abi::ActuatorCommand3DCpp cmd = g_ctrl.step(pkt);
-            const auto t1 = std::chrono::steady_clock::now();
-            const double fsw_ms =
-                std::chrono::duration<double, std::milli>(t1 - t0).count();
+            const std::uint64_t t1_ns = fsw::rt::monotonic_ns();
+            const double fsw_us = fsw::rt::elapsed_us(t0_ns, t1_ns);
+            const double fsw_ms = fsw_us * 1e-3;
+            g_wcet_hist.record_us(fsw_us);
 
             last_step_seq = hdr.seq;
             expected_seq = hdr.seq + 1u;
@@ -498,6 +617,20 @@ int main(int argc, char** argv) {
         }
 
         send_error(sock, peer, is_v43, hdr.seq, abi::UdpErrCode::UnknownMsg);
+    }
+
+    if (wcet_report && g_wcet_hist.samples > 0u) {
+        std::fprintf(
+            stderr,
+            "{\"wcet_samples\": %llu, \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, "
+            "\"max_us\": %.2f, \"deadline_misses\": %llu}\n",
+            static_cast<unsigned long long>(g_wcet_hist.samples),
+            g_wcet_hist.p50_us(),
+            g_wcet_hist.p95_us(),
+            g_wcet_hist.p99_us(),
+            g_wcet_hist.max_us,
+            static_cast<unsigned long long>(g_wcet_hist.deadline_misses)
+        );
     }
 
     close_sock(sock);

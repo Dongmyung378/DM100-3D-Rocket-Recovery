@@ -149,6 +149,10 @@ _INIT_USE_CATCH_TOWER = 1 << 16
 _INIT_USE_V43_HOVERSLAM_SEP = 1 << 17
 _INIT_USE_V50_FULL_THERMO_TVC = 1 << 18
 _INIT_USE_V60_CORE_PHYSICS = 1 << 19
+_INIT_USE_NATIVE_CPP_MPC = 1 << 20
+_INIT_USE_3RATE_AVIONICS = 1 << 21
+_INIT_USE_V65_ALLOCATOR = 1 << 22
+_INIT_USE_V65_NUM_HARDENING = 1 << 23
 
 _ACT_DEPLOY_FINS = 1 << 0
 _ACT_DEPLOY_GEAR = 1 << 1
@@ -323,6 +327,14 @@ def encode_init_req(
         bf |= _INIT_USE_V50_FULL_THERMO_TVC
     if vehicle.use_v60_core_physics:
         bf |= _INIT_USE_V60_CORE_PHYSICS
+    if gnc_v2.use_native_cpp_mpc:
+        bf |= _INIT_USE_NATIVE_CPP_MPC
+    if gnc_v2.use_3rate_avionics:
+        bf |= _INIT_USE_3RATE_AVIONICS
+    if gnc_v2.use_v65_allocator:
+        bf |= _INIT_USE_V65_ALLOCATOR
+    if gnc_v2.use_v65_numerical_hardening:
+        bf |= _INIT_USE_V65_NUM_HARDENING
 
     return INIT_REQ_STRUCT.pack(
         float(atmo.latitude_deg),
@@ -476,6 +488,10 @@ def decode_init_req(
         use_sensor_fdir=bool(bf & _INIT_USE_SENSOR_FDIR),
         launch_azimuth_deg=float(d[2]),
         use_chopstick_catch=bool(bf & _INIT_USE_CATCH_TOWER),
+        use_native_cpp_mpc=bool(bf & _INIT_USE_NATIVE_CPP_MPC),
+        use_3rate_avionics=bool(bf & _INIT_USE_3RATE_AVIONICS),
+        use_v65_allocator=bool(bf & _INIT_USE_V65_ALLOCATOR),
+        use_v65_numerical_hardening=bool(bf & _INIT_USE_V65_NUM_HARDENING),
     )
     return veh, atmo, wind, sc, gs, gv2
 

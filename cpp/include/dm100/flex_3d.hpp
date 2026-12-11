@@ -209,7 +209,23 @@ struct FlexSubSample {
     double max_bending_moment_nm;
 };
 
-[[nodiscard]] inline std::vector<FlexSubSample> step_flex_body_3d(
+struct FlexSubBuffer {
+    static constexpr std::size_t kMaxSub = 32;
+    std::array<FlexSubSample, kMaxSub> data{};
+    int count{0};
+
+    [[nodiscard]] bool empty() const noexcept { return count <= 0; }
+    [[nodiscard]] int size() const noexcept { return count; }
+    [[nodiscard]] const FlexSubSample& operator[](int idx) const noexcept {
+        return data[static_cast<std::size_t>(idx)];
+    }
+    [[nodiscard]] const FlexSubSample& back() const noexcept {
+        return data[static_cast<std::size_t>(count - 1)];
+    }
+};
+
+/// L15.4: Zero-heap stack-allocated flexible-body sub-stepper (exact mirror of `step_flex_body_3d`).
+[[nodiscard]] inline FlexSubBuffer step_flex_body_3d_noheap(
     const Vec2& eta_x0,
     const Vec2& etad_x0,
     const Vec2& eta_y0,
@@ -235,8 +251,10 @@ struct FlexSubSample {
     const Vec2& eo_tau_xy,
     const Vec2& buf_tau_xy,
     const Vec2& slosh_f_xy = {0.0, 0.0}
-) {
-    const int n_sub = std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
+) noexcept {
+    const int n_sub_raw =
+        std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
+    const int n_sub = std::min(n_sub_raw, static_cast<int>(FlexSubBuffer::kMaxSub));
     const double h = dt_s / static_cast<double>(n_sub);
     const double z_imu = std::min(imu_station_m, length_m);
     const double z_cp = clamp_val(cp_station_m, 0.0, length_m);
@@ -277,7 +295,6 @@ struct FlexSubSample {
         u_y[idx] = qy / mk;
     }
 
-    // Precompute exact closed-form exponential oscillator step coefficients per mode
     Vec2 om{}, w2{}, wd{}, e_dec{}, c_wd{}, s_wd{};
     for (std::size_t k = 0; k < 2; ++k) {
         om[k] = 2.0 * kPi * freq_hz[k];
@@ -292,15 +309,14 @@ struct FlexSubSample {
     const double t_ax = std::max(0.0, thrust_axial_n);
 
     Vec2 ex = eta_x0, edx = etad_x0, ey = eta_y0, edy = etad_y0;
-    std::vector<FlexSubSample> out;
-    out.reserve(static_cast<std::size_t>(n_sub));
+    FlexSubBuffer out{};
+    out.count = n_sub;
 
     for (int sub = 0; sub < n_sub; ++sub) {
         Vec2 eddx{}, eddy{};
         for (std::size_t k = 0; k < 2; ++k) {
             const double w2_safe = std::max(w2[k], 1e-9);
             const double zo = zeta[k] * om[k];
-            // X plane
             {
                 const double eta_eq = u_x[k] / w2_safe;
                 const double y0 = ex[k] - eta_eq;
@@ -312,7 +328,6 @@ struct FlexSubSample {
                 edx[k] = v_new;
                 eddx[k] = u_x[k] - 2.0 * zo * v_new - w2[k] * ex[k];
             }
-            // Y plane
             {
                 const double eta_eq = u_y[k] / w2_safe;
                 const double y0 = ey[k] - eta_eq;
@@ -349,7 +364,7 @@ struct FlexSubSample {
         const double curv_y = kap_mid[0] * std::abs(ey[0]) + kap_mid[1] * std::abs(ey[1]);
         const double m_bend_max = ei_eff_nm2 * std::hypot(curv_x, curv_y);
 
-        out.push_back({
+        out.data[static_cast<std::size_t>(sub)] = {
             ex,
             edx,
             ey,
@@ -361,7 +376,47 @@ struct FlexSubSample {
             {tip_x, tip_y},
             tip_norm,
             m_bend_max,
-        });
+        };
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::vector<FlexSubSample> step_flex_body_3d(
+    const Vec2& eta_x0,
+    const Vec2& etad_x0,
+    const Vec2& eta_y0,
+    const Vec2& etad_y0,
+    double dt_s,
+    double dt_flex_s,
+    double imu_station_m,
+    double length_m,
+    const Vec2& freq_hz,
+    const Vec2& zeta,
+    const Vec2& gen_mass_kg,
+    double ei_eff_nm2,
+    double cg_station_m,
+    double thrust_axial_n,
+    const Vec2& tvc_lat_xy,
+    const Vec2& fin_f_xy,
+    const Vec2& aero_f_xy,
+    const Vec2& rcs_tau_xy,
+    double cp_station_m,
+    double z_noz,
+    double z_fin,
+    double z_rcs,
+    const Vec2& eo_tau_xy,
+    const Vec2& buf_tau_xy,
+    const Vec2& slosh_f_xy = {0.0, 0.0}
+) {
+    const FlexSubBuffer buf = step_flex_body_3d_noheap(
+        eta_x0, etad_x0, eta_y0, etad_y0, dt_s, dt_flex_s, imu_station_m, length_m, freq_hz, zeta,
+        gen_mass_kg, ei_eff_nm2, cg_station_m, thrust_axial_n, tvc_lat_xy, fin_f_xy, aero_f_xy,
+        rcs_tau_xy, cp_station_m, z_noz, z_fin, z_rcs, eo_tau_xy, buf_tau_xy, slosh_f_xy
+    );
+    std::vector<FlexSubSample> out;
+    out.reserve(static_cast<std::size_t>(buf.count));
+    for (int i = 0; i < buf.count; ++i) {
+        out.push_back(buf[i]);
     }
     return out;
 }

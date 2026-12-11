@@ -921,6 +921,26 @@ public:
             }
         }
     }
+
+    /// L15.4: Contact-zone A-stability guard (`implicitfast` integrator + `solref[0] >= 2*dt`).
+    inline void set_contact_solver_guard(bool enable_implicitfast, double dt_s) noexcept {
+        if (!m) return;
+        m->opt.integrator = enable_implicitfast ? mjINT_IMPLICITFAST : mjINT_RK4;
+        if (enable_implicitfast && dt_s > 0.0) {
+            const double min_tc = 2.0 * dt_s;
+            auto clamp_geom_sr = [&](int gid) noexcept {
+                if (gid >= 0 && gid < m->ngeom) {
+                    if (m->geom_solref[2 * gid] < min_tc) {
+                        m->geom_solref[2 * gid] = min_tc;
+                    }
+                }
+            };
+            clamp_geom_sr(ground_gid);
+            clamp_geom_sr(sloped_pad_gid);
+            clamp_geom_sr(asds_gid);
+            for (int i = 0; i < 4; ++i) clamp_geom_sr(leg_gids[static_cast<std::size_t>(i)]);
+        }
+    }
 };
 
 inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept {

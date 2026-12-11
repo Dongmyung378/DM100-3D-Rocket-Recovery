@@ -902,9 +902,7 @@ class MuJoCoRocketBody:
                         self.leg_latch_stroke_m[i] - self.leg_latch_q0_m[i]
                     ) / max(k_mult_i, 1.0)
                 oleo_fac = (
-                    1.0 + min(0.80, 0.35 * sd_i)
-                    if sd_i >= 0.0
-                    else 4.0 + min(2.00, 0.70 * (-sd_i))
+                    1.0 + min(0.80, 0.35 * sd_i) if sd_i >= 0.0 else 4.0 + min(2.00, 0.70 * (-sd_i))
                 )
                 self.model.dof_damping[self.leg_dof_adrs[i]] = (
                     gear.per_leg_damping_n_s_m * c_mult_i * oleo_fac
@@ -938,6 +936,20 @@ class MuJoCoRocketBody:
                     gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_mult
                 )
                 self.model.dof_damping[self.leg_dof_adrs[i]] = gear.per_leg_damping_n_s_m * c_mult
+
+    def set_contact_solver_guard(self, enable_implicitfast: bool, dt_s: float) -> None:
+        """L15.4: Contact-zone A-stability guard (`implicitfast` + `solref[0] >= 2*dt`)."""
+        self.model.opt.integrator = (
+            int(mujoco.mjtIntegrator.mjINT_IMPLICITFAST)
+            if enable_implicitfast
+            else int(mujoco.mjtIntegrator.mjINT_RK4)
+        )
+        if enable_implicitfast and dt_s > 0.0:
+            min_tc = 2.0 * float(dt_s)
+            gids = [self.ground_gid, self.sloped_pad_gid, self.asds_gid, *self.leg_gids]
+            for gid in gids:
+                if 0 <= gid < self.model.ngeom and float(self.model.geom_solref[gid, 0]) < min_tc:
+                    self.model.geom_solref[gid, 0] = min_tc
 
 
 def run_4leg_drop_test(

@@ -955,6 +955,11 @@ class GncV2Config:
     use_chopstick_catch: bool = False
     chopstick_rail_height_m: float = 32.0
     chopstick_pin_station_m: float = 23.2
+    # v6.5.0 Native C++20 5 Hz FOH ADMM MPC, 3-Rate Avionics, L9.3 Allocator & L15.4 Hardening
+    use_native_cpp_mpc: bool = False
+    use_3rate_avionics: bool = False
+    use_v65_allocator: bool = False
+    use_v65_numerical_hardening: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -976,6 +981,10 @@ class GncV2Config:
                 self.use_ullage_sequencer,
                 self.use_sensor_fdir,
                 self.use_chopstick_catch,
+                self.use_native_cpp_mpc,
+                self.use_3rate_avionics,
+                self.use_v65_allocator,
+                self.use_v65_numerical_hardening,
             )
         )
 
@@ -1140,6 +1149,52 @@ class GncV2Config:
     def chopstick_v40(cls, **overrides: object) -> GncV2Config:
         """v4.0.0 Full v3.2 GNC + Mechazilla Chopstick Tower Catch terminal hover-capture."""
         return cls.full_v32(use_chopstick_catch=True, **overrides)
+
+    @classmethod
+    def dm100r_v65(cls, **overrides: object) -> GncV2Config:
+        """v6.5.0 RTLS/Polar-SSO GNC: 5 Hz native C++20 FOH ADMM MPC + 3-rate avionics + L9.3."""
+        params: dict[str, object] = {
+            "use_native_cpp_mpc": True,
+            "use_3rate_avionics": True,
+            "use_v65_allocator": True,
+            "use_v65_numerical_hardening": True,
+        }
+        params.update(overrides)
+        return cls.full_v32(**params)  # type: ignore[arg-type]
+
+    @classmethod
+    def dm100r_asds_wet_v65(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v6.5.0 DM100-R-ASDS 2.1t 315 km Wet-Deck GNC with 5 Hz native ADMM MPC & 3-rate."""
+        params: dict[str, object] = {
+            "use_wgs84_gravity": True,
+            "use_dual_tank_mass_props": True,
+            "use_srp_iip_feedforward": True,
+            "use_ground_effect_feedforward": True,
+            "use_structural_filter": True,
+            "use_strapdown_mekf": True,
+            "use_online_mpc": True,
+            "use_fdir_v2": True,
+            "use_asds_landing": True,
+            "asds_auto_select": bool(auto_select),
+            "asds_anchor_xy_m": (float(anchor_xy_m[0]), float(anchor_xy_m[1])),
+            "asds_deck_mean_z_m": float(deck_mean_z_m),
+            "asds_wave_sync_weight": float(wave_sync_weight),
+            "use_block2_margin_hardening": True,
+            "use_native_cpp_mpc": True,
+            "use_3rate_avionics": True,
+            "use_v65_allocator": True,
+            "use_v65_numerical_hardening": True,
+        }
+        params.update(overrides)
+        return cls(**params)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True, slots=True)

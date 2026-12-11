@@ -187,6 +187,9 @@ struct PlantPhysicsFlagsCpp {
     double chopstick_rail_height_m{32.0};
     double chopstick_pin_station_m{23.2};
     double chopstick_capture_radius_m{2.40};
+    // v6.5.0 3-Rate 200 Hz Avionics (B14) & Numerical Hardening (L15.4)
+    bool use_3rate_avionics{false};
+    bool use_v65_numerical_hardening{false};
 
     [[nodiscard]] bool any_physics_v2() const noexcept {
         return earth_wgs84_j2 || dual_tank_slosh || srp_interference || ground_effect ||
@@ -526,6 +529,7 @@ public:
     bool upper_attached{true};
     bool on_pad{true};
     double time_s{0.0};
+    std::int64_t sim_tick_us_{0};
     abi::PhaseId phase{abi::PhaseId::Ascent};
     abi::MissionModeId mission_mode{abi::MissionModeId::Rtls};
     abi::FdirStateId fdir_state{abi::FdirStateId::Nominal};
@@ -1244,7 +1248,7 @@ private:
             false,
             airframe_mass_offset_kg,
             dist.inertia_scale,
-            -1.0,  // exact match to sim_3d.py L798 (omits inertia_roll_scale here)
+            flags.use_v65_numerical_hardening ? dist.inertia_roll_scale : -1.0,
             flags.dual_tank_slosh,
             flags.dual_tank_slosh ? rcs_prop_kg : -1.0,
             nullptr,
@@ -1470,7 +1474,8 @@ private:
             act_queue_[act_head_] = command;
             act_head_ = (act_head_ + 1) % act_maxlen_;
         }
-        const abi::ActuatorCommand3DCpp cmd = act_queue_[act_head_];
+        const abi::ActuatorCommand3DCpp cmd_base = act_queue_[act_head_];
+        abi::ActuatorCommand3DCpp cmd = cmd_base;
         phase = cmd.phase;
         if (cmd.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
             mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
@@ -1556,10 +1561,17 @@ private:
             (!upper_attached) && (gear_extension >= gear_strut_thr) && (p_c0[2] < 45.0 + z_zone_off);
         const bool block2_gear_on =
             (flags.use_crush_core_gear || flags.use_hydraulic_lockout) && struts_on;
-        const double sub_dt =
+        double sub_dt =
             (in_contact_zone || block2_gear_on) ? timing.contact_dt_s : timing.integration_dt_s;
+        if (flags.use_3rate_avionics && sub_dt > 0.004) {
+            // 4 ms plant sub-step (5x per 20 ms): exact 2x 500 Hz IMU/flex & 3x 200 Hz inner loop
+            sub_dt = 0.004;
+        }
         const int n_sub = std::max(1, static_cast<int>(std::llround(duration_s / sub_dt)));
         const double dt = duration_s / static_cast<double>(n_sub);
+        if (flags.use_v65_numerical_hardening) {
+            body.set_contact_solver_guard(in_contact_zone && block2_gear_on, dt);
+        }
 
         abi::MassProperties3DCpp mp = body.current_mp;
         if (vehicle.use_v60_core_physics ||
@@ -1599,8 +1611,25 @@ private:
         bool has_last_ft = false;
         forces::ForcesTorquesOut last_ft{};
         const bool pv2_any = flags.any_physics_v2();
+        double inner_acc_s = 0.0;
 
         for (int sub_i = 0; sub_i < n_sub; ++sub_i) {
+            // B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
+            if (flags.use_3rate_avionics && ctrl != nullptr && sub_i > 0) {
+                inner_acc_s += dt;
+                if (inner_acc_s >= 0.005 - 1e-9) {
+                    inner_acc_s -= 0.005;
+                    Vec3 om_imu_200{};
+                    if (has_sensors_v2) {
+                        om_imu_200 = sensors_v2.imu_filter_.last_gyro();
+                    } else {
+                        Vec3 pc_tmp{}, vc_tmp{};
+                        Vec4 qc_tmp{};
+                        body.get_com_state(pc_tmp, vc_tmp, qc_tmp, om_imu_200);
+                    }
+                    ctrl->step_inner_attitude_200hz(om_imu_200, 0.005, cmd);
+                }
+            }
             // 1. Actuator dynamics
             for (std::size_t i = 0; i < 2; ++i) {
                 const double dg = cmd.gimbal_rad[i] - gimbal[i];
@@ -1984,33 +2013,33 @@ private:
                     std::max(std::abs(fin_deflection[0]), std::abs(fin_deflection[1])),
                     std::max(std::abs(fin_deflection[2]), std::abs(fin_deflection[3]))
                 );
-                const auto tps_out =
-                    vehicle.use_v50_full_thermo_tvc
-                        ? tps_5zone_.step(
-                              dt,
-                              ft.heat_flux_w_m2,
-                              t_k_cur,
-                              p_pa,
-                              ft.dynamic_pressure_pa,
-                              ft.mach,
-                              engine_throttle,
-                              upper_attached,
-                              fin_extension,
-                              h_noz_cur,
-                              s2_q_now,
-                              ft.total_alpha_deg,
-                              fin_defl_max_rad,
-                              active_engines
-                          )
-                        : tps_model_.step(
-                              dt,
-                              ft.heat_flux_w_m2,
-                              t_k_cur,
-                              ft.dynamic_pressure_pa,
-                              ft.mach,
-                              engine_throttle,
-                              upper_attached
-                          );
+                v32::TpsStepOut tps_out{};
+                if (vehicle.use_v50_full_thermo_tvc) {
+                    if (flags.use_v65_numerical_hardening) {
+                        // L15.4: 2-substep midpoint thermal ODE refinement
+                        (void)tps_5zone_.step(
+                            0.5 * dt, ft.heat_flux_w_m2, t_k_cur, p_pa, ft.dynamic_pressure_pa,
+                            ft.mach, engine_throttle, upper_attached, fin_extension, h_noz_cur,
+                            s2_q_now, ft.total_alpha_deg, fin_defl_max_rad, active_engines
+                        );
+                        tps_out = tps_5zone_.step(
+                            0.5 * dt, ft.heat_flux_w_m2, t_k_cur, p_pa, ft.dynamic_pressure_pa,
+                            ft.mach, engine_throttle, upper_attached, fin_extension, h_noz_cur,
+                            s2_q_now, ft.total_alpha_deg, fin_defl_max_rad, active_engines
+                        );
+                    } else {
+                        tps_out = tps_5zone_.step(
+                            dt, ft.heat_flux_w_m2, t_k_cur, p_pa, ft.dynamic_pressure_pa, ft.mach,
+                            engine_throttle, upper_attached, fin_extension, h_noz_cur, s2_q_now,
+                            ft.total_alpha_deg, fin_defl_max_rad, active_engines
+                        );
+                    }
+                } else {
+                    tps_out = tps_model_.step(
+                        dt, ft.heat_flux_w_m2, t_k_cur, ft.dynamic_pressure_pa, ft.mach,
+                        engine_throttle, upper_attached
+                    );
+                }
                 const double fin_df = tps_out.fin_thermal_scale - 1.0;
                 if (std::abs(fin_df) > 1e-12) {
                     f_w_ext = f_w_ext + ft.fin_force_world_n * fin_df;
@@ -2081,8 +2110,8 @@ private:
             }
             last_ge_force_n_ = ge_force_sub;
 
-            // Multi-rate 500 Hz flexible-body dynamics
-            std::vector<flex::FlexSubSample> flex_samples;
+            // Multi-rate 500 Hz flexible-body dynamics (L15.4: zero-heap stack buffer)
+            flex::FlexSubBuffer flex_samples{};
             if (flags.flex_body && (!(on_pad && upper_attached))) {
                 if (!has_cached_flex_props) {
                     cached_flex_props = compute_flex_props(tot_m);
@@ -2121,7 +2150,7 @@ private:
                     };
                     flex_slosh_xy = last_slosh_lat_f_xy_;
                 }
-                flex_samples = flex::step_flex_body_3d(
+                flex_samples = flex::step_flex_body_3d_noheap(
                     flex_eta_x, flex_etad_x, flex_eta_y, flex_etad_y,
                     dt, flex_settings.dt_flex_s, flex_settings.imu_station_m,
                     cached_flex_props.length_m, cached_flex_props.freq_hz,
@@ -2178,7 +2207,8 @@ private:
                 }
                 double sx_t = 0.0, sy_t = 0.0, sz_t = 0.0;
                 double sx_f = 0.0, sy_f = 0.0, sz_f = 0.0;
-                for (const auto& fs : flex_samples) {
+                for (int fi = 0; fi < flex_samples.size(); ++fi) {
+                    const auto& fs = flex_samples[fi];
                     sx_t += fs.rigid_torque_delta_body_nm[0];
                     sy_t += fs.rigid_torque_delta_body_nm[1];
                     sz_t += fs.rigid_torque_delta_body_nm[2];
@@ -2216,28 +2246,61 @@ private:
                 if (!dsl.valid) res.slosh_domain_ok = false;
                 res.peak_dual_slosh_force_n =
                     std::max(res.peak_dual_slosh_force_n, dsl.constraint_force_n);
+                const Vec3 tau_b_pre_slosh = tau_b;
                 tau_b = tau_b + dsl.slosh_torque_body_nm;
                 last_slosh_lat_f_xy_ = {
                     clamp_val(dsl.slosh_torque_body_nm[1] / 4.0, -dsl.constraint_force_n, dsl.constraint_force_n),
                     clamp_val(-dsl.slosh_torque_body_nm[0] / 4.0, -dsl.constraint_force_n, dsl.constraint_force_n),
                 };
 
-                const double lox_qxd = dual_lox_state[2] + dsl.lox_qdd_m_s2[0] * dt;
-                const double lox_qyd = dual_lox_state[3] + dsl.lox_qdd_m_s2[1] * dt;
-                dual_lox_state = {
-                    dual_lox_state[0] + 0.5 * (dual_lox_state[2] + lox_qxd) * dt,
-                    dual_lox_state[1] + 0.5 * (dual_lox_state[3] + lox_qyd) * dt,
-                    lox_qxd,
-                    lox_qyd,
-                };
-                const double ch4_qxd = dual_ch4_state[2] + dsl.ch4_qdd_m_s2[0] * dt;
-                const double ch4_qyd = dual_ch4_state[3] + dsl.ch4_qdd_m_s2[1] * dt;
-                dual_ch4_state = {
-                    dual_ch4_state[0] + 0.5 * (dual_ch4_state[2] + ch4_qxd) * dt,
-                    dual_ch4_state[1] + 0.5 * (dual_ch4_state[3] + ch4_qyd) * dt,
-                    ch4_qxd,
-                    ch4_qyd,
-                };
+                if (flags.use_v65_numerical_hardening) {
+                    const double h_half = 0.5 * dt;
+                    const Vec4 lox_mid{
+                        dual_lox_state[0] + h_half * dual_lox_state[2],
+                        dual_lox_state[1] + h_half * dual_lox_state[3],
+                        dual_lox_state[2] + h_half * dsl.lox_qdd_m_s2[0],
+                        dual_lox_state[3] + h_half * dsl.lox_qdd_m_s2[1],
+                    };
+                    const Vec4 ch4_mid{
+                        dual_ch4_state[0] + h_half * dual_ch4_state[2],
+                        dual_ch4_state[1] + h_half * dual_ch4_state[3],
+                        dual_ch4_state[2] + h_half * dsl.ch4_qdd_m_s2[0],
+                        dual_ch4_state[3] + h_half * dsl.ch4_qdd_m_s2[1],
+                    };
+                    const auto dsl_m = slosh::dual_slosh_3d_response(
+                        tot_m, mp.inertia_diag_kg_m2, main_prop_kg, mp.cg_station_m,
+                        a_proper_b, tau_b_pre_slosh, om_b, lox_mid, ch4_mid, dual_slosh_params
+                    );
+                    dual_lox_state = {
+                        dual_lox_state[0] + dt * lox_mid[2],
+                        dual_lox_state[1] + dt * lox_mid[3],
+                        dual_lox_state[2] + dt * dsl_m.lox_qdd_m_s2[0],
+                        dual_lox_state[3] + dt * dsl_m.lox_qdd_m_s2[1],
+                    };
+                    dual_ch4_state = {
+                        dual_ch4_state[0] + dt * ch4_mid[2],
+                        dual_ch4_state[1] + dt * ch4_mid[3],
+                        dual_ch4_state[2] + dt * dsl_m.ch4_qdd_m_s2[0],
+                        dual_ch4_state[3] + dt * dsl_m.ch4_qdd_m_s2[1],
+                    };
+                } else {
+                    const double lox_qxd = dual_lox_state[2] + dsl.lox_qdd_m_s2[0] * dt;
+                    const double lox_qyd = dual_lox_state[3] + dsl.lox_qdd_m_s2[1] * dt;
+                    dual_lox_state = {
+                        dual_lox_state[0] + 0.5 * (dual_lox_state[2] + lox_qxd) * dt,
+                        dual_lox_state[1] + 0.5 * (dual_lox_state[3] + lox_qyd) * dt,
+                        lox_qxd,
+                        lox_qyd,
+                    };
+                    const double ch4_qxd = dual_ch4_state[2] + dsl.ch4_qdd_m_s2[0] * dt;
+                    const double ch4_qyd = dual_ch4_state[3] + dsl.ch4_qdd_m_s2[1] * dt;
+                    dual_ch4_state = {
+                        dual_ch4_state[0] + 0.5 * (dual_ch4_state[2] + ch4_qxd) * dt,
+                        dual_ch4_state[1] + 0.5 * (dual_ch4_state[3] + ch4_qyd) * dt,
+                        ch4_qxd,
+                        ch4_qyd,
+                    };
+                }
             } else {
                 const double tank_st = vehicle.tank_bottom_m + 0.5 * mp.fuel_height_m;
                 const auto sl_resp = slosh::slosh_3d_response(
@@ -2312,16 +2375,37 @@ private:
                 }
             }
             rcs_prop_kg = std::max(0.0, rcs_prop_kg - (ft.rcs_flow_kg_s + ullage_flow_kg_s) * dt);
-            feed_state.buffer_kg = clamp_val(
-                feed_state.buffer_kg + fr.buffer_derivative_kg_s * dt, 0.0, main_prop_kg
-            );
-            feed_state.acquisition = clamp_val(
-                feed_state.acquisition + fr.acquisition_derivative_s_inv * dt, 0.0, 1.0
-            );
-            feed_state.tank_gas_kg =
-                std::max(0.0, feed_state.tank_gas_kg + fr.tank_gas_derivative_kg_s * dt);
-            feed_state.bottle_gas_kg =
-                std::max(0.0, feed_state.bottle_gas_kg + fr.bottle_gas_derivative_kg_s * dt);
+            if (flags.use_v65_numerical_hardening) {
+                const FeedStateCpp fs0 = feed_state;
+                feed_state.buffer_kg =
+                    clamp_val(fs0.buffer_kg + 0.5 * fr.buffer_derivative_kg_s * dt, 0.0, main_prop_kg);
+                feed_state.acquisition =
+                    clamp_val(fs0.acquisition + 0.5 * fr.acquisition_derivative_s_inv * dt, 0.0, 1.0);
+                feed_state.tank_gas_kg =
+                    std::max(0.0, fs0.tank_gas_kg + 0.5 * fr.tank_gas_derivative_kg_s * dt);
+                feed_state.bottle_gas_kg =
+                    std::max(0.0, fs0.bottle_gas_kg + 0.5 * fr.bottle_gas_derivative_kg_s * dt);
+                const auto fr_mid = eval_feed_rates(main_prop_kg, dem_flow, ax_proper);
+                feed_state.buffer_kg =
+                    clamp_val(fs0.buffer_kg + fr_mid.buffer_derivative_kg_s * dt, 0.0, main_prop_kg);
+                feed_state.acquisition =
+                    clamp_val(fs0.acquisition + fr_mid.acquisition_derivative_s_inv * dt, 0.0, 1.0);
+                feed_state.tank_gas_kg =
+                    std::max(0.0, fs0.tank_gas_kg + fr_mid.tank_gas_derivative_kg_s * dt);
+                feed_state.bottle_gas_kg =
+                    std::max(0.0, fs0.bottle_gas_kg + fr_mid.bottle_gas_derivative_kg_s * dt);
+            } else {
+                feed_state.buffer_kg = clamp_val(
+                    feed_state.buffer_kg + fr.buffer_derivative_kg_s * dt, 0.0, main_prop_kg
+                );
+                feed_state.acquisition = clamp_val(
+                    feed_state.acquisition + fr.acquisition_derivative_s_inv * dt, 0.0, 1.0
+                );
+                feed_state.tank_gas_kg =
+                    std::max(0.0, feed_state.tank_gas_kg + fr.tank_gas_derivative_kg_s * dt);
+                feed_state.bottle_gas_kg =
+                    std::max(0.0, feed_state.bottle_gas_kg + fr.bottle_gas_derivative_kg_s * dt);
+            }
 
             // Pad hold-down, Coriolis & gravity
             Vec3 a_cor{};
@@ -2357,7 +2441,12 @@ private:
                             );
                         }
                     }
-                    time_s += dt;
+                    if (flags.use_v65_numerical_hardening) {
+                        sim_tick_us_ += static_cast<std::int64_t>(std::llround(dt * 1e6));
+                        time_s = static_cast<double>(sim_tick_us_) * 1e-6;
+                    } else {
+                        time_s += dt;
+                    }
                     if (res.pad_abort_triggered) {
                         pad_abort_hold_s_ += dt;
                         if (pad_abort_hold_s_ >= 0.40 && engine_throttle <= 0.05) {
@@ -2375,7 +2464,8 @@ private:
 
             if (has_sensors_v2) {
                 if (!flex_samples.empty()) {
-                    for (const auto& fs : flex_samples) {
+                    for (int fi = 0; fi < flex_samples.size(); ++fi) {
+                        const auto& fs = flex_samples[fi];
                         const Vec3 a_delta_imu{
                             fs.imu_accel_delta_m_s2[0],
                             fs.imu_accel_delta_m_s2[1],
@@ -2589,7 +2679,12 @@ private:
                 const Vec3 tau_w = mat3_vec(r_wb, tau_b);
                 body.step_physics(dt, f_tot_w, tau_w, has_g_step, g_step, p_com);
             }
-            time_s += dt;
+            if (flags.use_v65_numerical_hardening) {
+                sim_tick_us_ += static_cast<std::int64_t>(std::llround(dt * 1e6));
+                time_s = static_cast<double>(sim_tick_us_) * 1e-6;
+            } else {
+                time_s += dt;
+            }
 
             // 3. Monitor contacts, extrema, separation, standing stability
             Vec3 p_after{}, v_after{}, om_after{};

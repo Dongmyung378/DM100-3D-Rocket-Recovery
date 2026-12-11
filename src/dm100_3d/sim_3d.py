@@ -421,6 +421,7 @@ class MuJoCoPlant3D:
         self.upper_attached: bool = True
         self.on_pad: bool = True
         self.time_s: float = 0.0
+        self._sim_tick_us: int = 0
         self.phase: str = "ascent"
         self.outcome: str = "running"
 
@@ -1195,6 +1196,9 @@ class MuJoCoPlant3D:
             upper_attached=False,
             airframe_mass_offset_kg=self.airframe_mass_offset_kg,
             inertia_scale=dist.inertia_scale,
+            inertia_roll_scale=(
+                dist.inertia_roll_scale if self.config.gnc_v2.use_v65_numerical_hardening else None
+            ),
             dual_tank=pv2.dual_tank_slosh,
             rcs_propellant_kg=self.rcs_prop_kg if pv2.dual_tank_slosh else None,
             dual_tank_geom=pv2.dual_tank_geometry if pv2.dual_tank_slosh else None,
@@ -1419,7 +1423,13 @@ class MuJoCoPlant3D:
             "criteria": criteria,
         }
 
-    def step(self, command: ActuatorCommand3D, duration_s: float) -> None:
+    def step(
+        self,
+        command: ActuatorCommand3D,
+        duration_s: float,
+        *,
+        inner_controller: Any | None = None,
+    ) -> None:
         """Advance the 6DOF MuJoCo plant by one control interval `duration_s` (typically 0.02 s)."""
         if self.done:
             return
@@ -1527,8 +1537,13 @@ class MuJoCoPlant3D:
             if (in_contact_zone or block2_gear_on)
             else self.config.integration_dt_s
         )
+        if self.config.gnc_v2.use_3rate_avionics and sub_dt > 0.004:
+            # 4 ms plant sub-step (5x per 20 ms): exact 2x 500 Hz IMU/flex & 3x 200 Hz inner loop
+            sub_dt = 0.004
         n_sub = max(1, int(round(duration_s / sub_dt)))
         dt = duration_s / n_sub
+        if self.config.gnc_v2.use_v65_numerical_hardening:
+            self.body.set_contact_solver_guard(in_contact_zone and block2_gear_on, dt)
 
         # Dynamic mass/COM/3-axis inertia update via scratch MjData (50 Hz in v6.0, 10 Hz legacy)
         dist = self.scenario.disturbances
@@ -1584,7 +1599,24 @@ class MuJoCoPlant3D:
         g_lim = radians(prop.gimbal_limit_deg)
 
         last_ft = None
+        inner_acc_s = 0.0
         for sub_i in range(n_sub):
+            # B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
+            if self.config.gnc_v2.use_3rate_avionics and inner_controller is not None and sub_i > 0:
+                inner_acc_s += dt
+                if inner_acc_s >= 0.005 - 1e-9:
+                    inner_acc_s -= 0.005
+                    if self.sensors_v2 is not None:
+                        om_imu_200 = (
+                            float(self.sensors_v2._last_gyro_aa[0]),
+                            float(self.sensors_v2._last_gyro_aa[1]),
+                            float(self.sensors_v2._last_gyro_aa[2]),
+                        )
+                    else:
+                        _, _, _, om_tmp = self.body.get_com_state()
+                        om_imu_200 = (float(om_tmp[0]), float(om_tmp[1]), float(om_tmp[2]))
+                    cmd = inner_controller.step_inner_attitude_200hz(om_imu_200, 0.005, cmd)
+
             # 1. Update actuator first-order + rate-limited states (or 7-engine fault cluster)
             for i in range(2):
                 dg = cmd.gimbal_rad[i] - self.gimbal[i]
@@ -2049,22 +2081,57 @@ class MuJoCoPlant3D:
                         abs(float(self.fin_deflection[2])),
                         abs(float(self.fin_deflection[3])),
                     )
-                    _, hl_mj, fin_scale = self._tps_5zone.step(
-                        dt,
-                        ft.heat_flux_w_m2,
-                        t_k_cur,
-                        p_pa,
-                        ft.dynamic_pressure_pa,
-                        ft.mach,
-                        self.engine_throttle,
-                        self.upper_attached,
-                        self.fin_extension,
-                        h_noz_cur,
-                        s2_q_now,
-                        ft.total_alpha_deg,
-                        fin_defl_max_rad,
-                        self.active_engines,
-                    )
+                    if self.config.gnc_v2.use_v65_numerical_hardening:
+                        # L15.4: 2-substep midpoint thermal ODE refinement
+                        self._tps_5zone.step(
+                            0.5 * dt,
+                            ft.heat_flux_w_m2,
+                            t_k_cur,
+                            p_pa,
+                            ft.dynamic_pressure_pa,
+                            ft.mach,
+                            self.engine_throttle,
+                            self.upper_attached,
+                            self.fin_extension,
+                            h_noz_cur,
+                            s2_q_now,
+                            ft.total_alpha_deg,
+                            fin_defl_max_rad,
+                            self.active_engines,
+                        )
+                        _, hl_mj, fin_scale = self._tps_5zone.step(
+                            0.5 * dt,
+                            ft.heat_flux_w_m2,
+                            t_k_cur,
+                            p_pa,
+                            ft.dynamic_pressure_pa,
+                            ft.mach,
+                            self.engine_throttle,
+                            self.upper_attached,
+                            self.fin_extension,
+                            h_noz_cur,
+                            s2_q_now,
+                            ft.total_alpha_deg,
+                            fin_defl_max_rad,
+                            self.active_engines,
+                        )
+                    else:
+                        _, hl_mj, fin_scale = self._tps_5zone.step(
+                            dt,
+                            ft.heat_flux_w_m2,
+                            t_k_cur,
+                            p_pa,
+                            ft.dynamic_pressure_pa,
+                            ft.mach,
+                            self.engine_throttle,
+                            self.upper_attached,
+                            self.fin_extension,
+                            h_noz_cur,
+                            s2_q_now,
+                            ft.total_alpha_deg,
+                            fin_defl_max_rad,
+                            self.active_engines,
+                        )
                     self.peak_tps_temp_k = self._tps_5zone.peak_base_k
                     self.peak_tps_nozzle_k = self._tps_5zone.peak_nozzle_k
                     self.peak_tps_fin_le_k = self._tps_5zone.peak_fin_le_k
@@ -2328,6 +2395,7 @@ class MuJoCoPlant3D:
                 self.peak_dual_slosh_force_n = max(
                     self.peak_dual_slosh_force_n, dsl.constraint_force_n
                 )
+                tau_b_pre_slosh = tau_b
                 tau_b = tau_b + np.asarray(dsl.slosh_torque_body_nm, dtype=np.float64)
                 cf_lim = float(dsl.constraint_force_n)
                 self._last_slosh_lat_f_xy = (
@@ -2335,27 +2403,67 @@ class MuJoCoPlant3D:
                     max(-cf_lim, min(cf_lim, -float(dsl.slosh_torque_body_nm[0]) / 4.0)),
                 )
 
-                # Integrate both LOX and CH4 spherical pendulums (symplectic midpoint)
+                # Integrate both LOX and CH4 spherical pendulums (RK2 midpoint in v6.5)
                 s_lox = self.dual_slosh_state.lox
-                lox_qxd = s_lox.qxd_m_s + dsl.lox_qdd_m_s2[0] * dt
-                lox_qyd = s_lox.qyd_m_s + dsl.lox_qdd_m_s2[1] * dt
                 s_ch4 = self.dual_slosh_state.ch4
-                ch4_qxd = s_ch4.qxd_m_s + dsl.ch4_qdd_m_s2[0] * dt
-                ch4_qyd = s_ch4.qyd_m_s + dsl.ch4_qdd_m_s2[1] * dt
-                self.dual_slosh_state = DualTankSloshState(
-                    lox=Slosh3DState(
-                        qx_m=s_lox.qx_m + 0.5 * (s_lox.qxd_m_s + lox_qxd) * dt,
-                        qy_m=s_lox.qy_m + 0.5 * (s_lox.qyd_m_s + lox_qyd) * dt,
-                        qxd_m_s=lox_qxd,
-                        qyd_m_s=lox_qyd,
-                    ),
-                    ch4=Slosh3DState(
-                        qx_m=s_ch4.qx_m + 0.5 * (s_ch4.qxd_m_s + ch4_qxd) * dt,
-                        qy_m=s_ch4.qy_m + 0.5 * (s_ch4.qyd_m_s + ch4_qyd) * dt,
-                        qxd_m_s=ch4_qxd,
-                        qyd_m_s=ch4_qyd,
-                    ),
-                )
+                if self.config.gnc_v2.use_v65_numerical_hardening:
+                    h_half = 0.5 * dt
+                    lox_mid = Slosh3DState(
+                        qx_m=s_lox.qx_m + h_half * s_lox.qxd_m_s,
+                        qy_m=s_lox.qy_m + h_half * s_lox.qyd_m_s,
+                        qxd_m_s=s_lox.qxd_m_s + h_half * dsl.lox_qdd_m_s2[0],
+                        qyd_m_s=s_lox.qyd_m_s + h_half * dsl.lox_qdd_m_s2[1],
+                    )
+                    ch4_mid = Slosh3DState(
+                        qx_m=s_ch4.qx_m + h_half * s_ch4.qxd_m_s,
+                        qy_m=s_ch4.qy_m + h_half * s_ch4.qyd_m_s,
+                        qxd_m_s=s_ch4.qxd_m_s + h_half * dsl.ch4_qdd_m_s2[0],
+                        qyd_m_s=s_ch4.qyd_m_s + h_half * dsl.ch4_qdd_m_s2[1],
+                    )
+                    dsl_m = dual_slosh_3d_response(
+                        total_mass_kg=tot_m,
+                        rigid_inertia_diag_kg_m2=mp.inertia_diag_kg_m2,
+                        main_propellant_kg=self.main_prop_kg,
+                        cg_station_m=mp.cg_station_m,
+                        proper_accel_body_m_s2=a_proper_b,
+                        external_torque_body_nm=tau_b_pre_slosh,
+                        omega_body_rad_s=om_b,
+                        state=DualTankSloshState(lox=lox_mid, ch4=ch4_mid),
+                        settings=self.dual_slosh_settings,
+                    )
+                    self.dual_slosh_state = DualTankSloshState(
+                        lox=Slosh3DState(
+                            qx_m=s_lox.qx_m + dt * lox_mid.qxd_m_s,
+                            qy_m=s_lox.qy_m + dt * lox_mid.qyd_m_s,
+                            qxd_m_s=s_lox.qxd_m_s + dt * dsl_m.lox_qdd_m_s2[0],
+                            qyd_m_s=s_lox.qyd_m_s + dt * dsl_m.lox_qdd_m_s2[1],
+                        ),
+                        ch4=Slosh3DState(
+                            qx_m=s_ch4.qx_m + dt * ch4_mid.qxd_m_s,
+                            qy_m=s_ch4.qy_m + dt * ch4_mid.qyd_m_s,
+                            qxd_m_s=s_ch4.qxd_m_s + dt * dsl_m.ch4_qdd_m_s2[0],
+                            qyd_m_s=s_ch4.qyd_m_s + dt * dsl_m.ch4_qdd_m_s2[1],
+                        ),
+                    )
+                else:
+                    lox_qxd = s_lox.qxd_m_s + dsl.lox_qdd_m_s2[0] * dt
+                    lox_qyd = s_lox.qyd_m_s + dsl.lox_qdd_m_s2[1] * dt
+                    ch4_qxd = s_ch4.qxd_m_s + dsl.ch4_qdd_m_s2[0] * dt
+                    ch4_qyd = s_ch4.qyd_m_s + dsl.ch4_qdd_m_s2[1] * dt
+                    self.dual_slosh_state = DualTankSloshState(
+                        lox=Slosh3DState(
+                            qx_m=s_lox.qx_m + 0.5 * (s_lox.qxd_m_s + lox_qxd) * dt,
+                            qy_m=s_lox.qy_m + 0.5 * (s_lox.qyd_m_s + lox_qyd) * dt,
+                            qxd_m_s=lox_qxd,
+                            qyd_m_s=lox_qyd,
+                        ),
+                        ch4=Slosh3DState(
+                            qx_m=s_ch4.qx_m + 0.5 * (s_ch4.qxd_m_s + ch4_qxd) * dt,
+                            qy_m=s_ch4.qy_m + 0.5 * (s_ch4.qyd_m_s + ch4_qyd) * dt,
+                            qxd_m_s=ch4_qxd,
+                            qyd_m_s=ch4_qyd,
+                        ),
+                    )
             else:
                 tank_st = self.vehicle.geometry.tank_bottom_m + 0.5 * mp.fuel_height_m
                 sl_resp = slosh_3d_response(
@@ -2436,25 +2544,76 @@ class MuJoCoPlant3D:
             self.rcs_prop_kg = max(
                 0.0, self.rcs_prop_kg - (ft.rcs_flow_kg_s + ullage_flow_kg_s) * dt
             )
-            self.feed_state = FeedState(
-                buffer_kg=max(
-                    0.0,
-                    min(
-                        self.main_prop_kg,
-                        self.feed_state.buffer_kg + fr.buffer_derivative_kg_s * dt,
+            if self.config.gnc_v2.use_v65_numerical_hardening:
+                fs0 = self.feed_state
+                fs_mid = FeedState(
+                    buffer_kg=max(
+                        0.0,
+                        min(
+                            self.main_prop_kg,
+                            fs0.buffer_kg + 0.5 * fr.buffer_derivative_kg_s * dt,
+                        ),
                     ),
-                ),
-                acquisition=max(
-                    0.0,
-                    min(1.0, self.feed_state.acquisition + fr.acquisition_derivative_s_inv * dt),
-                ),
-                tank_gas_kg=max(
-                    0.0, self.feed_state.tank_gas_kg + fr.tank_gas_derivative_kg_s * dt
-                ),
-                bottle_gas_kg=max(
-                    0.0, self.feed_state.bottle_gas_kg + fr.bottle_gas_derivative_kg_s * dt
-                ),
-            )
+                    acquisition=max(
+                        0.0,
+                        min(1.0, fs0.acquisition + 0.5 * fr.acquisition_derivative_s_inv * dt),
+                    ),
+                    tank_gas_kg=max(0.0, fs0.tank_gas_kg + 0.5 * fr.tank_gas_derivative_kg_s * dt),
+                    bottle_gas_kg=max(
+                        0.0, fs0.bottle_gas_kg + 0.5 * fr.bottle_gas_derivative_kg_s * dt
+                    ),
+                )
+                fr_mid = feed_rates(
+                    self.main_prop_kg,
+                    dem_flow,
+                    ax_proper,
+                    fs_mid,
+                    self.feed_settings,
+                    gas_temperature_k_override=(
+                        self._cryo_thermo.ullage_temp_k
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else None
+                    ),
+                )
+                self.feed_state = FeedState(
+                    buffer_kg=max(
+                        0.0,
+                        min(
+                            self.main_prop_kg,
+                            fs0.buffer_kg + fr_mid.buffer_derivative_kg_s * dt,
+                        ),
+                    ),
+                    acquisition=max(
+                        0.0,
+                        min(1.0, fs0.acquisition + fr_mid.acquisition_derivative_s_inv * dt),
+                    ),
+                    tank_gas_kg=max(0.0, fs0.tank_gas_kg + fr_mid.tank_gas_derivative_kg_s * dt),
+                    bottle_gas_kg=max(
+                        0.0, fs0.bottle_gas_kg + fr_mid.bottle_gas_derivative_kg_s * dt
+                    ),
+                )
+            else:
+                self.feed_state = FeedState(
+                    buffer_kg=max(
+                        0.0,
+                        min(
+                            self.main_prop_kg,
+                            self.feed_state.buffer_kg + fr.buffer_derivative_kg_s * dt,
+                        ),
+                    ),
+                    acquisition=max(
+                        0.0,
+                        min(
+                            1.0, self.feed_state.acquisition + fr.acquisition_derivative_s_inv * dt
+                        ),
+                    ),
+                    tank_gas_kg=max(
+                        0.0, self.feed_state.tank_gas_kg + fr.tank_gas_derivative_kg_s * dt
+                    ),
+                    bottle_gas_kg=max(
+                        0.0, self.feed_state.bottle_gas_kg + fr.bottle_gas_derivative_kg_s * dt
+                    ),
+                )
 
             # Pad hold-down before TWR > 1 & Coriolis / gravity
             if pv2.earth_wgs84_j2:
@@ -2494,7 +2653,11 @@ class MuJoCoPlant3D:
                                 accel_true_body_m_s2=pad_acc,
                                 thrust_ratio=self.engine_throttle,
                             )
-                    self.time_s += dt
+                    if self.config.gnc_v2.use_v65_numerical_hardening:
+                        self._sim_tick_us += int(round(dt * 1e6))
+                        self.time_s = self._sim_tick_us * 1e-6
+                    else:
+                        self.time_s += dt
                     if self.pad_abort_triggered:
                         self._pad_abort_hold_s += dt
                         if self._pad_abort_hold_s >= 0.40 and self.engine_throttle <= 0.05:
@@ -2817,7 +2980,11 @@ class MuJoCoPlant3D:
                     gravity_m_s2=g_step,
                     p_com_enu_m=p_com,
                 )
-            self.time_s += dt
+            if self.config.gnc_v2.use_v65_numerical_hardening:
+                self._sim_tick_us += int(round(dt * 1e6))
+                self.time_s = self._sim_tick_us * 1e-6
+            else:
+                self.time_s += dt
 
             # 3. Monitor contacts, extrema, separation, and post-touchdown stability
             p_after, v_after, q_after, om_after = self.body.get_com_state()
@@ -3715,7 +3882,11 @@ def run_flight_3d(
                         ctrl._last_step_mpc_traj_enu if ctrl._last_step_mpc_solved else None
                     ),
                 )
-            plant.step(cmd, dt_ctrl)
+            plant.step(
+                cmd,
+                dt_ctrl,
+                inner_controller=(ctrl if isinstance(ctrl, RtlsController3D) else None),
+            )
 
     summary = plant.summary()
     diag = ctrl.diagnostics()
@@ -3743,6 +3914,24 @@ def run_flight_3d(
             }
         if scfg.gnc_v2.rl_mode != "none" or scfg.gnc_v2.cbf_enabled:
             summary["v3_ai_gnc_metrics"] = dict(ctrl._v3_ai_metrics)
+        if (
+            scfg.gnc_v2.use_native_cpp_mpc
+            or scfg.gnc_v2.use_3rate_avionics
+            or scfg.gnc_v2.use_v65_allocator
+            or scfg.gnc_v2.use_v65_numerical_hardening
+        ):
+            summary["v65_avionics_metrics"] = {
+                "use_native_cpp_mpc": bool(scfg.gnc_v2.use_native_cpp_mpc),
+                "native_mpc_used": bool(
+                    scfg.gnc_v2.use_native_cpp_mpc
+                    and ctrl.online_mpc is not None
+                    and ctrl.online_mpc.total_valid_solves > 0
+                ),
+                "use_3rate_avionics": bool(scfg.gnc_v2.use_3rate_avionics),
+                "inner_loop_ticks": int(ctrl._inner_loop_ticks),
+                "use_v65_allocator": bool(scfg.gnc_v2.use_v65_allocator),
+                "use_v65_numerical_hardening": bool(scfg.gnc_v2.use_v65_numerical_hardening),
+            }
         if scfg.gnc_v2.use_sensor_fdir or plant._any_v32_sensor_channels():
             pv2 = scfg.physics_v2
             rad_inj = (pv2.sensor_fault_radar_stuck_time_s is not None) or (
