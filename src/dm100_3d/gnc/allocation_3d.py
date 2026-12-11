@@ -758,7 +758,7 @@ class PriorityControlAllocator3D:
                 roll_lo = 2_350.0 if self.vehicle.use_v60_core_physics else 1_450.0
                 roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
                 roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
-                vac_roll_cap = 1_050.0 if self.vehicle.use_v60_core_physics else 1_480.0
+                vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
                 vac_bg_lim = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
                 for ax_i in range(3):
                     b_lo = 12_000.0 if ax_i < 2 else roll_lo
@@ -806,7 +806,7 @@ class PriorityControlAllocator3D:
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
-            vac_roll_cap_end = 1_050.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
             vac_bg_lim_end = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 inp.use_v65_allocator

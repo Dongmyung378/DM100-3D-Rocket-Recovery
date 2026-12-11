@@ -3219,7 +3219,7 @@ private:
         if (gnc_v2.use_3rate_avionics) {
             inner_state_.base_gimbal_rad = out.gimbal_rad;
             inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
-            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
+            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
             const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (((!alloc_in.allow_fin_allocation) || q_pa < 250.0) && sizing_t <= 1.0 && (!any_fj) &&
                 std::abs(bg_tau[2]) < vac_bg_lim_i) {

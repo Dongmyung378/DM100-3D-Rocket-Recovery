@@ -745,7 +745,7 @@ public:
                 const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
                 const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
                 const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
@@ -803,7 +803,7 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&

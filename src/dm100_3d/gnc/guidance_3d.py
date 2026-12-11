@@ -1977,7 +1977,7 @@ class RtlsController3D:
                 float(rcs_cmd[1]),
                 float(rcs_cmd[2]),
             )
-            vac_roll_cap_i = 1_050.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_roll_cap_i = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
             vac_bg_lim_i = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 ((not allow_fin) or q_pa < 250.0)

@@ -3448,6 +3448,16 @@ class MuJoCoPlant3D:
                                 and spd <= 0.15
                                 and rate <= 0.8
                             )
+                            or (
+                                self.vehicle.use_v60_core_physics
+                                and self.physics_v2.use_hydraulic_lockout
+                                and (deck_chk is None)
+                                and legs_down >= 1
+                                and max_grounded_stroke >= 0.05
+                                and tilt_now <= 2.0
+                                and spd <= 0.05
+                                and rate <= 0.25
+                            )
                         )
                         self.standing_stable = (
                             not self.body_ground_collision
