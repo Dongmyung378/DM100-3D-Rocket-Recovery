@@ -45,8 +45,8 @@ struct GfoldAdmmConfigCpp {
     double w_lat_u{0.22};
     double w_z_quad{0.03};
     double w_fuel_lin{0.35};
-    double w_term_p_xy{260.0};
-    double w_term_v_xy{360.0};
+    double w_term_p_xy{1'600.0};
+    double w_term_v_xy{900.0};
     double horiz_aero_decay_gain{0.35};
     int admm_iters_pass0{55};
     int admm_iters_pass1{30};
@@ -145,9 +145,9 @@ public:
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
-                const double pos_w = req.moving_deck ? 1.5 : 8.0;
                 const double score =
-                    cand.fuel_burned_kg + wave_pen + pos_w * cand.term_pos_err_m;
+                    cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
+                    25.0 * cand.term_pos_err_m * cand.term_pos_err_m;
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;

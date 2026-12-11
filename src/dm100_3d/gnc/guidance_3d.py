@@ -1977,7 +1977,7 @@ class RtlsController3D:
                 float(rcs_cmd[1]),
                 float(rcs_cmd[2]),
             )
-            vac_roll_cap_i = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_roll_cap_i = 1_050.0 if self.vehicle.use_v60_core_physics else 1_480.0
             vac_bg_lim_i = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 ((not allow_fin) or q_pa < 250.0)
@@ -2815,7 +2815,7 @@ class RtlsController3D:
                         self._w_qa_lr_filt += a_wq * (w_qa_lr_raw - self._w_qa_lr_filt)
                         w_qa_use = self._w_qa_lr_filt
                         polar_bkt_sc = (
-                            0.35 if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0 else 1.0
+                            0.0 if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0 else 1.0
                         )
                         w_mach_bucket = (
                             polar_bkt_sc
@@ -2867,14 +2867,20 @@ class RtlsController3D:
                 ):
                     prop_above_meco = prop_est_kg - sep_min_prop_target - shutdown_res
                     t_rem_full = prop_above_meco / max(full_flow, 1.0)
-                    if t_rem_full <= 0.65:
+                    is_polar_meco = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+                    t_meco_s1 = 0.75 if is_polar_meco else 1.50
+                    t_meco_s2 = 0.35 if is_polar_meco else 0.65
+                    if t_rem_full <= t_meco_s2:
                         self._asc_soft_meco_stage = max(self._asc_soft_meco_stage, 2)
-                    elif t_rem_full <= 1.50:
+                    elif t_rem_full <= t_meco_s1:
                         self._asc_soft_meco_stage = max(self._asc_soft_meco_stage, 1)
                     if self._asc_soft_meco_stage == 1:
                         ascent_mask_7 = (True, True, False, True, True, False, True)
                         active_engines = 5
-                        frac_s1 = max(0.0, min(1.0, (t_rem_full - 0.65) / 0.85))
+                        frac_s1 = max(
+                            0.0,
+                            min(1.0, (t_rem_full - t_meco_s2) / max(t_meco_s1 - t_meco_s2, 1e-3)),
+                        )
                         thr_s1 = 0.56 + 0.154 * _smoothstep(frac_s1)
                         throttle = self.vehicle.propulsion.quantize_throttle(
                             min(throttle, thr_s1), 5
@@ -2882,7 +2888,7 @@ class RtlsController3D:
                     elif self._asc_soft_meco_stage == 2:
                         ascent_mask_7 = (True, True, False, False, True, False, False)
                         active_engines = 3
-                        frac_s2 = max(0.0, min(1.0, t_rem_full / 0.65))
+                        frac_s2 = max(0.0, min(1.0, t_rem_full / t_meco_s2))
                         lo3_m = self.vehicle.propulsion.throttle_bounds(3)[0]
                         thr_s2 = lo3_m + (0.428 - lo3_m) * _smoothstep(frac_s2)
                         throttle = self.vehicle.propulsion.quantize_throttle(
@@ -5168,7 +5174,11 @@ class RtlsController3D:
                 )
             )
         )
-        block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
+        block2_1eng_fin_trim = (
+            self.landing_single_engine
+            and (not vertical_body)
+            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 650.0)
+        )
         ign_roll_guard = (
             self.gnc_v2.use_block2_margin_hardening
             and (not self.landing_single_engine)

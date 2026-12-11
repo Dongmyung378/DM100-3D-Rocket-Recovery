@@ -379,10 +379,7 @@ public:
                 eff_pitch = 2.0 * az * f_gain;
                 eff_roll = 4.0 * rc * f_gain;
             }
-            const bool use_v65_fin_qp =
-                inp.use_v65_allocator &&
-                (inp.sizing_thrust_n <= 1.0 || inp.dynamic_pressure_pa >= 1'800.0);
-            if (use_v65_fin_qp) {
+            if (inp.use_v65_allocator) {
                 // L9.3: Unified always-ON zero-heap 3x4 Fin Box QP with 10x roll priority,
                 // hinge/thermal stiffness weighting, and rate-slew protection (zero roll kick!)
                 const std::array<std::pair<double, double>, 4> base_b4{{
@@ -492,7 +489,7 @@ public:
                     clamp_val(ax_ret + d_roll, lo_x, hi_x),
                 };
             }
-            if (!use_v65_fin_qp) {
+            if (!inp.use_v65_allocator) {
                 fin_tau = tau0 + mul_bfin(fin_cmd);
             }
             fin_tau_for_rcs = fin_tau;
@@ -748,7 +745,7 @@ public:
                 const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
                 const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
                 const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
@@ -806,7 +803,7 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&

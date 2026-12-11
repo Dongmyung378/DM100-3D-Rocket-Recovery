@@ -46,8 +46,8 @@ class GfoldAdmmConfig:
     w_lat_u: float = 0.22
     w_z_quad: float = 0.03
     w_fuel_lin: float = 0.35
-    w_term_p_xy: float = 260.0
-    w_term_v_xy: float = 360.0
+    w_term_p_xy: float = 1_600.0
+    w_term_v_xy: float = 900.0
     horiz_aero_decay_gain: float = 0.35
     admm_iters_pass0: int = 55
     admm_iters_pass1: int = 30
@@ -683,8 +683,7 @@ class OnlineGfoldMpcAdmm3D:
             if it_i > max_it:
                 max_it = it_i
             if sol_i is not None:
-                pos_w = 1.5 if mdeck else 8.0
-                sc = sol_i.fuel_burned_kg + wpen + pos_w * xy_err
+                sc = sol_i.fuel_burned_kg + wpen + 80.0 * xy_err + 25.0 * xy_err * xy_err
                 if best is None or sc < best_score:
                     best = sol_i
                     best_score = sc

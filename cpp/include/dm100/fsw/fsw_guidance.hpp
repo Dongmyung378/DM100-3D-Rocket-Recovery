@@ -3219,7 +3219,7 @@ private:
         if (gnc_v2.use_3rate_avionics) {
             inner_state_.base_gimbal_rad = out.gimbal_rad;
             inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
-            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 1'050.0 : 1'480.0;
             const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (((!alloc_in.allow_fin_allocation) || q_pa < 250.0) && sizing_t <= 1.0 && (!any_fj) &&
                 std::abs(bg_tau[2]) < vac_bg_lim_i) {
@@ -4044,7 +4044,7 @@ private:
                         w_qa_lr_filt_ += a_wq * (w_qa_lr_raw - w_qa_lr_filt_);
                         w_qa_use = w_qa_lr_filt_;
                         const double polar_bkt_sc =
-                            (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0) ? 0.35 : 1.0;
+                            (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0) ? 0.0 : 1.0;
                         w_mach_bucket =
                             polar_bkt_sc *
                             smoothstep((mach_asc - 0.78) / 0.14) *
@@ -4100,23 +4100,29 @@ private:
                     est.pos_enu_m[2] > 28'000.0 && est.vel_enu_m_s[2] > 100.0) {
                     const double prop_above_meco = prop_est_kg - sep_min_prop_target - shutdown_res;
                     const double t_rem_full = prop_above_meco / std::max(full_flow, 1.0);
-                    if (t_rem_full <= 0.65) {
+                    const bool is_polar_meco = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
+                    const double t_meco_s1 = is_polar_meco ? 0.75 : 1.50;
+                    const double t_meco_s2 = is_polar_meco ? 0.35 : 0.65;
+                    if (t_rem_full <= t_meco_s2) {
                         asc_soft_meco_stage_ = std::max(asc_soft_meco_stage_, 2);
-                    } else if (t_rem_full <= 1.50) {
+                    } else if (t_rem_full <= t_meco_s1) {
                         asc_soft_meco_stage_ = std::max(asc_soft_meco_stage_, 1);
                     }
                     if (asc_soft_meco_stage_ == 1) {
                         has_ascent_mask = true;
                         ascent_mask_7 = {true, true, false, true, true, false, true};
                         active_engines = 5;
-                        const double frac_s1 = clamp_val((t_rem_full - 0.65) / 0.85, 0.0, 1.0);
+                        const double frac_s1 = clamp_val(
+                            (t_rem_full - t_meco_s2) / std::max(t_meco_s1 - t_meco_s2, 1e-3),
+                            0.0, 1.0
+                        );
                         const double thr_s1 = 0.56 + 0.154 * smoothstep(frac_s1);
                         throttle = vehicle.quantize_throttle(std::min(throttle, thr_s1), 5);
                     } else if (asc_soft_meco_stage_ == 2) {
                         has_ascent_mask = true;
                         ascent_mask_7 = {true, true, false, false, true, false, false};
                         active_engines = 3;
-                        const double frac_s2 = clamp_val(t_rem_full / 0.65, 0.0, 1.0);
+                        const double frac_s2 = clamp_val(t_rem_full / t_meco_s2, 0.0, 1.0);
                         const double lo3_m = vehicle.throttle_bounds(3).first;
                         const double thr_s2 = lo3_m + (0.428 - lo3_m) * smoothstep(frac_s2);
                         throttle = vehicle.quantize_throttle(std::min(throttle, thr_s2), 3);
@@ -6258,7 +6264,9 @@ private:
             (!landing_single_engine) && (el_lb < 1.8) &&
             ((est.engine_throttle < 0.18) ||
              (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
-        const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
+        const bool block2_1eng_fin_trim =
+            landing_single_engine && (!vertical_body) &&
+            ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 650.0);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
                                 est.fin_extension >= 0.05)

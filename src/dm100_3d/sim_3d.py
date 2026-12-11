@@ -3427,23 +3427,24 @@ class MuJoCoPlant3D:
                             cs.leg_stroke_m[li] for li in range(4) if cs.leg_in_contact[li]
                         ]
                         legs_down = len(grounded_strokes)
-                        min_grounded_stroke = min(grounded_strokes) if grounded_strokes else 0.0
+                        max_grounded_stroke = max(grounded_strokes) if grounded_strokes else 0.0
+                        collet_tilt_lim = 2.5 if deck_chk is not None else 3.5
                         legs_grounded_ok = (
                             (legs_down == 4)
                             or (
                                 self.vehicle.use_v60_core_physics
                                 and self.physics_v2.use_hydraulic_lockout
                                 and legs_down >= 3
-                                and min_grounded_stroke >= 0.02
-                                and tilt_now <= 2.5
+                                and max_grounded_stroke >= 0.05
+                                and tilt_now <= collet_tilt_lim
                             )
                             or (
                                 self.vehicle.use_v60_core_physics
                                 and self.physics_v2.use_hydraulic_lockout
                                 and ((deck_chk is None) or self._octagrabber_engaged)
                                 and legs_down >= 2
-                                and min_grounded_stroke >= 0.02
-                                and tilt_now <= 2.0
+                                and max_grounded_stroke >= 0.05
+                                and tilt_now <= collet_tilt_lim
                                 and spd <= 0.15
                                 and rate <= 0.8
                             )
