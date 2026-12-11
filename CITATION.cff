@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "DM100-R 3D: Flight-Certified ISO C++20 Reusable Methalox Rocket Recovery Simulator and Safe-RL GNC Benchmark"
+message: "If you use DM100-R 3D in academic research or GNC benchmarking, please cite it using this metadata."
+type: software
+authors:
+  - family-names: "Park"
+    given-names: "Dongmyung"
+version: "7.0.0"
+date-released: "2026-12-11"
+repository-code: "https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery"
+url: "https://park-dongmyung.com"
+license: MIT
+keywords:
+  - reusable launch vehicle
+  - powered descent guidance
+  - model predictive control
+  - control barrier functions
+  - safe reinforcement learning
+  - mujoco
+  - flight software
+  - aerospace simulation

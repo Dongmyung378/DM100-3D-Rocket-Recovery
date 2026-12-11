@@ -202,7 +202,16 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2", "dm100_r", "dm100_r_asds", "dm100_r_v53"],
+        choices=[
+            "legacy",
+            "block2",
+            "chopstick_block2",
+            "dm100_r",
+            "dm100_r_asds",
+            "dm100_r_v53",
+            "dm100_r_v70",
+            "dm100_r_asds_v70",
+        ],
     )
     parser.add_argument(
         "--physics-v2-preset",
@@ -220,6 +229,8 @@ def main() -> None:
             "dm100r_asds_wet_v60",
             "dm100r_v65",
             "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
     )
     parser.add_argument(
@@ -238,6 +249,8 @@ def main() -> None:
             "dm100r_asds_wet_v60",
             "dm100r_v65",
             "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
     )
     parser.add_argument(

@@ -40,6 +40,7 @@ def _require_cpp() -> object:
     return cpp
 
 
+@pytest.mark.req("REQ-OCN-001")
 def test_l13_1_ocean_v2_tma_bimodal_swell_and_stokes2() -> None:
     cpp = _require_cpp()
 
@@ -58,8 +59,31 @@ def test_l13_1_ocean_v2_tma_bimodal_swell_and_stokes2() -> None:
     assert w_leg.n_comp == 24
 
     w_v70 = cpp.AsdsWaveModelCpp(
-        True, 4, 2.20, 8.5, 3.3, 35.0, 0.0, (315_000.0, -5_600.0), 4.0, 45.0, 26.0, 1.75, 70131,
-        1.0, 24.0, 0.0, 65.0, 4.0, True, True, 0.75, 14.5, -50.0, 45.0, True
+        True,
+        4,
+        2.20,
+        8.5,
+        3.3,
+        35.0,
+        0.0,
+        (315_000.0, -5_600.0),
+        4.0,
+        45.0,
+        26.0,
+        1.75,
+        70131,
+        1.0,
+        24.0,
+        0.0,
+        65.0,
+        4.0,
+        True,
+        True,
+        0.75,
+        14.5,
+        -50.0,
+        45.0,
+        True,
     )
     assert w_v70.n_comp == 80
 
@@ -77,12 +101,36 @@ def test_l13_1_ocean_v2_tma_bimodal_swell_and_stokes2() -> None:
     assert abs(d0[2] - d1[2]) > 0.05
 
 
+@pytest.mark.req("REQ-OCN-001")
 def test_l13_2_l13_3_barge_cummins_6dof_two_way_impact_and_dp_thruster_fault() -> None:
     cpp = _require_cpp()
 
     wave = cpp.AsdsWaveModelCpp(
-        True, 4, 2.0, 8.5, 3.3, 30.0, 0.0, (315_000.0, -5_600.0), 4.0, 45.0, 26.0, 1.75, 70132, 1.0,
-        22.0, 0.0, 65.0, 4.0, True, True, 0.45, 14.0, -55.0, 250.0, True
+        True,
+        4,
+        2.0,
+        8.5,
+        3.3,
+        30.0,
+        0.0,
+        (315_000.0, -5_600.0),
+        4.0,
+        45.0,
+        26.0,
+        1.75,
+        70132,
+        1.0,
+        22.0,
+        0.0,
+        65.0,
+        4.0,
+        True,
+        True,
+        0.45,
+        14.0,
+        -55.0,
+        250.0,
+        True,
     )
 
     # 1. Two-way rocket touchdown impact causes measurable heave dip & off-center heel
@@ -147,6 +195,7 @@ def test_l13_4_stribeck_wet_deck_friction_and_plume_drying() -> None:
     assert mu_dry > mu_mid + 0.05
 
 
+@pytest.mark.req("REQ-GNC-005")
 def test_b15_ground_vortex_disturbance_and_causal_fsw_ff() -> None:
     cpp = _require_cpp()
 
@@ -172,6 +221,7 @@ def test_b15_ground_vortex_disturbance_and_causal_fsw_ff() -> None:
     assert f_ff[2] < 0.0
 
 
+@pytest.mark.req("REQ-THM-003")
 def test_l1_4_rubin_2dof_pogo_mass_sweep_and_he_suppressor() -> None:
     cpp = _require_cpp()
 
@@ -239,13 +289,29 @@ def test_l2_3_dual_slosh_mode2_coriolis_swirl_and_miles_baffles() -> None:
     ch4_st = (-0.12, 0.09, -0.15, 0.25)
     p.use_v70_slosh_v2 = False
     out_leg = cpp.dual_slosh_3d_response(
-        35_000.0, (1.2e6, 1.2e6, 4.5e4), 20_000.0, 9.5,
-        (0.5, -0.3, 18.0), (0.0, 0.0, 0.0), (0.01, -0.01, 0.45), lox_st, ch4_st, p
+        35_000.0,
+        (1.2e6, 1.2e6, 4.5e4),
+        20_000.0,
+        9.5,
+        (0.5, -0.3, 18.0),
+        (0.0, 0.0, 0.0),
+        (0.01, -0.01, 0.45),
+        lox_st,
+        ch4_st,
+        p,
     )
     p.use_v70_slosh_v2 = True
     out_v70 = cpp.dual_slosh_3d_response(
-        35_000.0, (1.2e6, 1.2e6, 4.5e4), 20_000.0, 9.5,
-        (0.5, -0.3, 18.0), (0.0, 0.0, 0.0), (0.01, -0.01, 0.45), lox_st, ch4_st, p
+        35_000.0,
+        (1.2e6, 1.2e6, 4.5e4),
+        20_000.0,
+        9.5,
+        (0.5, -0.3, 18.0),
+        (0.0, 0.0, 0.0),
+        (0.01, -0.01, 0.45),
+        lox_st,
+        ch4_st,
+        p,
     )
     assert out_leg[0][2] == 0.0
     assert abs(out_v70[0][2]) > 5.0  # rotary Coriolis swirl roll torque
@@ -285,13 +351,17 @@ def test_l3_3_l3_4_asym_srp_hysteresis_and_4leg_deploy_aero() -> None:
     _, tau_sym, d_idle = cpp.compute_4leg_aero_v70_cpp(
         (4.0, -2.0, -45.0), rot_id, 1.225, 0.75, 8.2, False, (1.0, 1.0, 1.0, 1.0), 0.0
     )
-    _, tau_asym_l, d_thr = cpp.compute_4leg_aero_v70_cpp(
+    _, _, d_sym_thr = cpp.compute_4leg_aero_v70_cpp(
+        (4.0, -2.0, -45.0), rot_id, 1.225, 0.75, 8.2, False, (1.0, 1.0, 1.0, 1.0), 0.25
+    )
+    _, tau_asym_l, _ = cpp.compute_4leg_aero_v70_cpp(
         (4.0, -2.0, -45.0), rot_id, 1.225, 0.75, 8.2, False, (1.0, 0.70, 1.0, 1.0), 0.25
     )
     assert abs(tau_asym_l[2]) > abs(tau_sym[2]) + 10.0
-    assert d_thr > d_idle * 1.08
+    assert d_sym_thr > d_idle * 1.10
 
 
+@pytest.mark.req("REQ-THM-001")
 def test_l4_3_l4_4_l4_5_2node_tps_pyrolysis_wet_evap_and_sidewall() -> None:
     cpp = _require_cpp()
 
@@ -303,22 +373,90 @@ def test_l4_3_l4_4_l4_5_2node_tps_pyrolysis_wet_evap_and_sidewall() -> None:
     # Simulate hot entry + landing burn ground recirculation + S2 sidewall heating
     for _ in range(400):  # 20 s hot entry + S2 sidewall
         tps_dry.step_v70_tuple(
-            0.05, 85_000.0, 240.0, 2_500.0, 26_000.0, 3.2, 0.42, False, 1.0, 25_000.0,
-            25_000.0, 10.0, 0.12, 3, True, 0.0, False, 18_000.0, 0.0
+            0.05,
+            85_000.0,
+            240.0,
+            2_500.0,
+            26_000.0,
+            3.2,
+            0.42,
+            False,
+            1.0,
+            25_000.0,
+            25_000.0,
+            10.0,
+            0.12,
+            3,
+            True,
+            0.0,
+            False,
+            18_000.0,
+            0.0,
         )
         tps_wet.step_v70_tuple(
-            0.05, 85_000.0, 240.0, 2_500.0, 26_000.0, 3.2, 0.42, False, 1.0, 25_000.0,
-            25_000.0, 10.0, 0.12, 3, True, 0.0, False, 18_000.0, 0.0
+            0.05,
+            85_000.0,
+            240.0,
+            2_500.0,
+            26_000.0,
+            3.2,
+            0.42,
+            False,
+            1.0,
+            25_000.0,
+            25_000.0,
+            10.0,
+            0.12,
+            3,
+            True,
+            0.0,
+            False,
+            18_000.0,
+            0.0,
         )
 
     for _ in range(120):  # 6 s low-altitude landing burn w/ ground vortex
         out_dry = tps_dry.step_v70_tuple(
-            0.05, 5_000.0, 288.15, 101_325.0, 500.0, 0.1, 0.14, False, 1.0, 3.5,
-            0.0, 0.0, 0.0, 1, True, 0.0, False, 0.0, 25_000.0
+            0.05,
+            5_000.0,
+            288.15,
+            101_325.0,
+            500.0,
+            0.1,
+            0.14,
+            False,
+            1.0,
+            3.5,
+            0.0,
+            0.0,
+            0.0,
+            1,
+            True,
+            0.0,
+            False,
+            0.0,
+            25_000.0,
         )
         out_wet = tps_wet.step_v70_tuple(
-            0.05, 5_000.0, 288.15, 101_325.0, 500.0, 0.1, 0.14, False, 1.0, 3.5,
-            0.0, 0.0, 0.0, 1, True, 12.0, True, 0.0, 25_000.0
+            0.05,
+            5_000.0,
+            288.15,
+            101_325.0,
+            500.0,
+            0.1,
+            0.14,
+            False,
+            1.0,
+            3.5,
+            0.0,
+            0.0,
+            0.0,
+            1,
+            True,
+            12.0,
+            True,
+            0.0,
+            25_000.0,
         )
 
     t_base_dry, t_back_dry, t_tank_w, _, peak_inner_dry, pyro_mj = out_dry
@@ -331,6 +469,7 @@ def test_l4_3_l4_4_l4_5_2node_tps_pyrolysis_wet_evap_and_sidewall() -> None:
     assert t_tank_w > 295.0  # Zone 5 heated by S2 sidewall + aero
 
 
+@pytest.mark.req("REQ-STR-002")
 def test_l5_3_l5_4_aframe_leg_binding_and_miner_fatigue_torsion() -> None:
     cpp = _require_cpp()
 
@@ -356,6 +495,19 @@ def test_l5_3_l5_4_aframe_leg_binding_and_miner_fatigue_torsion() -> None:
     assert ft.peak_torsion_deg > 0.001
 
 
+@pytest.mark.req(
+    "REQ-GNC-001",
+    "REQ-GNC-002",
+    "REQ-GNC-003",
+    "REQ-GNC-004",
+    "REQ-GNC-005",
+    "REQ-THM-001",
+    "REQ-THM-002",
+    "REQ-THM-003",
+    "REQ-STR-001",
+    "REQ-STR-002",
+    "REQ-OCN-001",
+)
 def test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights() -> None:
     _require_cpp()
 
@@ -405,7 +557,7 @@ def test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights() -> None:
         sim_config=cfg_asds,
     )
     assert res_asds["outcome"] == "landed", f"Wet-ASDS failed: {res_asds['outcome']}"
-    assert res_asds["asds_metrics"]["asds_ocean_contact"] is False
+    assert res_asds["asds_metrics"]["ocean_contact"] is False
     m_a = res_asds["v70_physics_metrics"]
     assert m_a is not None
     assert m_a["peak_ali_inner_wall_k"] <= 440.0

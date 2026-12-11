@@ -57,6 +57,7 @@ from dm100_3d.physics.turbulence_3d import DrydenTurbulence3D, DrydenTurbulenceS
 from dm100_3d.sim_3d import Scenario3D, SimConfig3D, run_flight_3d
 
 
+@pytest.mark.req("REQ-RTOS-001")
 def test_l15_5_philox4x64_determinism_and_statistics() -> None:
     cpp = get_cpp_backend()
     if cpp is None or not hasattr(cpp, "Philox4x64RngCpp"):
@@ -83,6 +84,7 @@ def test_l15_5_philox4x64_determinism_and_statistics() -> None:
     assert abs(float(np.std(ns1)) - 1.0) < 0.02
 
 
+@pytest.mark.req("REQ-ORB-003")
 def test_l12_1_l12_2_bowring_j2_j4_gmst_and_local_vertical_parity() -> None:
     # 1. Bowring ECEF <-> geodetic < 1 mm round-trip from poles to 700 km LEO
     pts = [
@@ -167,6 +169,7 @@ def test_l12_1_l12_2_bowring_j2_j4_gmst_and_local_vertical_parity() -> None:
     assert isclose(cos_i0, cos_i1, abs_tol=1e-12)
 
 
+@pytest.mark.req("REQ-ORB-003")
 def test_l12_3_geopotential_nrlmsise00_viscosity_and_parity() -> None:
     h86_gp = geometric_to_geopotential_m(86_000.0)
     assert abs(h86_gp - 84_852.0) < 5.0
@@ -210,6 +213,7 @@ def test_l12_3_geopotential_nrlmsise00_viscosity_and_parity() -> None:
     assert isclose(high_s.density_kg_m3, s400_py.density_kg_m3, rel_tol=1e-10)
 
 
+@pytest.mark.req("REQ-ORB-003")
 def test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc() -> None:
     sig = 2.0
     v_rel = (120.0, -40.0, -180.0)
@@ -240,8 +244,8 @@ def test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc() -> None:
     assert isclose(monin_obukhov_log_wind_scale(300.0, 10.0, 0.03), 1.0, abs_tol=1e-9)
 
     wcfg = Wind3DConfig(
-        profile_x=((0.0, 4.0), (10_000.0, 20.0)),
-        profile_y=((0.0, 1.0), (10_000.0, 5.0)),
+        wind_x_profile=((0.0, 4.0), (10_000.0, 20.0)),
+        wind_y_profile=((0.0, 1.0), (10_000.0, 5.0)),
         site2_enabled=True,
         site2_xy_m=(315_000.0, -5_600.0),
         site2_surface_wind_xy_m_s=(-14.0, 9.0),
@@ -311,6 +315,7 @@ def test_l11_6_separation_24m_pusher_and_angular_momentum_conservation() -> None
     assert float(imp["angular_momentum_residual_nm_s"]) < 1e-6
 
 
+@pytest.mark.req("REQ-ORB-001", "REQ-ORB-002")
 def test_b11_l11_stage2_6dof_upfg_rtls_sso_and_asds_spoua_deorbit() -> None:
     cpp = get_cpp_backend()
     if cpp is None or not hasattr(cpp, "evaluate_stage2_6dof_upfg"):
@@ -376,6 +381,7 @@ def test_b11_l11_stage2_6dof_upfg_rtls_sso_and_asds_spoua_deorbit() -> None:
     assert orb_asds.deorbit_completed is True
 
 
+@pytest.mark.req("REQ-GNC-001", "REQ-GNC-002", "REQ-RTOS-001", "REQ-ORB-001")
 def test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability() -> None:
     veh_rtls = DM100VehicleConfig.dm100_r_v70()
     pv2_rtls = PhysicsV2Config.dm100r_v70(launch_longitude_deg=127.0, epoch_gmst_rad=0.25)

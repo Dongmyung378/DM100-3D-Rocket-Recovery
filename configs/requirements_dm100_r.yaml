@@ -1,0 +1,125 @@
+# DM100-R v7.0 Centralized Engineering Requirements & Verification Baseline (L16.5)
+# Referenced by `@pytest.mark.req("REQ-...")` and `scripts/generate_rtm.py`.
+schema_version: "dm100_r_req_v70"
+regression_gate:
+  max_margin_degradation_pct: 5.0
+  max_wcet_degradation_pct: 15.0
+
+requirements:
+  # --- GNC & Mission Trajectory (REQ-GNC) ---
+  - id: REQ-GNC-001
+    category: GNC
+    title: RTLS Touchdown Precision Envelope
+    description: First-contact pad radial error <= 4.0 m, vertical foot speed <= 2.2 m/s, horizontal speed <= 0.8 m/s, tilt <= 5.0 deg, angular rate <= 2.5 deg/s.
+    threshold: {pos_err_m: 4.0, vz_m_s: 2.2, vh_m_s: 0.8, tilt_deg: 5.0, rate_deg_s: 2.5}
+    milestone: v7.0
+  - id: REQ-GNC-002
+    category: GNC
+    title: Wet-Deck ASDS Touchdown and Settling Envelope
+    description: Autonomous moving-deck touchdown on 90 m x 52 m Marmac-304 barge under Sea State 3-5 with zero ocean overhang contact and stable settling.
+    threshold: {asds_ocean_contact: false, standing_stable: true}
+    milestone: v7.0
+  - id: REQ-GNC-003
+    category: GNC
+    title: Native C++20 5 Hz FOH ADMM GFOLD MPC
+    description: Pure C++20 zero-heap FOH ADMM MPC solves within 5 Hz real-time budget with zero Clarabel runtime dependency.
+    threshold: {max_solve_ms: 8.0, zero_heap_allocs: 0}
+    milestone: v6.5
+  - id: REQ-GNC-004
+    category: GNC
+    title: 3-Rate 200 Hz Avionics Architecture
+    description: Decoupled 200 Hz inner TVC/attitude loop, 50 Hz MEKF/outer guidance loop, and 5 Hz FOH ADMM MPC loop.
+    threshold: {inner_rate_hz: 200, nav_rate_hz: 50, mpc_rate_hz: 5}
+    milestone: v6.5
+  - id: REQ-GNC-005
+    category: GNC
+    title: Strictly Causal Ground Vortex Feedforward
+    description: Landing-burn ground vortex disturbance compensation below 15 m AGL uses only causal forecast wind and estimated altitude.
+    threshold: {strict_fsw_isolation: true, active_below_m: 15.0}
+    milestone: v7.0
+  - id: REQ-GNC-006
+    category: GNC
+    title: Autonomous RTLS-to-ASDS Divert and Wave-Off Safety
+    description: Energy-deficit MECO triggers autonomous RTLS-to-ASDS divert; landing-gear deployment failure triggers safe offshore wave-off.
+    threshold: {divert_safe_outcome: true, wave_off_clear_pad_m: 20.0}
+    milestone: v6.5
+
+  # --- Orbital & Upper-Stage Mission (REQ-ORB) ---
+  - id: REQ-ORB-001
+    category: ORB
+    title: Dual-Payload 700 km LEO / SSO Orbit Insertion
+    description: 6DOF Stage-2 UPFG inserts 1.7 t (RTLS) and 2.1 t (ASDS) into 700 km circular orbit with eccentricity < 0.01 and fairing heat flux <= 1135 W/m^2.
+    threshold: {target_alt_km: 700.0, max_ecc: 0.01, fairing_q_fm_w_m2: 1135.0}
+    milestone: v7.0
+  - id: REQ-ORB-002
+    category: ORB
+    title: Closed-Loop Finite-Burn SPOUA Deorbit Disposal
+    description: Stage-2 executes finite deorbit burn targeting South Pacific Ocean Uninhabited Area with 120 km entry interface and casualty expectation E_c < 1e-4.
+    threshold: {ei_alt_km: 120.0, max_casualty_ec: 0.0001}
+    milestone: v7.0
+  - id: REQ-ORB-003
+    category: ORB
+    title: Global WGS-84 J2-J4 Geodesy and NRLMSISE-00 Atmosphere
+    description: Bowring ECEF-to-geodetic inversion < 1 mm error, J2-J4 zonal gravity, curvilinear local-vertical transport, and NRLMSISE-00 solar-flux atmosphere to 1000 km.
+    threshold: {bowring_alt_err_m: 0.001, atmo_ceiling_km: 1000.0}
+    milestone: v7.0
+
+  # --- Thermal & Propulsion (REQ-THM) ---
+  - id: REQ-THM-001
+    category: THM
+    title: Two-Node Al-Li 2195 Structural Back-Face Temperature Limit
+    description: Inner Al-Li 2195 structural skin behind 18 mm PICA/cork TPS remains <= 440 K throughout ascent, reentry, and landing burn.
+    threshold: {peak_ali_inner_wall_k: 440.0}
+    milestone: v7.0
+  - id: REQ-THM-002
+    category: THM
+    title: Two-Tank Autogenous Pressurization and Zero Cavitation
+    description: Independent LOX and CH4 tanks maintain positive NPSHa margin (zero cavitation) and execute post-touchdown safe passivation.
+    threshold: {cavitation_events: 0, min_npsha_m: 2.0}
+    milestone: v6.5
+  - id: REQ-THM-003
+    category: THM
+    title: Rubin 2-DOF Coupled POGO Suppression
+    description: Helium POGO accumulator suppresses 13-28 Hz coupled structural-feedline axial oscillation below 0.15 g nominal (0.25 g envelope).
+    threshold: {peak_pogo_g_nom: 0.15, peak_pogo_g_env: 0.25}
+    milestone: v7.0
+
+  # --- Structures & Ocean Recovery (REQ-STR / REQ-OCN) ---
+  - id: REQ-STR-001
+    category: STR
+    title: NASA SP-8007 Shell Buckling and Bending Safety Factor
+    description: Thin-walled pressurized Al-Li 2195 barrel maintains positive NASA SP-8007 buckling margin of safety across full flight envelope.
+    threshold: {min_buckling_ms: 0.0}
+    milestone: v6.0
+  - id: REQ-STR-002
+    category: STR
+    title: A-Frame Landing Leg Binding and Reusable Fatigue Life
+    description: Inclined A-frame telescoping strut lateral binding ratio < 1.0 and single-flight Miner fatigue damage D_flight < 0.05 (>= 20-flight reuse life).
+    threshold: {max_strut_binding_ratio: 1.0, max_flight_fatigue_d: 0.05}
+    milestone: v7.0
+  - id: REQ-OCN-001
+    category: OCN
+    title: 6DOF Cummins Barge Hydrodynamics and 4-Thruster DP
+    description: 5000 t Marmac-304 free-floating Cummins barge with 4 x 300 kW azimuth thrusters maintains station < 10 m drift under wind, current, and Newman wave drift (including 1-thruster fault).
+    threshold: {max_dp_drift_m: 10.0}
+    milestone: v7.0
+
+  # --- FDIR, Real-Time FSW & AI Safe-RL (REQ-FDIR / REQ-RTOS / REQ-RL) ---
+  - id: REQ-FDIR-001
+    category: FDIR
+    title: Integrated Engine-Out, Fin-Jam, and Sensor FDIR
+    description: Causal FDIR isolates single engine-out, jammed grid fin, TMR gyro ramp/CUSUM drift, radar clamp, pyro shock, and plume multipath.
+    threshold: {strict_causal: true}
+    milestone: v6.5
+  - id: REQ-RTOS-001
+    category: RTOS
+    title: Zero-Heap Real-Time C++20 FSW Determinism
+    description: Standalone dm100_fsw library allocates exactly 0 bytes on heap during flight ticks and executes bit-deterministically under Philox4x64-10 and -ffp-contract=off.
+    threshold: {heap_allocs: 0, heap_bytes: 0, fsw_asserts: 0}
+    milestone: v7.0
+  - id: REQ-RL-001
+    category: RL
+    title: Zero Sim-to-Sim 24D RL Observation Parity and 6DOF Gym Wrapper
+    description: Gymnasium DM100LandingEnv and DM100Full6DOFEnv match C++20 MlpPolicyCpp build_terminal_rl_obs() 24D schema to < 1e-12 with Dykstra CBF shield.
+    threshold: {obs_dim: 24, max_parity_err: 1.0e-12}
+    milestone: v7.0

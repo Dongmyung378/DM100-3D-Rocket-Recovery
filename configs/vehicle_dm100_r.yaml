@@ -1,0 +1,87 @@
+# DM100-R v7.0 Authoritative Launch Vehicle Configuration (L20.2)
+# 100-tonne class reusable two-stage methalox (LOX/LCH4) vertical-landing launch vehicle.
+schema_version: "dm100_r_vehicle_v70"
+designation: "DM100-R"
+class: "100t Medium-Small Reusable Methalox Launcher (SpaceX-ratio architecture)"
+
+mass_budget_kg:
+  launch_gross_mass_kg: 101800.0
+  stage1_booster:
+    dry_mass_kg: 8400.0
+    airframe_mass_kg: 5250.0
+    engine_cluster_mass_kg: 1450.0
+    landing_gear_mass_kg: 950.0
+    grid_fins_mass_kg: 750.0
+    main_propellant_kg: 66950.0
+    rcs_cold_gas_n2_kg: 380.0
+    wet_mass_kg: 75730.0
+    dry_to_wet_mass_fraction: 0.1109
+  stage2_upper:
+    total_mass_kg: 26070.0
+    dry_mass_kg: 1420.0
+    fairing_mass_kg: 350.0
+    propellant_rtls_kg: 22600.0
+    propellant_asds_kg: 22200.0
+    payload_rtls_700km_kg: 1700.0
+    payload_asds_700km_kg: 2100.0
+
+geometry_m:
+  stage1_length_m: 26.0
+  upper_stage_length_m: 9.5
+  total_stack_height_m: 35.5
+  body_radius_m: 1.55
+  body_diameter_m: 3.10
+  separation_pusher_station_m: 24.0
+  gear_half_span_m: 4.5
+  gear_foot_station_m: -1.6
+  gear_max_leg_stroke_m: 0.90
+
+propulsion:
+  stage1:
+    propellants: "LOX / LCH4 (Subcooled Methalox)"
+    of_ratio: 3.60
+    engine_count: 7
+    layout: "1 center + 6 outer hex ring (r = 0.92 m)"
+    sea_level_thrust_total_n: 1840000.0
+    single_engine_sl_thrust_n: 262857.1
+    sea_level_isp_s: 344.0
+    nozzle_exit_area_total_m2: 1.48
+    min_single_engine_throttle: 0.36
+    gimbal_limit_deg: 6.0
+    gimbal_rate_limit_deg_s: 60.0
+    restarts_max: 3
+    pogo_suppressor: "Helium feedline accumulator (11.2 Hz damped)"
+  stage2:
+    propellants: "LOX / LCH4"
+    vacuum_thrust_n: 265000.0
+    vacuum_isp_s: 382.0
+    ignition_coast_s: 4.0
+    fairing_jettison_heat_flux_gate_w_m2: 1135.0
+    deorbit_target: "SPOUA (South Pacific Ocean Uninhabited Area, 120 km EI)"
+  rcs:
+    propellant: "Pressurized Nitrogen (N2) Cold Gas"
+    isp_s: 260.0
+    pitch_yaw_torque_limit_nm: 100000.0
+    roll_torque_limit_nm: 18000.0
+    pwm_minimum_impulse_bit_s: 0.02
+
+avionics_and_gnc:
+  fsw_language: "ISO C++20 (zero-heap, -Werror -ffp-contract=off)"
+  rates_hz:
+    inner_tvc_attitude_hz: 200
+    navigation_mekf_outer_hz: 50
+    online_gfold_mpc_hz: 5
+  mpc_solver: "Native C++20 FOH ADMM (zero external LP/SOCP runtime)"
+  safety_filter: "5-Barrier Dykstra CBF-QP + 24D Float64 MLP Safe-RL"
+  navigation: "15-state Strapdown MEKF (RK2 midpoint + Schmidt roll masking + TMR IMU + Baro + Radar)"
+  fdir: "Engine-Out, Fin-Jam, CUSUM Gyro Drift, Radar Clamp, Pyro Shock, Plume Multipath, Autonomous Divert & Wave-Off"
+
+recovery_sites:
+  rtls_pad:
+    name: "LC-01"
+    pad_radius_m: 15.0
+  asds_barge:
+    class: "Marmac-304 (5000 t free-floating 6DOF Cummins + 4x300 kW DP)"
+    dimensions_m: "90.0 x 52.0 x 4.0 freeboard"
+    station_xy_m: [315000.0, -5600.0]
+    deck_surface: "Stribeck wet steel (mu_s=0.40 -> mu_k=0.24) + Octagrabber capture"

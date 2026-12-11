@@ -42,6 +42,8 @@ class TerminalEnvConfig:
     residual_z_max_m_s2: float = 1.2
     curriculum_scale: float = 1.0  # 0.35 -> 1.0 during training
     seed: int = 30301
+    vehicle_preset: str = "dm100_r"  # "dm100_r" (8.4t / 262.9 kN / 344s) | "legacy"
+    use_cpp_dykstra_cbf: bool = False
 
 
 class VectorizedTerminalLandingEnv:
@@ -52,11 +54,17 @@ class VectorizedTerminalLandingEnv:
         self.n = int(self.cfg.n_envs)
         self.rng = np.random.default_rng(self.cfg.seed)
 
-        # Vehicle constants matching DM100VehicleConfig
-        self.dry_mass_nom = 6_200.0
-        self.t_max_1_nom = 1_550_000.0 / 7.0  # 221,428.6 N
-        self.t_min_1_nom = self.t_max_1_nom * 0.36  # 79,714.3 N
-        self.isp_s = 325.0
+        # Vehicle constants matching DM100-R v7.0 or legacy DM100VehicleConfig
+        if self.cfg.vehicle_preset == "dm100_r":
+            self.dry_mass_nom = 8_400.0
+            self.t_max_1_nom = 1_840_000.0 / 7.0  # 262,857.1 N
+            self.t_min_1_nom = self.t_max_1_nom * 0.36  # 94,628.6 N
+            self.isp_s = 344.0
+        else:
+            self.dry_mass_nom = 6_200.0
+            self.t_max_1_nom = 1_550_000.0 / 7.0  # 221,428.6 N
+            self.t_min_1_nom = self.t_max_1_nom * 0.36  # 79,714.3 N
+            self.isp_s = 325.0
         self.area_ref = pi * (1.55**2)
 
         # Per-env state arrays
@@ -108,6 +116,8 @@ class VectorizedTerminalLandingEnv:
             residual_z_max_m_s2=self.cfg.residual_z_max_m_s2,
             curriculum_scale=float(np.clip(scale, 0.25, 1.0)),
             seed=self.cfg.seed,
+            vehicle_preset=self.cfg.vehicle_preset,
+            use_cpp_dykstra_cbf=self.cfg.use_cpp_dykstra_cbf,
         )
 
     def _deck_state(
@@ -394,6 +404,44 @@ class VectorizedTerminalLandingEnv:
         )
 
         u = np.where(np.all(np.isfinite(u_des), axis=1)[:, None], u_des, u_nom).copy()
+        if self.cfg.use_cpp_dykstra_cbf:
+            from dm100_3d._backend import get_cpp_backend
+
+            cpp = get_cpp_backend()
+            if cpp is not None and hasattr(cpp, "cbf_filter_3d_cpp"):
+                for i in range(self.n):
+                    res_c = cpp.cbf_filter_3d_cpp(
+                        (float(u[i, 0]), float(u[i, 1]), float(u[i, 2])),
+                        (float(u_nom[i, 0]), float(u_nom[i, 1]), float(u_nom[i, 2])),
+                        (float(p_rel[i, 0]), float(p_rel[i, 1])),
+                        float(h[i]),
+                        (float(v_rel[i, 0]), float(v_rel[i, 1])),
+                        float(v_rel[i, 2]),
+                        (
+                            float(self.a_dist_est[i, 0]),
+                            float(self.a_dist_est[i, 1]),
+                            float(self.a_dist_est[i, 2]),
+                        ),
+                        (float(n_d[i, 0]), float(n_d[i, 1]), float(n_d[i, 2])),
+                        G0,
+                        float(a_min[i]),
+                        float(a_max[i]),
+                        float(max_tilt[i]),
+                        0.65,
+                        8.0,
+                        self.cfg.dt_sim_s,
+                        bool(self.asds_mode[i]),
+                        True,
+                        (
+                            float(self.prev_u[i, 0]),
+                            float(self.prev_u[i, 1]),
+                            float(self.prev_u[i, 2]),
+                        ),
+                        (float(self.prev_td[i, 0]), float(self.prev_td[i, 1])),
+                    )
+                    u[i] = np.asarray(res_c[0], dtype=np.float64)
+                    self.prev_td[i] = np.asarray(res_c[10], dtype=np.float64)
+                return u, np.linalg.norm(u - u_des, axis=1)
         for _ in range(6):
             u[:, 2] = np.clip(u[:, 2], uz_min, uz_max)
             viol = np.sum(n_r * u[:, 0:2], axis=1) - b_r

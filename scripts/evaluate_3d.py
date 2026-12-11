@@ -65,6 +65,10 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.dm100_r_asds()
     if preset == "dm100_r_v53":
         return DM100VehicleConfig.dm100_r_v53()
+    if preset == "dm100_r_v70":
+        return DM100VehicleConfig.dm100_r_v70()
+    if preset == "dm100_r_asds_v70":
+        return DM100VehicleConfig.dm100_r_asds_v70()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -93,6 +97,10 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.full_v32()
     if preset == "dm100r_asds_wet_v65":
         return PhysicsV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v70":
+        return PhysicsV2Config.dm100r_v70()
+    if preset == "dm100r_asds_wet_v70":
+        return PhysicsV2Config.dm100r_asds_wet_v70()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -121,6 +129,10 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.dm100r_v65()
     if preset == "dm100r_asds_wet_v65":
         return GncV2Config.dm100r_asds_wet_v65()
+    if preset == "dm100r_v70":
+        return GncV2Config.dm100r_v70()
+    if preset == "dm100r_asds_wet_v70":
+        return GncV2Config.dm100r_asds_wet_v70()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -209,6 +221,34 @@ def _run_one(
                     use_hydraulic_lockout=True,
                     tps_thermal_enabled=True,
                 )
+            elif phys_preset == "dm100r_v70":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    hold_down_enabled=not phys_v2.asds_enabled,
+                    tower_clearance_enabled=not phys_v2.asds_enabled,
+                    ullage_enabled=not phys_v2.asds_enabled,
+                    pogo_enabled=not phys_v2.asds_enabled,
+                    transonic_cp_jump_enabled=not phys_v2.asds_enabled,
+                    tps_thermal_enabled=True,
+                    fts_corridor_enabled=not phys_v2.asds_enabled,
+                    use_v70_global_env=True,
+                    use_philox_rng=True,
+                    use_v70_ocean_physics=True,
+                )
+            elif phys_preset == "dm100r_asds_wet_v70":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    tps_thermal_enabled=True,
+                    use_v70_global_env=True,
+                    use_philox_rng=True,
+                    use_v70_ocean_physics=True,
+                    asds_swell_hs_m=0.45,
+                    asds_use_stokes_2nd_order=True,
+                )
             elif phys_preset == "chopstick_v40":
                 phys_v2 = replace(
                     phys_v2,
@@ -237,7 +277,8 @@ def _run_one(
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
                 )
-            elif gnc_preset == "dm100r_v65":
+            elif gnc_preset in ("dm100r_v65", "dm100r_v70"):
+                v70_ff = gnc_preset == "dm100r_v70"
                 if gnc_v2.use_asds_landing:
                     gnc_v2 = replace(
                         gnc_v2,
@@ -249,6 +290,7 @@ def _run_one(
                         use_v65_thermo_prop=True,
                         use_v65_smooth_gnc=True,
                         use_v65_autonomy_fdir=True,
+                        use_v70_ground_vortex_ff=v70_ff,
                     )
                 else:
                     gnc_v2 = replace(
@@ -264,7 +306,21 @@ def _run_one(
                         use_v65_thermo_prop=True,
                         use_v65_smooth_gnc=True,
                         use_v65_autonomy_fdir=True,
+                        use_v70_ground_vortex_ff=v70_ff,
                     )
+            elif gnc_preset == "dm100r_asds_wet_v70":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_native_cpp_mpc=True,
+                    use_3rate_avionics=True,
+                    use_v65_allocator=True,
+                    use_v65_numerical_hardening=True,
+                    use_v65_thermo_prop=True,
+                    use_v65_smooth_gnc=True,
+                    use_v65_autonomy_fdir=True,
+                    use_v70_ground_vortex_ff=True,
+                )
             elif gnc_preset == "dm100r_asds_wet_v65":
                 gnc_v2 = replace(
                     gnc_v2,
@@ -563,7 +619,16 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2", "dm100_r", "dm100_r_asds", "dm100_r_v53"],
+        choices=[
+            "legacy",
+            "block2",
+            "chopstick_block2",
+            "dm100_r",
+            "dm100_r_asds",
+            "dm100_r_v53",
+            "dm100_r_v70",
+            "dm100_r_asds_v70",
+        ],
         help="Vehicle preset: legacy, block2, chopstick_block2, dm100_r, dm100_r_asds, dm100_r_v53",
     )
     parser.add_argument(
@@ -582,6 +647,8 @@ def main() -> None:
             "dm100r_asds_wet_v60",
             "dm100r_v65",
             "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
         help="PhysicsV2Config preset",
     )
@@ -601,6 +668,8 @@ def main() -> None:
             "dm100r_asds_wet_v60",
             "dm100r_v65",
             "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
         help="GncV2Config preset",
     )
