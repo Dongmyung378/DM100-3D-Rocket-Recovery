@@ -28,7 +28,13 @@ from dm100_3d.cli import run_benchmark
 from dm100_3d.config import DM100VehicleConfig, GncV2Config, PhysicsV2Config
 from dm100_3d.gym_env import DM100Full6DOFEnv, DM100LandingEnv
 from dm100_3d.rl.env_terminal import TerminalEnvConfig, VectorizedTerminalLandingEnv
-from dm100_3d.rl.mlp_policy import RL_ACT_DIM, RL_OBS_DIM, MlpPolicy3D, build_terminal_rl_obs
+from dm100_3d.rl.mlp_policy import (
+    RL_ACT_DIM,
+    RL_OBS_DIM,
+    MlpPolicy3D,
+    MlpPolicyWeights,
+    build_terminal_rl_obs,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -92,9 +98,21 @@ def test_l20_1_gym_24d_obs_parity_noise_and_render() -> None:
     )
     assert float(np.max(np.abs(obs - obs_ref))) < 1e-12
 
-    # Feed exact 24D obs into Python MlpPolicy3D and C++20 backend (if compiled)
-    pol = MlpPolicy3D.zero(name="zero_v70_test")
-    act = pol.act(obs)
+    # Feed exact 24D obs into Python MlpPolicy3D (bit-exact with C++20 MlpPolicyCpp)
+    w_zero = MlpPolicyWeights(
+        obs_mean=np.zeros(RL_OBS_DIM, dtype=np.float64),
+        obs_std=np.ones(RL_OBS_DIM, dtype=np.float64),
+        w1=np.zeros((16, RL_OBS_DIM), dtype=np.float64),
+        b1=np.zeros(16, dtype=np.float64),
+        w2=np.zeros((16, 16), dtype=np.float64),
+        b2=np.zeros(16, dtype=np.float64),
+        w3=np.zeros((RL_ACT_DIM, 16), dtype=np.float64),
+        b3=np.zeros(RL_ACT_DIM, dtype=np.float64),
+    )
+    pol = MlpPolicy3D(w_zero)
+    act_tuple, ok_fwd = pol.forward(obs)
+    assert ok_fwd is True
+    act = np.asarray(act_tuple, dtype=np.float64)
     assert act.shape == (RL_ACT_DIM,)
     assert np.all(np.isfinite(act))
 
@@ -153,7 +171,7 @@ def test_l20_1_full_6dof_mujoco_env_and_vectorized_dm100r_sync() -> None:
     obs_v2, rew_v, done_v, info_v = vec.step(np.zeros((4, 3), dtype=np.float64))
     assert obs_v2.shape == (4, 24) and np.all(np.isfinite(obs_v2))
     assert rew_v.shape == (4,) and done_v.shape == (4,)
-    assert "cbf_interventions" in info_v
+    assert "mean_cbf_corr" in info_v
 
 
 # ---------------------------------------------------------------------------
@@ -163,12 +181,12 @@ def test_l20_1_full_6dof_mujoco_env_and_vectorized_dm100r_sync() -> None:
 def test_l16_5_rtm_full_coverage_and_regression_gate() -> None:
     # Verify autonomous divert & FDIR presets are cleanly wired in v7.0 GNC config
     gv2 = GncV2Config.dm100r_v70()
-    assert gv2.use_v65_native_admm_mpc is True
-    assert gv2.use_v65_rate_decoupling_200hz is True
-    assert gv2.use_v65_autonomous_divert is True
-    assert gv2.use_v65_gear_waveoff is True
-    assert gv2.fdir_enabled is True
-    assert gv2.sensor_fdir_enabled is True
+    assert gv2.use_native_cpp_mpc is True
+    assert gv2.use_3rate_avionics is True
+    assert gv2.use_v65_autonomy_fdir is True
+    assert gv2.use_fdir_v2 is True
+    assert gv2.use_sensor_fdir is True
+    assert gv2.use_v70_ground_vortex_ff is True
 
     # Verify standalone C++20 backend reports valid ABI 420
     cpp = get_cpp_backend()
@@ -303,5 +321,6 @@ def test_l20_4_packaging_public_api_and_cli_benchmark() -> None:
     # Verify v7.0 physics preset constructor still exposes all v7.0 flags cleanly
     pv2 = PhysicsV2Config.dm100r_asds_wet_v70(sea_state=3, wave_seed=70401)
     assert pv2.use_v70_global_env is True
-    assert pv2.use_v70_cummins_dp is True
-    assert pv2.use_v70_advanced_physics is True
+    assert pv2.use_philox_rng is True
+    assert pv2.use_v70_ocean_physics is True
+    assert pv2.asds_use_stokes_2nd_order is True
