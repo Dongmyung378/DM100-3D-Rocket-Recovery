@@ -7,10 +7,12 @@ Supports Public GitHub checkout (branch, tag, OR raw commit SHA) and pinned lock
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+JOB_MODE = os.environ.get("DM100_JOB_MODE", "eval")
 REPO_URL = os.environ.get(
     "DM100_REPO_URL",
     "https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery.git",
@@ -29,6 +31,11 @@ STRICT_FSW_ISOLATION = os.environ.get("DM100_STRICT_FSW_ISOLATION", "1") == "1"
 RL_MODE = os.environ.get("DM100_RL_MODE", "none")
 RL_WEIGHTS = os.environ.get("DM100_RL_WEIGHTS", "")
 CBF_ENABLED = os.environ.get("DM100_CBF_ENABLED", "0") == "1"
+FALSIFY_MODE = os.environ.get("DM100_FALSIFY_MODE", "rtls")
+FALSIFY_METHOD = os.environ.get("DM100_FALSIFY_METHOD", "both")
+FALSIFY_BUDGET = os.environ.get("DM100_FALSIFY_BUDGET", "48")
+FALSIFY_SEED = os.environ.get("DM100_FALSIFY_SEED", "65001")
+PYTEST_ARGS = os.environ.get("DM100_PYTEST_ARGS", "-q -m 'not slow'")
 BACKEND = os.environ.get("DM100_BACKEND", "auto")
 os.environ["DM100_BACKEND"] = BACKEND
 
@@ -116,6 +123,80 @@ def main() -> None:
     out_dir = WORK_DIR / "dm100_3d_outputs"
     replays_dir = out_dir / "replays"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if JOB_MODE == "falsify":
+        out_json = out_dir / f"falsify_{FALSIFY_MODE}_{FALSIFY_METHOD}.json"
+        _run(
+            [
+                sys.executable,
+                str(src_root / "scripts" / "falsify_worst_case.py"),
+                "--mode",
+                FALSIFY_MODE,
+                "--method",
+                FALSIFY_METHOD,
+                "--budget",
+                FALSIFY_BUDGET,
+                "--seed",
+                FALSIFY_SEED,
+                "--out-json",
+                str(out_json),
+            ],
+            cwd=src_root,
+        )
+        return
+
+    if JOB_MODE == "pytest":
+        _run([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "pytest", "ruff"])
+        # 1. Standalone C++20 FSW zero-heap sanitizer build & execution on Linux GCC (-Werror)
+        san_build = Path("/tmp/build_standalone_fsw")
+        _run(
+            [
+                "cmake",
+                "-S",
+                str(src_root),
+                "-B",
+                str(san_build),
+                "-DDM100_BUILD_STANDALONE_FSW=ON",
+                "-DBUILD_TESTING=ON",
+            ],
+            cwd=src_root,
+        )
+        _run(["cmake", "--build", str(san_build), "--parallel"], cwd=src_root)
+        san_res = subprocess.run(
+            [str(san_build / "fsw_sanitizer_test")],
+            cwd=src_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        print(san_res.stdout, flush=True)
+        # 2. Ruff lint check + pytest suite
+        _run([sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"], cwd=src_root)
+        pt_cmd = [sys.executable, "-m", "pytest", *shlex.split(PYTEST_ARGS)]
+        print(f"+ {' '.join(pt_cmd)}", flush=True)
+        pt_res = subprocess.run(
+            pt_cmd,
+            cwd=src_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        report_txt = (
+            "=== FSW SANITIZER ===\n"
+            + san_res.stdout
+            + "\n=== PYTEST ===\n"
+            + pt_res.stdout
+            + "\n"
+            + pt_res.stderr
+        )
+        (out_dir / "pytest_sanitizer_report.txt").write_text(report_txt, encoding="utf-8")
+        print(pt_res.stdout, flush=True)
+        if pt_res.stderr:
+            print(pt_res.stderr, flush=True)
+        if pt_res.returncode != 0:
+            raise SystemExit(pt_res.returncode)
+        return
+
     shard_tag = SHARD.replace("/", "_of_")
     eval_cmd = [
         sys.executable,

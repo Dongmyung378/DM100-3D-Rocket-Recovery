@@ -935,6 +935,9 @@ class CausalEstimator3D:
                                 np.array([[r_baro]], dtype=np.float64),
                                 np.array([y_baro], dtype=np.float64),
                                 ba_clip=0.45,
+                                mask_roll_schmidt=(
+                                    self.gnc_v2.use_v65_smooth_gnc and (not pkt.upper_attached)
+                                ),
                             )
                     if radar_allowed:
                         mass_r = self._nominal_mass(pkt)
@@ -1066,6 +1069,10 @@ class CausalEstimator3D:
                                                     np.array([[r_rad]], dtype=np.float64),
                                                     np.array([y_rad_eff], dtype=np.float64),
                                                     ba_clip=0.45,
+                                                    mask_roll_schmidt=(
+                                                        self.gnc_v2.use_v65_smooth_gnc
+                                                        and (not pkt.upper_attached)
+                                                    ),
                                                 )
                                                 radar_fused_this_step = True
                                                 if (
@@ -1104,6 +1111,10 @@ class CausalEstimator3D:
                                                                 ),
                                                                 np.array([y_rr], dtype=np.float64),
                                                                 ba_clip=0.45,
+                                                                mask_roll_schmidt=(
+                                                                    self.gnc_v2.use_v65_smooth_gnc
+                                                                    and (not pkt.upper_attached)
+                                                                ),
                                                             )
                             else:
                                 self._radar_foot_height_m = pkt.radar_range_m * max(cos_th, 0.5) - (
@@ -1196,6 +1207,10 @@ class CausalEstimator3D:
                                             np.array([[r_rad]], dtype=np.float64),
                                             np.array([y_rad_eff], dtype=np.float64),
                                             ba_clip=0.45,
+                                            mask_roll_schmidt=(
+                                                self.gnc_v2.use_v65_smooth_gnc
+                                                and (not pkt.upper_attached)
+                                            ),
                                         )
                                         radar_fused_this_step = True
                                         if (
@@ -1220,6 +1235,10 @@ class CausalEstimator3D:
                                                         np.array([[r_rr]], dtype=np.float64),
                                                         np.array([y_rr], dtype=np.float64),
                                                         ba_clip=0.45,
+                                                        mask_roll_schmidt=(
+                                                            self.gnc_v2.use_v65_smooth_gnc
+                                                            and (not pkt.upper_attached)
+                                                        ),
                                                     )
 
                 # 3b. L8.1: Decoupled Barometric Altimeter Fusion (blackout z <= 30 km & radar loss)
@@ -1260,6 +1279,9 @@ class CausalEstimator3D:
                             np.array([[r_baro]], dtype=np.float64),
                             np.array([y_baro], dtype=np.float64),
                             ba_clip=0.45,
+                            mask_roll_schmidt=(
+                                self.gnc_v2.use_v65_smooth_gnc and (not pkt.upper_attached)
+                            ),
                         )
 
             # 4. Separate causal world aerodynamic/thrust disturbance observer for GNC guidance
@@ -1786,8 +1808,9 @@ class CausalEstimator3D:
             bounds = (120_000.0, 120_000.0, 12_000.0)
         if self.gnc_v2.use_v65_smooth_gnc:
             # L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
-            tau_xy_m = max(tau_xy, 0.16)
-            tau_z_m = max(tau_z, 0.30)
+            is_glide_dob = matched_dob and asds_glide_dob
+            tau_xy_m = max(tau_xy, 0.085) if is_glide_dob else max(tau_xy, 0.16)
+            tau_z_m = min(tau_z, 0.20)
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
                 float(i_vec[0]) * float(om_b[0]),

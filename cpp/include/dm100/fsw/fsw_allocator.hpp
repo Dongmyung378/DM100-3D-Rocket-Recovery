@@ -461,6 +461,7 @@ public:
                     u_ref[2] + u_sol4[2],
                     u_ref[3] + u_sol4[3],
                 };
+                fin_tau = t_ref + mul_bfin(fin_cmd - u_ref);
             } else if (inp.allow_fin_allocation) {
                 double d_roll = (std::abs(eff_roll) > 1e-6)
                                     ? ((req_guarded[2] - tau0[2]) / eff_roll)
@@ -488,7 +489,9 @@ public:
                     clamp_val(ax_ret + d_roll, lo_x, hi_x),
                 };
             }
-            fin_tau = tau0 + mul_bfin(fin_cmd);
+            if (!inp.use_v65_allocator) {
+                fin_tau = tau0 + mul_bfin(fin_cmd);
+            }
             fin_tau_for_rcs = fin_tau;
             if (inp.allow_fin_allocation && inp.has_nominal_fin_deflection) {
                 const double f_rate = deg2rad(vehicle.fin_deflection_rate_deg_s);
@@ -500,9 +503,16 @@ public:
                     const double u_c = inp.nominal_fin_deflection_rad[j];
                     u_mid[j] = u_c + clamp_val((fin_cmd[j] - u_c) * alpha_mid, -max_step_mid, max_step_mid);
                 }
-                fin_tau_for_rcs[2] =
-                    tau0[2] + b_fin[8] * u_mid[0] + b_fin[9] * u_mid[1] +
-                    b_fin[10] * u_mid[2] + b_fin[11] * u_mid[3];
+                if (inp.use_v65_allocator && inp.has_fin_ref) {
+                    const Vec4 du_mid = u_mid - inp.fin_ref_deflection_rad;
+                    fin_tau_for_rcs[2] =
+                        inp.fin_ref_torque_body_nm[2] + b_fin[8] * du_mid[0] + b_fin[9] * du_mid[1] +
+                        b_fin[10] * du_mid[2] + b_fin[11] * du_mid[3];
+                } else {
+                    fin_tau_for_rcs[2] =
+                        tau0[2] + b_fin[8] * u_mid[0] + b_fin[9] * u_mid[1] +
+                        b_fin[10] * u_mid[2] + b_fin[11] * u_mid[3];
+                }
             }
         }
 
@@ -716,8 +726,14 @@ public:
                 }
                 const double g_tau_i = i_vec[ax_i] * guard_rad_s2;
                 const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
-                const double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
-                const double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
+                double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
+                double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
+                if (inp.use_v65_allocator && ax_i == 2 && (!has_jam)) {
+                    // Prevent roll RCS lag-relief from stacking on top of incoming end-of-step fin torque
+                    const double sup_end = fin_tau[2] + diff_tau[2] + eff_tvc[2];
+                    lo = std::max(lo, -g_tau_i - bg[2] - sup_end);
+                    hi = std::min(hi, g_tau_i - bg[2] - sup_end);
+                }
                 rcs_cmd[ax_i] = (lo > hi)
                                     ? clamp_val(-bg[ax_i] - sup, -lims[ax_i], lims[ax_i])
                                     : clamp_val(val, lo, hi);
@@ -725,11 +741,11 @@ public:
 
             if (inp.use_v65_allocator) {
                 // L9.3: PWM-aware dual-bank hysteresis + Sigma-Delta sub-MIB modulator
-                // Eliminates 12 kN-m XY / 1.5 kN-m roll dual-bank boundary chatter & cuts RCS burn
+                // Aligned to plant low-bank thresholds (12 kN-m XY / 1.5 kN-m roll)
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
-                    const double b_lo = (ax_i < 2) ? 12'000.0 : 1'500.0;
-                    const double h_up = (ax_i < 2) ? 12'800.0 : 1'650.0;
+                    const double b_lo = (ax_i < 2) ? 12'000.0 : 1'450.0;
+                    const double h_up = (ax_i < 2) ? 12'800.0 : 1'550.0;
                     const double h_dn = (ax_i < 2) ? 10'800.0 : 1'350.0;
                     const double mib = (ax_i < 2) ? 600.0 : 120.0;
                     double u_r = rcs_cmd[ai];
@@ -757,6 +773,11 @@ public:
                     } else {
                         rcs_sd_err_nm_[ai] *= 0.50;
                     }
+                    if (ax_i == 2 &&
+                        ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
+                        inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < 1'700.0) {
+                        u_r = clamp_val(u_r, -1'480.0, 1'480.0);
+                    }
                     rcs_cmd[ai] = clamp_val(u_r, -lims[ai], lims[ai]);
                 }
             }
@@ -776,6 +797,11 @@ public:
                         des_tot_i - (bg[ax_i] + fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i]);
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
+            }
+            if (inp.use_v65_allocator &&
+                ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
+                inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < 1'700.0) {
+                rcs_cmd[2] = clamp_val(rcs_cmd[2], -1'480.0, 1'480.0);
             }
         }
 

@@ -884,11 +884,13 @@ private:
         const Vec3 res_3 = v3_sub(d_l_dt, tau_model);
 
         double tau_xy = 0.0, tau_z = 0.0;
+        bool is_glide_dob = false;
         Vec3 bounds{};
         if (matched_dob) {
             const bool asds_glide_dob =
                 (gnc_v2.use_asds_landing || gnc_v2.use_block2_margin_hardening) &&
                 (!pkt.upper_attached) && (pkt.engine_throttle < 0.01) && (pkt.fin_extension > 0.5);
+            is_glide_dob = asds_glide_dob;
             const bool asds_eb_idle_dob =
                 gnc_v2.use_asds_landing && (!pkt.upper_attached) && (pkt.engine_throttle >= 0.01) &&
                 (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5) &&
@@ -921,8 +923,8 @@ private:
         }
         if (gnc_v2.use_v65_smooth_gnc) {
             // L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
-            const double tau_xy_m = std::max(tau_xy, 0.16);
-            const double tau_z_m = std::max(tau_z, 0.30);
+            const double tau_xy_m = is_glide_dob ? std::max(tau_xy, 0.085) : std::max(tau_xy, 0.16);
+            const double tau_z_m = std::min(tau_z, 0.20);
             const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
             const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};
             if (!has_mom_dob_) {
@@ -1320,7 +1322,15 @@ private:
                         h_baro[2] = 1.0;
                         const double s_baro = P(2, 2) + r_baro;
                         if (std::abs(y_baro) <= 4.0 * std::sqrt(std::max(s_baro, 1e-9))) {
-                            joseph_update(h_baro, &r_baro, &y_baro, 1, 1.0, 0.45);
+                            joseph_update(
+                                h_baro,
+                                &r_baro,
+                                &y_baro,
+                                1,
+                                1.0,
+                                0.45,
+                                gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
+                            );
                         }
                     }
                     if (radar_allowed) {
@@ -1473,7 +1483,15 @@ private:
                                         if (allow_upd &&
                                             std::abs(y_rad_eff) <=
                                                 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
-                                            joseph_update(h_rad, &r_rad, &y_rad_eff, 1, 1.0, 0.45);
+                                            joseph_update(
+                                                h_rad,
+                                                &r_rad,
+                                                &y_rad_eff,
+                                                1,
+                                                1.0,
+                                                0.45,
+                                                gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
+                                            );
                                             radar_fused_this_step = true;
                                             // L8.1: Doppler radar range-rate fusion (ASDS)
                                             if (vehicle.use_v60_core_physics && (!plume_hit) &&
@@ -1508,7 +1526,14 @@ private:
                                                     if (std::abs(y_rr) <=
                                                         4.0 * std::sqrt(std::max(s_rr, 1e-9))) {
                                                         joseph_update(
-                                                            h_rr, &r_rr, &y_rr, 1, 1.0, 0.45
+                                                            h_rr,
+                                                            &r_rr,
+                                                            &y_rr,
+                                                            1,
+                                                            1.0,
+                                                            0.45,
+                                                            gnc_v2.use_v65_smooth_gnc &&
+                                                                (!pkt.upper_attached)
                                                         );
                                                     }
                                                 }
@@ -1623,7 +1648,15 @@ private:
                                 const double s_rad = hpht_rtls() + r_rad;
                                 if (allow_upd &&
                                     std::abs(y_rad_eff) <= 5.0 * std::sqrt(std::max(s_rad, 1e-9))) {
-                                    joseph_update(h_rad, &r_rad, &y_rad_eff, 1, 1.0, 0.45);
+                                    joseph_update(
+                                        h_rad,
+                                        &r_rad,
+                                        &y_rad_eff,
+                                        1,
+                                        1.0,
+                                        0.45,
+                                        gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
+                                    );
                                     radar_fused_this_step = true;
                                     // L8.1: Doppler radar range-rate fusion (RTLS)
                                     if (vehicle.use_v60_core_physics && (!plume_hit) &&
@@ -1640,7 +1673,16 @@ private:
                                             const double s_rr = inv_c * inv_c * P(5, 5) + r_rr;
                                             if (std::abs(y_rr) <=
                                                 4.0 * std::sqrt(std::max(s_rr, 1e-9))) {
-                                                joseph_update(h_rr, &r_rr, &y_rr, 1, 1.0, 0.45);
+                                                joseph_update(
+                                                    h_rr,
+                                                    &r_rr,
+                                                    &y_rr,
+                                                    1,
+                                                    1.0,
+                                                    0.45,
+                                                    gnc_v2.use_v65_smooth_gnc &&
+                                                        (!pkt.upper_attached)
+                                                );
                                             }
                                         }
                                     }
@@ -1666,7 +1708,15 @@ private:
                     h_baro[2] = 1.0;
                     const double s_baro = P(2, 2) + r_baro;
                     if (std::abs(y_baro) <= 4.0 * std::sqrt(std::max(s_baro, 1e-9))) {
-                        joseph_update(h_baro, &r_baro, &y_baro, 1, 1.0, 0.45);
+                        joseph_update(
+                            h_baro,
+                            &r_baro,
+                            &y_baro,
+                            1,
+                            1.0,
+                            0.45,
+                            gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
+                        );
                     }
                 }
             }

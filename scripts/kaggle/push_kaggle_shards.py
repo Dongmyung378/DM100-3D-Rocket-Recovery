@@ -85,6 +85,12 @@ def build_shard_script(
     rl_weights: str = "",
     cbf_enabled: bool = False,
     vehicle_preset: str = "legacy",
+    job_mode: str = "eval",
+    falsify_mode: str = "rtls",
+    falsify_method: str = "both",
+    falsify_budget: int = 48,
+    falsify_seed: int = 65001,
+    pytest_args: str = "-q -m 'not slow'",
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     strict_flag = "1" if strict_fsw_isolation else "0"
@@ -92,6 +98,7 @@ def build_shard_script(
     cbf_flag = "1" if cbf_enabled else "0"
     env_block = (
         "\nimport os as _dm100_os\n"
+        f"_dm100_os.environ['DM100_JOB_MODE'] = {job_mode!r}\n"
         f"_dm100_os.environ['DM100_SUITE'] = {suite!r}\n"
         f"_dm100_os.environ['DM100_SHARD'] = '{shard_idx}/{num_shards}'\n"
         f"_dm100_os.environ['DM100_REPO_URL'] = {repo_url!r}\n"
@@ -107,6 +114,11 @@ def build_shard_script(
         f"_dm100_os.environ['DM100_RL_MODE'] = {rl_mode!r}\n"
         f"_dm100_os.environ['DM100_RL_WEIGHTS'] = {rl_weights!r}\n"
         f"_dm100_os.environ['DM100_CBF_ENABLED'] = {cbf_flag!r}\n"
+        f"_dm100_os.environ['DM100_FALSIFY_MODE'] = {falsify_mode!r}\n"
+        f"_dm100_os.environ['DM100_FALSIFY_METHOD'] = {falsify_method!r}\n"
+        f"_dm100_os.environ['DM100_FALSIFY_BUDGET'] = '{int(falsify_budget)}'\n"
+        f"_dm100_os.environ['DM100_FALSIFY_SEED'] = '{int(falsify_seed)}'\n"
+        f"_dm100_os.environ['DM100_PYTEST_ARGS'] = {pytest_args!r}\n"
         "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
     )
     future_line = "from __future__ import annotations\n"
@@ -190,7 +202,7 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2", "dm100_r"],
+        choices=["legacy", "block2", "chopstick_block2", "dm100_r", "dm100_r_asds", "dm100_r_v53"],
     )
     parser.add_argument(
         "--physics-v2-preset",
@@ -205,6 +217,9 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
         ],
     )
     parser.add_argument(
@@ -220,8 +235,22 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
         ],
     )
+    parser.add_argument(
+        "--job-mode",
+        default="eval",
+        choices=["eval", "falsify", "pytest"],
+        help="Kaggle CPU job mode: eval, falsify (CMA-ES/SubsetSim), or pytest (sanitizer+tests)",
+    )
+    parser.add_argument("--falsify-mode", default="rtls", choices=["rtls", "asds"])
+    parser.add_argument("--falsify-method", default="both", choices=["cmaes", "subset", "both"])
+    parser.add_argument("--falsify-budget", type=int, default=48)
+    parser.add_argument("--falsify-seed", type=int, default=65001)
+    parser.add_argument("--pytest-args", default="-q -m 'not slow'")
     parser.add_argument(
         "--replay-cases",
         default="",
@@ -336,6 +365,12 @@ def main() -> None:
                 rl_weights=args.rl_weights,
                 cbf_enabled=args.cbf,
                 vehicle_preset=args.vehicle_preset,
+                job_mode=args.job_mode,
+                falsify_mode=args.falsify_mode,
+                falsify_method=args.falsify_method,
+                falsify_budget=args.falsify_budget,
+                falsify_seed=args.falsify_seed,
+                pytest_args=args.pytest_args,
             ),
             encoding="utf-8",
         )

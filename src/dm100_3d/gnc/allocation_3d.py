@@ -464,6 +464,7 @@ class PriorityControlAllocator3D:
                 g_vec = wb.T @ (w_vec * rhs_tau) + reg_w * u_feath
                 u_sol4 = self._solve_small_box_qp(h_mat, g_vec, u_lo, u_hi)
                 fin_cmd = [float(u_ref[j] + u_sol4[j]) for j in range(4)]
+                fin_tau = t_ref + b_mat[:, 0:4] @ (np.asarray(fin_cmd, dtype=np.float64) - u_ref)
             elif inp.allow_fin_allocation:
                 # 1a) Differential roll command shared across all 4 fins (priority #1)
                 d_roll = float(req_guarded[2] - tau0[2]) / eff_roll if abs(eff_roll) > 1e-6 else 0.0
@@ -496,7 +497,8 @@ class PriorityControlAllocator3D:
                     max(lo_x, min(hi_x, ax_ret - d_roll)),
                     max(lo_x, min(hi_x, ax_ret + d_roll)),
                 ]
-            fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
+            if not inp.use_v65_allocator:
+                fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
             fin_tau_for_rcs = fin_tau.copy()
             if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
                 # Account for 1st-order fin actuator lag (tau=0.08 s) on the low-inertia roll axis
@@ -512,7 +514,17 @@ class PriorityControlAllocator3D:
                 u_mid = u_cur + np.clip(
                     (u_cmd_arr - u_cur) * alpha_mid, -max_step_mid, max_step_mid
                 )
-                fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
+                if (
+                    inp.use_v65_allocator
+                    and inp.fin_ref_deflection_rad is not None
+                    and inp.fin_ref_torque_body_nm is not None
+                ):
+                    du_mid = u_mid - np.asarray(inp.fin_ref_deflection_rad, dtype=np.float64)
+                    fin_tau_for_rcs[2] = float(
+                        inp.fin_ref_torque_body_nm[2] + b_mat[2, 0:4] @ du_mid
+                    )
+                else:
+                    fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
 
         res_after_fin = req_guarded - fin_tau
 
@@ -733,6 +745,10 @@ class PriorityControlAllocator3D:
                 sup = float(fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i])
                 lo = max(-lims[ax_i], -g_tau_i - float(bg[ax_i]) - sup)
                 hi = min(lims[ax_i], g_tau_i - float(bg[ax_i]) - sup)
+                if inp.use_v65_allocator and ax_i == 2 and (not has_jam):
+                    sup_end = float(fin_tau[2] + diff_tau[2] + eff_tvc[2])
+                    lo = max(lo, -g_tau_i - float(bg[2]) - sup_end)
+                    hi = min(hi, g_tau_i - float(bg[2]) - sup_end)
                 rcs_cmd[ax_i] = (
                     max(-lims[ax_i], min(lims[ax_i], -float(bg[ax_i]) - sup))
                     if lo > hi
@@ -740,8 +756,8 @@ class PriorityControlAllocator3D:
                 )
             if inp.use_v65_allocator:
                 for ax_i in range(3):
-                    b_lo = 12_000.0 if ax_i < 2 else 1_500.0
-                    h_up = 12_800.0 if ax_i < 2 else 1_650.0
+                    b_lo = 12_000.0 if ax_i < 2 else 1_450.0
+                    h_up = 12_800.0 if ax_i < 2 else 1_550.0
                     h_dn = 10_800.0 if ax_i < 2 else 1_350.0
                     mib = 600.0 if ax_i < 2 else 120.0
                     u_r = float(rcs_cmd[ax_i])
@@ -765,6 +781,14 @@ class PriorityControlAllocator3D:
                             self._rcs_sd_err_nm[ax_i] = 0.92 * acc
                     else:
                         self._rcs_sd_err_nm[ax_i] *= 0.50
+                    if (
+                        ax_i == 2
+                        and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
+                        and inp.sizing_thrust_n <= 1.0
+                        and not has_jam
+                        and abs(float(bg[2])) < 1_700.0
+                    ):
+                        u_r = max(-1_480.0, min(1_480.0, u_r))
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], u_r))
             # Final 3D Euclidean norm check on total commanded angular acceleration
             tot_acc = (bg + fin_tau_for_rcs + diff_tau + eff_tvc + rcs_cmd) / i_vec
@@ -777,6 +801,14 @@ class PriorityControlAllocator3D:
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
+            if (
+                inp.use_v65_allocator
+                and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
+                and inp.sizing_thrust_n <= 1.0
+                and not has_jam
+                and abs(float(bg[2])) < 1_700.0
+            ):
+                rcs_cmd[2] = max(-1_480.0, min(1_480.0, float(rcs_cmd[2])))
             _ = axis_guard
 
         alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd

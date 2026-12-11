@@ -330,6 +330,14 @@ public:
         return has_eo_triggered || has_fj_triggered;
     }
 
+    [[nodiscard]] bool in_any_fault_window(double t_s, double window_s = 0.35) const noexcept {
+        const bool in_eo = has_eo_triggered && t_s >= engine_out_triggered_time_s &&
+                           t_s <= engine_out_triggered_time_s + window_s;
+        const bool in_fj = has_fj_triggered && t_s >= fin_jam_triggered_time_s &&
+                           t_s <= fin_jam_triggered_time_s + window_s;
+        return in_eo || in_fj;
+    }
+
     [[nodiscard]] double first_fault_time_s() const noexcept {
         if (has_eo_triggered && has_fj_triggered) {
             return std::min(engine_out_triggered_time_s, fin_jam_triggered_time_s);

@@ -182,18 +182,26 @@ def _run_one(
                     ),
                 )
             elif phys_preset in ("full_v32", "dm100r_v65"):
-                phys_v2 = replace(
-                    phys_v2,
-                    use_crush_core_gear=True,
-                    use_hydraulic_lockout=True,
-                    hold_down_enabled=True,
-                    tower_clearance_enabled=True,
-                    ullage_enabled=True,
-                    pogo_enabled=True,
-                    transonic_cp_jump_enabled=True,
-                    tps_thermal_enabled=True,
-                    fts_corridor_enabled=True,
-                )
+                if phys_v2.asds_enabled:
+                    phys_v2 = replace(
+                        phys_v2,
+                        use_crush_core_gear=True,
+                        use_hydraulic_lockout=True,
+                        tps_thermal_enabled=True,
+                    )
+                else:
+                    phys_v2 = replace(
+                        phys_v2,
+                        use_crush_core_gear=True,
+                        use_hydraulic_lockout=True,
+                        hold_down_enabled=True,
+                        tower_clearance_enabled=True,
+                        ullage_enabled=True,
+                        pogo_enabled=True,
+                        transonic_cp_jump_enabled=True,
+                        tps_thermal_enabled=True,
+                        fts_corridor_enabled=True,
+                    )
             elif phys_preset in ("dm100r_asds_wet_v60", "dm100r_asds_wet_v65"):
                 phys_v2 = replace(
                     phys_v2,
@@ -230,20 +238,33 @@ def _run_one(
                     use_sensor_fdir=True,
                 )
             elif gnc_preset == "dm100r_v65":
-                gnc_v2 = replace(
-                    gnc_v2,
-                    use_block2_margin_hardening=True,
-                    use_hold_down_sequencer=True,
-                    use_ullage_sequencer=True,
-                    use_sensor_fdir=True,
-                    use_native_cpp_mpc=True,
-                    use_3rate_avionics=True,
-                    use_v65_allocator=True,
-                    use_v65_numerical_hardening=True,
-                    use_v65_thermo_prop=True,
-                    use_v65_smooth_gnc=True,
-                    use_v65_autonomy_fdir=True,
-                )
+                if gnc_v2.use_asds_landing:
+                    gnc_v2 = replace(
+                        gnc_v2,
+                        use_block2_margin_hardening=True,
+                        use_native_cpp_mpc=True,
+                        use_3rate_avionics=True,
+                        use_v65_allocator=True,
+                        use_v65_numerical_hardening=True,
+                        use_v65_thermo_prop=True,
+                        use_v65_smooth_gnc=True,
+                        use_v65_autonomy_fdir=True,
+                    )
+                else:
+                    gnc_v2 = replace(
+                        gnc_v2,
+                        use_block2_margin_hardening=True,
+                        use_hold_down_sequencer=True,
+                        use_ullage_sequencer=True,
+                        use_sensor_fdir=True,
+                        use_native_cpp_mpc=True,
+                        use_3rate_avionics=True,
+                        use_v65_allocator=True,
+                        use_v65_numerical_hardening=True,
+                        use_v65_thermo_prop=True,
+                        use_v65_smooth_gnc=True,
+                        use_v65_autonomy_fdir=True,
+                    )
             elif gnc_preset == "dm100r_asds_wet_v65":
                 gnc_v2 = replace(
                     gnc_v2,

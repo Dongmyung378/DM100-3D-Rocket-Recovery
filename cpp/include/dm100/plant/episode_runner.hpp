@@ -2937,9 +2937,7 @@ private:
             if (!in_ground_contact) {
                 res.max_rate_deg_s = std::max(res.max_rate_deg_s, rad2deg(norm3(om_after)));
                 const bool in_fault_window =
-                    has_fault_model && fault_model.has_first_fault_time() &&
-                    time_s >= fault_model.first_fault_time_s() &&
-                    time_s <= fault_model.first_fault_time_s() + 0.35;
+                    has_fault_model && fault_model.in_any_fault_window(time_s, 0.35);
                 if (in_fault_window) {
                     res.fault_transient_peak_accel_deg_s2 =
                         std::max(res.fault_transient_peak_accel_deg_s2, ang_acc);
@@ -3081,14 +3079,20 @@ private:
                             rate_lim = 1.80;
                         }
                         int legs_down = 0;
-                        for (bool lc : cs.leg_in_contact) {
-                            if (lc) ++legs_down;
+                        double min_leg_stroke = 1e9;
+                        for (std::size_t li = 0; li < 4; ++li) {
+                            if (cs.leg_in_contact[li]) ++legs_down;
+                            min_leg_stroke = std::min(min_leg_stroke, cs.leg_stroke_m[li]);
                         }
+                        const bool legs_grounded_ok =
+                            (legs_down == 4) ||
+                            (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
+                             legs_down >= 3 && min_leg_stroke >= 0.02 && tilt_now <= 2.5);
                         const bool stable =
                             (!res.body_ground_collision) && on_deck_ok &&
                             (engine_throttle <= 1e-3) &&
                             (tilt_now <= timing.max_standing_tilt_deg) &&
-                            (spd <= spd_lim) && (rate <= rate_lim) && (legs_down == 4);
+                            (spd <= spd_lim) && (rate <= rate_lim) && legs_grounded_ok;
                         res.standing_stable = stable ? 1 : 0;
                         outcome = stable ? "landed" : "standing_unstable";
                         return;

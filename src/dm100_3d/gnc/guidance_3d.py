@@ -1519,6 +1519,7 @@ class RtlsController3D:
             roll_a_lim_deg = min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign)
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
+        des_r_vec = np.zeros(3, dtype=np.float64)
         des_alpha = np.zeros(3, dtype=np.float64)
         kd_used = [1.0, 1.0, 2.0]
         fb_lim_xy = (
@@ -1570,12 +1571,22 @@ class RtlsController3D:
                 kp = 3.2 if ax == 2 else 1.8
                 kd = 5.5 if ax == 2 else 4.2
             fb_r = (1.0 if e >= 0.0 else -1.0) * min(fb_lims[ax], kp * abs(e), stop_r)
-            des_r = max(
+            des_r_vec[ax] = max(
                 -r_lims[ax],
                 min(r_lims[ax], float(target_omega_body_rad_s[ax]) + fb_r),
             )
-            des_alpha[ax] = max(-a_lims[ax], min(a_lims[ax], kd * (des_r - float(om_b[ax]))))
             kd_used[ax] = kd
+        if self.gnc_v2.use_v65_smooth_gnc:
+            r_xy_n = hypot(float(des_r_vec[0]), float(des_r_vec[1]))
+            if r_xy_n > r_lim_xy and r_xy_n > 1e-12:
+                sc_r = r_lim_xy / r_xy_n
+                des_r_vec[0] *= sc_r
+                des_r_vec[1] *= sc_r
+        for ax in range(3):
+            des_alpha[ax] = max(
+                -a_lims[ax],
+                min(a_lims[ax], kd_used[ax] * (float(des_r_vec[ax]) - float(om_b[ax]))),
+            )
 
         # Clamp pitch/yaw norm to a_lim_xy, and full 3D vector norm inside accel_guard_deg_s2
         xy_norm = hypot(float(des_alpha[0]), float(des_alpha[1]))
@@ -1956,6 +1967,23 @@ class RtlsController3D:
                 max(-lims_sep[1], min(lims_sep[1], rcs_cmd[1])),
                 max(-lims_sep[2], min(lims_sep[2], rcs_cmd[2])),
             )
+        if self.gnc_v2.use_3rate_avionics and self._inner_state is not None:
+            self._inner_state["base_gimbal_rad"] = (
+                float(out.gimbal_rad[0]),
+                float(out.gimbal_rad[1]),
+            )
+            self._inner_state["base_rcs_nm"] = (
+                float(rcs_cmd[0]),
+                float(rcs_cmd[1]),
+                float(rcs_cmd[2]),
+            )
+            if (
+                ((not allow_fin) or q_pa < 250.0)
+                and sizing_t <= 1.0
+                and (not has_fin_jam)
+                and abs(float(bg_tau[2])) < 1_700.0
+            ):
+                self._inner_state["eff_rcs_z"] = min(float(self._inner_state["eff_rcs_z"]), 1_480.0)
         return out.gimbal_rad, rcs_cmd, fin_cmd_out
 
     def step_inner_attitude_200hz(
@@ -1994,15 +2022,22 @@ class RtlsController3D:
         kd_vec = st["kd_vec"]  # type: ignore[assignment]
         a_lims = st["a_lims"]  # type: ignore[assignment]
         i_low = st["i_low"]  # type: ignore[assignment]
+        base_gim = st.get("base_gimbal_rad", cmd_io.gimbal_rad)  # type: ignore[assignment]
+        base_rcs = st.get("base_rcs_nm", cmd_io.rcs_torque_nm)  # type: ignore[assignment]
+        dom_cap = radians(3.0)
         d_tau = [0.0, 0.0, 0.0]
         for ax in range(3):
-            d_om = float(om_corr[ax]) - float(last_om[ax])
-            d_lim = 0.35 * float(a_lims[ax])
-            d_alpha = max(-d_lim, min(d_lim, -float(kd_vec[ax]) * d_om))
+            d_om = max(-dom_cap, min(dom_cap, float(om_corr[ax]) - float(last_om[ax])))
+            d_lim = 0.25 * float(a_lims[ax])
+            d_alpha = max(-d_lim, min(d_lim, -0.50 * float(kd_vec[ax]) * d_om))
             d_tau[ax] = float(i_low[ax]) * d_alpha
 
-        gim = list(cmd_io.gimbal_rad)
-        rcs = list(cmd_io.rcs_torque_nm)
+        gim = [float(cmd_io.gimbal_rad[0]), float(cmd_io.gimbal_rad[1])]
+        rcs = [
+            float(cmd_io.rcs_torque_nm[0]),
+            float(cmd_io.rcs_torque_nm[1]),
+            float(cmd_io.rcs_torque_nm[2]),
+        ]
         sizing_t = float(st["sizing_thrust_n"])
         lever = float(st["lever_arm_m"])
         t_lev = (lever * sizing_t) if (sizing_t > 1.0 and cmd_io.throttle_cmd > 1e-3) else 0.0
@@ -2010,32 +2045,37 @@ class RtlsController3D:
         g_step_max = radians(self.vehicle.propulsion.gimbal_rate_deg_s) * dt_inner_s
         d_tau_tvc = [0.0, 0.0]
         if t_lev > 1.0 and (not bool(st["has_thrust_tilt"])):
+            b_gy = float(base_gim[0])
+            b_gx = float(base_gim[1])
             d_gy = max(-g_step_max, min(g_step_max, -d_tau[1] / t_lev))
             d_gx = max(-g_step_max, min(g_step_max, d_tau[0] / t_lev))
-            new_gy = gim[0] + d_gy
-            new_gx = gim[1] + d_gx
+            new_gy = b_gy + d_gy
+            new_gx = b_gx + d_gx
             g_mag = hypot(new_gy, new_gx)
             if g_mag > g_lim and g_mag > 1e-12:
                 new_gy *= g_lim / g_mag
                 new_gx *= g_lim / g_mag
-            d_tau_tvc[0] = t_lev * (new_gx - gim[1])
-            d_tau_tvc[1] = -t_lev * (new_gy - gim[0])
+            d_tau_tvc[0] = t_lev * (new_gx - b_gx)
+            d_tau_tvc[1] = -t_lev * (new_gy - b_gy)
             gim = [new_gy, new_gx]
 
         if bool(st["rcs_available"]) and (not bool(st["upper_attached"])):
             r_lims = (float(st["eff_rcs_xy"]), float(st["eff_rcs_xy"]), float(st["eff_rcs_z"]))
             res_d = (d_tau[0] - d_tau_tvc[0], d_tau[1] - d_tau_tvc[1], d_tau[2])
             for ax in range(3):
+                b_rcs = float(base_rcs[ax])
                 allow_ax = (
                     (t_lev <= 1.0)
-                    or (ax == 2 and abs(rcs[2]) > 1.0)
+                    or (ax == 2 and abs(b_rcs) > 1.0)
                     or (bool(st["has_thrust_tilt"]) and ax < 2)
                 )
                 if not allow_ax:
                     continue
                 thresh = 1_500.0 if ax < 2 else 250.0
-                if abs(rcs[ax]) > 1.0 or abs(res_d[ax]) > thresh:
-                    rcs[ax] = max(-r_lims[ax], min(r_lims[ax], rcs[ax] + res_d[ax]))
+                if abs(b_rcs) > 1.0 or abs(res_d[ax]) > thresh:
+                    rcs[ax] = max(-r_lims[ax], min(r_lims[ax], b_rcs + res_d[ax]))
+                else:
+                    rcs[ax] = b_rcs
 
         return replace(
             cmd_io,
@@ -2246,7 +2286,16 @@ class RtlsController3D:
         is_abort_ascent = (
             self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         )
-        base_sep_min_prop = ag.separation_min_main_propellant_kg
+        v65_polar_meco_trim = (
+            self.gnc_v2.use_v65_smooth_gnc
+            and (not self._asds_mode_active)
+            and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+        )
+        base_sep_min_prop = (
+            max(10_500.0, ag.separation_min_main_propellant_kg - 350.0)
+            if v65_polar_meco_trim
+            else ag.separation_min_main_propellant_kg
+        )
         v_earth_e_now = (
             OMEGA_EARTH
             * (EARTH_RADIUS_M + max(0.0, float(est.pos_enu_m[2])))
@@ -6140,11 +6189,15 @@ class RtlsController3D:
                 coast_roll_damp = False
                 if self.vehicle.use_v60_core_physics:
                     in_vac_coast = (q_pa < 150.0) and (
-                        est.pos_enu_m[2] > 105_000.0 or est.vel_enu_m_s[2] > -80.0
+                        (est.vel_enu_m_s[2] > -20.0)
+                        if self.gnc_v2.use_v65_smooth_gnc
+                        else (est.pos_enu_m[2] > 105_000.0 or est.vel_enu_m_s[2] > -80.0)
                     )
                     coast_roll_damp = in_vac_coast
                     if not in_vac_coast:
                         coast_roll_rlim = 5.0
+                    if self.gnc_v2.use_v65_smooth_gnc:
+                        coast_aguard = min(coast_aguard, 3.5)
                 if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))

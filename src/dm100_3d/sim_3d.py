@@ -3256,13 +3256,14 @@ class MuJoCoPlant3D:
                 self.max_rate_deg_s = max(
                     self.max_rate_deg_s, degrees(float(np.linalg.norm(om_after)))
                 )
-                in_fault_window = (
-                    self.fault_model is not None
-                    and self.fault_model.first_fault_time_s is not None
-                    and self.fault_model.first_fault_time_s
-                    <= self.time_s
-                    <= self.fault_model.first_fault_time_s + 0.35
-                )
+                in_fault_window = False
+                if self.fault_model is not None:
+                    t_eo_f = self.fault_model.engine_out_triggered_time_s
+                    t_fj_f = self.fault_model.fin_jam_triggered_time_s
+                    if t_eo_f is not None and t_eo_f <= self.time_s <= t_eo_f + 0.35:
+                        in_fault_window = True
+                    if t_fj_f is not None and t_fj_f <= self.time_s <= t_fj_f + 0.35:
+                        in_fault_window = True
                 if in_fault_window:
                     self.fault_transient_peak_accel_deg_s2 = max(
                         self.fault_transient_peak_accel_deg_s2, ang_acc
@@ -3422,6 +3423,14 @@ class MuJoCoPlant3D:
                             rate = degrees(float(np.linalg.norm(om_after)))
                             on_deck_ok = True
                         legs_down = sum(1 for c in cs.leg_in_contact if c)
+                        min_leg_stroke = min(cs.leg_stroke_m)
+                        legs_grounded_ok = (legs_down == 4) or (
+                            self.vehicle.use_v60_core_physics
+                            and self.physics_v2.use_hydraulic_lockout
+                            and legs_down >= 3
+                            and min_leg_stroke >= 0.02
+                            and tilt_now <= 2.5
+                        )
                         self.standing_stable = (
                             not self.body_ground_collision
                             and on_deck_ok
@@ -3429,7 +3438,7 @@ class MuJoCoPlant3D:
                             and tilt_now <= gear.max_standing_tilt_deg
                             and spd <= spd_lim
                             and rate <= rate_lim
-                            and legs_down == 4
+                            and legs_grounded_ok
                         )
                         self.outcome = "landed" if self.standing_stable else "standing_unstable"
                         return

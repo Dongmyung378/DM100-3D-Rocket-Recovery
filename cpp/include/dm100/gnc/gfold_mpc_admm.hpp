@@ -45,8 +45,8 @@ struct GfoldAdmmConfigCpp {
     double w_lat_u{0.22};
     double w_z_quad{0.03};
     double w_fuel_lin{0.35};
-    double w_term_p_xy{260.0};
-    double w_term_v_xy{360.0};
+    double w_term_p_xy{1'600.0};
+    double w_term_v_xy{900.0};
     double horiz_aero_decay_gain{0.35};
     int admm_iters_pass0{55};
     int admm_iters_pass1{30};
@@ -100,9 +100,15 @@ public:
         const double t_prop_max =
             std::max(m0 - req.dry_mass_kg, 25.0) * req.isp_eff_s * kG0 / std::max(req.t_min_n, 1.0);
 
+        const double ox_ref = use_probes ? req.probe_deck_pos_enu[0][0] : 0.0;
+        const double oy_ref = use_probes ? req.probe_deck_pos_enu[0][1] : 0.0;
+        const double r_xy_ref = std::hypot(req.pos0_enu_m[0] - ox_ref, req.pos0_enu_m[1] - oy_ref);
+        const double tf_lat_extra =
+            (r_xy_ref > 40.0) ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) : 0.0;
         const double tf_lo =
             std::max(1.0, std::max((vz_down - std::abs(req.v_touchdown_m_s)) / a_max_net, 0.80 * t_kin));
-        const double tf_hi_phys = std::min({45.0, 0.98 * t_prop_max, 1.30 * t_kin});
+        const double tf_hi_phys =
+            std::min({48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra});
         const double tf_hi = std::max(tf_lo + 1.0, tf_hi_phys);
 
         const int k_vert = compute_k_vert(z0 - z_deck_ref, req.z_target_m, z_deck_ref);
@@ -139,7 +145,9 @@ public:
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
-                const double score = cand.fuel_burned_kg + wave_pen + 1.5 * cand.term_pos_err_m;
+                const double score =
+                    cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
+                    25.0 * cand.term_pos_err_m * cand.term_pos_err_m;
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;

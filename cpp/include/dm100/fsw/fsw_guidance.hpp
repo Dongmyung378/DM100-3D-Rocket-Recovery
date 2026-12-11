@@ -303,6 +303,8 @@ public:
         double sizing_thrust_n{0.0};
         double eff_rcs_xy{55'000.0};
         double eff_rcs_z{12'000.0};
+        Vec2 base_gimbal_rad{0.0, 0.0};
+        Vec3 base_rcs_nm{0.0, 0.0, 0.0};
         Vec3 i_low{1.0, 1.0, 1.0};
         Vec3 kd_vec{1.0, 1.0, 2.0};
         Vec3 a_lims{0.05, 0.05, 0.04};
@@ -1427,16 +1429,21 @@ public:
                 opts.allow_fin = deploy_fins;
                 opts.rcs_deadband_nm = (q_pa < 100.0) ? 150.0 : 0.0;
                 if (vehicle.use_v60_core_physics) {
-                    // L7.1: 2-axis eigenaxis pointing in vacuum ascent/apogee coast; gently
-                    // pre-align roll during descending coast (v_z < -80 m/s, z <= 105 km)
-                    // so atmospheric entry and entry burn begin with < 1 deg roll error.
+                    // L7.1: 2-axis eigenaxis pointing through vacuum ascent/apogee; begin gentle
+                    // 5 deg/s roll pre-alignment immediately after apogee (v_z <= -20 m/s) so
+                    // even 100..180 deg free-coast roll settles to < 0.5 deg well before 52 km!
                     const bool in_vac_coast =
                         (q_pa < 150.0) &&
-                        (est.pos_enu_m[2] > 105'000.0 || est.vel_enu_m_s[2] > -80.0);
+                        (gnc_v2.use_v65_smooth_gnc
+                             ? (est.vel_enu_m_s[2] > -20.0)
+                             : (est.pos_enu_m[2] > 105'000.0 || est.vel_enu_m_s[2] > -80.0));
                     opts.roll_rate_damp_only = in_vac_coast;
                     if (!in_vac_coast) {
                         opts.has_roll_rate_limit = true;
                         opts.roll_rate_limit_deg_s = 5.0;
+                    }
+                    if (gnc_v2.use_v65_smooth_gnc) {
+                        opts.accel_guard_deg_s2 = std::min(opts.accel_guard_deg_s2, 3.5);
                     }
                 }
                 if (use_mer_coast) {
@@ -2842,6 +2849,7 @@ private:
         const double fb_lim_xy =
             opts.has_fb_rate_limit ? std::min(r_lim_xy, deg2rad(opts.fb_rate_limit_deg_s)) : r_lim_xy;
         const Vec3 fb_lims{fb_lim_xy, fb_lim_xy, r_lim_z};
+        Vec3 des_r_vec{0.0, 0.0, 0.0};
         Vec3 des_alpha{0.0, 0.0, 0.0};
         Vec3 kd_used{1.0, 1.0, 2.0};
         for (std::size_t ax = 0; ax < 3; ++ax) {
@@ -2883,9 +2891,20 @@ private:
             kd_used[ax] = kd;
             const double fb_r =
                 (e >= 0.0 ? 1.0 : -1.0) * std::min({fb_lims[ax], kp * std::abs(e), stop_r});
-            const double des_r =
+            des_r_vec[ax] =
                 clamp_val(opts.target_omega_body_rad_s[ax] + fb_r, -r_lims[ax], r_lims[ax]);
-            des_alpha[ax] = clamp_val(kd * (des_r - om_b[ax]), -a_lims[ax], a_lims[ax]);
+        }
+        if (gnc_v2.use_v65_smooth_gnc) {
+            const double r_xy_n = std::hypot(des_r_vec[0], des_r_vec[1]);
+            if (r_xy_n > r_lim_xy && r_xy_n > 1e-12) {
+                const double sc_r = r_lim_xy / r_xy_n;
+                des_r_vec[0] *= sc_r;
+                des_r_vec[1] *= sc_r;
+            }
+        }
+        for (std::size_t ax = 0; ax < 3; ++ax) {
+            des_alpha[ax] =
+                clamp_val(kd_used[ax] * (des_r_vec[ax] - om_b[ax]), -a_lims[ax], a_lims[ax]);
         }
 
         const double xy_norm = std::hypot(des_alpha[0], des_alpha[1]);
@@ -3193,6 +3212,14 @@ private:
                 out.rcs_torque_body_nm[i] = clamp_val(out.rcs_torque_body_nm[i], -lim, lim);
             }
         }
+        if (gnc_v2.use_3rate_avionics) {
+            inner_state_.base_gimbal_rad = out.gimbal_rad;
+            inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
+            if (((!alloc_in.allow_fin_allocation) || q_pa < 250.0) && sizing_t <= 1.0 && (!any_fj) &&
+                std::abs(bg_tau[2]) < 1'700.0) {
+                inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, 1'480.0);
+            }
+        }
         return out;
     }
 
@@ -3220,20 +3247,23 @@ private:
             );
         }
 
-        // Fast incremental rate-damping correction relative to 50 Hz operating rate
+        // Fast incremental rate-damping correction relative to 50 Hz operating rate & base command
+        // (strictly non-accumulating across 200 Hz sub-ticks; bounded against unvoted raw IMU spikes)
+        const double dom_cap = deg2rad(3.0);
         const Vec3 d_om{
-            om_corr[0] - inner_state_.last_om_50hz[0],
-            om_corr[1] - inner_state_.last_om_50hz[1],
-            om_corr[2] - inner_state_.last_om_50hz[2],
+            clamp_val(om_corr[0] - inner_state_.last_om_50hz[0], -dom_cap, dom_cap),
+            clamp_val(om_corr[1] - inner_state_.last_om_50hz[1], -dom_cap, dom_cap),
+            clamp_val(om_corr[2] - inner_state_.last_om_50hz[2], -dom_cap, dom_cap),
         };
         Vec3 d_tau{0.0, 0.0, 0.0};
         for (std::size_t ax = 0; ax < 3; ++ax) {
-            const double d_lim = 0.35 * inner_state_.a_lims[ax];
-            const double d_alpha = clamp_val(-inner_state_.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
+            const double d_lim = 0.25 * inner_state_.a_lims[ax];
+            const double d_alpha =
+                clamp_val(-0.50 * inner_state_.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
             d_tau[ax] = inner_state_.i_low[ax] * d_alpha;
         }
 
-        // 1. Apply pitch/yaw rate-damping delta to 2-axis TVC gimbal (zero RCS burn while lit!)
+        // 1. Apply pitch/yaw rate-damping delta around 50 Hz base 2-axis TVC gimbal
         const double t_lev =
             (inner_state_.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3)
                 ? (inner_state_.lever_arm_m * inner_state_.sizing_thrust_n)
@@ -3242,37 +3272,40 @@ private:
         const double g_step_max = deg2rad(vehicle.gimbal_rate_deg_s) * dt_inner_s;
         Vec2 d_tau_tvc{0.0, 0.0};
         if (t_lev > 1.0 && (!inner_state_.has_thrust_tilt)) {
-            // tau_y = -t_lev * sin(gy), tau_x = +t_lev * sin(gx)
+            const double b_gy = inner_state_.base_gimbal_rad[0];
+            const double b_gx = inner_state_.base_gimbal_rad[1];
             const double d_gy = clamp_val(-d_tau[1] / t_lev, -g_step_max, g_step_max);
             const double d_gx = clamp_val(d_tau[0] / t_lev, -g_step_max, g_step_max);
-            double new_gy = cmd_io.gimbal_rad[0] + d_gy;
-            double new_gx = cmd_io.gimbal_rad[1] + d_gx;
+            double new_gy = b_gy + d_gy;
+            double new_gx = b_gx + d_gx;
             const double g_mag = std::hypot(new_gy, new_gx);
             if (g_mag > g_lim && g_mag > 1e-12) {
                 new_gy *= g_lim / g_mag;
                 new_gx *= g_lim / g_mag;
             }
-            d_tau_tvc[0] = t_lev * (new_gx - cmd_io.gimbal_rad[1]);
-            d_tau_tvc[1] = -t_lev * (new_gy - cmd_io.gimbal_rad[0]);
+            d_tau_tvc[0] = t_lev * (new_gx - b_gx);
+            d_tau_tvc[1] = -t_lev * (new_gy - b_gy);
             cmd_io.gimbal_rad = {new_gy, new_gx};
         }
 
-        // 2. Apply residual delta to RCS ONLY when unpowered or in vertical-body/roll damping
+        // 2. Apply residual delta around 50 Hz base RCS ONLY when unpowered or roll damping
         if (inner_state_.rcs_available && (!inner_state_.upper_attached)) {
             const Vec3 r_lims{
                 inner_state_.eff_rcs_xy, inner_state_.eff_rcs_xy, inner_state_.eff_rcs_z
             };
             const Vec3 res_d{d_tau[0] - d_tau_tvc[0], d_tau[1] - d_tau_tvc[1], d_tau[2]};
             for (std::size_t ax = 0; ax < 3; ++ax) {
+                const double b_rcs = inner_state_.base_rcs_nm[ax];
                 const bool allow_ax =
-                    (t_lev <= 1.0) || (ax == 2 && std::abs(cmd_io.rcs_torque_nm[2]) > 1.0) ||
+                    (t_lev <= 1.0) || (ax == 2 && std::abs(b_rcs) > 1.0) ||
                     (inner_state_.has_thrust_tilt && ax < 2);
                 if (!allow_ax) continue;
-                // Only adjust active RCS pulses or large rate transients (> 1.5 kN-m / 250 N-m)
                 const double thresh = (ax < 2) ? 1'500.0 : 250.0;
-                if (std::abs(cmd_io.rcs_torque_nm[ax]) > 1.0 || std::abs(res_d[ax]) > thresh) {
+                if (std::abs(b_rcs) > 1.0 || std::abs(res_d[ax]) > thresh) {
                     cmd_io.rcs_torque_nm[ax] =
-                        clamp_val(cmd_io.rcs_torque_nm[ax] + res_d[ax], -r_lims[ax], r_lims[ax]);
+                        clamp_val(b_rcs + res_d[ax], -r_lims[ax], r_lims[ax]);
+                } else {
+                    cmd_io.rcs_torque_nm[ax] = b_rcs;
                 }
             }
         }
@@ -3510,7 +3543,13 @@ private:
         }
         const bool is_abort_ascent =
             fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
-        const double base_sep_min_prop = vehicle.ascent_separation_min_main_propellant_kg;
+        const bool v65_polar_meco_trim =
+            gnc_v2.use_v65_smooth_gnc && (!asds_mode_active_) &&
+            std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
+        const double base_sep_min_prop =
+            v65_polar_meco_trim
+                ? std::max(10'500.0, vehicle.ascent_separation_min_main_propellant_kg - 350.0)
+                : vehicle.ascent_separation_min_main_propellant_kg;
         double sep_min_prop_target = base_sep_min_prop;
         // L6.5: Azimuth-invariant ECI velocity for EO MECO (eliminates 371 m/s polar-SSO ENU bias)
         const double v_earth_e_now =
