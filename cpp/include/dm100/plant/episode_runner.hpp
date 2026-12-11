@@ -640,7 +640,8 @@ public:
         ullage_state_.reset(flags.ullage_min_dv_m_s);
         rcs_pwm_.reset(
             std::min(vehicle.rcs_torque_limit_nm, 55'000.0),
-            std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
+            std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0),
+            vehicle.use_v60_core_physics ? 2'400.0 : 1'500.0
         );
         cryo_thermo_.reset(feed_settings.gas_temperature_k);
         tps_5zone_.reset(288.15);
@@ -3079,15 +3080,23 @@ private:
                             rate_lim = 1.80;
                         }
                         int legs_down = 0;
-                        double min_leg_stroke = 1e9;
+                        double min_grounded_stroke = 1e9;
                         for (std::size_t li = 0; li < 4; ++li) {
-                            if (cs.leg_in_contact[li]) ++legs_down;
-                            min_leg_stroke = std::min(min_leg_stroke, cs.leg_stroke_m[li]);
+                            if (cs.leg_in_contact[li]) {
+                                ++legs_down;
+                                min_grounded_stroke =
+                                    std::min(min_grounded_stroke, cs.leg_stroke_m[li]);
+                            }
                         }
+                        if (legs_down == 0) min_grounded_stroke = 0.0;
                         const bool legs_grounded_ok =
                             (legs_down == 4) ||
                             (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
-                             legs_down >= 3 && min_leg_stroke >= 0.02 && tilt_now <= 2.5);
+                             legs_down >= 3 && min_grounded_stroke >= 0.02 && tilt_now <= 2.5) ||
+                            (is_asds_td && vehicle.use_v60_core_physics &&
+                             flags.use_hydraulic_lockout && octagrabber_engaged_ &&
+                             legs_down >= 2 && min_grounded_stroke >= 0.02 && tilt_now <= 2.0 &&
+                             spd <= 0.15 && rate <= 0.8);
                         const bool stable =
                             (!res.body_ground_collision) && on_deck_ok &&
                             (engine_throttle <= 1e-3) &&

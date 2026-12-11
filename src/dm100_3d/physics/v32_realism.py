@@ -368,9 +368,11 @@ class RcsPwmActuator3D:
         self,
         bank_max_xy_nm: float = 55_000.0,
         bank_max_z_nm: float = 12_000.0,
+        roll_low_bank_nm: float = 1_500.0,
     ) -> None:
         self.bank_max_xy_nm = max(1_000.0, bank_max_xy_nm)
         self.bank_max_z_nm = max(500.0, bank_max_z_nm)
+        self.roll_low_bank_nm = max(500.0, min(self.bank_max_z_nm, float(roll_low_bank_nm)))
         self.valve_nm = [0.0, 0.0, 0.0]
         self.peak_xy_nm = 0.0
         self.peak_z_nm = 0.0

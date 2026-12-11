@@ -741,12 +741,17 @@ public:
 
             if (inp.use_v65_allocator) {
                 // L9.3: PWM-aware dual-bank hysteresis + Sigma-Delta sub-MIB modulator
-                // Aligned to plant low-bank thresholds (12 kN-m XY / 1.5 kN-m roll)
+                // Aligned to plant low-bank thresholds (12 kN-m XY / 2.4 kN-m v6.0 or 1.5 kN-m legacy roll)
+                const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
+                const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
+                const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
-                    const double b_lo = (ax_i < 2) ? 12'000.0 : 1'450.0;
-                    const double h_up = (ax_i < 2) ? 12'800.0 : 1'550.0;
-                    const double h_dn = (ax_i < 2) ? 10'800.0 : 1'350.0;
+                    const double b_lo = (ax_i < 2) ? 12'000.0 : roll_lo;
+                    const double h_up = (ax_i < 2) ? 12'800.0 : roll_up;
+                    const double h_dn = (ax_i < 2) ? 10'800.0 : roll_dn;
                     const double mib = (ax_i < 2) ? 600.0 : 120.0;
                     double u_r = rcs_cmd[ai];
                     const double au_r = std::abs(u_r);
@@ -775,8 +780,8 @@ public:
                     }
                     if (ax_i == 2 &&
                         ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
-                        inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < 1'700.0) {
-                        u_r = clamp_val(u_r, -1'480.0, 1'480.0);
+                        inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < vac_bg_lim) {
+                        u_r = clamp_val(u_r, -vac_roll_cap, vac_roll_cap);
                     }
                     rcs_cmd[ai] = clamp_val(u_r, -lims[ai], lims[ai]);
                 }
@@ -798,10 +803,12 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
-                inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < 1'700.0) {
-                rcs_cmd[2] = clamp_val(rcs_cmd[2], -1'480.0, 1'480.0);
+                inp.sizing_thrust_n <= 1.0 && (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {
+                rcs_cmd[2] = clamp_val(rcs_cmd[2], -vac_roll_cap_end, vac_roll_cap_end);
             }
         }
 

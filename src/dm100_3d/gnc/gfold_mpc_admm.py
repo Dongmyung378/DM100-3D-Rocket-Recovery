@@ -41,13 +41,13 @@ class GfoldAdmmConfig:
     vertical_align_alt_m: float = 50.0
     glide_slope_max_deg: float = 65.0
     pad_margin_m: float = 2.0
-    rho_u: float = 1.8
-    w_du: float = 0.08
-    w_lat_u: float = 0.22
+    rho_u: float = 2.5
+    w_du: float = 0.04
+    w_lat_u: float = 0.04
     w_z_quad: float = 0.03
     w_fuel_lin: float = 0.35
-    w_term_p_xy: float = 260.0
-    w_term_v_xy: float = 360.0
+    w_term_p_xy: float = 60.0
+    w_term_v_xy: float = 60.0
     horiz_aero_decay_gain: float = 0.35
     admm_iters_pass0: int = 55
     admm_iters_pass1: int = 30
@@ -292,8 +292,8 @@ class OnlineGfoldMpcAdmm3D:
         rho_u = self.cfg.rho_u
         tf2 = max(tf * tf, 1.0)
         rho_p = 4.0 / (tf2 * tf2)
-        wp_xy = self.cfg.w_term_p_xy / tf2
-        wv_xy = self.cfg.w_term_v_xy
+        wp_xy = self.cfg.w_term_p_xy * rho_u * 36.0 / (tf2 * tf2)
+        wv_xy = self.cfg.w_term_v_xy * rho_u * 12.0 / tf2
 
         h_xy = np.zeros((m, m), dtype=np.float64)
         h_z = np.zeros((m, m), dtype=np.float64)
@@ -616,8 +616,20 @@ class OnlineGfoldMpcAdmm3D:
         a_max_net = max(t_max_n / m0 - gravity_m_s2, 1.5)
         t_kin = 2.0 * dz / (vz_down + max(abs(v_touchdown_m_s), 0.2))
         t_prop_max = max(m0 - dry_mass_kg, 25.0) * isp_eff_s * G0 / max(t_min_n, 1.0)
+        ox_ref = (
+            float(deck_probes[0][1][0])
+            if use_probes and deck_probes is not None
+            else float(p_target_enu_m[0])
+        )
+        oy_ref = (
+            float(deck_probes[0][1][1])
+            if use_probes and deck_probes is not None
+            else float(p_target_enu_m[1])
+        )
+        r_xy_ref = hypot(float(pos0_enu_m[0]) - ox_ref, float(pos0_enu_m[1]) - oy_ref)
+        tf_lat_extra = _clamp((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) if r_xy_ref > 40.0 else 0.0
         tf_lo = max(1.0, max((vz_down - abs(v_touchdown_m_s)) / a_max_net, 0.80 * t_kin))
-        tf_hi = max(tf_lo + 1.0, min(45.0, 0.98 * t_prop_max, 1.30 * t_kin))
+        tf_hi = max(tf_lo + 1.0, min(48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra))
         k_vert = self._compute_k_vert(z0 - z_deck_ref, z_target_m, z_deck_ref)
 
         a_ext = np.zeros((self.K_N, 3), dtype=np.float64)
@@ -670,7 +682,7 @@ class OnlineGfoldMpcAdmm3D:
             if it_i > max_it:
                 max_it = it_i
             if sol_i is not None:
-                sc = sol_i.fuel_burned_kg + wpen + 1.5 * xy_err
+                sc = sol_i.fuel_burned_kg + wpen + 18.0 * xy_err + 3.0 * xy_err * xy_err
                 if best is None or sc < best_score:
                     best = sol_i
                     best_score = sc

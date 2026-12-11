@@ -40,13 +40,13 @@ struct GfoldAdmmConfigCpp {
     double vertical_align_alt_m{50.0};
     double glide_slope_max_deg{65.0};
     double pad_margin_m{2.0};
-    double rho_u{1.8};
-    double w_du{0.08};
-    double w_lat_u{0.22};
+    double rho_u{2.5};
+    double w_du{0.04};
+    double w_lat_u{0.04};
     double w_z_quad{0.03};
     double w_fuel_lin{0.35};
-    double w_term_p_xy{1'600.0};
-    double w_term_v_xy{900.0};
+    double w_term_p_xy{60.0};
+    double w_term_v_xy{60.0};
     double horiz_aero_decay_gain{0.35};
     int admm_iters_pass0{55};
     int admm_iters_pass1{30};
@@ -146,8 +146,8 @@ public:
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
                 const double score =
-                    cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
-                    25.0 * cand.term_pos_err_m * cand.term_pos_err_m;
+                    cand.fuel_burned_kg + wave_pen + 18.0 * cand.term_pos_err_m +
+                    3.0 * cand.term_pos_err_m * cand.term_pos_err_m;
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;
@@ -522,11 +522,13 @@ private:
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
+        // Dimensionally invariant scaling: ||Mp[N]||^2 ~ tf^4/36, ||Mv[N]||^2 ~ tf^2/12
+        // so wp_xy*||Mp[N]||^2 == w_term_p_xy*rho_u and wv_xy*||Mv[N]||^2 == w_term_v_xy*rho_u
         const double rho_u = cfg.rho_u;
         const double tf2 = std::max(tf * tf, 1.0);
         const double rho_p = 4.0 / (tf2 * tf2);
-        const double wp_xy = cfg.w_term_p_xy / tf2;
-        const double wv_xy = cfg.w_term_v_xy;
+        const double wp_xy = cfg.w_term_p_xy * rho_u * 36.0 / (tf2 * tf2);
+        const double wv_xy = cfg.w_term_v_xy * rho_u * 12.0 / tf2;
 
         MatM H_xy{};
         MatM H_z{};

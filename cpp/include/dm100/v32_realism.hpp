@@ -387,9 +387,12 @@ public:
     double peak_landing_xy_nm{0.0};
     int pulse_count{0};
 
-    void reset(double max_xy_nm = 55'000.0, double max_z_nm = 12'000.0) noexcept {
+    void reset(
+        double max_xy_nm = 55'000.0, double max_z_nm = 12'000.0, double roll_low_nm = 1'500.0
+    ) noexcept {
         bank_max_xy_nm = std::max(1'000.0, max_xy_nm);
         bank_max_z_nm = std::max(500.0, max_z_nm);
+        roll_low_bank_nm = clamp_val(roll_low_nm, 500.0, bank_max_z_nm);
         valve_nm = {0.0, 0.0, 0.0};
         peak_xy_nm = 0.0;
         peak_z_nm = 0.0;

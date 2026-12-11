@@ -146,7 +146,19 @@ def main() -> None:
         return
 
     if JOB_MODE == "pytest":
-        _run([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "pytest", "ruff"])
+        _run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--no-cache-dir",
+                "pytest",
+                "ruff",
+                "trimesh",
+            ]
+        )
         # 1. Standalone C++20 FSW zero-heap sanitizer build & execution on Linux GCC (-Werror)
         san_build = Path("/tmp/build_standalone_fsw")
         _run(

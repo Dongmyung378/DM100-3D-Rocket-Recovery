@@ -1977,13 +1977,17 @@ class RtlsController3D:
                 float(rcs_cmd[1]),
                 float(rcs_cmd[2]),
             )
+            vac_roll_cap_i = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_bg_lim_i = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 ((not allow_fin) or q_pa < 250.0)
                 and sizing_t <= 1.0
                 and (not has_fin_jam)
-                and abs(float(bg_tau[2])) < 1_700.0
+                and abs(float(bg_tau[2])) < vac_bg_lim_i
             ):
-                self._inner_state["eff_rcs_z"] = min(float(self._inner_state["eff_rcs_z"]), 1_480.0)
+                self._inner_state["eff_rcs_z"] = min(
+                    float(self._inner_state["eff_rcs_z"]), vac_roll_cap_i
+                )
         return out.gimbal_rad, rcs_cmd, fin_cmd_out
 
     def step_inner_attitude_200hz(
@@ -2286,16 +2290,7 @@ class RtlsController3D:
         is_abort_ascent = (
             self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         )
-        v65_polar_meco_trim = (
-            self.gnc_v2.use_v65_smooth_gnc
-            and (not self._asds_mode_active)
-            and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
-        )
-        base_sep_min_prop = (
-            max(10_500.0, ag.separation_min_main_propellant_kg - 350.0)
-            if v65_polar_meco_trim
-            else ag.separation_min_main_propellant_kg
-        )
+        base_sep_min_prop = ag.separation_min_main_propellant_kg
         v_earth_e_now = (
             OMEGA_EARTH
             * (EARTH_RADIUS_M + max(0.0, float(est.pos_enu_m[2])))
@@ -2420,12 +2415,10 @@ class RtlsController3D:
                     1.0,
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
+                is_polar_gt = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
                 target_gt_deg = (
-                    42.0
-                    if (
-                        self.vehicle.use_v50_full_thermo_tvc
-                        and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
-                    )
+                    (44.5 if self.gnc_v2.use_v65_smooth_gnc else 42.0)
+                    if (self.vehicle.use_v50_full_thermo_tvc and is_polar_gt)
                     else 38.5
                 )
                 target_gt = radians(target_gt_deg) * frac
@@ -5169,7 +5162,11 @@ class RtlsController3D:
                 )
             )
         )
-        block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
+        block2_1eng_fin_trim = (
+            self.landing_single_engine
+            and (not vertical_body)
+            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 300.0)
+        )
         ign_roll_guard = (
             self.gnc_v2.use_block2_margin_hardening
             and (not self.landing_single_engine)
@@ -7014,6 +7011,13 @@ class RtlsController3D:
                     )
                     gl_acc_lim = max(0.38, gl_acc_lim - q_shave_a)
                     gl_acc_guard = max(0.62, gl_acc_guard - q_shave_a)
+                if (
+                    self.gnc_v2.use_v65_smooth_gnc
+                    and (not has_fj_gl)
+                    and est.engine_throttle > 0.005
+                ):
+                    gl_acc_lim = min(gl_acc_lim, 0.90)
+                    gl_acc_guard = min(gl_acc_guard, 1.10)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,

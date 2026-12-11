@@ -755,10 +755,15 @@ class PriorityControlAllocator3D:
                     else max(lo, min(hi, val))
                 )
             if inp.use_v65_allocator:
+                roll_lo = 2_350.0 if self.vehicle.use_v60_core_physics else 1_450.0
+                roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
+                roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
+                vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+                vac_bg_lim = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
                 for ax_i in range(3):
-                    b_lo = 12_000.0 if ax_i < 2 else 1_450.0
-                    h_up = 12_800.0 if ax_i < 2 else 1_550.0
-                    h_dn = 10_800.0 if ax_i < 2 else 1_350.0
+                    b_lo = 12_000.0 if ax_i < 2 else roll_lo
+                    h_up = 12_800.0 if ax_i < 2 else roll_up
+                    h_dn = 10_800.0 if ax_i < 2 else roll_dn
                     mib = 600.0 if ax_i < 2 else 120.0
                     u_r = float(rcs_cmd[ax_i])
                     au_r = abs(u_r)
@@ -786,9 +791,9 @@ class PriorityControlAllocator3D:
                         and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
                         and inp.sizing_thrust_n <= 1.0
                         and not has_jam
-                        and abs(float(bg[2])) < 1_700.0
+                        and abs(float(bg[2])) < vac_bg_lim
                     ):
-                        u_r = max(-1_480.0, min(1_480.0, u_r))
+                        u_r = max(-vac_roll_cap, min(vac_roll_cap, u_r))
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], u_r))
             # Final 3D Euclidean norm check on total commanded angular acceleration
             tot_acc = (bg + fin_tau_for_rcs + diff_tau + eff_tvc + rcs_cmd) / i_vec
@@ -801,14 +806,16 @@ class PriorityControlAllocator3D:
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
+            vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_bg_lim_end = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 inp.use_v65_allocator
                 and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
                 and inp.sizing_thrust_n <= 1.0
                 and not has_jam
-                and abs(float(bg[2])) < 1_700.0
+                and abs(float(bg[2])) < vac_bg_lim_end
             ):
-                rcs_cmd[2] = max(-1_480.0, min(1_480.0, float(rcs_cmd[2])))
+                rcs_cmd[2] = max(-vac_roll_cap_end, min(vac_roll_cap_end, float(rcs_cmd[2])))
             _ = axis_guard
 
         alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd

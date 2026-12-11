@@ -2156,6 +2156,10 @@ public:
                     gl_acc_lim = std::max(0.38, gl_acc_lim - q_shave_a);
                     gl_acc_guard = std::max(0.62, gl_acc_guard - q_shave_a);
                 }
+                if (gnc_v2.use_v65_smooth_gnc && (!has_fj_gl) && est.engine_throttle > 0.005) {
+                    gl_acc_lim = std::min(gl_acc_lim, 0.90);
+                    gl_acc_guard = std::min(gl_acc_guard, 1.10);
+                }
 
                 AttAllocOpts opts{};
                 opts.has_rate_limit = true;
@@ -3215,9 +3219,11 @@ private:
         if (gnc_v2.use_3rate_avionics) {
             inner_state_.base_gimbal_rad = out.gimbal_rad;
             inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
+            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
             if (((!alloc_in.allow_fin_allocation) || q_pa < 250.0) && sizing_t <= 1.0 && (!any_fj) &&
-                std::abs(bg_tau[2]) < 1'700.0) {
-                inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, 1'480.0);
+                std::abs(bg_tau[2]) < vac_bg_lim_i) {
+                inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, vac_roll_cap_i);
             }
         }
         return out;
@@ -3543,13 +3549,7 @@ private:
         }
         const bool is_abort_ascent =
             fdir_enabled && (fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort);
-        const bool v65_polar_meco_trim =
-            gnc_v2.use_v65_smooth_gnc && (!asds_mode_active_) &&
-            std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
-        const double base_sep_min_prop =
-            v65_polar_meco_trim
-                ? std::max(10'500.0, vehicle.ascent_separation_min_main_propellant_kg - 350.0)
-                : vehicle.ascent_separation_min_main_propellant_kg;
+        const double base_sep_min_prop = vehicle.ascent_separation_min_main_propellant_kg;
         double sep_min_prop_target = base_sep_min_prop;
         // L6.5: Azimuth-invariant ECI velocity for EO MECO (eliminates 371 m/s polar-SSO ENU bias)
         const double v_earth_e_now =
@@ -3665,10 +3665,10 @@ private:
                     vehicle.main_propellant_kg - vehicle.ascent_separation_min_main_propellant_kg, 1.0
                 );
                 const double frac = clamp_val(1.0 - rem / tot_burn, 0.0, 1.0);
+                const bool is_polar_gt = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
                 const double target_gt_deg =
-                    (vehicle.use_v50_full_thermo_tvc &&
-                     std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0)
-                        ? 42.0
+                    (vehicle.use_v50_full_thermo_tvc && is_polar_gt)
+                        ? (gnc_v2.use_v65_smooth_gnc ? 44.5 : 42.0)
                         : 38.5;
                 const double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
@@ -6255,7 +6255,9 @@ private:
             (!landing_single_engine) && (el_lb < 1.8) &&
             ((est.engine_throttle < 0.18) ||
              (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
-        const bool block2_1eng_fin_trim = landing_single_engine && (!vertical_body);
+        const bool block2_1eng_fin_trim =
+            landing_single_engine && (!vertical_body) &&
+            ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 300.0);
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
                                 est.fin_extension >= 0.05)

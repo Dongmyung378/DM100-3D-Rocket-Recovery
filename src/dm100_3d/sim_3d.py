@@ -516,6 +516,7 @@ class MuJoCoPlant3D:
         self._rcs_pwm.reset(
             min(self.vehicle.propulsion.rcs_torque_limit_nm, 55_000.0),
             min(self.vehicle.propulsion.rcs_roll_torque_limit_nm, 12_000.0),
+            2_400.0 if self.vehicle.use_v60_core_physics else 1_500.0,
         )
         self.peak_rcs_xy_nm: float = 0.0
         self.peak_landing_rcs_xy_nm: float = 0.0
@@ -3422,14 +3423,31 @@ class MuJoCoPlant3D:
                             spd = float(np.linalg.norm(v_after))
                             rate = degrees(float(np.linalg.norm(om_after)))
                             on_deck_ok = True
-                        legs_down = sum(1 for c in cs.leg_in_contact if c)
-                        min_leg_stroke = min(cs.leg_stroke_m)
-                        legs_grounded_ok = (legs_down == 4) or (
-                            self.vehicle.use_v60_core_physics
-                            and self.physics_v2.use_hydraulic_lockout
-                            and legs_down >= 3
-                            and min_leg_stroke >= 0.02
-                            and tilt_now <= 2.5
+                        grounded_strokes = [
+                            cs.leg_stroke_m[li] for li in range(4) if cs.leg_in_contact[li]
+                        ]
+                        legs_down = len(grounded_strokes)
+                        min_grounded_stroke = min(grounded_strokes) if grounded_strokes else 0.0
+                        legs_grounded_ok = (
+                            (legs_down == 4)
+                            or (
+                                self.vehicle.use_v60_core_physics
+                                and self.physics_v2.use_hydraulic_lockout
+                                and legs_down >= 3
+                                and min_grounded_stroke >= 0.02
+                                and tilt_now <= 2.5
+                            )
+                            or (
+                                (deck_chk is not None)
+                                and self.vehicle.use_v60_core_physics
+                                and self.physics_v2.use_hydraulic_lockout
+                                and self._octagrabber_engaged
+                                and legs_down >= 2
+                                and min_grounded_stroke >= 0.02
+                                and tilt_now <= 2.0
+                                and spd <= 0.15
+                                and rate <= 0.8
+                            )
                         )
                         self.standing_stable = (
                             not self.body_ground_collision
