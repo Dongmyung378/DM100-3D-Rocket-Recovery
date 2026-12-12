@@ -5146,7 +5146,7 @@ class RtlsController3D:
                 else 0.0,
             )
             mpc_tilt_span_deg = (
-                11.0 + 2.0 * _smoothstep((r_err_mpc - 55.0) / 65.0)
+                12.5 + 2.5 * _smoothstep((r_err_mpc - 55.0) / 65.0)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (
                     11.5 + 1.8 * _smoothstep((r_err_mpc - 80.0) / 80.0)

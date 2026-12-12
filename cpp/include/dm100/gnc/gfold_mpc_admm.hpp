@@ -614,17 +614,12 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
-        const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
+        const double base_max_tilt_deg = cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
-            base_max_tilt_deg +
-            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
-                              : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0));
+            base_max_tilt_deg + 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0);
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
-        const double emg_floor =
-            cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 16.0) / 22.0, 0.0, 1.0))
-                : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
+        const double emg_floor = 3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0);
         const double alt_frac =
             cfg.use_v82_mode
                 ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
@@ -632,23 +627,15 @@ private:
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
         const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
         const double top_tilt_deg =
-            std::max((cfg.use_v82_mode ? 2.5 : 3.0) +
-                         (eff_max_tilt_deg - (cfg.use_v82_mode ? 2.5 : 3.0)) * alt_frac,
-                     emg_floor);
+            std::max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_floor);
         const double mid_tilt_deg = std::min(
-            std::max(
-                cfg.use_v82_mode ? (req.moving_deck ? 4.2 : 3.2)
-                                 : (req.moving_deck ? 4.8 : 3.5),
-                (cfg.use_v82_mode ? 0.80 : 0.85) * emg_floor
-            ),
+            std::max(req.moving_deck ? 4.8 : 3.5, 0.85 * emg_floor),
             top_tilt_deg
         );
         const double emg_kv_deg =
-            cfg.use_v82_mode
-                ? final_tilt_eff
-                : ((emg_floor > 3.5 && alt_rel > 20.0)
-                       ? std::max(final_tilt_eff, 0.55 * emg_floor)
-                       : final_tilt_eff);
+            (emg_floor > 3.5 && alt_rel > 20.0)
+                ? std::max(final_tilt_eff, 0.55 * emg_floor)
+                : final_tilt_eff;
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -669,8 +656,8 @@ private:
         // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
-        const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
-        const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
+        const double w_du_eff = cfg.use_v82_mode ? 0.25 : cfg.w_du;
+        const double w_lat_eff = cfg.use_v82_mode ? 0.08 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
         const double tf2 = std::max(tf * tf, 1.0);
@@ -753,14 +740,16 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 350.0 : 1'050.0);
-            const double reg_v = relaxed ? 0.012 : 0.0018;
-            double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
+            double s00_raw = 0.0, s01_raw = 0.0, s11_raw = 0.0;
             for (std::size_t i = 0; i < kMs; ++i) {
-                sx00 += az0[i] * yxy0[i];
-                sx01 += az0[i] * yxy1[i];
-                sx11 += az1[i] * yxy1[i];
+                s00_raw += az0[i] * yxy0[i];
+                s01_raw += az0[i] * yxy1[i];
+                s11_raw += az1[i] * yxy1[i];
             }
+            const double rel_reg = relaxed ? 0.055 : 0.022;
+            const double sx00 = s00_raw * (1.0 + rel_reg) + 1e-10;
+            const double sx01 = s01_raw;
+            const double sx11 = s11_raw * (1.0 + rel_reg) + 1e-10;
             const double det_xy = sx00 * sx11 - sx01 * sx01;
             if (std::abs(det_xy) < 1e-18 || !std::isfinite(det_xy)) return res;
             const double inv_det_xy = 1.0 / det_xy;
@@ -896,8 +885,8 @@ private:
 
             const int max_it_pass =
                 cfg.use_v82_mode
-                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 65)
-                                   : std::max(cfg.admm_iters_pass1, 55))
+                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 85)
+                                   : std::max(cfg.admm_iters_pass1, 95))
                     : ((pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1);
             const int min_it_exit = cfg.use_v82_mode ? 5 : 12;
             const double alpha_or = cfg.use_v82_mode ? 1.60 : 1.0;

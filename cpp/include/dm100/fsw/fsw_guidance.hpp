@@ -6362,7 +6362,7 @@ private:
             });
             const double mpc_tilt_span_deg =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (11.0 + 2.0 * smoothstep((r_err_mpc - 55.0) / 65.0))
+                    ? (12.5 + 2.5 * smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
                            : 9.5);

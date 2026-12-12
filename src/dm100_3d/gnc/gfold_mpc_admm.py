@@ -270,19 +270,13 @@ class OnlineGfoldMpcAdmm3D:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         )
         alt_rel = float(pos0[2]) - oz_d
-        base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
-        eff_max_tilt_deg = base_max_tilt_deg + (
-            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
-            if self.cfg.use_v82_mode
-            else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 65.0) / 70.0)
+        base_max_tilt_deg = self.cfg.max_tilt_deg
+        eff_max_tilt_deg = base_max_tilt_deg + 2.5 * _smoothstep(
+            (max(r_xy_0, r_stop_0) - 60.0) / 65.0
         )
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
-        emg_floor = (
-            2.5 + 5.5 * emg_s * _clamp((alt_rel - 16.0) / 22.0, 0.0, 1.0)
-            if self.cfg.use_v82_mode
-            else 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
-        )
+        emg_floor = 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
         alt_frac = (
             _clamp((alt_rel - 30.0) / 56.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
@@ -293,25 +287,16 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         final_tilt_eff = 1.8 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
-        top_base_deg = 2.5 if self.cfg.use_v82_mode else 3.0
+        top_base_deg = 3.0
         top_tilt_deg = max(top_base_deg + (eff_max_tilt_deg - top_base_deg) * alt_frac, emg_floor)
         mid_tilt_deg = min(
-            max(
-                (4.2 if moving_deck else 3.2)
-                if self.cfg.use_v82_mode
-                else (4.8 if moving_deck else 3.5),
-                (0.80 if self.cfg.use_v82_mode else 0.85) * emg_floor,
-            ),
+            max(4.8 if moving_deck else 3.5, 0.85 * emg_floor),
             top_tilt_deg,
         )
         emg_kv_deg = (
-            final_tilt_eff
-            if self.cfg.use_v82_mode
-            else (
-                max(final_tilt_eff, 0.55 * emg_floor)
-                if (emg_floor > 3.5 and alt_rel > 20.0)
-                else final_tilt_eff
-            )
+            max(final_tilt_eff, 0.55 * emg_floor)
+            if (emg_floor > 3.5 and alt_rel > 20.0)
+            else final_tilt_eff
         )
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
@@ -323,8 +308,8 @@ class OnlineGfoldMpcAdmm3D:
             theta_lim[k] = radians(th_deg)
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
-        w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
-        w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
+        w_du_eff = 0.25 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_lat_eff = 0.08 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
         tf2 = max(tf * tf, 1.0)
@@ -394,11 +379,13 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            reg_p = tf2 / (350.0 if relaxed else 1_050.0)
-            reg_v = 0.012 if relaxed else 0.0018
-            sx00 = float(np.dot(az0, yxy0)) + reg_p
-            sx01 = float(np.dot(az0, yxy1))
-            sx11 = float(np.dot(az1, yxy1)) + reg_v
+            s00_raw = float(np.dot(az0, yxy0))
+            s01_raw = float(np.dot(az0, yxy1))
+            s11_raw = float(np.dot(az1, yxy1))
+            rel_reg = 0.055 if relaxed else 0.022
+            sx00 = s00_raw * (1.0 + rel_reg) + 1e-10
+            sx01 = s01_raw
+            sx11 = s11_raw * (1.0 + rel_reg) + 1e-10
             det_xy = sx00 * sx11 - sx01 * sx01
             if abs(det_xy) < 1e-18 or not isfinite(det_xy):
                 return None, 0, 1e9, None, rho_u
@@ -519,9 +506,9 @@ class OnlineGfoldMpcAdmm3D:
             )
             if self.cfg.use_v82_mode:
                 max_it_pass = (
-                    max(self.cfg.admm_iters_pass0, 65)
+                    max(self.cfg.admm_iters_pass0, 85)
                     if pass_idx == 0
-                    else max(self.cfg.admm_iters_pass1, 55)
+                    else max(self.cfg.admm_iters_pass1, 95)
                 )
             else:
                 max_it_pass = (
