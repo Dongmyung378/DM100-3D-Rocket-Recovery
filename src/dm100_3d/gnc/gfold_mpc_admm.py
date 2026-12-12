@@ -88,6 +88,8 @@ class OnlineGfoldMpcAdmm3D:
         self.cfg = config or GfoldAdmmConfig()
         self.last_valid_solution: GfoldAdmmSolution | None = None
         self.prev_valid_solution: GfoldAdmmSolution | None = None
+        self.last_lam_u: NDArray[np.float64] | None = None
+        self.last_rho_u: float = 22.0
         self.blend_start_time_s: float = -1e9
         self.last_solve_time_s: float = -1e9
         self.last_valid_solve_time_s: float = -1e9
@@ -184,8 +186,8 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_base = 22.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
-        align_h = max(align_base, z_target_m + (8.0 if self.cfg.use_v82_mode else 12.0))
+        align_base = 34.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_h = max(align_base, z_target_m + (14.0 if self.cfg.use_v82_mode else 12.0))
         if h0_m <= align_h:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
         sol = self.last_valid_solution
@@ -216,9 +218,9 @@ class OnlineGfoldMpcAdmm3D:
         v_targ: tuple[float, float, float],
         n_targ: tuple[float, float, float],
         relaxed: bool = False,
-    ) -> tuple[GfoldAdmmSolution | None, int, float]:
+    ) -> tuple[GfoldAdmmSolution | None, int, float, NDArray[np.float64] | None, float]:
         if tf <= 0.4 or not isfinite(tf):
-            return None, 0, 1e9
+            return None, 0, 1e9, None, 22.0
         n = self.K_N
         m = self.K_M
         dt = tf / n
@@ -267,17 +269,21 @@ class OnlineGfoldMpcAdmm3D:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         )
         alt_rel = float(pos0[2]) - oz_d
-        base_max_tilt_deg = 15.5 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
+        base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 40.0) / 55.0)
+            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 65.0) / 70.0)
         )
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
-        emg_floor = 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
+        emg_floor = (
+            2.5 + 5.5 * emg_s * _clamp((alt_rel - 16.0) / 22.0, 0.0, 1.0)
+            if self.cfg.use_v82_mode
+            else 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
+        )
         alt_frac = (
-            _clamp((alt_rel - 18.0) / 48.0, 0.0, 1.0)
+            _clamp((alt_rel - 30.0) / 56.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
             else (
                 _clamp((alt_rel - 34.0) / 52.0, 0.0, 1.0)
@@ -285,13 +291,26 @@ class OnlineGfoldMpcAdmm3D:
                 else _clamp((alt_rel - 48.0) / 70.0, 0.0, 1.0)
             )
         )
-        final_tilt_eff = 2.0 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
-        top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_floor)
-        mid_tilt_deg = min(max(4.8 if moving_deck else 3.5, 0.85 * emg_floor), top_tilt_deg)
+        final_tilt_eff = 1.8 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
+        top_base_deg = 2.5 if self.cfg.use_v82_mode else 3.0
+        top_tilt_deg = max(top_base_deg + (eff_max_tilt_deg - top_base_deg) * alt_frac, emg_floor)
+        mid_tilt_deg = min(
+            max(
+                (4.2 if moving_deck else 3.2)
+                if self.cfg.use_v82_mode
+                else (4.8 if moving_deck else 3.5),
+                (0.80 if self.cfg.use_v82_mode else 0.85) * emg_floor,
+            ),
+            top_tilt_deg,
+        )
         emg_kv_deg = (
-            max(final_tilt_eff, 0.55 * emg_floor)
-            if (emg_floor > 3.5 and alt_rel > (16.0 if self.cfg.use_v82_mode else 20.0))
-            else final_tilt_eff
+            final_tilt_eff
+            if self.cfg.use_v82_mode
+            else (
+                max(final_tilt_eff, 0.55 * emg_floor)
+                if (emg_floor > 3.5 and alt_rel > 20.0)
+                else final_tilt_eff
+            )
         )
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
@@ -302,7 +321,11 @@ class OnlineGfoldMpcAdmm3D:
                 th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
             theta_lim[k] = radians(th_deg)
 
-        rho_u = _clamp(1.8 + 0.08 * tf, 2.0, 3.2) if self.cfg.use_v82_mode else self.cfg.rho_u
+        rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
+        w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
+        w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
+        w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
         tf2 = max(tf * tf, 1.0)
         rho_p = 4.0 / (tf2 * tf2)
         wp_xy = self.cfg.w_term_p_xy / tf2
@@ -318,11 +341,11 @@ class OnlineGfoldMpcAdmm3D:
                 gs_term = rho_p * mp_prod
                 slew_term = 0.0
                 if i == j:
-                    slew_term = self.cfg.w_du if (i == 0 or i == m - 1) else (2.0 * self.cfg.w_du)
+                    slew_term = w_du_eff if (i == 0 or i == m - 1) else (2.0 * w_du_eff)
                 elif i + 1 == j or j + 1 == i:
-                    slew_term = -self.cfg.w_du
-                diag_xy = (self.cfg.w_lat_u + rho_u) if i == j else 0.0
-                diag_z = (self.cfg.w_z_quad + rho_u) if i == j else 0.0
+                    slew_term = -w_du_eff
+                diag_xy = (w_lat_eff + rho_u) if i == j else 0.0
+                diag_z = (w_z_eff + rho_u) if i == j else 0.0
                 term_xy = (
                     0.0
                     if self.cfg.use_v82_mode
@@ -334,22 +357,22 @@ class OnlineGfoldMpcAdmm3D:
         l_xy = self._cholesky_factor(h_xy)
         l_z = self._cholesky_factor(h_z)
         if l_xy is None or l_z is None:
-            return None, 0, 1e9
+            return None, 0, 1e9, None, rho_u
 
         az0 = mp[n, :].copy()
         az1 = mv[n, :].copy()
         yz0 = self._cholesky_solve(l_z, az0)
         yz1 = self._cholesky_solve(l_z, az1)
         s00 = float(np.dot(az0, yz0)) + (
-            (5e-3 if relaxed else 1e-4) if self.cfg.use_v82_mode else 0.0
+            (2e-2 if relaxed else 2e-4) if self.cfg.use_v82_mode else 0.0
         )
         s01 = float(np.dot(az0, yz1))
         s11 = float(np.dot(az1, yz1)) + (
-            (5e-3 if relaxed else 2e-4) if self.cfg.use_v82_mode else 0.0
+            (2e-2 if relaxed else 4e-4) if self.cfg.use_v82_mode else 0.0
         )
         det_s = s00 * s11 - s01 * s01
         if abs(det_s) < 1e-18 or not isfinite(det_s):
-            return None, 0, 1e9
+            return None, 0, 1e9, None, rho_u
         inv_det = 1.0 / det_s
         si00 = s11 * inv_det
         si01 = -s01 * inv_det
@@ -365,14 +388,14 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            reg_p = tf2 / (140.0 if relaxed else 480.0)
-            reg_v = 0.04 if relaxed else 0.008
+            reg_p = tf2 / (350.0 if relaxed else 950.0)
+            reg_v = 0.012 if relaxed else 0.0020
             sx00 = float(np.dot(az0, yxy0)) + reg_p
             sx01 = float(np.dot(az0, yxy1))
             sx11 = float(np.dot(az1, yxy1)) + reg_v
             det_xy = sx00 * sx11 - sx01 * sx01
             if abs(det_xy) < 1e-18 or not isfinite(det_xy):
-                return None, 0, 1e9
+                return None, 0, 1e9, None, rho_u
             inv_det_xy = 1.0 / det_xy
             sxy_i00 = sx11 * inv_det_xy
             sxy_i01 = -sx01 * inv_det_xy
@@ -388,7 +411,7 @@ class OnlineGfoldMpcAdmm3D:
                 lin_xy_base[ax, :] = wp_xy * mp[n, :] * ep + wv_xy * mv[n, :] * ev
         lin_z_fuel = np.array(
             [
-                -self.cfg.w_fuel_lin * (0.5 if (i == 0 or i == m - 1) else 1.0) * dt
+                -w_fuel_eff * (0.5 if (i == 0 or i == m - 1) else 1.0) * dt
                 for i in range(m)
             ],
             dtype=np.float64,
@@ -410,8 +433,14 @@ class OnlineGfoldMpcAdmm3D:
         )
         prev = self.last_valid_solution
         dt_el_ws = max(0.0, time_s - prev.plan_start_s) if prev is not None else 0.0
+        lam_rho_sc = (
+            self.last_rho_u / rho_u
+            if (self.cfg.use_v82_mode and self.last_lam_u is not None and rho_u > 1e-9)
+            else 0.0
+        )
         for k in range(m):
             ux_i, uy_i, uz_i = 0.0, 0.0, a_nom_z
+            lx_i, ly_i, lz_i = 0.0, 0.0, 0.0
             if prev is not None and prev.flight_time_s > 0.5 and prev.dt_s > 1e-4:
                 t_ws = _clamp(dt_el_ws + k * dt, 0.0, prev.flight_time_s - 1e-6)
                 n_prev = len(prev.pos_enu_m) - 1
@@ -423,8 +452,23 @@ class OnlineGfoldMpcAdmm3D:
                 ux_i = a0[0] + frac_ws * (a1[0] - a0[0])
                 uy_i = a0[1] + frac_ws * (a1[1] - a0[1])
                 uz_i = a0[2] + frac_ws * (a1[2] - a0[2])
+                if lam_rho_sc > 0.0 and self.last_lam_u is not None:
+                    l_prev = self.last_lam_u
+                    lx_i = lam_rho_sc * (
+                        float(l_prev[0, idx0])
+                        + frac_ws * (float(l_prev[0, i1]) - float(l_prev[0, idx0]))
+                    )
+                    ly_i = lam_rho_sc * (
+                        float(l_prev[1, idx0])
+                        + frac_ws * (float(l_prev[1, i1]) - float(l_prev[1, idx0]))
+                    )
+                    lz_i = lam_rho_sc * (
+                        float(l_prev[2, idx0])
+                        + frac_ws * (float(l_prev[2, i1]) - float(l_prev[2, idx0]))
+                    )
             u[0, k], u[1, k], u[2, k] = ux_i, uy_i, uz_i
             w[0, k], w[1, k], w[2, k] = ux_i, uy_i, uz_i
+            lam_u[0, k], lam_u[1, k], lam_u[2, k] = lx_i, ly_i, lz_i
             for ax in range(3):
                 s_p[ax, k] = p_free[ax, k]
 
@@ -449,28 +493,26 @@ class OnlineGfoldMpcAdmm3D:
         last_pass_converged = False
         for pass_idx in range(2):
             a_min_k = np.array([t_min_n / max(float(m_nodes[k]), m_dry) for k in range(m)])
-            a_max_list = []
-            for k in range(m):
-                a_max_raw = t_max_n / max(float(m_nodes[k]), m_dry)
-                if self.cfg.use_v82_mode and k >= k_vert:
-                    frac_t = (k - k_vert) / (n - k_vert) if n > k_vert else 1.0
-                    cap_k = 0.88 - 0.16 * frac_t
-                    a_max_raw = max(float(a_min_k[k]) + 0.5, cap_k * a_max_raw)
-                a_max_list.append(max(float(a_min_k[k]) + 0.1, a_max_raw))
-            a_max_k = np.array(a_max_list, dtype=np.float64)
+            a_max_k = np.array(
+                [
+                    max(float(a_min_k[k]) + 0.1, t_max_n / max(float(m_nodes[k]), m_dry))
+                    for k in range(m)
+                ],
+                dtype=np.float64,
+            )
             if self.cfg.use_v82_mode:
                 max_it_pass = (
-                    max(self.cfg.admm_iters_pass0, 70)
+                    max(self.cfg.admm_iters_pass0, 65)
                     if pass_idx == 0
-                    else max(self.cfg.admm_iters_pass1, 65)
+                    else max(self.cfg.admm_iters_pass1, 55)
                 )
             else:
                 max_it_pass = (
                     self.cfg.admm_iters_pass0 if pass_idx == 0 else self.cfg.admm_iters_pass1
                 )
-            min_it_exit = 8 if self.cfg.use_v82_mode else 12
-            alpha_or = 1.65 if self.cfg.use_v82_mode else 1.0
-            tol_res = 2.0e-2 if self.cfg.use_v82_mode else 1.5e-2
+            min_it_exit = 5 if self.cfg.use_v82_mode else 12
+            alpha_or = 1.60 if self.cfg.use_v82_mode else 1.0
+            tol_res = 2.5e-2 if self.cfg.use_v82_mode else 1.5e-2
             pass_conv = False
             for it in range(max_it_pass):
                 total_iters += 1
@@ -635,7 +677,7 @@ class OnlineGfoldMpcAdmm3D:
         z_tol = 4.2 if relaxed else 2.5
         vz_tol = 2.8 if relaxed else 1.8
         if not (finite_ok and fuel_ok and mono_ok and z_err <= z_tol and vz_err <= vz_tol):
-            return None, total_iters, xy_err
+            return None, total_iters, xy_err, None, rho_u
 
         sol = GfoldAdmmSolution(
             feasible=True,
@@ -657,7 +699,7 @@ class OnlineGfoldMpcAdmm3D:
             fuel_burned_kg=max(0.0, m0 - float(m_nodes[n])),
             converged=last_pass_converged,
         )
-        return sol, total_iters, xy_err
+        return sol, total_iters, xy_err, lam_u, rho_u
 
     def solve(
         self,
@@ -722,11 +764,11 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
-            tf_hi_mono = (1.08 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 38.0
-            tf_lo = max(0.8, max(dv_z / a_max_net, 0.52 * t_kin))
+            tf_hi_mono = (1.08 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 36.0
+            tf_lo = max(0.85, max(dv_z / a_max_net, 0.72 * t_kin))
             tf_hi = max(
                 tf_lo + 0.8,
-                min(38.0, 0.98 * t_prop_max, tf_hi_mono, 1.38 * t_kin + tf_lat_extra),
+                min(36.0, 0.98 * t_prop_max, tf_hi_mono, 1.32 * t_kin + tf_lat_extra),
             )
         else:
             tf_lo = max(1.0, max((vz_down - abs(v_touchdown_m_s)) / a_max_net, 0.80 * t_kin))
@@ -749,6 +791,8 @@ class OnlineGfoldMpcAdmm3D:
             a_ext[k, 2] = az_e
 
         best: GfoldAdmmSolution | None = None
+        best_lam_u: NDArray[np.float64] | None = None
+        best_rho_u = 22.0
         best_score = 1e18
         best_xy_err = 1e18
         max_it = 0
@@ -762,8 +806,8 @@ class OnlineGfoldMpcAdmm3D:
             mdeck: bool,
             relaxed: bool = False,
         ) -> None:
-            nonlocal best, best_score, best_xy_err, max_it
-            sol_i, it_i, xy_err = self._solve_fixed_tf(
+            nonlocal best, best_lam_u, best_rho_u, best_score, best_xy_err, max_it
+            sol_i, it_i, xy_err, lam_i, rho_i = self._solve_fixed_tf(
                 tf_v,
                 time_s,
                 pos0_enu_m,
@@ -787,18 +831,22 @@ class OnlineGfoldMpcAdmm3D:
             if it_i > max_it:
                 max_it = it_i
             if sol_i is not None:
+                dtf_kin = sol_i.flight_time_s - t_kin
                 if self.cfg.use_v82_mode:
                     sc = (
                         sol_i.fuel_burned_kg
                         + wpen
-                        + 120.0 * xy_err
-                        + 35.0 * xy_err * xy_err
-                        + (0.0 if sol_i.converged else 25.0)
+                        + 8.0 * dtf_kin * dtf_kin
+                        + 160.0 * xy_err
+                        + 40.0 * xy_err * xy_err
+                        + (0.0 if sol_i.converged else 120.0)
                     )
                 else:
                     sc = sol_i.fuel_burned_kg + wpen + 80.0 * xy_err + 25.0 * xy_err * xy_err
                 if best is None or sc < best_score:
                     best = sol_i
+                    best_lam_u = lam_i
+                    best_rho_u = rho_i
                     best_score = sc
                     best_xy_err = xy_err
 
@@ -813,7 +861,7 @@ class OnlineGfoldMpcAdmm3D:
                 w_pen = w_sync * (abs(float(v_p[2])) + 2.5 * sin_tilt)
                 ranked.append((w_pen + w_dt_rank * abs(tf_cl - t_kin), w_pen, tf_cl, p_p, v_p, n_p))
             ranked.sort(key=lambda item: item[0])
-            n_try = 4 if self.cfg.use_v82_mode else 3
+            n_try = 3
             for _, w_pen, tf_cl, p_p, v_p, n_p in ranked[:n_try]:
                 _try(tf_cl, p_p, v_p, n_p, w_pen, True)
             if best is None:
@@ -842,12 +890,19 @@ class OnlineGfoldMpcAdmm3D:
             tf_c = _clamp(0.50 * tf_pred + 0.50 * t_kin, tf_lo, tf_hi)
             _try(tf_c, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             if best is not None:
-                tf_nbr = (
-                    _clamp(tf_c + 0.80, tf_lo, tf_hi)
-                    if best_xy_err > 1.0
-                    else _clamp(tf_c - 0.35, tf_lo, tf_hi)
-                )
-                if abs(tf_nbr - tf_c) > 0.10:
+                if self.cfg.use_v82_mode:
+                    tf_nbr = (
+                        _clamp(tf_c + 0.75, tf_lo, tf_hi)
+                        if best_xy_err > 0.8
+                        else _clamp(t_kin, tf_lo, tf_hi)
+                    )
+                else:
+                    tf_nbr = (
+                        _clamp(tf_c + 0.80, tf_lo, tf_hi)
+                        if best_xy_err > 1.0
+                        else _clamp(tf_c - 0.35, tf_lo, tf_hi)
+                    )
+                if abs(tf_nbr - tf_c) > (0.15 if self.cfg.use_v82_mode else 0.10):
                     _try(tf_nbr, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             else:
                 if self.cfg.use_v82_mode:
@@ -945,6 +1000,9 @@ class OnlineGfoldMpcAdmm3D:
                 fuel_burned_kg=best.fuel_burned_kg,
                 converged=best.converged,
             )
+            if self.cfg.use_v82_mode and best_lam_u is not None:
+                self.last_lam_u = best_lam_u
+                self.last_rho_u = best_rho_u
             return self.last_valid_solution
         return None
 

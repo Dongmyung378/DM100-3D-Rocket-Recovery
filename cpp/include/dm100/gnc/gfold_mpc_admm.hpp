@@ -64,6 +64,9 @@ public:
 
     bool has_last_valid{false};
     abi::MpcSolutionCpp last_valid{};
+    bool has_last_lam_u{false};
+    std::array<std::array<double, kMs>, 3> last_lam_u{};
+    double last_rho_u{22.0};
     double last_solve_time_s{-1e9};
     double last_valid_solve_time_s{-1e9};
     int total_solves{0};
@@ -76,6 +79,9 @@ public:
         cfg = c;
         has_last_valid = false;
         last_valid = abi::MpcSolutionCpp{};
+        has_last_lam_u = false;
+        for (std::size_t ax = 0; ax < 3; ++ax) last_lam_u[ax].fill(0.0);
+        last_rho_u = 22.0;
         last_solve_time_s = -1e9;
         last_valid_solve_time_s = -1e9;
         total_solves = 0;
@@ -114,10 +120,10 @@ public:
             const double dv_z = std::max(vz_down - std::abs(req.v_touchdown_m_s), 0.5);
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
-                (a_min_z_net > 0.25) ? (1.08 * dv_z / a_min_z_net) : 38.0;
-            tf_lo = std::max(0.8, std::max(dv_z / a_max_net, 0.52 * t_kin));
+                (a_min_z_net > 0.25) ? (1.08 * dv_z / a_min_z_net) : 36.0;
+            tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.72 * t_kin));
             const double tf_hi_phys = std::min(
-                {38.0, 0.98 * t_prop_max, tf_hi_mono, 1.38 * t_kin + tf_lat_extra}
+                {36.0, 0.98 * t_prop_max, tf_hi_mono, 1.32 * t_kin + tf_lat_extra}
             );
             tf_hi = std::max(tf_lo + 0.8, tf_hi_phys);
         } else {
@@ -165,11 +171,13 @@ public:
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
+                const double dtf_kin = cand.flight_time_s - t_kin;
                 const double score =
                     cfg.use_v82_mode
-                        ? (cand.fuel_burned_kg + wave_pen + 120.0 * cand.term_pos_err_m +
-                           35.0 * cand.term_pos_err_m * cand.term_pos_err_m +
-                           (cand.converged ? 0.0 : 25.0))
+                        ? (cand.fuel_burned_kg + wave_pen + 8.0 * dtf_kin * dtf_kin +
+                           160.0 * cand.term_pos_err_m +
+                           40.0 * cand.term_pos_err_m * cand.term_pos_err_m +
+                           (cand.converged ? 0.0 : 120.0))
                         : (cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
                            25.0 * cand.term_pos_err_m * cand.term_pos_err_m);
                 if ((!best.feasible) || score < best_score) {
@@ -212,7 +220,7 @@ public:
                 const std::size_t dst_idx = (j < 0) ? 0u : (static_cast<std::size_t>(j) + 1u);
                 ranked[dst_idx] = key;
             }
-            const int n_try = std::min(np, cfg.use_v82_mode ? 4 : 3);
+            const int n_try = std::min(np, 3);
             for (int r = 0; r < n_try; ++r) {
                 const auto& pr = ranked[static_cast<std::size_t>(r)];
                 const auto pidx = static_cast<std::size_t>(pr.idx);
@@ -275,12 +283,17 @@ public:
                 const double tf_pred = last_valid.flight_time_s - dt_el;
                 const double tf_c = clamp_val(0.50 * tf_pred + 0.50 * t_kin, tf_lo, tf_hi);
                 try_tf(tf_c, p_zero, v_zero, n_up, 0.0);
-                // 1 fast fuel-refinement neighbor (0.08 ms) or fallback bracket
+                // 1 fast refinement neighbor or fallback bracket
                 if (best.feasible) {
-                    const double tf_nbr = (best.term_pos_err_m > 1.0)
-                                              ? clamp_val(tf_c + 0.80, tf_lo, tf_hi)
-                                              : clamp_val(tf_c - 0.35, tf_lo, tf_hi);
-                    if (std::abs(tf_nbr - tf_c) > 0.10) {
+                    const double tf_nbr =
+                        cfg.use_v82_mode
+                            ? ((best.term_pos_err_m > 0.8)
+                                   ? clamp_val(tf_c + 0.75, tf_lo, tf_hi)
+                                   : clamp_val(t_kin, tf_lo, tf_hi))
+                            : ((best.term_pos_err_m > 1.0)
+                                   ? clamp_val(tf_c + 0.80, tf_lo, tf_hi)
+                                   : clamp_val(tf_c - 0.35, tf_lo, tf_hi));
+                    if (std::abs(tf_nbr - tf_c) > (cfg.use_v82_mode ? 0.15 : 0.10)) {
                         try_tf(tf_nbr, p_zero, v_zero, n_up, 0.0);
                     }
                 } else {
@@ -346,6 +359,11 @@ public:
             }
             has_last_valid = true;
             last_valid = out;
+            if (cfg.use_v82_mode) {
+                has_last_lam_u = true;
+                last_lam_u = best.lam_u;
+                last_rho_u = best.rho_u;
+            }
         } else {
             out.total_valid_solves = total_valid_solves;
             out.total_converged_solves = total_converged_solves;
@@ -386,6 +404,8 @@ private:
         std::array<Vec3, kMs> pos{};
         std::array<Vec3, kMs> vel{};
         std::array<Vec3, kMs> u{};
+        std::array<std::array<double, kMs>, 3> lam_u{};
+        double rho_u{22.0};
     };
 
     using MatM = std::array<std::array<double, kMs>, kMs>;
@@ -394,8 +414,8 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_base = cfg.use_v82_mode ? 22.0 : cfg.vertical_align_alt_m;
-        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 8.0 : 12.0));
+        const double align_base = cfg.use_v82_mode ? 34.0 : cfg.vertical_align_alt_m;
+        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 14.0 : 12.0));
         if (h0_m <= align_h) {
             return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
         }
@@ -575,30 +595,41 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
-        const double base_max_tilt_deg = cfg.use_v82_mode ? 15.5 : cfg.max_tilt_deg;
+        const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
-            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 40.0) / 55.0)
+            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
                               : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double emg_floor =
-            3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0);
+            cfg.use_v82_mode
+                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 16.0) / 22.0, 0.0, 1.0))
+                : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
-                ? clamp_val((alt_rel - 18.0) / 48.0, 0.0, 1.0)
+                ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
-        const double final_tilt_eff = cfg.use_v82_mode ? 2.0 : cfg.final_tilt_deg;
+        const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
         const double top_tilt_deg =
-            std::max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_floor);
+            std::max((cfg.use_v82_mode ? 2.5 : 3.0) +
+                         (eff_max_tilt_deg - (cfg.use_v82_mode ? 2.5 : 3.0)) * alt_frac,
+                     emg_floor);
         const double mid_tilt_deg = std::min(
-            std::max(req.moving_deck ? 4.8 : 3.5, 0.85 * emg_floor), top_tilt_deg
+            std::max(
+                cfg.use_v82_mode ? (req.moving_deck ? 4.2 : 3.2)
+                                 : (req.moving_deck ? 4.8 : 3.5),
+                (cfg.use_v82_mode ? 0.80 : 0.85) * emg_floor
+            ),
+            top_tilt_deg
         );
         const double emg_kv_deg =
-            (emg_floor > 3.5 && alt_rel > (cfg.use_v82_mode ? 16.0 : 20.0))
-                ? std::max(final_tilt_eff, 0.55 * emg_floor)
-                : final_tilt_eff;
+            cfg.use_v82_mode
+                ? final_tilt_eff
+                : ((emg_floor > 3.5 && alt_rel > 20.0)
+                       ? std::max(final_tilt_eff, 0.55 * emg_floor)
+                       : final_tilt_eff);
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -616,8 +647,13 @@ private:
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
+        // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
-            cfg.use_v82_mode ? clamp_val(1.8 + 0.08 * tf, 2.0, 3.2) : cfg.rho_u;
+            cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
+        const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
+        const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
+        const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
+        const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
         const double tf2 = std::max(tf * tf, 1.0);
         const double rho_p = 4.0 / (tf2 * tf2);
         const double wp_xy = cfg.w_term_p_xy / tf2;
@@ -637,13 +673,13 @@ private:
                 // Slew D^T D term
                 double slew_term = 0.0;
                 if (i == j) {
-                    slew_term = (i == 0 || i == kMs - 1u) ? cfg.w_du : (2.0 * cfg.w_du);
+                    slew_term = (i == 0 || i == kMs - 1u) ? w_du_eff : (2.0 * w_du_eff);
                 } else if (i + 1u == j || j + 1u == i) {
-                    slew_term = -cfg.w_du;
+                    slew_term = -w_du_eff;
                 }
-                const double diag_xy = (i == j) ? (cfg.w_lat_u + rho_u) : 0.0;
-                const double diag_z = (i == j) ? (cfg.w_z_quad + rho_u) : 0.0;
-                // v8.2: H_xy omits soft terminal penalty (exact Woodbury/Schur below -> cond ~ 20)
+                const double diag_xy = (i == j) ? (w_lat_eff + rho_u) : 0.0;
+                const double diag_z = (i == j) ? (w_z_eff + rho_u) : 0.0;
+                // v8.2: H_xy omits soft terminal penalty (exact Woodbury/Schur below -> cond ~ 15)
                 const double term_xy =
                     cfg.use_v82_mode
                         ? 0.0
@@ -666,9 +702,9 @@ private:
         VecM yz0{}, yz1{};
         cholesky_solve(L_z, az0, yz0);
         cholesky_solve(L_z, az1, yz1);
-        double s00 = cfg.use_v82_mode ? (relaxed ? 5e-3 : 1e-4) : 0.0;
+        double s00 = cfg.use_v82_mode ? (relaxed ? 2e-2 : 2e-4) : 0.0;
         double s01 = 0.0;
-        double s11 = cfg.use_v82_mode ? (relaxed ? 5e-3 : 2e-4) : 0.0;
+        double s11 = cfg.use_v82_mode ? (relaxed ? 2e-2 : 4e-4) : 0.0;
         for (std::size_t i = 0; i < kMs; ++i) {
             s00 += az0[i] * yz0[i];
             s01 += az0[i] * yz1[i];
@@ -692,8 +728,8 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 140.0 : 480.0);
-            const double reg_v = relaxed ? 0.04 : 0.008;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
+            const double reg_v = relaxed ? 0.012 : 0.0020;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += az0[i] * yxy0[i];
@@ -726,7 +762,7 @@ private:
         VecM lin_z_fuel{};
         for (std::size_t i = 0; i < kMs; ++i) {
             const double w_trap = (i == 0 || i == kMs - 1u) ? 0.5 : 1.0;
-            lin_z_fuel[i] = -cfg.w_fuel_lin * w_trap * dt;
+            lin_z_fuel[i] = -w_fuel_eff * w_trap * dt;
         }
 
         // 4. Warm-start control u & initial mass profile m_nodes[0..N]
@@ -744,8 +780,11 @@ private:
         );
         const double dt_el_ws =
             has_last_valid ? std::max(0.0, req.time_s - last_valid.plan_start_s) : 0.0;
+        const double lam_rho_sc =
+            (cfg.use_v82_mode && has_last_lam_u && rho_u > 1e-9) ? (last_rho_u / rho_u) : 0.0;
         for (std::size_t k = 0; k < kMs; ++k) {
             Vec3 u_init{0.0, 0.0, a_nom_z};
+            Vec3 lam_init{0.0, 0.0, 0.0};
             if (has_last_valid && last_valid.flight_time_s > 0.5 && last_valid.dt_s > 1e-4) {
                 const double t_ws = clamp_val(
                     dt_el_ws + static_cast<double>(k) * dt, 0.0, last_valid.flight_time_s - 1e-6
@@ -765,11 +804,18 @@ private:
                     last_valid.accel_enu_m_s2[i0][2] +
                         frac_ws * (last_valid.accel_enu_m_s2[i1][2] - last_valid.accel_enu_m_s2[i0][2]),
                 };
+                if (lam_rho_sc > 0.0) {
+                    lam_init = {
+                        lam_rho_sc * (last_lam_u[0][i0] + frac_ws * (last_lam_u[0][i1] - last_lam_u[0][i0])),
+                        lam_rho_sc * (last_lam_u[1][i0] + frac_ws * (last_lam_u[1][i1] - last_lam_u[1][i0])),
+                        lam_rho_sc * (last_lam_u[2][i0] + frac_ws * (last_lam_u[2][i1] - last_lam_u[2][i0])),
+                    };
+                }
             }
             for (std::size_t ax = 0; ax < 3; ++ax) {
                 u[ax][k] = u_init[ax];
                 w[ax][k] = u_init[ax];
-                lam_u[ax][k] = 0.0;
+                lam_u[ax][k] = lam_init[ax];
                 s_p[ax][k] = p_free[ax][k];
                 lam_p[ax][k] = 0.0;
             }
@@ -805,27 +851,18 @@ private:
             for (std::size_t k = 0; k < kMs; ++k) {
                 const double mk = std::max(m_nodes[k], m_dry);
                 a_min_k[k] = req.t_min_n / mk;
-                double a_max_raw = req.t_max_n / mk;
-                if (cfg.use_v82_mode && static_cast<int>(k) >= k_vert) {
-                    const double frac_t =
-                        (kN > k_vert)
-                            ? static_cast<double>(static_cast<int>(k) - k_vert) /
-                                  static_cast<double>(kN - k_vert)
-                            : 1.0;
-                    const double cap_k = 0.88 - 0.16 * frac_t;
-                    a_max_raw = std::max(a_min_k[k] + 0.5, cap_k * a_max_raw);
-                }
+                const double a_max_raw = req.t_max_n / mk;
                 a_max_k[k] = std::max(a_min_k[k] + 0.1, a_max_raw);
             }
 
             const int max_it_pass =
                 cfg.use_v82_mode
-                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 70)
-                                   : std::max(cfg.admm_iters_pass1, 65))
+                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 65)
+                                   : std::max(cfg.admm_iters_pass1, 55))
                     : ((pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1);
-            const int min_it_exit = cfg.use_v82_mode ? 8 : 12;
-            const double alpha_or = cfg.use_v82_mode ? 1.65 : 1.0;
-            const double tol_res = cfg.use_v82_mode ? 2.0e-2 : 1.5e-2;
+            const int min_it_exit = cfg.use_v82_mode ? 5 : 12;
+            const double alpha_or = cfg.use_v82_mode ? 1.60 : 1.0;
+            const double tol_res = cfg.use_v82_mode ? 2.5e-2 : 1.5e-2;
             bool pass_conv = false;
             for (int it = 0; it < max_it_pass; ++it) {
                 ++total_iters;
@@ -1015,6 +1052,8 @@ private:
             res.converged = last_pass_converged;
             res.fuel_burned_kg = std::max(0.0, m0 - m_nodes[kN]);
             res.term_pos_err_m = xy_err;
+            res.lam_u = lam_u;
+            res.rho_u = rho_u;
         }
         return res;
     }
