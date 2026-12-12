@@ -893,6 +893,7 @@ private:
         bool is_glide_dob = false;
         bool is_eb_idle_dob = false;
         bool is_land_lowq_dob = false;
+        bool is_vac_coast_dob = false;
         Vec3 bounds{};
         if (matched_dob) {
             const bool asds_glide_dob =
@@ -901,8 +902,8 @@ private:
             is_glide_dob = asds_glide_dob;
             const bool asds_eb_idle_dob =
                 (gnc_v2.use_asds_landing ||
-                 (gnc_v2.use_v70_ground_vortex_ff && (!in_gps_blackout_) &&
-                  ((sensor_health_mask_ & 0x1Fu) == 0u))) &&
+                 (gnc_v2.use_v70_ground_vortex_ff && (!sensor_fdir_gyro_fault) &&
+                  (!sensor_fdir_cusum_gyro))) &&
                 (!pkt.upper_attached) && (pkt.engine_throttle >= 0.01) &&
                 (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5) &&
                 ((!gnc_v2.use_block2_margin_hardening) || (p[2] > 5'000.0));
@@ -915,6 +916,10 @@ private:
                 (pkt.engine_throttle >= 0.01) && (p[2] < 3'500.0) &&
                 (ft.dynamic_pressure_pa > 80.0);
             is_land_lowq_dob = land_low_q_dob;
+            is_vac_coast_dob =
+                gnc_v2.use_v70_ground_vortex_ff && (!pkt.upper_attached) &&
+                (pkt.engine_throttle < 0.01) && (ft.dynamic_pressure_pa < 350.0) &&
+                (p[2] > 35'000.0) && (pkt.time_s > 155.0);
             const double u_q_gl = clamp_val((ft.dynamic_pressure_pa - 12'000.0) / 3'000.0, 0.0, 1.0);
             const double s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl);
             const double tau_gl =
@@ -946,7 +951,7 @@ private:
                 (is_glide_dob || is_eb_idle_dob)
                     ? std::max(tau_xy, 0.085)
                     : (is_land_lowq_dob ? std::max(tau_xy, 0.095) : std::max(tau_xy, 0.16));
-            const double tau_z_m = 0.22;
+            const double tau_z_m = is_vac_coast_dob ? 0.10 : 0.22;
             const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
             const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};
             if (!has_mom_dob_) {

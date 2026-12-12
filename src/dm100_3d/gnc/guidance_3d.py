@@ -1521,7 +1521,7 @@ class RtlsController3D:
             # roll authority smoothly if |roll| grows past 1.5 deg.
             roll_urge_ign = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.5) / 1.5)
             ign_roll_cap = (
-                (2.20 + 0.80 * roll_urge_ign)
+                (1.80 + 1.20 * roll_urge_ign)
                 if (self.gnc_v2.use_v70_ground_vortex_ff and allow_fin and q_pa > 2_500.0)
                 else (0.25 + 2.75 * roll_urge_ign)
             )
@@ -1647,14 +1647,6 @@ class RtlsController3D:
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
         ) or ign_roll_guard:
             tb[2] = 0.0
-        elif (
-            self.gnc_v2.use_v70_ground_vortex_ff
-            and (not est.upper_attached)
-            and throttle_cmd < 1e-3
-            and q_pa < 350.0
-            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
-        ):
-            tb[2] = max(-1_020.0, min(1_020.0, float(tb[2])))
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -2440,10 +2432,16 @@ class RtlsController3D:
             gt_blend = _smoothstep((t_asc - t_kick_end) / 4.0)
             pitch_x = (1.0 - gt_blend) * radians(kick_deg) + gt_blend * flow_inert_x
             pitch_y = (1.0 - gt_blend) * radians(kick_y_deg) + gt_blend * flow_inert_y
+            is_polar_gt = (
+                self.vehicle.use_v50_full_thermo_tvc
+                and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+            )
             gt_alt_start = (
                 3_200.0
                 if (self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active)
-                else 10_000.0
+                else (
+                    5_500.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 10_000.0
+                )
             )
             if est.pos_enu_m[2] > gt_alt_start:
                 base_px_gt = pitch_x
@@ -2455,12 +2453,8 @@ class RtlsController3D:
                     1.0,
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
-                is_polar_gt = (
-                    self.vehicle.use_v50_full_thermo_tvc
-                    and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
-                )
                 target_gt_deg = (
-                    (66.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
+                    (72.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
                     if is_polar_gt
                     else 38.5
                 )
@@ -2469,9 +2463,17 @@ class RtlsController3D:
                 trim_span_deg = (
                     22.7
                     if asds_b2
-                    else (34.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
+                    else (38.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
                 )
-                trim_lim = radians(2.3 + trim_span_deg * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                trim_q_top = (
+                    16_500.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 13_500.0
+                )
+                trim_q_span = (
+                    10_000.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 8_500.0
+                )
+                trim_lim = radians(
+                    2.3 + trim_span_deg * _smoothstep((trim_q_top - q_pa) / trim_q_span)
+                )
                 gt_gain = (
                     2.60
                     if (asds_b2 and q_pa < 9_500.0)
@@ -5373,12 +5375,22 @@ class RtlsController3D:
                 + float(est.vel_enu_m_s[2]) ** 2
             )
             q_lb_ig = 0.5 * rho_ig * v2_ig
-            if q_lb_ig > 7_500.0:
-                q_ig_w = _smoothstep((q_lb_ig - 7_500.0) / 1_500.0)
-                t_ig_w = 1.0 - _smoothstep((el_lb - 0.18) / 0.27)
-                ig_q_cap = 0.55 + (1.0 - q_ig_w * t_ig_w) * 2.25
+            q_ig_thr = 6_500.0 if self.gnc_v2.use_v70_ground_vortex_ff else 7_500.0
+            if q_lb_ig > q_ig_thr:
+                q_ig_w = _smoothstep((q_lb_ig - q_ig_thr) / 1_500.0)
+                t_ig_w = (
+                    (1.0 - _smoothstep((el_lb - 0.30) / 0.20))
+                    if self.gnc_v2.use_v70_ground_vortex_ff
+                    else (1.0 - _smoothstep((el_lb - 0.18) / 0.27))
+                )
+                ig_q_base = 0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55
+                ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base)
                 land_acc_lim = min(land_acc_lim, ig_q_cap)
-                rtls_hiq_ign = (el_lb < 0.35) and (q_lb_ig > 8_000.0)
+                rtls_hiq_ign = (
+                    ((el_lb < 0.45) and (q_lb_ig > 6_800.0))
+                    if self.gnc_v2.use_v70_ground_vortex_ff
+                    else ((el_lb < 0.35) and (q_lb_ig > 8_000.0))
+                )
         if (
             self.vehicle.use_v43_hoverslam_sep
             and in_hover_capture
@@ -6691,7 +6703,11 @@ class RtlsController3D:
                             else 6.0,
                         )
                     )
-                    if self.gnc_v2.use_v70_ground_vortex_ff and est.gps_blackout:
+                    if (
+                        self.gnc_v2.use_v70_ground_vortex_ff
+                        and (not self._asds_mode_active)
+                        and est.gps_blackout
+                    ):
                         eb_lim_v2 = min(
                             eb_lim_v2, 3.0 - 1.8 * _smoothstep((q_pa - 4_000.0) / 4_000.0)
                         )
