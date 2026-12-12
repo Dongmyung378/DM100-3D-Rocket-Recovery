@@ -365,7 +365,7 @@ public:
             } else {
                 fin_tau_for_rcs = fin_tau;
             }
-        } else if (f_gain > 1.0 || inp.has_fin_axis_eff) {
+        } else if (f_gain > 1.0 || inp.has_fin_axis_eff || inp.has_fin_jacobian_3x4) {
             Vec3 tau0{};
             double eff_yaw = 0.0, eff_pitch = 0.0, eff_roll = 0.0;
             if (inp.has_fin_zero_torque && inp.has_fin_axis_eff) {

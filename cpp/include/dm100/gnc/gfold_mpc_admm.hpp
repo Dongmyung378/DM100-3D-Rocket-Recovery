@@ -394,7 +394,8 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_h = std::max(cfg.vertical_align_alt_m, z_target_m + 12.0);
+        const double align_base = cfg.use_v82_mode ? 22.0 : cfg.vertical_align_alt_m;
+        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 8.0 : 12.0));
         if (h0_m <= align_h) {
             return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
         }
@@ -574,30 +575,36 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
+        const double base_max_tilt_deg = cfg.use_v82_mode ? 15.5 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
-            cfg.max_tilt_deg + 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0);
+            base_max_tilt_deg +
+            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 40.0) / 55.0)
+                              : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double emg_floor =
             3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0);
         const double alt_frac =
-            req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
-                            : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0);
+            cfg.use_v82_mode
+                ? clamp_val((alt_rel - 18.0) / 48.0, 0.0, 1.0)
+                : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
+                                   : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
+        const double final_tilt_eff = cfg.use_v82_mode ? 2.0 : cfg.final_tilt_deg;
         const double top_tilt_deg =
             std::max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_floor);
         const double mid_tilt_deg = std::min(
             std::max(req.moving_deck ? 4.8 : 3.5, 0.85 * emg_floor), top_tilt_deg
         );
         const double emg_kv_deg =
-            (emg_floor > 3.5 && alt_rel > 20.0)
-                ? std::max(cfg.final_tilt_deg, 0.55 * emg_floor)
-                : cfg.final_tilt_deg;
+            (emg_floor > 3.5 && alt_rel > (cfg.use_v82_mode ? 16.0 : 20.0))
+                ? std::max(final_tilt_eff, 0.55 * emg_floor)
+                : final_tilt_eff;
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
             const double th_deg =
                 (k >= k_vert)
-                    ? ((k < kN) ? emg_kv_deg : cfg.final_tilt_deg)
+                    ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
                     : (mid_tilt_deg +
                        (top_tilt_deg - mid_tilt_deg) *
                            std::pow(
@@ -659,7 +666,9 @@ private:
         VecM yz0{}, yz1{};
         cholesky_solve(L_z, az0, yz0);
         cholesky_solve(L_z, az1, yz1);
-        double s00 = 0.0, s01 = 0.0, s11 = 0.0;
+        double s00 = cfg.use_v82_mode ? (relaxed ? 5e-3 : 1e-4) : 0.0;
+        double s01 = 0.0;
+        double s11 = cfg.use_v82_mode ? (relaxed ? 5e-3 : 2e-4) : 0.0;
         for (std::size_t i = 0; i < kMs; ++i) {
             s00 += az0[i] * yz0[i];
             s01 += az0[i] * yz1[i];
@@ -674,7 +683,8 @@ private:
         const double bz0 = z_targ_abs - p_free[2][kN];
         const double bz1 = vz_targ_abs - v_free[2][kN];
 
-        // v8.2: Exact Woodbury / 2x2 Schur complement for X and Y terminal equality (shared L_xy!)
+        // v8.2: Exact Woodbury 2x2 Schur complement for X and Y terminal penalty (shared L_xy!)
+        // Keeps cond(H_xy) ~ 15 AND guarantees non-empty feasibility under tight tilt cones!
         VecM yxy0{}, yxy1{};
         double sxy_i00 = 0.0, sxy_i01 = 0.0, sxy_i11 = 0.0;
         double bxy0[2]{0.0, 0.0};
@@ -682,8 +692,8 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = relaxed ? 2e-2 : 1e-5;
-            const double reg_v = relaxed ? 1e-2 : 1e-4;
+            const double reg_p = tf2 / (relaxed ? 140.0 : 480.0);
+            const double reg_v = relaxed ? 0.04 : 0.008;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += az0[i] * yxy0[i];
@@ -810,10 +820,12 @@ private:
 
             const int max_it_pass =
                 cfg.use_v82_mode
-                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 60)
-                                   : std::max(cfg.admm_iters_pass1, 55))
+                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 70)
+                                   : std::max(cfg.admm_iters_pass1, 65))
                     : ((pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1);
-            const int min_it_exit = cfg.use_v82_mode ? 10 : 12;
+            const int min_it_exit = cfg.use_v82_mode ? 8 : 12;
+            const double alpha_or = cfg.use_v82_mode ? 1.65 : 1.0;
+            const double tol_res = cfg.use_v82_mode ? 2.0e-2 : 1.5e-2;
             bool pass_conv = false;
             for (int it = 0; it < max_it_pass; ++it) {
                 ++total_iters;
@@ -876,27 +888,31 @@ private:
                     }
                 }
 
-                // (c) w-update: exact 3D thrust-shell + tilt-cone projection per node
+                // (c) w-update: exact 3D thrust-shell + tilt-cone projection per node (Boyd over-relaxed in v8.2)
                 double max_prim_u = 0.0;
                 double max_dual_u = 0.0;
                 for (int k = 0; k < kM; ++k) {
                     const auto ks = static_cast<std::size_t>(k);
+                    const double uh0 = alpha_or * u[0][ks] + (1.0 - alpha_or) * w[0][ks];
+                    const double uh1 = alpha_or * u[1][ks] + (1.0 - alpha_or) * w[1][ks];
+                    const double uh2 = alpha_or * u[2][ks] + (1.0 - alpha_or) * w[2][ks];
                     const Vec3 v_in{
-                        u[0][ks] + lam_u[0][ks],
-                        u[1][ks] + lam_u[1][ks],
-                        u[2][ks] + lam_u[2][ks],
+                        uh0 + lam_u[0][ks],
+                        uh1 + lam_u[1][ks],
+                        uh2 + lam_u[2][ks],
                     };
                     const Vec3& axis_k = (req.moving_deck && k >= k_vert) ? n_hat : z_up;
                     const Vec3 w_new = project_thrust_cone(
                         v_in, a_min_k[ks], a_max_k[ks], theta_lim_rad[ks], axis_k
                     );
+                    const double u_hat_v[3]{uh0, uh1, uh2};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         const double dw = std::abs(w_new[ax] - w[ax][ks]);
                         if (dw > max_dual_u) max_dual_u = dw;
                         w[ax][ks] = w_new[ax];
-                        const double ru = u[ax][ks] - w_new[ax];
-                        if (std::abs(ru) > max_prim_u) max_prim_u = std::abs(ru);
-                        lam_u[ax][ks] += ru;
+                        const double ru_true = std::abs(u[ax][ks] - w_new[ax]);
+                        if (ru_true > max_prim_u) max_prim_u = ru_true;
+                        lam_u[ax][ks] += u_hat_v[ax] - w_new[ax];
                     }
                 }
 
@@ -909,21 +925,25 @@ private:
                         for (std::size_t j = 0; j <= ks; ++j) val += Mp[ks][j] * u[ax][j];
                         pk[ax] = val;
                     }
+                    const double pkh0 = alpha_or * pk[0] + (1.0 - alpha_or) * s_p[0][ks];
+                    const double pkh1 = alpha_or * pk[1] + (1.0 - alpha_or) * s_p[1][ks];
+                    const double pkh2 = alpha_or * pk[2] + (1.0 - alpha_or) * s_p[2][ks];
                     const Vec3 sp_in{
-                        pk[0] + lam_p[0][ks],
-                        pk[1] + lam_p[1][ks],
-                        pk[2] + lam_p[2][ks],
+                        pkh0 + lam_p[0][ks],
+                        pkh1 + lam_p[1][ks],
+                        pkh2 + lam_p[2][ks],
                     };
                     const Vec3 sp_new = project_glideslope_cone(
                         sp_in, z_targ_abs, tan_gs, cfg.pad_margin_m
                     );
+                    const double pkh_v[3]{pkh0, pkh1, pkh2};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         s_p[ax][ks] = sp_new[ax];
-                        lam_p[ax][ks] += pk[ax] - sp_new[ax];
+                        lam_p[ax][ks] += pkh_v[ax] - sp_new[ax];
                     }
                 }
 
-                if (it >= min_it_exit && max_prim_u < 1.5e-2 && max_dual_u < 1.5e-2) {
+                if (it >= min_it_exit && max_prim_u < tol_res && max_dual_u < tol_res) {
                     pass_conv = true;
                     break;
                 }

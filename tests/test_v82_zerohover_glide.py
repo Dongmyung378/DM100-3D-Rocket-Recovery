@@ -37,8 +37,8 @@ def test_v82_vehicle_and_preset_mass_budget() -> None:
 
     assert v_rtls.launch_mass_kg == pytest.approx(100_000.0, abs=1e-6)
     assert v_asds.launch_mass_kg == pytest.approx(100_000.0, abs=1e-6)
-    assert v_rtls.payload_mass_kg == pytest.approx(1_700.0, abs=1e-6)
-    assert v_asds.payload_mass_kg == pytest.approx(2_100.0, abs=1e-6)
+    assert v_rtls.upper_stage.payload_mass_kg == pytest.approx(1_700.0, abs=1e-6)
+    assert v_asds.upper_stage.payload_mass_kg == pytest.approx(2_100.0, abs=1e-6)
 
     for veh in (v_rtls, v_asds):
         assert veh.fins.installed_area_m2 == pytest.approx(4.80, abs=1e-9)
@@ -252,7 +252,7 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
 def test_v82_fc80_s2_blackout_angular_accel_gate() -> None:
     """Verify FC-80 S2-Blackout compound fault clears <=5.0 deg/s^2 under v8.2."""
     fc80_cases = build_fault_compound_80_suite()
-    s2_case = next(c for c in fc80_cases if c.name == "fc80-s2-blackout-01")
+    s2_case = next(c for c in fc80_cases if c.name == "fc80-s2-bo-cusum-rad-01")
     pv2 = replace(
         s2_case.physics_v2 or PhysicsV2Config.dm100r_v82(),
         use_crush_core_gear=True,

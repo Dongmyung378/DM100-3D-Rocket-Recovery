@@ -1758,8 +1758,9 @@ private:
             body.set_contact_solver_guard(in_contact_zone && block2_gear_on, dt);
         }
         // v8.2 T1.4 + T2.1A: Pure 6-DOF MuJoCo free-flight mjModel above 100 m with gear stowed
+        // (gated on use_3rate_avionics so legacy v1-v6.0 regression tests stay bit-exact)
         const bool use_ff =
-            (!on_pad) && (!in_contact_zone) && (p_c0[2] > 100.0) &&
+            flags.use_3rate_avionics && (!on_pad) && (!in_contact_zone) && (p_c0[2] > 100.0) &&
             (gear_extension <= 0.0) && (!struts_on) && (!flags.chopstick_catch_enabled);
         body.set_freeflight_mode(use_ff);
         body.set_contact_enabled(

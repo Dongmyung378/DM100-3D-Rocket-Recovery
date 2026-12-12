@@ -184,7 +184,8 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_h = max(self.cfg.vertical_align_alt_m, z_target_m + 12.0)
+        align_base = 22.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_h = max(align_base, z_target_m + (8.0 if self.cfg.use_v82_mode else 12.0))
         if h0_m <= align_h:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
         sol = self.last_valid_solution
@@ -266,28 +267,36 @@ class OnlineGfoldMpcAdmm3D:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         )
         alt_rel = float(pos0[2]) - oz_d
-        eff_max_tilt_deg = self.cfg.max_tilt_deg + 2.5 * _smoothstep(
-            (max(r_xy_0, r_stop_0) - 65.0) / 70.0
+        base_max_tilt_deg = 15.5 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
+        eff_max_tilt_deg = base_max_tilt_deg + (
+            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 40.0) / 55.0)
+            if self.cfg.use_v82_mode
+            else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 65.0) / 70.0)
         )
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
         emg_floor = 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
         alt_frac = (
-            _clamp((alt_rel - 34.0) / 52.0, 0.0, 1.0)
-            if moving_deck
-            else _clamp((alt_rel - 48.0) / 70.0, 0.0, 1.0)
+            _clamp((alt_rel - 18.0) / 48.0, 0.0, 1.0)
+            if self.cfg.use_v82_mode
+            else (
+                _clamp((alt_rel - 34.0) / 52.0, 0.0, 1.0)
+                if moving_deck
+                else _clamp((alt_rel - 48.0) / 70.0, 0.0, 1.0)
+            )
         )
+        final_tilt_eff = 2.0 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
         top_tilt_deg = max(3.0 + (eff_max_tilt_deg - 3.0) * alt_frac, emg_floor)
         mid_tilt_deg = min(max(4.8 if moving_deck else 3.5, 0.85 * emg_floor), top_tilt_deg)
         emg_kv_deg = (
-            max(self.cfg.final_tilt_deg, 0.55 * emg_floor)
-            if (emg_floor > 3.5 and alt_rel > 20.0)
-            else self.cfg.final_tilt_deg
+            max(final_tilt_eff, 0.55 * emg_floor)
+            if (emg_floor > 3.5 and alt_rel > (16.0 if self.cfg.use_v82_mode else 20.0))
+            else final_tilt_eff
         )
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
-                th_deg = emg_kv_deg if k < n else self.cfg.final_tilt_deg
+                th_deg = emg_kv_deg if k < n else final_tilt_eff
             else:
                 frac_rem = (k_vert - k) / max(k_vert, 1)
                 th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
@@ -331,9 +340,13 @@ class OnlineGfoldMpcAdmm3D:
         az1 = mv[n, :].copy()
         yz0 = self._cholesky_solve(l_z, az0)
         yz1 = self._cholesky_solve(l_z, az1)
-        s00 = float(np.dot(az0, yz0))
+        s00 = float(np.dot(az0, yz0)) + (
+            (5e-3 if relaxed else 1e-4) if self.cfg.use_v82_mode else 0.0
+        )
         s01 = float(np.dot(az0, yz1))
-        s11 = float(np.dot(az1, yz1))
+        s11 = float(np.dot(az1, yz1)) + (
+            (5e-3 if relaxed else 2e-4) if self.cfg.use_v82_mode else 0.0
+        )
         det_s = s00 * s11 - s01 * s01
         if abs(det_s) < 1e-18 or not isfinite(det_s):
             return None, 0, 1e9
@@ -352,8 +365,8 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            reg_p = 2e-2 if relaxed else 1e-5
-            reg_v = 1e-2 if relaxed else 1e-4
+            reg_p = tf2 / (140.0 if relaxed else 480.0)
+            reg_v = 0.04 if relaxed else 0.008
             sx00 = float(np.dot(az0, yxy0)) + reg_p
             sx01 = float(np.dot(az0, yxy1))
             sx11 = float(np.dot(az1, yxy1)) + reg_v
@@ -447,15 +460,17 @@ class OnlineGfoldMpcAdmm3D:
             a_max_k = np.array(a_max_list, dtype=np.float64)
             if self.cfg.use_v82_mode:
                 max_it_pass = (
-                    max(self.cfg.admm_iters_pass0, 60)
+                    max(self.cfg.admm_iters_pass0, 70)
                     if pass_idx == 0
-                    else max(self.cfg.admm_iters_pass1, 55)
+                    else max(self.cfg.admm_iters_pass1, 65)
                 )
             else:
                 max_it_pass = (
                     self.cfg.admm_iters_pass0 if pass_idx == 0 else self.cfg.admm_iters_pass1
                 )
-            min_it_exit = 10 if self.cfg.use_v82_mode else 12
+            min_it_exit = 8 if self.cfg.use_v82_mode else 12
+            alpha_or = 1.65 if self.cfg.use_v82_mode else 1.0
+            tol_res = 2.0e-2 if self.cfg.use_v82_mode else 1.5e-2
             pass_conv = False
             for it in range(max_it_pass):
                 total_iters += 1
@@ -503,10 +518,13 @@ class OnlineGfoldMpcAdmm3D:
                     ax_nx, ax_ny, ax_nz = (
                         (nx_h, ny_h, nz_h) if (moving_deck and k >= k_vert) else (0.0, 0.0, 1.0)
                     )
+                    uh0 = alpha_or * float(u[0, k]) + (1.0 - alpha_or) * float(w[0, k])
+                    uh1 = alpha_or * float(u[1, k]) + (1.0 - alpha_or) * float(w[1, k])
+                    uh2 = alpha_or * float(u[2, k]) + (1.0 - alpha_or) * float(w[2, k])
                     w_new = self._project_thrust_cone(
-                        float(u[0, k] + lam_u[0, k]),
-                        float(u[1, k] + lam_u[1, k]),
-                        float(u[2, k] + lam_u[2, k]),
+                        uh0 + float(lam_u[0, k]),
+                        uh1 + float(lam_u[1, k]),
+                        uh2 + float(lam_u[2, k]),
                         float(a_min_k[k]),
                         float(a_max_k[k]),
                         float(theta_lim[k]),
@@ -514,15 +532,16 @@ class OnlineGfoldMpcAdmm3D:
                         ax_ny,
                         ax_nz,
                     )
+                    u_hat_v = (uh0, uh1, uh2)
                     for ax in range(3):
                         dw = abs(w_new[ax] - float(w[ax, k]))
                         if dw > max_dual_u:
                             max_dual_u = dw
                         w[ax, k] = w_new[ax]
-                        ru = float(u[ax, k]) - w_new[ax]
-                        if abs(ru) > max_prim_u:
-                            max_prim_u = abs(ru)
-                        lam_u[ax, k] += ru
+                        ru_true = abs(float(u[ax, k]) - w_new[ax])
+                        if ru_true > max_prim_u:
+                            max_prim_u = ru_true
+                        lam_u[ax, k] += u_hat_v[ax] - w_new[ax]
 
                 for k in range(1, n):
                     pk0 = float(p_free[0, k])
@@ -533,20 +552,23 @@ class OnlineGfoldMpcAdmm3D:
                         pk0 += mp_kj * float(u[0, j])
                         pk1 += mp_kj * float(u[1, j])
                         pk2 += mp_kj * float(u[2, j])
+                    pkh0 = alpha_or * pk0 + (1.0 - alpha_or) * float(s_p[0, k])
+                    pkh1 = alpha_or * pk1 + (1.0 - alpha_or) * float(s_p[1, k])
+                    pkh2 = alpha_or * pk2 + (1.0 - alpha_or) * float(s_p[2, k])
                     sp_new = self._project_glideslope_cone(
-                        pk0 + float(lam_p[0, k]),
-                        pk1 + float(lam_p[1, k]),
-                        pk2 + float(lam_p[2, k]),
+                        pkh0 + float(lam_p[0, k]),
+                        pkh1 + float(lam_p[1, k]),
+                        pkh2 + float(lam_p[2, k]),
                         z_targ_abs,
                         tan_gs,
                         self.cfg.pad_margin_m,
                     )
                     s_p[0, k], s_p[1, k], s_p[2, k] = sp_new
-                    lam_p[0, k] += pk0 - sp_new[0]
-                    lam_p[1, k] += pk1 - sp_new[1]
-                    lam_p[2, k] += pk2 - sp_new[2]
+                    lam_p[0, k] += pkh0 - sp_new[0]
+                    lam_p[1, k] += pkh1 - sp_new[1]
+                    lam_p[2, k] += pkh2 - sp_new[2]
 
-                if it >= min_it_exit and max_prim_u < 1.5e-2 and max_dual_u < 1.5e-2:
+                if it >= min_it_exit and max_prim_u < tol_res and max_dual_u < tol_res:
                     pass_conv = True
                     break
             if pass_idx == 1:

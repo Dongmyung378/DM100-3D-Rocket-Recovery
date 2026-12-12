@@ -1612,8 +1612,10 @@ class MuJoCoPlant3D:
         if self.config.gnc_v2.use_v65_numerical_hardening:
             self.body.set_contact_solver_guard(in_contact_zone and block2_gear_on, dt)
         # v8.2 T1.4 + T2.1A: Pure 6-DOF MuJoCo free-flight mjModel above 100 m with gear stowed
+        # (gated on use_3rate_avionics so legacy v1-v6.0 regression tests stay bit-exact)
         use_ff = (
-            (not self.on_pad)
+            self.config.gnc_v2.use_3rate_avionics
+            and (not self.on_pad)
             and (not in_contact_zone)
             and (float(p_c0[2]) > 100.0)
             and (self.gear_extension <= 0.0)

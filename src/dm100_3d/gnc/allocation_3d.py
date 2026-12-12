@@ -394,7 +394,11 @@ class PriorityControlAllocator3D:
                 fin_tau_for_rcs = t_ref + b_fin @ (u_mid - u_ref)
             else:
                 fin_tau_for_rcs = fin_tau
-        elif f_gain > 1.0 or inp.fin_axis_eff_nm_per_rad is not None:
+        elif (
+            f_gain > 1.0
+            or inp.fin_axis_eff_nm_per_rad is not None
+            or inp.fin_jacobian_3x4 is not None
+        ):
             if inp.fin_zero_torque_body_nm is not None and inp.fin_axis_eff_nm_per_rad is not None:
                 tau0 = np.asarray(inp.fin_zero_torque_body_nm, dtype=np.float64)
                 eff_yaw, eff_pitch, eff_roll = inp.fin_axis_eff_nm_per_rad
