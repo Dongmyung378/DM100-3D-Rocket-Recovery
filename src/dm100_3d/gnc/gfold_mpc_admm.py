@@ -186,8 +186,8 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_base = 24.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
-        align_h = max(align_base, z_target_m + 12.0)
+        align_base = 34.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_h = max(align_base, z_target_m + (14.0 if self.cfg.use_v82_mode else 12.0))
         if h0_m <= align_h:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
         sol = self.last_valid_solution
@@ -318,15 +318,31 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         theta_lim = np.zeros(m, dtype=np.float64)
-        for k in range(m):
-            if k >= k_vert:
-                th_deg = emg_kv_deg if k < n else final_tilt_eff
-            else:
-                frac_rem = (k_vert - k) / max(k_vert, 1)
-                th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
-            theta_lim[k] = radians(th_deg)
+        if self.cfg.use_v82_mode:
+            top_v82 = (13.0 if moving_deck else 12.5) + 2.5 * _smoothstep(
+                (max(r_xy_0, r_stop_0) - 45.0) / 60.0
+            )
+            ft_v82 = 1.9
+            dh_v82 = max(0.0, alt_rel - z_target_m)
+            for k in range(m):
+                s_k = float(k) / float(n)
+                h_k = z_target_m + dh_v82 * ((1.0 - s_k) ** 1.85)
+                w_mid = _smoothstep((h_k - 8.0) / 24.0)
+                w_hi = _smoothstep((h_k - 14.0) / 68.0)
+                th_nom = ft_v82 + 1.3 * w_mid + max(0.0, top_v82 - ft_v82 - 1.3) * w_hi
+                th_emg = ft_v82 + 5.5 * emg_s * _smoothstep((h_k - 14.0) / 22.0)
+                th_deg = ft_v82 if k == n else max(th_nom, th_emg)
+                theta_lim[k] = radians(th_deg)
+        else:
+            for k in range(m):
+                if k >= k_vert:
+                    th_deg = emg_kv_deg if k < n else final_tilt_eff
+                else:
+                    frac_rem = (k_vert - k) / max(k_vert, 1)
+                    th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
+                theta_lim[k] = radians(th_deg)
 
-        rho_u = _clamp(24.0 + 1.5 * tf, 24.0, 56.0) if self.cfg.use_v82_mode else self.cfg.rho_u
+        rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
@@ -398,8 +414,8 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            reg_p = tf2 / (400.0 if relaxed else 1_500.0)
-            reg_v = 0.010 if relaxed else 0.0014
+            reg_p = tf2 / (350.0 if relaxed else 1_200.0)
+            reg_v = 0.011 if relaxed else 0.0016
             sx00 = float(np.dot(az0, yxy0)) + reg_p
             sx01 = float(np.dot(az0, yxy1))
             sx11 = float(np.dot(az1, yxy1)) + reg_v

@@ -419,8 +419,8 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_base = cfg.use_v82_mode ? 24.0 : cfg.vertical_align_alt_m;
-        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 12.0 : 12.0));
+        const double align_base = cfg.use_v82_mode ? 34.0 : cfg.vertical_align_alt_m;
+        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 14.0 : 12.0));
         if (h0_m <= align_h) {
             return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
         }
@@ -641,24 +641,47 @@ private:
                        : final_tilt_eff);
 
         VecM theta_lim_rad{};
-        for (int k = 0; k < kM; ++k) {
-            const double th_deg =
-                (k >= k_vert)
-                    ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
-                    : (mid_tilt_deg +
-                       (top_tilt_deg - mid_tilt_deg) *
-                           std::pow(
-                               static_cast<double>(k_vert - k) /
-                                   static_cast<double>(std::max(k_vert, 1)),
-                               0.75
-                           ));
-            theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
+        if (cfg.use_v82_mode) {
+            // v8.2 Bellman time-consistent smooth altitude tilt schedule:
+            // eliminates receding-horizon k_vert cliff (9 -> 0) so ADMM never
+            // over-accelerates expecting braking tilt that vanishes at low altitude.
+            const double top_v82 =
+                (req.moving_deck ? 13.0 : 12.5) +
+                2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 45.0) / 60.0);
+            const double ft_v82 = 1.9;
+            const double dh_v82 = std::max(0.0, alt_rel - req.z_target_m);
+            for (int k = 0; k < kM; ++k) {
+                const double s_k = static_cast<double>(k) / static_cast<double>(kN);
+                const double h_k = req.z_target_m + dh_v82 * std::pow(1.0 - s_k, 1.85);
+                const double w_mid = smoothstep((h_k - 8.0) / 24.0);
+                const double w_hi = smoothstep((h_k - 14.0) / 68.0);
+                const double th_nom =
+                    ft_v82 + 1.3 * w_mid + std::max(0.0, top_v82 - ft_v82 - 1.3) * w_hi;
+                const double th_emg =
+                    ft_v82 + 5.5 * emg_s * smoothstep((h_k - 14.0) / 22.0);
+                const double th_deg = (k == kN) ? ft_v82 : std::max(th_nom, th_emg);
+                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
+            }
+        } else {
+            for (int k = 0; k < kM; ++k) {
+                const double th_deg =
+                    (k >= k_vert)
+                        ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
+                        : (mid_tilt_deg +
+                           (top_tilt_deg - mid_tilt_deg) *
+                               std::pow(
+                                   static_cast<double>(k_vert - k) /
+                                       static_cast<double>(std::max(k_vert, 1)),
+                                   0.75
+                               ));
+                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
+            }
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
         // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
-            cfg.use_v82_mode ? clamp_val(24.0 + 1.5 * tf, 24.0, 56.0) : cfg.rho_u;
+            cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
@@ -743,8 +766,8 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 400.0 : 1'500.0);
-            const double reg_v = relaxed ? 0.010 : 0.0014;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 1'200.0);
+            const double reg_v = relaxed ? 0.011 : 0.0016;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += az0[i] * yxy0[i];
