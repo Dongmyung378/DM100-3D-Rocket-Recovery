@@ -72,7 +72,7 @@ except ImportError:
     class _FallbackEnv:
         metadata: dict[str, Any] = {}
 
-    _GymBox = _FallbackBox  # type: ignore[assignment]
+    _GymBox = _FallbackBox
     _EnvBase = _FallbackEnv
     _HAS_GYMNASIUM = False
 

@@ -65,6 +65,7 @@ jobs:
 
       - name: Install clang-tidy, clang/llvm-cov, and cmake
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang clang-tidy llvm cmake ninja-build
 

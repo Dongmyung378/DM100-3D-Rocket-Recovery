@@ -141,22 +141,27 @@ def main_eval(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out-dir", type=Path, default=Path("artifacts/eval_cli"))
     args, extra = ap.parse_known_args(argv)
-    from scripts.evaluate_3d import main as suite_main  # type: ignore[import-not-found]
+    from scripts.evaluate_3d import main as suite_main
 
-    return int(
-        suite_main(
-            [
-                "--suite",
-                args.suite,
-                "--workers",
-                str(args.workers),
-                "--out-dir",
-                str(args.out_dir),
-                *extra,
-            ]
-        )
-        or 0
-    )
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    eval_argv = [
+        "evaluate_3d.py",
+        "--suite",
+        str(args.suite),
+        "--workers",
+        str(args.workers),
+        "--out-json",
+        str(out_dir / f"results_{args.suite}.json"),
+        *extra,
+    ]
+    prev_argv = sys.argv
+    try:
+        sys.argv = eval_argv
+        suite_main()
+    finally:
+        sys.argv = prev_argv
+    return 0
 
 
 def main_bench(argv: list[str] | None = None) -> int:
