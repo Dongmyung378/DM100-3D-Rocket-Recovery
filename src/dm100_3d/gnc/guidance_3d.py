@@ -7378,7 +7378,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide:
                     t_k_gl, _, _ = self.forecast_atmo.at(est.pos_enu_m[2])
                     mach_gl = float(np.linalg.norm(v_air)) / sqrt(1.4 * R_AIR * max(t_k_gl, 150.0))
-                    dm_gl = (mach_gl - 1.06) / 0.24
+                    dm_gl = (mach_gl - 1.06) / 0.28
                     w_trans_gl = exp(-(dm_gl * dm_gl)) * _smoothstep((q_pa - 6_000.0) / 3_000.0)
                     r_safe_v82 = (
                         0.0
@@ -7399,7 +7399,7 @@ class RtlsController3D:
                         1.0 - 0.92 * w_trans_gl
                     )
                     qa_num_v82 = (
-                        (82.0 - 24.0 * w_sup) if self._asds_mode_active else (92.0 - 16.0 * w_sup)
+                        (76.0 - 24.0 * w_sup) if self._asds_mode_active else (92.0 - 16.0 * w_sup)
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     if alpha_env > 6.0:

@@ -1937,7 +1937,7 @@ public:
                     // q*alpha <= 98 kPa*deg for aa <= 5.0 deg/s^2 with 1.20 m^2 fins.
                     const double t_k_gl = forecast_atmo->at(est.pos_enu_m[2])[0];
                     mach_gl = norm3(v_air) / std::sqrt(1.4 * kRAir * std::max(t_k_gl, 150.0));
-                    const double dm_gl = (mach_gl - 1.06) / 0.24;
+                    const double dm_gl = (mach_gl - 1.06) / 0.28;
                     w_trans_gl =
                         std::exp(-(dm_gl * dm_gl)) * smoothstep((q_pa - 6'000.0) / 3'000.0);
                     const double r_safe_v82 =
@@ -1954,7 +1954,7 @@ public:
                     double alpha_env =
                         ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (1.0 - 0.92 * w_trans_gl);
                     const double qa_num_v82 =
-                        asds_mode_active_ ? (82.0 - 24.0 * w_sup) : (92.0 - 16.0 * w_sup);
+                        asds_mode_active_ ? (76.0 - 24.0 * w_sup) : (92.0 - 16.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
