@@ -4009,10 +4009,8 @@ class RtlsController3D:
             # strong opposing wind shear.
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
-            z_lead_mpc = h_vref
-            vz_lead_mpc = est.vel_enu_m_s[2]
             allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
-            mpc_gate_h_min = 13.0 if self.gnc_v2.use_v82_zerohover_glide else 12.0
+            mpc_gate_h_min = 14.0 if self.gnc_v2.use_v82_zerohover_glide else 12.0
             if (
                 allow_online_mpc
                 and (not self.in_vertical_body)
@@ -4021,10 +4019,8 @@ class RtlsController3D:
                 and h_vref > mpc_gate_h_min
             ):
                 v_xy_lead_now = hypot(v_rel_xy[0], v_rel_xy[1])
-                z_tgt_v82 = 6.0
-                v_tgt_v82 = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82)
                 lead_floor = (
-                    (0.38 + 0.47 * _smoothstep((h_vref - 15.0) / 45.0))
+                    (0.35 + 0.48 * _smoothstep((h_vref - 15.0) / 45.0))
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         0.65 + 0.35 * _smoothstep((v_xy_lead_now - 3.5) / 4.5)
@@ -4036,10 +4032,8 @@ class RtlsController3D:
                     1.0, max(lead_floor, (h_vref - 20.0) / 60.0)
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    t_go_lead_v82 = (
-                        2.0 * max(h_vref - z_tgt_v82, 1.0) / max(vz_down + v_tgt_v82, 1.0)
-                    )
-                    tau_lead_mpc = min(tau_lead_mpc, 0.45 * t_go_lead_v82)
+                    t_go_lead_v82 = 2.0 * max(h_vref, 1.0) / max(vz_down + v_td, 1.0)
+                    tau_lead_mpc = min(tau_lead_mpc, 0.38 * t_go_lead_v82)
                 # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
                 # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
                 dt_mid = min(0.70, 0.40 * tau_lead_mpc)
@@ -4067,24 +4061,6 @@ class RtlsController3D:
                     est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead_mpc,
                     est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead_mpc,
                 )
-                if self.gnc_v2.use_v82_zerohover_glide:
-                    a_now_z = (
-                        a_t_sm
-                        - g_loc
-                        + float(aero_f[2]) / mass
-                        + float(self._land_bz_smooth)
-                        + float(a_cor[2])
-                    )
-                    z_lead_mpc = max(
-                        z_tgt_v82 + 2.0,
-                        h_vref
-                        + est.vel_enu_m_s[2] * tau_lead_mpc
-                        + 0.5 * a_now_z * (tau_lead_mpc * tau_lead_mpc),
-                    )
-                    vz_lead_mpc = min(-1.0, est.vel_enu_m_s[2] + a_now_z * tau_lead_mpc)
-                else:
-                    z_lead_mpc = h_vref
-                    vz_lead_mpc = min(est.vel_enu_m_s[2], -0.5)
                 # 2 Hz online N=12 log-mass GFOLD MPC targeting Vertical Body handoff (h=30 m);
                 # when a severe EO/blackout leaves r_xy >= 4.0 m at h=40 m, keep MPC active down
                 # to h=22 m (z_tgt=15 m) so terminal centering finishes smoothly inside MPC
@@ -4096,8 +4072,8 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    mpc_min_h = 13.0
-                    if h_vref <= 13.0:
+                    mpc_min_h = 14.0
+                    if h_vref <= 14.0:
                         self._mpc_terminal_latched = True
                 elif self.vehicle.use_v50_full_thermo_tvc:
                     h_lat_v5 = 22.0 if self._asds_mode_active else 18.0
@@ -4156,13 +4132,13 @@ class RtlsController3D:
                         dtype=np.float64,
                     )
                     if self.gnc_v2.use_v82_zerohover_glide:
-                        z_tgt_mpc = z_tgt_v82
+                        z_tgt_mpc = 0.0
                     elif self.gnc_v2.use_block2_margin_hardening:
                         z_tgt_mpc = 24.0 if h_vref > 40.0 else max(8.0, h_vref - 14.0)
                     else:
                         z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
                     if self.gnc_v2.use_v82_zerohover_glide:
-                        v_tgt_raw = v_tgt_v82
+                        v_tgt_raw = v_td
                     elif use_v51_hiwind_rtls:
                         v_tgt_raw = sqrt(
                             v_td * v_td
@@ -4183,40 +4159,35 @@ class RtlsController3D:
                             v_tgt_sq_m = v_top_sq_b + 2.0 * a_hi * (z_tgt_mpc - h_shape)
                         v_tgt_raw = sqrt(max(v_td * v_td, v_tgt_sq_m))
                     v_tgt_mpc = (
-                        v_tgt_v82
+                        v_td
                         if self.gnc_v2.use_v82_zerohover_glide
                         else min(v_tgt_raw, max(2.5, vz_down + 1.0))
+                    )
+                    a_kin_v82 = max(
+                        a_vb_nom_v82,
+                        (vz_down * vz_down - v_td * v_td) / (2.0 * max(h_vref, 4.0)),
                     )
                     # Cap MPC planned thrust at smooth 1-engine tracking envelope (~72% max)
                     # so GFOLD avoids cliff-dive bang-bang & leaves ample tracking headroom.
                     t_max_mpc = (
-                        t_max_1
+                        min(
+                            t_max_1,
+                            max(t_min_1 + 35_000.0, mass * (g_loc + a_kin_v82 + 2.0)),
+                        )
                         if self.gnc_v2.use_v82_zerohover_glide
                         else max(
                             t_min_1 + 25_000.0,
                             min(t_max_1, mass * (g_loc + a_hi + 1.0)),
                         )
                     )
-                    z0_req = z_lead_mpc if self.gnc_v2.use_v82_zerohover_glide else h_vref
-                    vz0_req = (
-                        vz_lead_mpc
-                        if self.gnc_v2.use_v82_zerohover_glide
-                        else min(est.vel_enu_m_s[2], -0.5)
-                    )
                     if self._asds_mode_active and self.wave_predictor is not None:
-                        h_kin_m = z_lead_mpc if self.gnc_v2.use_v82_zerohover_glide else h_vref
-                        vz_kin_m = (
-                            vz_lead_mpc
-                            if self.gnc_v2.use_v82_zerohover_glide
-                            else est.vel_enu_m_s[2]
-                        )
                         t_kin_m = (
                             2.0
-                            * max(h_kin_m - z_tgt_mpc, 1.0)
-                            / (max(-vz_kin_m, 0.5) + max(v_tgt_mpc, 0.2))
+                            * max(h_vref - z_tgt_mpc, 1.0)
+                            / (max(-est.vel_enu_m_s[2], 0.5) + max(v_tgt_mpc, 0.2))
                         )
                         t_vb_est = (
-                            (tau_lead_mpc + 2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td))
+                            0.0
                             if self.gnc_v2.use_v82_zerohover_glide
                             else (2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td))
                         )
@@ -4271,11 +4242,11 @@ class RtlsController3D:
                         )
                         mpc_sol = self.online_mpc.solve(
                             time_s=est.time_s,
-                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], z0_req + p_d[2]),
+                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref + p_d[2]),
                             vel0_enu_m_s=(
                                 v_lead_mpc[0],
                                 v_lead_mpc[1],
-                                vz0_req,
+                                min(est.vel_enu_m_s[2], -0.5),
                             ),
                             mass0_kg=mass,
                             dry_mass_kg=self.vehicle.booster_dry_mass_kg,
@@ -4304,11 +4275,11 @@ class RtlsController3D:
                     else:
                         mpc_sol = self.online_mpc.solve(
                             time_s=est.time_s,
-                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], z0_req),
+                            pos0_enu_m=(p_lead_mpc[0], p_lead_mpc[1], h_vref),
                             vel0_enu_m_s=(
                                 v_lead_mpc[0],
                                 v_lead_mpc[1],
-                                vz0_req,
+                                min(est.vel_enu_m_s[2], -0.5),
                             ),
                             mass0_kg=mass,
                             dry_mass_kg=self.vehicle.booster_dry_mass_kg,
@@ -4353,9 +4324,9 @@ class RtlsController3D:
                 # keeps MPC smoothly active down to h=14 m whenever r_xy or stopping distance > 4 m.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    vb_trigger = (h_vref <= 13.0) or (
+                    vb_trigger = (h_vref <= 14.0) or (
                         (mpc_ref is None)
-                        and h_vref <= 19.0
+                        and h_vref <= 20.0
                         and r_xy_now < 1.80
                         and tilt_now_deg < 3.0
                     )
@@ -4803,7 +4774,11 @@ class RtlsController3D:
                 )
                 vb_cap_deg = (
                     (
-                        2.65
+                        (
+                            2.20 + 0.45 * _smoothstep((h_vref - 2.0) / 5.0)
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else 2.65
+                        )
                         if self._asds_mode_active
                         else (
                             2.15 + 0.45 * _smoothstep((h_vref - 2.5) / 5.5)
@@ -5101,16 +5076,10 @@ class RtlsController3D:
             a_xy_mpc = a_ref[0:2] + 0.35 * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
-            z_fb_mpc = (
-                (z_lead_mpc + p_d[2]) if self.gnc_v2.use_v82_zerohover_glide else (h_vref + p_d[2])
-            )
-            vz_fb_mpc = (
-                vz_lead_mpc if self.gnc_v2.use_v82_zerohover_glide else est.vel_enu_m_s[2]
-            )
             u_z_mpc = (
                 float(a_ref[2])
-                + 0.45 * (float(p_ref[2]) - z_fb_mpc)
-                + 1.35 * (float(v_ref[2]) - vz_fb_mpc)
+                + 0.45 * (float(p_ref[2]) - (h_vref + p_d[2]))
+                + 1.35 * (float(v_ref[2]) - est.vel_enu_m_s[2])
                 - float(a_cor[2])
             )
             u_z = u_z_mpc
@@ -7398,7 +7367,7 @@ class RtlsController3D:
                         else (1.0 - _smoothstep((r_abs_gl0 - 1.4) / 1.2))
                         * (1.0 - _smoothstep((r_om_gl0 - 0.9) / 0.8))
                     )
-                    alpha_sub_base = 13.8 if self._asds_mode_active else 14.5
+                    alpha_sub_base = 13.0 if self._asds_mode_active else 14.5
                     alpha_sub = alpha_sub_base * (
                         1.0 - 0.34 * _smoothstep((q_pa - 8_800.0) / 3_600.0)
                     )
@@ -7410,7 +7379,10 @@ class RtlsController3D:
                     alpha_env = ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (
                         1.0 - 0.92 * w_trans_gl
                     )
-                    alpha_qa = (106.0 - 22.0 * w_sup) / max(q_pa * 1e-3, 1.0)
+                    qa_num_v82 = (
+                        (94.0 - 16.0 * w_sup) if self._asds_mode_active else (106.0 - 22.0 * w_sup)
+                    )
+                    alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     if alpha_env > 6.0:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82
                     q_cap = min(hi_z_cap, alpha_env, alpha_qa, 15.0)
