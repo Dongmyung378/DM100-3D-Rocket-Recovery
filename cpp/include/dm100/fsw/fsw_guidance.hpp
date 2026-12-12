@@ -3734,9 +3734,22 @@ private:
         const bool is_polar_kick =
             vehicle.use_v50_full_thermo_tvc && gnc_v2.use_v70_ground_vortex_ff &&
             std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
-        const double kick_floor_deg = is_polar_kick ? 6.2 : 3.5;
-        const double kick_deg =
-            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr), kick_floor_deg, 9.5);
+        double kick_deg = 0.0;
+        if (is_polar_kick) {
+            const Vec3 w10k = forecast_wind->at(10'000.0, 0.0);
+            const double w10_dr = has_custom_az ? (w10k[0] * u_dr_x + w10k[1] * u_dr_y) : w10k[0];
+            // DOLILU Polar SSO tailwind pitchover lead: offsets zero-AoA Max-Q tailwind
+            // steepening without pushing headwind flights flatter (preserves S1 RTLS margin).
+            const double dolilu_lead_deg =
+                0.10 * std::max(0.0, w10_dr) + 0.16 * std::max(0.0, w1_dr);
+            kick_deg = clamp_val(
+                s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_lead_deg,
+                5.8,
+                11.0
+            );
+        } else {
+            kick_deg = clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr), 3.5, 9.5);
+        }
         const double kick_y_deg = clamp_val(0.16 * (0.65 * w1_cr + 0.35 * w4_cr), -3.0, 3.0);
         const double t_asc =
             (gnc_v2.use_hold_down_sequencer && has_liftoff_time_)

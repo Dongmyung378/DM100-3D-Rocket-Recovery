@@ -2412,10 +2412,19 @@ class RtlsController3D:
             and self.gnc_v2.use_v70_ground_vortex_ff
             and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
         )
-        kick_floor_deg = 6.2 if is_polar_kick else 3.5
-        kick_deg = max(
-            kick_floor_deg, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr))
-        )
+        if is_polar_kick:
+            wx_10k, wy_10k, _ = self.forecast_wind.at(10_000.0, 0.0)
+            w10_dr = wx_10k * u_dr_x + wy_10k * u_dr_y if has_custom_az else wx_10k
+            dolilu_lead_deg = 0.10 * max(0.0, w10_dr) + 0.16 * max(0.0, w1_dr)
+            kick_deg = max(
+                5.8,
+                min(
+                    11.0,
+                    s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_lead_deg,
+                ),
+            )
+        else:
+            kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr)))
         kick_y_deg = max(-3.0, min(3.0, 0.16 * (0.65 * w1_cr + 0.35 * w4_cr)))
         t_asc = (
             max(0.0, est.time_s - self._liftoff_time_s)
