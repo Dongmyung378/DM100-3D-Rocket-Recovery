@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from math import acos, cos, degrees, exp, hypot, isfinite, log, pi, radians, sin, sqrt
+from math import acos, cos, degrees, exp, floor, hypot, isfinite, log, pi, radians, sin, sqrt
 from typing import Any
 
 import numpy as np
@@ -1594,13 +1594,30 @@ class MuJoCoPlant3D:
             if (in_contact_zone or block2_gear_on)
             else self.config.integration_dt_s
         )
-        if self.config.gnc_v2.use_3rate_avionics and sub_dt > 0.004:
-            # 4 ms plant sub-step (5x per 20 ms): exact 2x 500 Hz IMU/flex & 3x 200 Hz inner loop
-            sub_dt = 0.004
+        if self.config.gnc_v2.use_3rate_avionics and sub_dt > 0.005:
+            # v8.2 T2.4: 5 ms plant sub-step (4x per 20 ms): exact 200 Hz inner loop (zero jitter)
+            # + exact {2,3,2,3} = 10x 500 Hz IMU/flex accumulator
+            sub_dt = 0.005
         n_sub = max(1, int(round(duration_s / sub_dt)))
         dt = duration_s / n_sub
         if self.config.gnc_v2.use_v65_numerical_hardening:
             self.body.set_contact_solver_guard(in_contact_zone and block2_gear_on, dt)
+        # v8.2 T1.4 + T2.1A: Pure 6-DOF MuJoCo free-flight mjModel above 100 m with gear stowed
+        use_ff = (
+            (not self.on_pad)
+            and (not in_contact_zone)
+            and (float(p_c0[2]) > 100.0)
+            and (self.gear_extension <= 0.0)
+            and (not struts_on)
+            and (not pv2.chopstick_catch_enabled)
+        )
+        self.body.set_freeflight_mode(use_ff)
+        self.body.set_contact_enabled(
+            self.on_pad
+            or in_contact_zone
+            or (float(p_c0[2]) <= 100.0)
+            or pv2.chopstick_catch_enabled
+        )
 
         # Dynamic mass/COM/3-axis inertia update via scratch MjData (50 Hz in v6.0, 10 Hz legacy)
         dist = self.scenario.disturbances
@@ -1657,7 +1674,11 @@ class MuJoCoPlant3D:
 
         last_ft = None
         inner_acc_s = 0.0
+        imu_flex_acc_s = 0.0
         for sub_i in range(n_sub):
+            imu_flex_acc_s += dt
+            n_500hz = max(1, int(floor((imu_flex_acc_s + 1e-9) / 0.002)))
+            imu_flex_acc_s -= 0.002 * n_500hz
             # B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
             if self.config.gnc_v2.use_3rate_avionics and inner_controller is not None and sub_i > 0:
                 inner_acc_s += dt
@@ -2160,8 +2181,8 @@ class MuJoCoPlant3D:
                         abs(float(self.fin_deflection[2])),
                         abs(float(self.fin_deflection[3])),
                     )
-                    if self.config.gnc_v2.use_v65_numerical_hardening:
-                        # L15.4: 2-substep midpoint thermal ODE refinement
+                    if self.config.gnc_v2.use_v65_numerical_hardening and dt > 0.005 + 1e-9:
+                        # L15.4: 2-substep midpoint thermal ODE refinement when dt > 5 ms
                         self._tps_5zone.step(
                             0.5 * dt,
                             ft.heat_flux_w_m2,
@@ -2374,9 +2395,10 @@ class MuJoCoPlant3D:
                     buffet_torque_body_xy_nm=flex_buf_xy,
                     settings=self.flex_settings,
                     slosh_force_body_xy_n=flex_slosh_xy,
+                    n_sub_override=n_500hz,
                 )
                 self.flex_state = flex_samples[-1].state
-                if self.vehicle.use_v60_core_physics:
+                if self.vehicle.use_v60_core_physics and (sub_i == n_sub - 1):
                     p_ull_eff = (
                         min(self._auto_press.p_lox_pa, self._auto_press.p_ch4_pa)
                         if (self.config.gnc_v2.use_v65_thermo_prop and pv2.dual_tank_slosh)
@@ -2853,9 +2875,8 @@ class MuJoCoPlant3D:
                         self._plant_liftoff_time_s = self.time_s
                 else:
                     if self.sensors_v2 is not None:
-                        n_imu = max(1, int(round(dt / 0.002)))
                         pad_acc = np.array([0.0, 0.0, g_pad], dtype=np.float64)
-                        for _ in range(n_imu):
+                        for _ in range(n_500hz):
                             self.sensors_v2.step_imu_500hz(
                                 omega_true_body_rad_s=(0.0, 0.0, 0.0),
                                 accel_true_body_m_s2=pad_acc,
@@ -2891,11 +2912,10 @@ class MuJoCoPlant3D:
                         thrust_ratio=self.engine_throttle,
                     )
                 else:
-                    n_imu = max(1, int(round(dt / 0.002)))
                     self.sensors_v2.step_imu_500hz_batch(
                         omega_true_body_rad_s=om_b,
                         accel_true_body_m_s2=a_imu_b,
-                        n_steps=n_imu,
+                        n_steps=n_500hz,
                         thrust_ratio=self.engine_throttle,
                     )
 
@@ -3703,6 +3723,7 @@ class MuJoCoPlant3D:
             self._next_replay_s += self._replay_dt_s
 
     def summary(self) -> dict:
+        self.body.set_freeflight_mode(False)
         s = self.vehicle.safety
         gear = self.vehicle.landing_gear
         eps = 1e-6
@@ -4338,6 +4359,7 @@ def run_flight_3d(
                 dt_ctrl,
                 inner_controller=(ctrl if isinstance(ctrl, RtlsController3D) else None),
             )
+        plant.body.set_freeflight_mode(False)
 
     summary = plant.summary()
     diag = ctrl.diagnostics()

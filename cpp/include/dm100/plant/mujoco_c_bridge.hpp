@@ -216,6 +216,18 @@ public:
     mjModel* m{nullptr};
     mjData* d{nullptr};
     mjData* const_d{nullptr};
+    // v8.2 T2.1A: Pure 6-DOF MuJoCo free-flight mjModel/mjData (`nq=7, nv=6, nefc=0, ngeom=0`)
+    mjModel* full_m{nullptr};
+    mjData* full_d{nullptr};
+    mjData* full_const_d{nullptr};
+    int full_booster_bid{1};
+    int full_booster_qpos_adr{0};
+    int full_booster_dof_adr{0};
+    mjModel* ff_m{nullptr};
+    mjData* ff_d{nullptr};
+    mjData* ff_const_d{nullptr};
+    int ff_booster_bid{1};
+    bool using_ff{false};
     abi::VehicleConfigCpp vehicle{};
 
     int booster_bid{1};
@@ -292,6 +304,25 @@ public:
         if (!m || !d || !const_d) {
             throw std::invalid_argument("Null MuJoCo mjModel/mjData pointer address");
         }
+        full_m = m;
+        full_d = d;
+        full_const_d = const_d;
+        using_ff = false;
+    }
+
+    void bind_freeflight(
+        std::uintptr_t ff_model_addr,
+        std::uintptr_t ff_data_addr,
+        std::uintptr_t ff_const_data_addr,
+        int ff_bid
+    ) {
+        ff_m = reinterpret_cast<mjModel*>(ff_model_addr);
+        ff_d = reinterpret_cast<mjData*>(ff_data_addr);
+        ff_const_d = reinterpret_cast<mjData*>(ff_const_data_addr);
+        ff_booster_bid = ff_bid;
+        if (!ff_m || !ff_d || !ff_const_d) {
+            throw std::invalid_argument("Null free-flight MuJoCo mjModel/mjData pointer address");
+        }
     }
 
     inline void get_com_state(Vec3& p_com, Vec3& v_com, Vec4& q, Vec3& omega_b) const noexcept {
@@ -312,6 +343,7 @@ public:
     inline void sync_kinematic_fins(
         const Vec4& fin_deflection_rad, const Vec4& fin_rates_rad_s = {0.0, 0.0, 0.0, 0.0}
     ) noexcept {
+        if (using_ff) return;
         for (int i = 0; i < 4; ++i) {
             d->qpos[fin_qpos_adrs[i]] = fin_deflection_rad[i];
             d->qvel[fin_dof_adrs[i]] = fin_rates_rad_s[i];
@@ -319,6 +351,7 @@ public:
     }
 
     inline void lock_stowed_legs() noexcept {
+        if (using_ff) return;
         if (!struts_active) {
             for (int i = 0; i < 4; ++i) {
                 d->qpos[leg_qpos_adrs[i]] = 0.0;
@@ -329,22 +362,24 @@ public:
 
     inline void update_ground_surface(bool is_upper_attached, double px, double py) noexcept {
         if (!sloped_pad_enabled || sloped_pad_gid < 0) return;
+        mjModel* fm = full_m ? full_m : m;
+        if (!fm) return;
         if (is_upper_attached) {
-            m->geom_contype[ground_gid] = 1;
-            m->geom_conaffinity[ground_gid] = 7;
-            m->geom_contype[sloped_pad_gid] = 8;
-            m->geom_conaffinity[sloped_pad_gid] = 0;
+            fm->geom_contype[ground_gid] = 1;
+            fm->geom_conaffinity[ground_gid] = 7;
+            fm->geom_contype[sloped_pad_gid] = 8;
+            fm->geom_conaffinity[sloped_pad_gid] = 0;
             return;
         }
-        m->geom_contype[sloped_pad_gid] = 1;
-        m->geom_conaffinity[sloped_pad_gid] = 7;
+        fm->geom_contype[sloped_pad_gid] = 1;
+        fm->geom_conaffinity[sloped_pad_gid] = 7;
         const double r_xy = std::hypot(px, py);
         if (r_xy < pad_radius_m + 1.5) {
-            m->geom_contype[ground_gid] = 8;
-            m->geom_conaffinity[ground_gid] = 0;
+            fm->geom_contype[ground_gid] = 8;
+            fm->geom_conaffinity[ground_gid] = 0;
         } else {
-            m->geom_contype[ground_gid] = 1;
-            m->geom_conaffinity[ground_gid] = 7;
+            fm->geom_contype[ground_gid] = 1;
+            fm->geom_conaffinity[ground_gid] = 7;
         }
     }
 
@@ -370,14 +405,16 @@ public:
         asds_rot_wb = coords::quat_to_rotmat(asds_quat_wxyz);
         asds_normal_enu = {asds_rot_wb[2], asds_rot_wb[5], asds_rot_wb[8]};
 
+        mjModel* fm = full_m ? full_m : m;
+        if (!fm) return;
         if (is_upper_attached) {
-            m->geom_contype[ground_gid] = 1;
-            m->geom_conaffinity[ground_gid] = 6;
-            m->geom_contype[asds_gid] = 8;
-            m->geom_conaffinity[asds_gid] = 0;
+            fm->geom_contype[ground_gid] = 1;
+            fm->geom_conaffinity[ground_gid] = 6;
+            fm->geom_contype[asds_gid] = 8;
+            fm->geom_conaffinity[asds_gid] = 0;
         } else {
-            m->geom_contype[asds_gid] = 1;
-            m->geom_conaffinity[asds_gid] = 6;
+            fm->geom_contype[asds_gid] = 1;
+            fm->geom_conaffinity[asds_gid] = 6;
             bool inside_deck = false;
             if (has_booster_xy) {
                 const double dx = bx - asds_pos_enu[0];
@@ -388,11 +425,11 @@ public:
                     (std::abs(lx) < asds_half_x_m - 0.5) && (std::abs(ly) < asds_half_y_m - 0.5);
             }
             if (inside_deck) {
-                m->geom_contype[ground_gid] = 8;
-                m->geom_conaffinity[ground_gid] = 0;
+                fm->geom_contype[ground_gid] = 8;
+                fm->geom_conaffinity[ground_gid] = 0;
             } else {
-                m->geom_contype[ground_gid] = 1;
-                m->geom_conaffinity[ground_gid] = 6;
+                fm->geom_contype[ground_gid] = 1;
+                fm->geom_conaffinity[ground_gid] = 6;
             }
         }
     }
@@ -466,6 +503,33 @@ public:
         if (dep < 0.5) active = false;
         struts_active = active;
 
+        if (using_ff) {
+            ff_m->body_mass[ff_booster_bid] = mp.total_mass_kg;
+            ff_m->body_ipos[3 * ff_booster_bid + 0] = 0.0;
+            ff_m->body_ipos[3 * ff_booster_bid + 1] = 0.0;
+            ff_m->body_ipos[3 * ff_booster_bid + 2] = mp.cg_station_m;
+            ff_m->body_inertia[3 * ff_booster_bid + 0] = mp.inertia_diag_kg_m2[0];
+            ff_m->body_inertia[3 * ff_booster_bid + 1] = mp.inertia_diag_kg_m2[1];
+            ff_m->body_inertia[3 * ff_booster_bid + 2] = mp.inertia_diag_kg_m2[2];
+            api_->mj_setConst(ff_m, ff_const_d);
+            current_mp = mp;
+            return mp;
+        }
+
+        apply_mass_props_to_full_model(mp, dep, is_upper_attached, active);
+        current_mp = mp;
+        return mp;
+    }
+
+    void apply_mass_props_to_full_model(
+        const abi::MassProperties3DCpp& mp,
+        double dep,
+        bool is_upper_attached,
+        bool active
+    ) noexcept {
+        mjModel* fm = full_m ? full_m : m;
+        mjData* fcd = full_const_d ? full_const_d : const_d;
+        const int fbid = full_m ? full_booster_bid : booster_bid;
         const double span =
             vehicle.body_radius_m + dep * (vehicle.gear_half_span_m - vehicle.body_radius_m);
         const double foot_z = (1.0 - dep) * vehicle.gear_retracted_station_m +
@@ -490,29 +554,29 @@ public:
             const int jid = leg_jids[i];
             const int dof_adr = leg_dof_adrs[i];
 
-            m->body_pos[3 * bid + 0] = lx;
-            m->body_pos[3 * bid + 1] = ly;
-            m->body_pos[3 * bid + 2] = lz;
-            m->geom_contype[gid] = active ? 4 : 0;
-            m->geom_conaffinity[gid] = active ? 1 : 0;
-            m->jnt_range[2 * jid + 0] = 0.0;
-            m->jnt_range[2 * jid + 1] = active ? vehicle.gear_max_leg_stroke_m : 1e-6;
+            fm->body_pos[3 * bid + 0] = lx;
+            fm->body_pos[3 * bid + 1] = ly;
+            fm->body_pos[3 * bid + 2] = lz;
+            fm->geom_contype[gid] = active ? 4 : 0;
+            fm->geom_conaffinity[gid] = active ? 1 : 0;
+            fm->jnt_range[2 * jid + 0] = 0.0;
+            fm->jnt_range[2 * jid + 1] = active ? vehicle.gear_max_leg_stroke_m : 1e-6;
             const double k_m_i = (vehicle.use_v60_core_physics && leg_collet_latched[i])
                                      ? (1.0 + (gear_lockout_stiffness_mult - 1.0) * leg_lockout_blend[i])
                                      : k_mult;
             const double c_m_i = (vehicle.use_v60_core_physics && leg_collet_latched[i])
                                      ? (1.0 + (gear_lockout_damping_mult - 1.0) * leg_lockout_blend[i])
                                      : c_mult;
-            m->jnt_stiffness[jid] =
+            fm->jnt_stiffness[jid] =
                 active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_m_i)
                        : 0.0;
-            m->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_m_i) : 0.0;
+            fm->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_m_i) : 0.0;
             if (active && vehicle.use_v60_core_physics && leg_collet_latched[i]) {
-                m->qpos_spring[leg_qpos_adrs[i]] =
+                fm->qpos_spring[leg_qpos_adrs[i]] =
                     leg_latch_stroke_m[i] -
                     (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_m_i, 1.0);
             } else if (active && use_crush_core_gear) {
-                m->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
+                fm->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
             }
 
             const double dz = lz - cg_tot;
@@ -542,20 +606,66 @@ public:
         const double iyy_b = mp.inertia_diag_kg_m2[1] - child_iyy - m_booster * dz_b * dz_b;
         const double izz_b = mp.inertia_diag_kg_m2[2] - child_izz;
 
-        m->body_mass[booster_bid] = m_booster;
-        m->body_ipos[3 * booster_bid + 0] = 0.0;
-        m->body_ipos[3 * booster_bid + 1] = 0.0;
-        m->body_ipos[3 * booster_bid + 2] = cg_booster;
-        m->body_inertia[3 * booster_bid + 0] = ixx_b;
-        m->body_inertia[3 * booster_bid + 1] = iyy_b;
-        m->body_inertia[3 * booster_bid + 2] = izz_b;
+        fm->body_mass[fbid] = m_booster;
+        fm->body_ipos[3 * fbid + 0] = 0.0;
+        fm->body_ipos[3 * fbid + 1] = 0.0;
+        fm->body_ipos[3 * fbid + 2] = cg_booster;
+        fm->body_inertia[3 * fbid + 0] = ixx_b;
+        fm->body_inertia[3 * fbid + 1] = iyy_b;
+        fm->body_inertia[3 * fbid + 2] = izz_b;
         if (upper_vis_gid >= 0) {
-            m->geom_rgba[4 * upper_vis_gid + 3] = is_upper_attached ? 0.85f : 0.0f;
+            fm->geom_rgba[4 * upper_vis_gid + 3] = is_upper_attached ? 0.85f : 0.0f;
         }
+        api_->mj_setConst(fm, fcd);
+    }
 
-        api_->mj_setConst(m, const_d);
-        current_mp = mp;
-        return mp;
+    /// v8.2 T2.1A: Toggle between full contact mjModel and 6-DOF free-flight mjModel.
+    inline void set_freeflight_mode(bool enable) noexcept {
+        if (!ff_m || !ff_d || !ff_const_d || !full_m || !full_d || enable == using_ff) {
+            return;
+        }
+        if (enable) {
+            const mjtNum* src_qp = full_d->qpos + full_booster_qpos_adr;
+            const mjtNum* src_qv = full_d->qvel + full_booster_dof_adr;
+            for (int i = 0; i < 7; ++i) ff_d->qpos[i] = src_qp[i];
+            for (int i = 0; i < 6; ++i) ff_d->qvel[i] = src_qv[i];
+            ff_d->time = full_d->time;
+            ff_m->body_mass[ff_booster_bid] = current_mp.total_mass_kg;
+            ff_m->body_ipos[3 * ff_booster_bid + 0] = 0.0;
+            ff_m->body_ipos[3 * ff_booster_bid + 1] = 0.0;
+            ff_m->body_ipos[3 * ff_booster_bid + 2] = current_mp.cg_station_m;
+            ff_m->body_inertia[3 * ff_booster_bid + 0] = current_mp.inertia_diag_kg_m2[0];
+            ff_m->body_inertia[3 * ff_booster_bid + 1] = current_mp.inertia_diag_kg_m2[1];
+            ff_m->body_inertia[3 * ff_booster_bid + 2] = current_mp.inertia_diag_kg_m2[2];
+            api_->mj_setConst(ff_m, ff_const_d);
+            api_->mj_forward(ff_m, ff_d);
+            m = ff_m;
+            d = ff_d;
+            const_d = ff_const_d;
+            booster_bid = ff_booster_bid;
+            booster_qpos_adr = 0;
+            booster_dof_adr = 0;
+            using_ff = true;
+        } else {
+            mjtNum* dst_qp = full_d->qpos + full_booster_qpos_adr;
+            mjtNum* dst_qv = full_d->qvel + full_booster_dof_adr;
+            for (int i = 0; i < 7; ++i) dst_qp[i] = ff_d->qpos[i];
+            for (int i = 0; i < 6; ++i) dst_qv[i] = ff_d->qvel[i];
+            full_d->time = ff_d->time;
+            for (int i = 0; i < 4; ++i) {
+                full_d->qpos[leg_qpos_adrs[i]] = 0.0;
+                full_d->qvel[leg_dof_adrs[i]] = 0.0;
+            }
+            m = full_m;
+            d = full_d;
+            const_d = full_const_d;
+            booster_bid = full_booster_bid;
+            booster_qpos_adr = full_booster_qpos_adr;
+            booster_dof_adr = full_booster_dof_adr;
+            using_ff = false;
+            apply_mass_props_to_full_model(current_mp, gear_extension, upper_attached, struts_active);
+            api_->mj_forward(full_m, full_d);
+        }
     }
 
     void set_pose_from_com(
@@ -588,17 +698,20 @@ public:
         qv[4] = omega_b[1];
         qv[5] = omega_b[2];
 
-        for (int i = 0; i < 4; ++i) {
-            d->qpos[fin_qpos_adrs[i]] = fin_deflections_rad[i];
-            d->qvel[fin_dof_adrs[i]] = 0.0;
-            d->qpos[leg_qpos_adrs[i]] = 0.0;
-            d->qvel[leg_dof_adrs[i]] = 0.0;
+        if (!using_ff) {
+            for (int i = 0; i < 4; ++i) {
+                d->qpos[fin_qpos_adrs[i]] = fin_deflections_rad[i];
+                d->qvel[fin_dof_adrs[i]] = 0.0;
+                d->qpos[leg_qpos_adrs[i]] = 0.0;
+                d->qvel[leg_dof_adrs[i]] = 0.0;
+            }
         }
         api_->mj_forward(m, d);
     }
 
     [[nodiscard]] ContactSampleCpp sample_contact() const noexcept {
         ContactSampleCpp out{};
+        if (using_ff) return out;
         const int ncon = d->ncon;
         if (ncon == 0) {
             for (int i = 0; i < 4; ++i) {
@@ -719,7 +832,7 @@ public:
         xfrc[4] = torque_world_nm[1] + (dz * fx - dx * fz);
         xfrc[5] = torque_world_nm[2] + (dx * fy - dy * fx);
 
-        if (asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
+        if ((!using_ff) && asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
             mjtNum* aqp = d->qpos + asds_qpos_adr;
             mjtNum* aqv = d->qvel + asds_dof_adr;
             aqp[0] = asds_pos_enu[0];
@@ -778,7 +891,7 @@ public:
         m->opt.gravity[2] = -g_mag;
 
         std::memset(d->xfrc_applied, 0, static_cast<std::size_t>(m->nbody) * 6 * sizeof(mjtNum));
-        if (asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
+        if ((!using_ff) && asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
             mjtNum* aqp = d->qpos + asds_qpos_adr;
             mjtNum* aqv = d->qvel + asds_dof_adr;
             aqp[0] = asds_pos_enu[0];
@@ -929,30 +1042,33 @@ public:
 
     /// L13.4: Live Stribeck wet-deck sliding friction update on ASDS deck geom (zero-heap).
     inline void set_asds_friction_mu(double mu_slide) noexcept {
-        if (!m || asds_gid < 0 || asds_gid >= m->ngeom) return;
-        m->geom_friction[3 * asds_gid + 0] = clamp_val(mu_slide, 0.15, 0.95);
+        mjModel* fm = full_m ? full_m : m;
+        if (!fm || asds_gid < 0 || asds_gid >= fm->ngeom) return;
+        fm->geom_friction[3 * asds_gid + 0] = clamp_val(mu_slide, 0.15, 0.95);
     }
 
     /// v8.2 T1.4: Toggle MuJoCo collision detection (0-ULP bit-exact when z > 100 m).
     inline void set_contact_enabled(bool enabled) noexcept {
-        if (!m) return;
+        mjModel* fm = full_m ? full_m : m;
+        if (!fm) return;
         if (enabled) {
-            m->opt.disableflags &= ~mjDSBL_CONTACT;
+            fm->opt.disableflags &= ~mjDSBL_CONTACT;
         } else {
-            m->opt.disableflags |= mjDSBL_CONTACT;
+            fm->opt.disableflags |= mjDSBL_CONTACT;
         }
     }
 
     /// L15.4: Contact-zone A-stability guard (`implicitfast` integrator + `solref[0] >= 2*dt`).
     inline void set_contact_solver_guard(bool enable_implicitfast, double dt_s) noexcept {
-        if (!m) return;
-        m->opt.integrator = enable_implicitfast ? mjINT_IMPLICITFAST : mjINT_RK4;
+        mjModel* fm = full_m ? full_m : m;
+        if (!fm) return;
+        fm->opt.integrator = enable_implicitfast ? mjINT_IMPLICITFAST : mjINT_RK4;
         if (enable_implicitfast && dt_s > 0.0) {
             const double min_tc = 2.0 * dt_s;
             auto clamp_geom_sr = [&](int gid) noexcept {
-                if (gid >= 0 && gid < m->ngeom) {
-                    if (m->geom_solref[2 * gid] < min_tc) {
-                        m->geom_solref[2 * gid] = min_tc;
+                if (gid >= 0 && gid < fm->ngeom) {
+                    if (fm->geom_solref[2 * gid] < min_tc) {
+                        fm->geom_solref[2 * gid] = min_tc;
                     }
                 }
             };

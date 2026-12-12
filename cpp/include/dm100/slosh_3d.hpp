@@ -159,7 +159,7 @@ struct Slosh3DOut {
 ) noexcept {
     const double th2 = theta_rad * theta_rad;
     const double e2 = eps_rad * eps_rad;
-    const double nl = std::pow(th2 + e2, 0.25) - std::sqrt(eps_rad);
+    const double nl = std::sqrt(std::sqrt(th2 + e2)) - std::sqrt(eps_rad);
     return std::max(0.01, damping_scale * (zeta0 + kb * nl));
 }
 

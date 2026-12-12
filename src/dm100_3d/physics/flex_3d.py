@@ -392,6 +392,7 @@ def step_flex_body_3d(
     buffet_torque_body_xy_nm: tuple[float, float] = (0.0, 0.0),
     settings: FlexBodySettings = FlexBodySettings(),
     slosh_force_body_xy_n: tuple[float, float] = (0.0, 0.0),
+    n_sub_override: int | None = None,
 ) -> list[FlexStepSample]:
     """Advance flex-body ODE over `dt_s` using exact internal `dt_flex_s = 0.002 s` sub-steps.
 
@@ -427,6 +428,7 @@ def step_flex_body_3d(
             engine_out_torque_body_xy_nm,
             buffet_torque_body_xy_nm,
             slosh_force_body_xy_n,
+            int(n_sub_override) if (n_sub_override is not None and n_sub_override > 0) else 0,
         )
         return [
             FlexStepSample(
@@ -442,7 +444,11 @@ def step_flex_body_3d(
             )
             for r in raw_list
         ]
-    n_sub = max(1, int(round(dt_s / max(settings.dt_flex_s, 1e-4))))
+    n_sub = (
+        int(n_sub_override)
+        if (n_sub_override is not None and n_sub_override > 0)
+        else max(1, int(round(dt_s / max(settings.dt_flex_s, 1e-4))))
+    )
     h = dt_s / n_sub
     length_m = modal_props.length_m
     g = vehicle.geometry

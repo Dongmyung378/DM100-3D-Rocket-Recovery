@@ -995,18 +995,20 @@ public:
         }
         const double per_eng_thr =
             (n_act > 0) ? clamp_val(thr * 7.0 / static_cast<double>(n_act), 0.0, 1.0) : 0.0;
-        const double th_center = (n_act > 0) ? per_eng_thr : 0.0;
-        const double th_outer = (n_act >= 2) ? per_eng_thr : 0.0;
+        const bool center_lit = (n_act > 0) && (per_eng_thr > 0.02);
+        const bool outer_lit = (n_act >= 2) && (per_eng_thr > 0.02);
+        // v8.2 T3: Hoist pow() once for both center and outer nozzle pairs
+        const double p_pow_80 = center_lit ? std::pow(per_eng_thr, 0.80) : 0.0;
+        const double p_pow_60 = center_lit ? std::pow(per_eng_thr, 0.60) : 0.0;
 
-        auto step_nozzle_pair = [&](double& t_ch, double& t_ext, double th_eng) noexcept -> double {
+        auto step_nozzle_pair = [&](double& t_ch, double& t_ext, bool eng_lit) noexcept -> double {
             double h_bartz = 0.0;
             double h_regen = 0.0;
             double q_ext_cool = 0.0;
-            if (th_eng > 0.02) {
-                const double p_pow = std::pow(th_eng, 0.80);
-                h_bartz = (1'850'000.0 / 2'600.0) * p_pow;
-                h_regen = 2'650.0 * p_pow;
-                q_ext_cool = 45.0 * std::pow(th_eng, 0.60) * std::max(0.0, t_ext - 220.0);
+            if (eng_lit) {
+                h_bartz = (1'850'000.0 / 2'600.0) * p_pow_80;
+                h_regen = 2'650.0 * p_pow_80;
+                q_ext_cool = 45.0 * p_pow_60 * std::max(0.0, t_ext - 220.0);
             }
             constexpr double kCondCh = 90.0;
             const double a_ch = (h_bartz + h_regen + kCondCh) / 28'000.0;
@@ -1031,8 +1033,8 @@ public:
             return q_regen_now + q_ext_cool;
         };
 
-        const double q_reg_c = step_nozzle_pair(temp_chamber_center_k, temp_nozzle_center_k, th_center);
-        const double q_reg_o = step_nozzle_pair(temp_chamber_outer_k, temp_nozzle_outer_k, th_outer);
+        const double q_reg_c = step_nozzle_pair(temp_chamber_center_k, temp_nozzle_center_k, center_lit);
+        const double q_reg_o = step_nozzle_pair(temp_chamber_outer_k, temp_nozzle_outer_k, outer_lit);
         last_regen_cool_w_m2 = std::max(q_reg_c, q_reg_o);
         temp_nozzle_k = std::max(temp_nozzle_center_k, temp_nozzle_outer_k);
         if (temp_nozzle_k > peak_nozzle_k) peak_nozzle_k = temp_nozzle_k;

@@ -809,6 +809,8 @@ public:
             }
             step_plant(cmd, dt_ctrl);
         }
+        // v8.2 T2.1A: Always restore full MuJoCo model/data before returning to Python
+        body.set_freeflight_mode(false);
 
         // Pack final result snapshot
         res.outcome = outcome;
@@ -1735,16 +1737,21 @@ private:
             (flags.use_crush_core_gear || flags.use_hydraulic_lockout) && struts_on;
         double sub_dt =
             (in_contact_zone || block2_gear_on) ? timing.contact_dt_s : timing.integration_dt_s;
-        if (flags.use_3rate_avionics && sub_dt > 0.004) {
-            // 4 ms plant sub-step (5x per 20 ms): exact 2x 500 Hz IMU/flex & 3x 200 Hz inner loop
-            sub_dt = 0.004;
+        if (flags.use_3rate_avionics && sub_dt > 0.005) {
+            // v8.2 T2.4: 5 ms plant sub-step (4x per 20 ms): exact 200 Hz inner loop (zero jitter)
+            // + exact {2,3,2,3} = 10x 500 Hz IMU/flex accumulator
+            sub_dt = 0.005;
         }
         const int n_sub = std::max(1, static_cast<int>(std::llround(duration_s / sub_dt)));
         const double dt = duration_s / static_cast<double>(n_sub);
         if (flags.use_v65_numerical_hardening) {
             body.set_contact_solver_guard(in_contact_zone && block2_gear_on, dt);
         }
-        // v8.2 T1.4: Skip MuJoCo broadphase/narrowphase collision above 100 m (0-ULP bit-exact)
+        // v8.2 T1.4 + T2.1A: Pure 6-DOF MuJoCo free-flight mjModel above 100 m with gear stowed
+        const bool use_ff =
+            (!on_pad) && (!in_contact_zone) && (p_c0[2] > 100.0) &&
+            (gear_extension <= 0.0) && (!struts_on) && (!flags.chopstick_catch_enabled);
+        body.set_freeflight_mode(use_ff);
         body.set_contact_enabled(
             on_pad || in_contact_zone || (p_c0[2] <= 100.0) || flags.chopstick_catch_enabled
         );
@@ -1809,8 +1816,14 @@ private:
         forces::ForcesTorquesOut last_ft{};
         const bool pv2_any = flags.any_physics_v2();
         double inner_acc_s = 0.0;
+        double imu_flex_acc_s = 0.0;
+        bool cummins_stepped_tick = false;
 
         for (int sub_i = 0; sub_i < n_sub; ++sub_i) {
+            imu_flex_acc_s += dt;
+            const int n_500hz =
+                std::max(1, static_cast<int>(std::floor((imu_flex_acc_s + 1e-9) / 0.002)));
+            imu_flex_acc_s -= 0.002 * static_cast<double>(n_500hz);
             // B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
             if (flags.use_3rate_avionics && ctrl != nullptr && sub_i > 0) {
                 inner_acc_s += dt;
@@ -2266,8 +2279,8 @@ private:
                     const bool wet_evap =
                         flags.use_v70_ocean_physics && has_asds &&
                         (mission_mode == abi::MissionModeId::Asds);
-                    if (flags.use_v65_numerical_hardening) {
-                        // L15.4: 2-substep midpoint thermal ODE refinement
+                    if (flags.use_v65_numerical_hardening && dt > 0.005 + 1e-9) {
+                        // L15.4: 2-substep midpoint thermal ODE refinement when dt > 5 ms
                         (void)tps_5zone_.step(
                             0.5 * dt, ft.heat_flux_w_m2, t_k_cur, p_pa, ft.dynamic_pressure_pa,
                             ft.mach, engine_throttle, upper_attached, fin_extension, h_noz_cur,
@@ -2436,14 +2449,14 @@ private:
                     flex_noz_xy, {fin_f_b[0], fin_f_b[1]}, {body_aero_b[0], body_aero_b[1]},
                     {rcs_cmd[0], rcs_cmd[1]}, cp_nom,
                     vehicle.nozzle_station_m, vehicle.fin_station_m, vehicle.rcs_station_m,
-                    flex_eo_xy, flex_buf_xy, flex_slosh_xy, &flex_cache_
+                    flex_eo_xy, flex_buf_xy, flex_slosh_xy, &flex_cache_, n_500hz
                 );
                 const auto& last_fs = flex_samples.back();
                 flex_eta_x = last_fs.eta_x;
                 flex_etad_x = last_fs.etad_x;
                 flex_eta_y = last_fs.eta_y;
                 flex_etad_y = last_fs.etad_y;
-                if (vehicle.use_v60_core_physics) {
+                if (vehicle.use_v60_core_physics && (sub_i == n_sub - 1)) {
                     const double p_ull_eff =
                         (flags.use_v65_thermo_prop && flags.dual_tank_slosh)
                             ? std::min(auto_press_.p_lox_pa, auto_press_.p_ch4_pa)
@@ -2831,8 +2844,7 @@ private:
                     }
                 } else {
                     if (has_sensors_v2) {
-                        const int n_imu = std::max(1, static_cast<int>(std::llround(dt / 0.002)));
-                        for (int k = 0; k < n_imu; ++k) {
+                        for (int k = 0; k < n_500hz; ++k) {
                             sensors_v2.step_imu_500hz_single(
                                 {0.0, 0.0, 0.0}, {0.0, 0.0, g_pad}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0},
                                 engine_throttle
@@ -2880,10 +2892,9 @@ private:
                         );
                     }
                 } else {
-                    const int n_imu = std::max(1, static_cast<int>(std::llround(dt / 0.002)));
                     const Vec3 a_delta_imu{0.0, 0.0, pogo_accel_axial};
                     const Vec3 om_delta_imu{0.0, 0.0, last_torsion_omega_z_};
-                    for (int k = 0; k < n_imu; ++k) {
+                    for (int k = 0; k < n_500hz; ++k) {
                         sensors_v2.step_imu_500hz_single(
                             om_b, a_proper_b, om_delta_imu, a_delta_imu, engine_throttle
                         );
@@ -2892,24 +2903,29 @@ private:
             }
 
             if (barge_cummins_active_) {
-                Vec3 f_on_barge{0.0, 0.0, 0.0};
-                Vec3 tau_on_barge{0.0, 0.0, 0.0};
-                if ((!upper_attached) && in_contact_zone) {
-                    if (last_contact_.asds_deck_contact) {
-                        f_on_barge = f_on_barge - last_contact_.force_world_n;
+                const bool barge_far_field = (!in_contact_zone) && (p_c0[2] > 150.0);
+                if (!barge_far_field || !cummins_stepped_tick) {
+                    Vec3 f_on_barge{0.0, 0.0, 0.0};
+                    Vec3 tau_on_barge{0.0, 0.0, 0.0};
+                    if ((!upper_attached) && in_contact_zone) {
+                        if (last_contact_.asds_deck_contact) {
+                            f_on_barge = f_on_barge - last_contact_.force_world_n;
+                        }
+                        if (last_ge_over_deck_ && last_ge_force_n_ > 1.0) {
+                            f_on_barge = f_on_barge - last_ge_force_w_;
+                        }
+                        if (norm3(f_on_barge) > 1.0) {
+                            const Vec3 r_arm = p_com - last_cummins_deck_.pos_enu_m;
+                            tau_on_barge = cross3(r_arm, f_on_barge);
+                        }
                     }
-                    if (last_ge_over_deck_ && last_ge_force_n_ > 1.0) {
-                        f_on_barge = f_on_barge - last_ge_force_w_;
-                    }
-                    if (norm3(f_on_barge) > 1.0) {
-                        const Vec3 r_arm = p_com - last_cummins_deck_.pos_enu_m;
-                        tau_on_barge = cross3(r_arm, f_on_barge);
-                    }
+                    const Vec3 w_barge = plant_wind->at(4.0, time_s);
+                    const double dt_barge = barge_far_field ? duration_s : dt;
+                    last_cummins_deck_ = barge_cummins_.step(
+                        time_s, dt_barge, asds_wave, f_on_barge, tau_on_barge, w_barge
+                    );
+                    cummins_stepped_tick = true;
                 }
-                const Vec3 w_barge = plant_wind->at(4.0, time_s);
-                last_cummins_deck_ = barge_cummins_.step(
-                    time_s, dt, asds_wave, f_on_barge, tau_on_barge, w_barge
-                );
             }
 
             if (has_asds && (!upper_attached) && in_contact_zone) {

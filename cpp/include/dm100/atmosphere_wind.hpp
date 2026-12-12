@@ -360,6 +360,19 @@ public:
             rho_[i] = vals[2];
             log_rho_[i] = std::log(std::max(vals[2], 1e-30));
         }
+        // v8.2 T2.3: Band 2 NRLMSISE-00 LUT (100..250 km @ 500 m, zero-heap fixed array)
+        if (use_v70_) {
+            for (std::size_t i = 0; i < kUpperLutEntries; ++i) {
+                const double h_u = kUpperLutMinM + static_cast<double>(i) * kUpperLutDzM;
+                const auto su = nrlmsise00_atmosphere(
+                    h_u, sea_level_temperature_k, sea_level_pressure_pa,
+                    density_scale, upper_air_density_scale, f107_sfu, ap_index
+                );
+                ut_[i] = su.temperature_k;
+                ulog_p_[i] = std::log(std::max(su.pressure_pa, 1e-30));
+                ulog_rho_[i] = std::log(std::max(su.density_kg_m3, 1e-30));
+            }
+        }
     }
 
     [[nodiscard]] Vec3 at(double altitude_m) const noexcept {
@@ -369,6 +382,22 @@ public:
         const std::size_t last = n_entries_ - 1;
         if (altitude_m >= max_h_) {
             if (use_v70_) {
+                if (altitude_m <= kUpperLutMaxM) {
+                    const double pos_u = (altitude_m - kUpperLutMinM) * kUpperLutInvDzM;
+                    const auto idx_u = static_cast<std::size_t>(pos_u);
+                    constexpr std::size_t last_u = kUpperLutEntries - 1;
+                    if (idx_u >= last_u) {
+                        return {ut_[last_u], std::exp(ulog_p_[last_u]), std::exp(ulog_rho_[last_u])};
+                    }
+                    const double frac_u = pos_u - static_cast<double>(idx_u);
+                    const double t_u = ut_[idx_u] + frac_u * (ut_[idx_u + 1] - ut_[idx_u]);
+                    const double p_u =
+                        std::exp(ulog_p_[idx_u] + frac_u * (ulog_p_[idx_u + 1] - ulog_p_[idx_u]));
+                    const double rho_u = std::exp(
+                        ulog_rho_[idx_u] + frac_u * (ulog_rho_[idx_u + 1] - ulog_rho_[idx_u])
+                    );
+                    return {t_u, p_u, rho_u};
+                }
                 const auto s70 = nrlmsise00_atmosphere(
                     altitude_m, t0_sl_, p0_sl_, dens_sc_, upper_sc_, f107_, ap_
                 );
@@ -405,6 +434,14 @@ private:
     std::array<double, fsw::kMaxAtmoLutEntries> log_p_{};
     std::array<double, fsw::kMaxAtmoLutEntries> log_rho_{};
     std::array<double, fsw::kMaxAtmoLutEntries> rho_{};
+    static constexpr double kUpperLutMinM = 100'000.0;
+    static constexpr double kUpperLutMaxM = 250'000.0;
+    static constexpr double kUpperLutDzM = 500.0;
+    static constexpr double kUpperLutInvDzM = 1.0 / kUpperLutDzM;
+    static constexpr std::size_t kUpperLutEntries = 301;
+    std::array<double, kUpperLutEntries> ut_{};
+    std::array<double, kUpperLutEntries> ulog_p_{};
+    std::array<double, kUpperLutEntries> ulog_rho_{};
 };
 
 class Wind3DLUTCORE {
@@ -441,13 +478,25 @@ public:
             zx_[i] = zx[i];
             wx_[i] = wx[i];
         }
+        for (std::size_t i = 0; i + 1 < nx_; ++i) {
+            const double dz = zx_[i + 1] - zx_[i];
+            inv_dzx_[i] = (dz > 1e-12) ? (1.0 / dz) : 0.0;
+        }
         for (std::size_t i = 0; i < ny_; ++i) {
             zy_[i] = zy[i];
             wy_[i] = wy[i];
         }
+        for (std::size_t i = 0; i + 1 < ny_; ++i) {
+            const double dz = zy_[i + 1] - zy_[i];
+            inv_dzy_[i] = (dz > 1e-12) ? (1.0 / dz) : 0.0;
+        }
         for (std::size_t i = 0; i < nz_; ++i) {
             zz_[i] = zz[i];
             wz_[i] = wz[i];
+        }
+        for (std::size_t i = 0; i + 1 < nz_; ++i) {
+            const double dz = zz_[i + 1] - zz_[i];
+            inv_dzz_[i] = (dz > 1e-12) ? (1.0 / dz) : 0.0;
         }
         forecast_ = forecast;
         gust_amp_ = forecast ? 0.0 : gust_amp;
@@ -490,9 +539,9 @@ public:
     }
 
     [[nodiscard]] Vec3 at(double altitude_m, double time_s) const noexcept {
-        double wx = interp(zx_, wx_, nx_, altitude_m);
-        double wy = interp(zy_, wy_, ny_, altitude_m);
-        const double wz = forecast_ ? 0.0 : interp(zz_, wz_, nz_, altitude_m);
+        double wx = interp(zx_, wx_, inv_dzx_, nx_, altitude_m);
+        double wy = interp(zy_, wy_, inv_dzy_, ny_, altitude_m);
+        const double wz = forecast_ ? 0.0 : interp(zz_, wz_, inv_dzz_, nz_, altitude_m);
         if (gust_amp_ != 0.0 && time_s > gust_start_ && time_s < gust_end_) {
             const double dz = std::abs(altitude_m - gust_zc_);
             if (dz < gust_zhw_) {
@@ -556,6 +605,7 @@ private:
     [[nodiscard]] static double interp(
         const std::array<double, fsw::kMaxWindKnots>& zs,
         const std::array<double, fsw::kMaxWindKnots>& vs,
+        const std::array<double, fsw::kMaxWindKnots>& inv_dz,
         std::size_t n,
         double z
     ) noexcept {
@@ -563,16 +613,15 @@ private:
         if (z <= zs[0]) return vs[0];
         if (z >= zs[n - 1]) return vs[n - 1];
         for (std::size_t i = 0; i + 1 < n; ++i) {
-            const double z1 = zs[i + 1];
-            if (z <= z1) {
-                const double z0 = zs[i];
-                return vs[i] + (z - z0) / (z1 - z0) * (vs[i + 1] - vs[i]);
+            if (z <= zs[i + 1]) {
+                return vs[i] + ((z - zs[i]) * inv_dz[i]) * (vs[i + 1] - vs[i]);
             }
         }
         return vs[n - 1];
     }
 
     std::array<double, fsw::kMaxWindKnots> zx_{}, wx_{}, zy_{}, wy_{}, zz_{}, wz_{};
+    std::array<double, fsw::kMaxWindKnots> inv_dzx_{}, inv_dzy_{}, inv_dzz_{};
     std::size_t nx_{0}, ny_{0}, nz_{0};
     bool forecast_{true};
     double gust_amp_{0.0}, gust_cos_{1.0}, gust_sin_{0.0}, gust_omega_{1.0}, gust_phase_{0.0};

@@ -446,6 +446,17 @@ void bind_body_bridge_from_python(
         br.booster_qpos_adr = br.m->jnt_qposadr[jnt_adr];
         br.booster_dof_adr = br.m->jnt_dofadr[jnt_adr];
     }
+    br.full_booster_bid = br.booster_bid;
+    br.full_booster_qpos_adr = br.booster_qpos_adr;
+    br.full_booster_dof_adr = br.booster_dof_adr;
+    if (nb::hasattr(body_obj, "ff_model")) {
+        const auto ffm_addr = nb::cast<std::uintptr_t>(body_obj.attr("ff_model").attr("_address"));
+        const auto ffd_addr = nb::cast<std::uintptr_t>(body_obj.attr("ff_data").attr("_address"));
+        const auto ffcd_addr =
+            nb::cast<std::uintptr_t>(body_obj.attr("_ff_const_data").attr("_address"));
+        const int ff_bid = nb::cast<int>(body_obj.attr("ff_booster_bid"));
+        br.bind_freeflight(ffm_addr, ffd_addr, ffcd_addr, ff_bid);
+    }
 }
 
 /// Bit-exact NumPy PCG64 RNG stream using 4096-double chunk refills (or direct mode for mixed v1).

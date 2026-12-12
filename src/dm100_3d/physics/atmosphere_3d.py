@@ -327,6 +327,10 @@ class AtmosphereLUT:
         "_log_p",
         "_log_rho",
         "_rho",
+        "_upper_n",
+        "_ut",
+        "_ulog_p",
+        "_ulog_rho",
         "_settings",
         "_cpp_lut",
     )
@@ -358,6 +362,21 @@ class AtmosphereLUT:
             self._log_p[i] = log(max(p_pa, 1e-30))
             self._rho[i] = rho
             self._log_rho[i] = log(max(rho, 1e-30))
+        self._upper_n = 0
+        self._ut: list[float] = []
+        self._ulog_p: list[float] = []
+        self._ulog_rho: list[float] = []
+        if s.use_v70_nrlmsise00:
+            self._upper_n = 301
+            self._ut = [0.0] * 301
+            self._ulog_p = [0.0] * 301
+            self._ulog_rho = [0.0] * 301
+            for i in range(301):
+                h_u = 100_000.0 + i * 500.0
+                su = nrlmsise00_atmosphere(h_u, s)
+                self._ut[i] = su.temperature_k
+                self._ulog_p[i] = log(max(su.pressure_pa, 1e-30))
+                self._ulog_rho[i] = log(max(su.density_kg_m3, 1e-30))
         if _CPP_MOD is not None:
             if s.use_v70_nrlmsise00:
                 self._cpp_lut = _CPP_MOD.AtmosphereLUTCORE(
@@ -388,6 +407,27 @@ class AtmosphereLUT:
             return self._t[0], exp(self._log_p[0]), self._rho[0]
         if altitude_m >= self._max_h:
             if self._settings.use_v70_nrlmsise00:
+                if altitude_m <= 250_000.0 and self._upper_n > 1:
+                    pos_u = (altitude_m - 100_000.0) * (1.0 / 500.0)
+                    idx_u = int(pos_u)
+                    last_u = self._upper_n - 1
+                    if idx_u >= last_u:
+                        return (
+                            self._ut[last_u],
+                            exp(self._ulog_p[last_u]),
+                            exp(self._ulog_rho[last_u]),
+                        )
+                    frac_u = pos_u - idx_u
+                    t_u = self._ut[idx_u] + frac_u * (self._ut[idx_u + 1] - self._ut[idx_u])
+                    p_u = exp(
+                        self._ulog_p[idx_u]
+                        + frac_u * (self._ulog_p[idx_u + 1] - self._ulog_p[idx_u])
+                    )
+                    rho_u = exp(
+                        self._ulog_rho[idx_u]
+                        + frac_u * (self._ulog_rho[idx_u + 1] - self._ulog_rho[idx_u])
+                    )
+                    return t_u, p_u, rho_u
                 s70 = nrlmsise00_atmosphere(altitude_m, self._settings)
                 return s70.temperature_k, s70.pressure_pa, s70.density_kg_m3
             last = self._n - 1

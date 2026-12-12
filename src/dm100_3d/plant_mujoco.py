@@ -47,6 +47,7 @@ from dm100_3d.mjcf.builder import (
     FOOT_RADIUS_M,
     LEG_NAMES,
     LEG_UNIT_DIRS,
+    compile_dm100_freeflight_model,
     compile_dm100_model,
     compute_pad_orientation,
 )
@@ -248,6 +249,22 @@ class MuJoCoRocketBody:
         # Dedicated scratch MjData for mj_setConst so live simulation state is never reset
         self._const_data = mujoco.MjData(self.model)
 
+        # v8.2 T2.1A: Pure 6-DOF MuJoCo free-flight model/data (`nq=7, nv=6, nefc=0, ngeom=0`)
+        self._full_model = self.model
+        self._full_data = self.data
+        self._full_const_data = self._const_data
+        self._full_booster_bid = self.booster_bid
+        self._full_booster_qpos_adr = self.booster_qpos_adr
+        self._full_booster_dof_adr = self.booster_dof_adr
+        self.ff_model, self.ff_data = compile_dm100_freeflight_model(
+            self.vehicle,
+            timestep_s=timestep_s,
+            upper_attached=upper_attached,
+        )
+        self._ff_const_data = mujoco.MjData(self.ff_model)
+        self.ff_booster_bid = mujoco.mj_name2id(self.ff_model, mujoco.mjtObj.mjOBJ_BODY, "booster")
+        self._using_ff: bool = False
+
         self.gear_extension: float = 1.0 if gear_deployed else 0.0
         self.upper_attached: bool = upper_attached
         self.struts_active: bool = gear_deployed
@@ -283,9 +300,6 @@ class MuJoCoRocketBody:
         composite MuJoCo multibody matches `mass_properties_3d()` to machine precision.
         """
         cfg = self.vehicle
-        g = cfg.geometry
-        gear = cfg.landing_gear
-        fins = cfg.fins
         dep = max(0.0, min(1.0, float(gear_extension)))
         self.gear_extension = dep
         self.upper_attached = upper_attached
@@ -311,6 +325,34 @@ class MuJoCoRocketBody:
             active = False
         self.struts_active = active
 
+        if self._using_ff:
+            self.ff_model.body_mass[self.ff_booster_bid] = mp.total_mass_kg
+            self.ff_model.body_ipos[self.ff_booster_bid] = (0.0, 0.0, mp.cg_station_m)
+            self.ff_model.body_inertia[self.ff_booster_bid] = (
+                mp.inertia_diag_kg_m2[0],
+                mp.inertia_diag_kg_m2[1],
+                mp.inertia_diag_kg_m2[2],
+            )
+            mujoco.mj_setConst(self.ff_model, self._ff_const_data)
+            self.current_mass_props = mp
+            return mp
+
+        self._apply_mass_props_to_full_model(mp, dep, upper_attached, active)
+        self.current_mass_props = mp
+        return mp
+
+    def _apply_mass_props_to_full_model(
+        self,
+        mp: MassProperties3D,
+        dep: float,
+        upper_attached: bool,
+        active: bool,
+    ) -> None:
+        cfg = self.vehicle
+        g = cfg.geometry
+        gear = cfg.landing_gear
+        fins = cfg.fins
+        fm = self._full_model
         span = g.body_radius_m + dep * (gear.half_span_m - g.body_radius_m)
         foot_z = (1.0 - dep) * g.gear_retracted_station_m + dep * (
             gear.foot_station_m + FOOT_RADIUS_M
@@ -331,10 +373,10 @@ class MuJoCoRocketBody:
         ):
             ux, uy = LEG_UNIT_DIRS[i]
             lx, ly, lz = ux * span, uy * span, foot_z
-            self.model.body_pos[bid] = (lx, ly, lz)
-            self.model.geom_contype[gid] = 4 if active else 0
-            self.model.geom_conaffinity[gid] = 1 if active else 0
-            self.model.jnt_range[jid] = (0.0, gear.max_leg_stroke_m if active else 1e-6)
+            fm.body_pos[bid] = (lx, ly, lz)
+            fm.geom_contype[gid] = 4 if active else 0
+            fm.geom_conaffinity[gid] = 1 if active else 0
+            fm.jnt_range[jid] = (0.0, gear.max_leg_stroke_m if active else 1e-6)
             k_m_i = (
                 1.0 + (self.gear_lockout_stiffness_mult - 1.0) * self.leg_lockout_blend[i]
                 if (cfg.use_v60_core_physics and self.leg_collet_latched[i])
@@ -345,18 +387,18 @@ class MuJoCoRocketBody:
                 if (cfg.use_v60_core_physics and self.leg_collet_latched[i])
                 else c_mult
             )
-            self.model.jnt_stiffness[jid] = (
+            fm.jnt_stiffness[jid] = (
                 gear.per_leg_stiffness_n_m * self.leg_stiffness_scale_4[i] * k_m_i
                 if active
                 else 0.0
             )
-            self.model.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m * c_m_i if active else 0.0
+            fm.dof_damping[dof_adr] = gear.per_leg_damping_n_s_m * c_m_i if active else 0.0
             if active and cfg.use_v60_core_physics and self.leg_collet_latched[i]:
-                self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_latch_stroke_m[i] - (
+                fm.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_latch_stroke_m[i] - (
                     self.leg_latch_stroke_m[i] - self.leg_latch_q0_m[i]
                 ) / max(k_m_i, 1.0)
             elif active and self.use_crush_core_gear:
-                self.model.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
+                fm.qpos_spring[self.leg_qpos_adrs[i]] = self.leg_plastic_crush_m[i]
 
             dz = lz - cg_tot
             child_mass += FOOT_BODY_MASS_KG
@@ -389,14 +431,63 @@ class MuJoCoRocketBody:
                 f"Non-positive booster residual inertia: ({ixx_b:.2f}, {iyy_b:.2f}, {izz_b:.2f})"
             )
 
-        self.model.body_mass[self.booster_bid] = m_booster
-        self.model.body_ipos[self.booster_bid] = (0.0, 0.0, cg_booster)
-        self.model.body_inertia[self.booster_bid] = (ixx_b, iyy_b, izz_b)
-        self.model.geom_rgba[self.upper_vis_gid, 3] = 0.85 if upper_attached else 0.0
+        fbid = self._full_booster_bid
+        fm.body_mass[fbid] = m_booster
+        fm.body_ipos[fbid] = (0.0, 0.0, cg_booster)
+        fm.body_inertia[fbid] = (ixx_b, iyy_b, izz_b)
+        fm.geom_rgba[self.upper_vis_gid, 3] = 0.85 if upper_attached else 0.0
 
-        mujoco.mj_setConst(self.model, self._const_data)
-        self.current_mass_props = mp
-        return mp
+        mujoco.mj_setConst(fm, self._full_const_data)
+
+    def set_freeflight_mode(self, enable: bool) -> None:
+        """v8.2 T2.1A: Switch between full contact mjModel and 6-DOF free-flight mjModel."""
+        want = bool(enable)
+        if want == self._using_ff:
+            return
+        fqa = self._full_booster_qpos_adr
+        fda = self._full_booster_dof_adr
+        if want:
+            self.ff_data.qpos[0:7] = self._full_data.qpos[fqa : fqa + 7]
+            self.ff_data.qvel[0:6] = self._full_data.qvel[fda : fda + 6]
+            self.ff_data.time = self._full_data.time
+            mp = self.current_mass_props
+            self.ff_model.body_mass[self.ff_booster_bid] = mp.total_mass_kg
+            self.ff_model.body_ipos[self.ff_booster_bid] = (0.0, 0.0, mp.cg_station_m)
+            self.ff_model.body_inertia[self.ff_booster_bid] = (
+                mp.inertia_diag_kg_m2[0],
+                mp.inertia_diag_kg_m2[1],
+                mp.inertia_diag_kg_m2[2],
+            )
+            mujoco.mj_setConst(self.ff_model, self._ff_const_data)
+            mujoco.mj_forward(self.ff_model, self.ff_data)
+            self.model = self.ff_model
+            self.data = self.ff_data
+            self._const_data = self._ff_const_data
+            self.booster_bid = self.ff_booster_bid
+            self.booster_qpos_adr = 0
+            self.booster_dof_adr = 0
+            self._using_ff = True
+        else:
+            self._full_data.qpos[fqa : fqa + 7] = self.ff_data.qpos[0:7]
+            self._full_data.qvel[fda : fda + 6] = self.ff_data.qvel[0:6]
+            self._full_data.time = self.ff_data.time
+            for qadr, dadr in zip(self.leg_qpos_adrs, self.leg_dof_adrs, strict=True):
+                self._full_data.qpos[qadr] = 0.0
+                self._full_data.qvel[dadr] = 0.0
+            self.model = self._full_model
+            self.data = self._full_data
+            self._const_data = self._full_const_data
+            self.booster_bid = self._full_booster_bid
+            self.booster_qpos_adr = fqa
+            self.booster_dof_adr = fda
+            self._using_ff = False
+            self._apply_mass_props_to_full_model(
+                self.current_mass_props,
+                self.gear_extension,
+                self.upper_attached,
+                self.struts_active,
+            )
+            mujoco.mj_forward(self._full_model, self._full_data)
 
     def set_pose_from_com(
         self,
@@ -428,12 +519,15 @@ class MuJoCoRocketBody:
         self.data.qvel[da : da + 3] = v_base
         self.data.qvel[da + 3 : da + 6] = omega_b
 
-        for idx, (qadr, dadr) in enumerate(zip(self.fin_qpos_adrs, self.fin_dof_adrs, strict=True)):
-            self.data.qpos[qadr] = float(fin_deflections_rad[idx])
-            self.data.qvel[dadr] = 0.0
-        for qadr, dadr in zip(self.leg_qpos_adrs, self.leg_dof_adrs, strict=True):
-            self.data.qpos[qadr] = 0.0
-            self.data.qvel[dadr] = 0.0
+        if not self._using_ff:
+            for idx, (qadr, dadr) in enumerate(
+                zip(self.fin_qpos_adrs, self.fin_dof_adrs, strict=True)
+            ):
+                self.data.qpos[qadr] = float(fin_deflections_rad[idx])
+                self.data.qvel[dadr] = 0.0
+            for qadr, dadr in zip(self.leg_qpos_adrs, self.leg_dof_adrs, strict=True):
+                self.data.qpos[qadr] = 0.0
+                self.data.qvel[dadr] = 0.0
 
         mujoco.mj_forward(self.model, self.data)
 
@@ -443,12 +537,16 @@ class MuJoCoRocketBody:
         fin_rates_rad_s: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
     ) -> None:
         """Set hinge positions/velocities of the 4 visual grid fins."""
+        if self._using_ff:
+            return
         for i, (qadr, dadr) in enumerate(zip(self.fin_qpos_adrs, self.fin_dof_adrs, strict=True)):
             self.data.qpos[qadr] = float(fin_deflections_rad[i])
             self.data.qvel[dadr] = float(fin_rates_rad_s[i])
 
     def lock_stowed_legs(self) -> None:
         """Hold stowed leg slide joints at zero when struts are inactive."""
+        if self._using_ff:
+            return
         if not self.struts_active:
             for qadr, dadr in zip(self.leg_qpos_adrs, self.leg_dof_adrs, strict=True):
                 self.data.qpos[qadr] = 0.0
@@ -490,6 +588,13 @@ class MuJoCoRocketBody:
         self,
     ) -> tuple[float, NDArray[np.float64], NDArray[np.float64]]:
         """Audit actual composite (total_mass, com_body_m, inertia_body_3x3) from MuJoCo model."""
+        if self._using_ff:
+            bid = self.ff_booster_bid
+            return (
+                float(self.ff_model.body_mass[bid]),
+                np.array(self.ff_model.body_ipos[bid], dtype=np.float64),
+                np.diag(self.ff_model.body_inertia[bid]),
+            )
         body_ids = (self.booster_bid, *self.leg_bids, *self.fin_bids)
         total_mass = float(sum(self.model.body_mass[b] for b in body_ids))
         com_b = np.zeros(3, dtype=np.float64)
@@ -518,6 +623,8 @@ class MuJoCoRocketBody:
 
     def sample_contact(self) -> ContactSample3D:
         """Read 4-leg ground normal forces, strut strokes, hull collisions, and contact load [g]."""
+        if self._using_ff:
+            return ContactSample3D()
         ncon = int(self.data.ncon)
         if ncon == 0:
             strokes = tuple(max(0.0, float(self.data.qpos[adr])) for adr in self.leg_qpos_adrs)
@@ -606,25 +713,26 @@ class MuJoCoRocketBody:
         """Activate finite 15 m sloped pad post-separation while keeping outer terrain at z = 0."""
         if not self.sloped_pad_enabled or self.sloped_pad_gid < 0:
             return
+        fm = self._full_model
         if upper_attached:
             # Flat z=0 launchpad during ascent (prevents t=0 nozzle penetration);
             # bit 3 (8) keeps geom compiled as colliding while matching neither hull nor legs.
-            self.model.geom_contype[self.ground_gid] = 1
-            self.model.geom_conaffinity[self.ground_gid] = 7
-            self.model.geom_contype[self.sloped_pad_gid] = 8
-            self.model.geom_conaffinity[self.sloped_pad_gid] = 0
+            fm.geom_contype[self.ground_gid] = 1
+            fm.geom_conaffinity[self.ground_gid] = 7
+            fm.geom_contype[self.sloped_pad_gid] = 8
+            fm.geom_conaffinity[self.sloped_pad_gid] = 0
             return
-        self.model.geom_contype[self.sloped_pad_gid] = 1
-        self.model.geom_conaffinity[self.sloped_pad_gid] = 7
+        fm.geom_contype[self.sloped_pad_gid] = 1
+        fm.geom_conaffinity[self.sloped_pad_gid] = 7
         r_xy = hypot(float(pos_xy_m[0]), float(pos_xy_m[1]))
         # Disable flat z=0 plane inside pad pit so downhill sloped surface is unobstructed;
         # outside r > pad_radius + 1.5 m, outer terrain/ocean stays strictly at z = 0.0 m.
         if r_xy < self.pad_radius_m + 1.5:
-            self.model.geom_contype[self.ground_gid] = 8
-            self.model.geom_conaffinity[self.ground_gid] = 0
+            fm.geom_contype[self.ground_gid] = 8
+            fm.geom_conaffinity[self.ground_gid] = 0
         else:
-            self.model.geom_contype[self.ground_gid] = 1
-            self.model.geom_conaffinity[self.ground_gid] = 7
+            fm.geom_contype[self.ground_gid] = 1
+            fm.geom_conaffinity[self.ground_gid] = 7
 
     def set_asds_state(
         self,
@@ -653,14 +761,15 @@ class MuJoCoRocketBody:
             dtype=np.float64,
         )
 
+        fm = self._full_model
         if upper_attached:
-            self.model.geom_contype[self.ground_gid] = 1
-            self.model.geom_conaffinity[self.ground_gid] = 6
-            self.model.geom_contype[self.asds_gid] = 8
-            self.model.geom_conaffinity[self.asds_gid] = 0
+            fm.geom_contype[self.ground_gid] = 1
+            fm.geom_conaffinity[self.ground_gid] = 6
+            fm.geom_contype[self.asds_gid] = 8
+            fm.geom_conaffinity[self.asds_gid] = 0
         else:
-            self.model.geom_contype[self.asds_gid] = 1
-            self.model.geom_conaffinity[self.asds_gid] = 6
+            fm.geom_contype[self.asds_gid] = 1
+            fm.geom_conaffinity[self.asds_gid] = 6
             inside_deck = False
             if booster_xy_m is not None:
                 dx = float(booster_xy_m[0]) - float(self.asds_pos_enu[0])
@@ -671,11 +780,11 @@ class MuJoCoRocketBody:
                     abs(lx) < self.asds_half_x_m - 0.5 and abs(ly) < self.asds_half_y_m - 0.5
                 )
             if inside_deck:
-                self.model.geom_contype[self.ground_gid] = 8
-                self.model.geom_conaffinity[self.ground_gid] = 0
+                fm.geom_contype[self.ground_gid] = 8
+                fm.geom_conaffinity[self.ground_gid] = 0
             else:
-                self.model.geom_contype[self.ground_gid] = 1
-                self.model.geom_conaffinity[self.ground_gid] = 6
+                fm.geom_contype[self.ground_gid] = 1
+                fm.geom_conaffinity[self.ground_gid] = 6
 
     def surface_height_and_normal(
         self, x_m: float, y_m: float, *, upper_attached: bool
@@ -750,7 +859,7 @@ class MuJoCoRocketBody:
         xfrc[4] = ty + (dz * fx - dx * fz)
         xfrc[5] = tz + (dx * fy - dy * fx)
 
-        if self.asds_enabled and self.asds_bid >= 0:
+        if (not self._using_ff) and self.asds_enabled and self.asds_bid >= 0:
             aqa = self.asds_qpos_adr
             ada = self.asds_dof_adr
             self.data.qpos[aqa : aqa + 3] = self.asds_pos_enu
@@ -794,7 +903,7 @@ class MuJoCoRocketBody:
         self.model.opt.gravity[2] = -g_mag
 
         self.data.xfrc_applied[:] = 0.0
-        if self.asds_enabled and self.asds_bid >= 0:
+        if (not self._using_ff) and self.asds_enabled and self.asds_bid >= 0:
             aqa = self.asds_qpos_adr
             ada = self.asds_dof_adr
             self.data.qpos[aqa : aqa + 3] = self.asds_pos_enu
@@ -937,9 +1046,18 @@ class MuJoCoRocketBody:
                 )
                 self.model.dof_damping[self.leg_dof_adrs[i]] = gear.per_leg_damping_n_s_m * c_mult
 
+    def set_contact_enabled(self, enabled: bool) -> None:
+        """v8.2 T1.4: Toggle MuJoCo collision detection on full contact model."""
+        flag = int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
+        if enabled:
+            self._full_model.opt.disableflags &= ~flag
+        else:
+            self._full_model.opt.disableflags |= flag
+
     def set_contact_solver_guard(self, enable_implicitfast: bool, dt_s: float) -> None:
         """L15.4: Contact-zone A-stability guard (`implicitfast` + `solref[0] >= 2*dt`)."""
-        self.model.opt.integrator = (
+        fm = self._full_model
+        fm.opt.integrator = (
             int(mujoco.mjtIntegrator.mjINT_IMPLICITFAST)
             if enable_implicitfast
             else int(mujoco.mjtIntegrator.mjINT_RK4)
@@ -948,8 +1066,8 @@ class MuJoCoRocketBody:
             min_tc = 2.0 * float(dt_s)
             gids = [self.ground_gid, self.sloped_pad_gid, self.asds_gid, *self.leg_gids]
             for gid in gids:
-                if 0 <= gid < self.model.ngeom and float(self.model.geom_solref[gid, 0]) < min_tc:
-                    self.model.geom_solref[gid, 0] = min_tc
+                if 0 <= gid < fm.ngeom and float(fm.geom_solref[gid, 0]) < min_tc:
+                    fm.geom_solref[gid, 0] = min_tc
 
 
 def run_4leg_drop_test(

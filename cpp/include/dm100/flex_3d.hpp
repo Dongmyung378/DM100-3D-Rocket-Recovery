@@ -387,10 +387,13 @@ struct FlexSubBuffer {
     const Vec2& eo_tau_xy,
     const Vec2& buf_tau_xy,
     const Vec2& slosh_f_xy = {0.0, 0.0},
-    FlexStationCache* cache = nullptr
+    FlexStationCache* cache = nullptr,
+    int n_sub_override = 0
 ) noexcept {
     const int n_sub_raw =
-        std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
+        (n_sub_override > 0)
+            ? n_sub_override
+            : std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
     const int n_sub = std::min(n_sub_raw, static_cast<int>(FlexSubBuffer::kMaxSub));
     const double h = dt_s / static_cast<double>(n_sub);
     const double z_imu = std::min(imu_station_m, length_m);
@@ -562,12 +565,14 @@ struct FlexSubBuffer {
     double z_rcs,
     const Vec2& eo_tau_xy,
     const Vec2& buf_tau_xy,
-    const Vec2& slosh_f_xy = {0.0, 0.0}
+    const Vec2& slosh_f_xy = {0.0, 0.0},
+    int n_sub_override = 0
 ) {
     const FlexSubBuffer buf = step_flex_body_3d_noheap(
         eta_x0, etad_x0, eta_y0, etad_y0, dt_s, dt_flex_s, imu_station_m, length_m, freq_hz, zeta,
         gen_mass_kg, ei_eff_nm2, cg_station_m, thrust_axial_n, tvc_lat_xy, fin_f_xy, aero_f_xy,
-        rcs_tau_xy, cp_station_m, z_noz, z_fin, z_rcs, eo_tau_xy, buf_tau_xy, slosh_f_xy
+        rcs_tau_xy, cp_station_m, z_noz, z_fin, z_rcs, eo_tau_xy, buf_tau_xy, slosh_f_xy,
+        nullptr, n_sub_override
     );
     std::vector<FlexSubSample> out;
     out.reserve(static_cast<std::size_t>(buf.count));

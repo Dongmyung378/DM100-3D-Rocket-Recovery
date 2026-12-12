@@ -874,7 +874,8 @@ NB_MODULE(_dm100_cpp, m) {
            double z_rcs,
            nb::handle eo_tau_xy,
            nb::handle buf_tau_xy,
-           nb::handle slosh_f_xy) {
+           nb::handle slosh_f_xy,
+           int n_sub_override) {
             const Vec2 sl_xy = slosh_f_xy.is_none() ? Vec2{0.0, 0.0} : read_vec<2>(slosh_f_xy);
             const auto vec = flex::step_flex_body_3d(
                 read_vec<2>(eta_x0),
@@ -901,7 +902,8 @@ NB_MODULE(_dm100_cpp, m) {
                 z_rcs,
                 read_vec<2>(eo_tau_xy),
                 read_vec<2>(buf_tau_xy),
-                sl_xy
+                sl_xy,
+                n_sub_override
             );
             nb::list out;
             for (const auto& s : vec) {
@@ -963,7 +965,8 @@ NB_MODULE(_dm100_cpp, m) {
         nb::arg("z_rcs"),
         nb::arg("eo_tau_xy"),
         nb::arg("buf_tau_xy"),
-        nb::arg("slosh_f_xy") = nb::none()
+        nb::arg("slosh_f_xy") = nb::none(),
+        nb::arg("n_sub_override") = 0
     );
     m.def(
         "compute_sp8007_buckling_envelope",

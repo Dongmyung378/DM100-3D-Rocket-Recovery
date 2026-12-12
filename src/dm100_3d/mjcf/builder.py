@@ -460,3 +460,72 @@ def compile_dm100_model(
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     return model, data
+
+
+def build_dm100_freeflight_mjcf_xml(
+    vehicle: DM100VehicleConfig | None = None,
+    *,
+    timestep_s: float = 0.01,
+    upper_attached: bool = True,
+) -> str:
+    """v8.2 T2.1A: Pure 6-DOF MuJoCo free-flight MJCF (`nq=7, nv=6, nefc=0, ngeom=0`).
+
+    Identical single composite rigid-body RK4 dynamics to the full model whenever
+    the rocket is airborne above 100 m with landing gear stowed (`gear_extension == 0`).
+    """
+    cfg = vehicle or DM100VehicleConfig()
+    g = cfg.geometry
+    init_mass = cfg.launch_mass_kg if upper_attached else cfg.booster_wet_mass_kg
+    mp = mass_properties_3d(init_mass, 0.0, vehicle=cfg, upper_attached=upper_attached)
+
+    root = ET.Element("mujoco", model="dm100_3d_freeflight")
+    ET.SubElement(root, "compiler", angle="radian", coordinate="local", inertiafromgeom="false")
+    ET.SubElement(
+        root,
+        "option",
+        integrator="RK4",
+        timestep=f"{timestep_s:.6f}",
+        gravity="0 0 0",
+        density="0",
+        viscosity="0",
+        solver="Newton",
+        iterations="60",
+        tolerance="1e-10",
+    )
+    ET.SubElement(root, "size", njmax="16", nconmax="4")
+
+    world = ET.SubElement(root, "worldbody")
+    init_base_z = -g.nozzle_station_m
+    booster = ET.SubElement(world, "body", name="booster", pos=f"0 0 {init_base_z:.6f}")
+    ET.SubElement(booster, "freejoint", name="booster_free")
+    ET.SubElement(
+        booster,
+        "inertial",
+        pos=f"0 0 {mp.cg_station_m:.6f}",
+        mass=f"{mp.total_mass_kg:.6f}",
+        diaginertia=(
+            f"{mp.inertia_diag_kg_m2[0]:.6f} "
+            f"{mp.inertia_diag_kg_m2[1]:.6f} "
+            f"{mp.inertia_diag_kg_m2[2]:.6f}"
+        ),
+    )
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="unicode")
+
+
+def compile_dm100_freeflight_model(
+    vehicle: DM100VehicleConfig | None = None,
+    *,
+    timestep_s: float = 0.01,
+    upper_attached: bool = True,
+) -> tuple[mujoco.MjModel, mujoco.MjData]:
+    """Build and compile the pure 6-DOF MuJoCo free-flight model and data pair."""
+    xml = build_dm100_freeflight_mjcf_xml(
+        vehicle,
+        timestep_s=timestep_s,
+        upper_attached=upper_attached,
+    )
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    return model, data
