@@ -5,125 +5,125 @@
     "n_samples": 400,
     "spec_limit": 0.0,
     "lower_tail": true,
-    "threshold_u": 0.11737017392761563,
+    "threshold_u": 0.1449195318172016,
     "n_exceedances": 60,
     "tail_fraction": 0.15,
-    "gpd_shape_xi": 0.75,
-    "gpd_scale_sigma": 0.06997458592202742,
-    "empirical_failures": 24,
-    "empirical_fail_rate": 0.06,
-    "clopper_pearson_95_upper": 0.08334607872125388,
-    "gpd_fail_prob": 0.05063616463746666,
-    "gpd_fail_prob_95_upper": 0.07194711945285787,
-    "return_level_1e4": -22.277158751632815,
-    "return_level_1e6": -710.9169032889965,
-    "return_level_1e6_95_bound": -1155.9622179771925,
-    "finite_upper_endpoint": null
+    "gpd_shape_xi": -0.2560488513113309,
+    "gpd_scale_sigma": 0.059917699782148254,
+    "empirical_failures": 0,
+    "empirical_fail_rate": 0.0,
+    "clopper_pearson_95_upper": 0.007461355528799601,
+    "gpd_fail_prob": 0.003452206229059802,
+    "gpd_fail_prob_95_upper": 0.03797746096894161,
+    "return_level_1e4": -0.0531145783080309,
+    "return_level_1e6": -0.07802563604865462,
+    "return_level_1e6_95_bound": -15.083543241317455,
+    "finite_upper_endpoint": -0.0890893281143513
   },
   "lhs_sensitivity_top15": [
     {
       "name": "thrust_global_scale",
-      "spearman_rho": -0.3858105490699522,
-      "r2_rank": 0.14884977977365801,
-      "s1_binned_proxy": 0.031132551355196193,
+      "spearman_rho": -0.5160570378564865,
+      "r2_rank": 0.26631486632121115,
+      "s1_binned_proxy": 0.04103760416453117,
       "n_samples": 400
     },
     {
-      "name": "jet_shear_peak_m_s",
-      "spearman_rho": -0.12137938974250216,
-      "r2_rank": 0.014732956254262238,
-      "s1_binned_proxy": 0.07547014468764886,
+      "name": "comm_delay_steps",
+      "spearman_rho": -0.35210078397636907,
+      "r2_rank": 0.12397496207677372,
+      "s1_binned_proxy": 0.04815732843521619,
       "n_samples": 400
     },
     {
-      "name": "tps_emissivity_scale",
-      "spearman_rho": 0.04147724311067551,
-      "r2_rank": 0.0017203616960620787,
-      "s1_binned_proxy": 0.04299117058701499,
+      "name": "pad_slope_deg",
+      "spearman_rho": 0.12775373596084974,
+      "r2_rank": 0.016321017051954514,
+      "s1_binned_proxy": 0.03837675356904238,
       "n_samples": 400
     },
     {
-      "name": "wind_aloft_jet",
-      "spearman_rho": -0.029890202775652616,
-      "r2_rank": 0.0008934242219696313,
-      "s1_binned_proxy": 0.0410480564570253,
+      "name": "slosh_baffle_damping_scale",
+      "spearman_rho": -0.11057206607541295,
+      "r2_rank": 0.012226181796185488,
+      "s1_binned_proxy": 0.031599926850461646,
       "n_samples": 400
     },
     {
-      "name": "wind_forecast_err",
-      "spearman_rho": 0.00683274814066329,
-      "r2_rank": 4.668644715373764e-05,
-      "s1_binned_proxy": 0.04033324797353841,
+      "name": "leg_stiffness_scale_0",
+      "spearman_rho": -0.0036099600622503886,
+      "r2_rank": 1.303181165104283e-05,
+      "s1_binned_proxy": 0.031138603190376108,
       "n_samples": 400
     },
     {
-      "name": "leg_stiffness_scale_3",
-      "spearman_rho": -0.029590762618120187,
-      "r2_rank": 0.000875613232321939,
-      "s1_binned_proxy": 0.03907927262370957,
+      "name": "gyro_nonortho_deg",
+      "spearman_rho": 0.060919880749254675,
+      "r2_rank": 0.0037112318705034104,
+      "s1_binned_proxy": 0.029748088794994472,
       "n_samples": 400
     },
     {
-      "name": "surface_pressure_offset_pa",
-      "spearman_rho": -0.07995127206781506,
-      "r2_rank": 0.0063922059052617854,
-      "s1_binned_proxy": 0.038285411484326896,
-      "n_samples": 400
-    },
-    {
-      "name": "propellant_load_scale",
-      "spearman_rho": 0.027810246816036308,
-      "r2_rank": 0.0007734098279688576,
-      "s1_binned_proxy": 0.03723158040099966,
-      "n_samples": 400
-    },
-    {
-      "name": "flex_freq_mode1_scale",
-      "spearman_rho": -0.08318717578647171,
-      "r2_rank": 0.006920106215329345,
-      "s1_binned_proxy": 0.03514756392899696,
-      "n_samples": 400
-    },
-    {
-      "name": "gps_pos_noise_scale",
-      "spearman_rho": 0.003716845487016503,
-      "r2_rank": 1.3814940374354946e-05,
-      "s1_binned_proxy": 0.034807847401277896,
+      "name": "accel_bias_x_mg",
+      "spearman_rho": 0.049773498584366145,
+      "r2_rank": 0.0024774011613278987,
+      "s1_binned_proxy": 0.02895858595982392,
       "n_samples": 400
     },
     {
       "name": "flex_freq_mode2_scale",
-      "spearman_rho": -0.037160579800273756,
-      "r2_rank": 0.0013809086910925139,
-      "s1_binned_proxy": 0.031752065320436645,
+      "spearman_rho": -0.03829355183469896,
+      "r2_rank": 0.001466396112116776,
+      "s1_binned_proxy": 0.028547094484748705,
       "n_samples": 400
     },
     {
-      "name": "accel_nonortho_deg",
-      "spearman_rho": -0.032314224288851896,
-      "r2_rank": 0.0010442090913902258,
-      "s1_binned_proxy": 0.03003331724817664,
+      "name": "surface_temp_offset_k",
+      "spearman_rho": 0.01621116381977387,
+      "r2_rank": 0.00026280183239154535,
+      "s1_binned_proxy": 0.028063420339602765,
       "n_samples": 400
     },
     {
-      "name": "engine_thrust_bias_3",
-      "spearman_rho": -0.05215640038823314,
-      "r2_rank": 0.0027202901014576858,
-      "s1_binned_proxy": 0.028021658010071365,
+      "name": "transonic_cp_shift_m",
+      "spearman_rho": -0.08378058612866329,
+      "r2_rank": 0.007019186612062368,
+      "s1_binned_proxy": 0.027880657576447913,
       "n_samples": 400
     },
     {
-      "name": "wind_vertical",
-      "spearman_rho": -0.024537780272884464,
-      "r2_rank": 0.000602102660720358,
-      "s1_binned_proxy": 0.0279397936260485,
+      "name": "wind_aloft_jet",
+      "spearman_rho": 0.022115013218832615,
+      "r2_rank": 0.0004890738096691413,
+      "s1_binned_proxy": 0.027134273368047013,
       "n_samples": 400
     },
     {
-      "name": "pogo_damping_zeta",
-      "spearman_rho": 0.027581119782533095,
-      "r2_rank": 0.0007607181684584385,
-      "s1_binned_proxy": 0.027836785965232123,
+      "name": "gyro_bias_y_deg_s",
+      "spearman_rho": -0.09364839780248625,
+      "r2_rank": 0.008770022410972711,
+      "s1_binned_proxy": 0.026718953094152002,
+      "n_samples": 400
+    },
+    {
+      "name": "upper_air_density_scale",
+      "spearman_rho": -0.07559428496428101,
+      "r2_rank": 0.005714495919260923,
+      "s1_binned_proxy": 0.026681093968442652,
+      "n_samples": 400
+    },
+    {
+      "name": "engine_thrust_bias_1",
+      "spearman_rho": -0.08431590197438732,
+      "r2_rank": 0.007109171325754491,
+      "s1_binned_proxy": 0.02636225680164953,
+      "n_samples": 400
+    },
+    {
+      "name": "gps_vel_noise_scale",
+      "spearman_rho": 0.04825661410383814,
+      "r2_rank": 0.00232870080476675,
+      "s1_binned_proxy": 0.025267829486120275,
       "n_samples": 400
     }
   ]

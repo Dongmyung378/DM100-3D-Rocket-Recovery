@@ -1,10 +1,10 @@
 === FSW SANITIZER ===
-[FSW SANITIZER PASS] ABI=420 | sizeof(ctrl)=215712 | HeapAllocs=0 (0 B) | FswAsserts=0 | CBF=1000 | Wave=200 | Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=200 ticks
+[FSW SANITIZER PASS] ABI=420 | sizeof(ctrl)=215760 | HeapAllocs=0 (0 B) | FswAsserts=0 | CBF=1000 | Wave=200 | Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=200 ticks
 
 === PYTEST ===
 ....................................................s....ss............. [ 33%]
-........................................................................ [ 67%]
-.....................................................................    [100%]
+........................................................................ [ 66%]
+........................................................................ [100%]
 =============================== warnings summary ===============================
 ../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:64
   /usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:64: PyparsingDeprecationWarning: 'oneOf' deprecated - use 'one_of'
@@ -125,5 +125,5 @@ tests/test_v65_autonomy_fdir_vv.py::test_b12_sobol_ishigami_gpd_evt_and_oxford_n
 SKIPPED [1] tests/test_plane_equivalence_and_physics.py:77: Sibling DM100-2D-Rocket-Recovery repo not found
 SKIPPED [1] tests/test_replay.py:74: 2D golden replay not found at d:\Projects\DM100-2D-Rocket-Recovery\docs\results\replays/calm_replay_50hz.json
 SKIPPED [1] tests/test_replay.py:74: 2D golden replay not found at d:\Projects\DM100-2D-Rocket-Recovery\docs\results\replays/example_weather_replay_50hz.json
-210 passed, 3 skipped, 5 deselected, 216 warnings in 1070.08s (0:17:50)
+213 passed, 3 skipped, 5 deselected, 216 warnings in 974.64s (0:16:14)
 

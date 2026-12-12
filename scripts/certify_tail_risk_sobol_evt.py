@@ -622,13 +622,21 @@ def plot_sobol_evt_report(
         f"Clopper-Pearson 95% UCB = {evt_result.clopper_pearson_95_upper:.2e}\n"
         f"RL(1e-6) = {evt_result.return_level_1e6:.3g}"
     )
+    if not evt_result.lower_tail:
+        box_x, box_y, box_va, box_ha = 0.03, 0.04, "bottom", "left"
+    elif evt_result.gpd_shape_xi <= 0.1:
+        # Concave/diagonal lower-tail decay leaves the upper-right quadrant completely clear.
+        box_x, box_y, box_va, box_ha = 0.97, 0.96, "top", "right"
+    else:
+        # Steep far-right plunge leaves the middle-left quadrant completely clear.
+        box_x, box_y, box_va, box_ha = 0.03, 0.46, "center", "left"
     ax_r.text(
-        0.03,
-        0.04 if not evt_result.lower_tail else 0.46,
+        box_x,
+        box_y,
         summary_txt,
         transform=ax_r.transAxes,
-        va="bottom" if not evt_result.lower_tail else "center",
-        ha="left",
+        va=box_va,
+        ha=box_ha,
         fontsize=8.2,
         color=pal["ink"],
         bbox={
