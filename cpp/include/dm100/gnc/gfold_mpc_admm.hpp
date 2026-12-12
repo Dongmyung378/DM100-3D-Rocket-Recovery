@@ -159,7 +159,8 @@ public:
             a_ext[static_cast<std::size_t>(k)] = {ax_e, ay_e, az_e};
         }
 
-        const double t_nom_v82 = clamp_val(1.14 * t_kin, tf_lo, tf_hi);
+        const double t_nom_v82 =
+            clamp_val(((req.z_target_m > 1.0) ? 1.04 : 1.14) * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
         int max_it = 0;

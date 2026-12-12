@@ -1909,7 +1909,9 @@ public:
                 );
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
-                        ? smoothstep((h - (h_ignite + 450.0)) / 750.0)
+                        ? (asds_mode_active_
+                               ? smoothstep((h - (h_ignite + 220.0)) / 380.0)
+                               : smoothstep((h - (h_ignite + 350.0)) / 550.0))
                         : (asds_mode_active_
                                ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
                                : smoothstep((h - (h_ignite + 280.0)) / 420.0));
@@ -1952,7 +1954,7 @@ public:
                     double alpha_env =
                         ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (1.0 - 0.92 * w_trans_gl);
                     const double qa_num_v82 =
-                        asds_mode_active_ ? (78.0 - 16.0 * w_sup) : (92.0 - 16.0 * w_sup);
+                        asds_mode_active_ ? (82.0 - 24.0 * w_sup) : (92.0 - 16.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -5378,11 +5380,17 @@ private:
                 double tau_lead_mpc =
                     (gnc_v2.use_structural_filter ? 2.15 : 0.55) *
                     clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0);
-                const double z_tgt_v82 = (h_vref > 32.0) ? 14.0 : std::max(2.0, h_vref - 18.0);
-                const double v_tgt_v82 = std::min(
+                const double z_tgt_v82 = (h_vref > 24.0) ? 14.0 : std::max(2.0, h_vref - 10.0);
+                const double a_min_z_v82 = std::max(0.25, t_min_1 / mass - g_loc + 0.45);
+                const double v_pmax_v82 = std::sqrt(std::max(
+                    v_td * v_td,
+                    vz_down * vz_down - 2.0 * a_min_z_v82 * std::max(h_vref - z_tgt_v82, 0.0)
+                ));
+                const double v_tgt_v82 = std::min({
                     std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82),
-                    std::max(2.5, vz_down + 1.0)
-                );
+                    v_pmax_v82,
+                    std::max(2.5, vz_down + 1.0),
+                });
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double t_go_lead_v82 =
                         2.0 * std::max(h_vref - z_tgt_v82, 1.0) /
@@ -5464,7 +5472,7 @@ private:
                                    : ((h_vref > 42.0) ? 30.0 : std::max(14.0, h_vref - 12.0)));
                     double v_tgt_raw = 0.0;
                     if (gnc_v2.use_v82_zerohover_glide) {
-                        v_tgt_raw = std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_mpc);
+                        v_tgt_raw = v_tgt_v82;
                     } else if (use_v51_hiwind_rtls) {
                         v_tgt_raw = std::sqrt(
                             v_td * v_td + 2.0 * a_lo_v51 * z_tgt_mpc +
@@ -5544,8 +5552,11 @@ private:
                             req.n_deck_probes = 9;
                             req.wave_sync_weight = gnc_v2.asds_wave_sync_weight * sync_sc;
                             for (std::size_t pi = 0; pi < 9; ++pi) {
-                                const double tf_c =
-                                    std::max(1.0, 1.14 * t_kin_m + sync_sc * kOffsetsV82[pi]);
+                                const double tf_c = std::max(
+                                    1.0,
+                                    ((z_tgt_mpc > 1.0) ? 1.04 : 1.14) * t_kin_m +
+                                        sync_sc * kOffsetsV82[pi]
+                                );
                                 const DeckPredictionCpp pr_c =
                                     wave_predictor_.predict(est.time_s + tf_c + t_vb_est);
                                 req.probe_tfs_s[pi] = tf_c;
@@ -5625,10 +5636,13 @@ private:
                 (!is_abort)) {
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (gnc_v2.use_v82_zerohover_glide) {
-                    // v8.2: Hand off cleanly from Bellman ADMM to monotonic vertical_body at h <= 14.0 m
+                    // v8.2: Hand off cleanly from ADMM to monotonic vertical_body at h <= 14.0 m
+                    // (or early at h <= 18.0 m once tightly aligned over pad/deck)
                     vb_trigger = (h_vref <= 14.0) ||
-                                 ((!mpc_ref.valid) && h_vref <= 20.0 && r_xy_now < 1.80 &&
-                                  tilt_now_deg < 3.0);
+                                 (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
+                                  tilt_now_deg < 2.5) ||
+                                 ((!mpc_ref.valid) && h_vref <= 22.0 && r_xy_now < 2.20 &&
+                                  tilt_now_deg < 3.2);
                 } else if (vehicle.use_v50_full_thermo_tvc) {
                     const double h_vb_v5 = asds_mode_active_ ? 22.0 : 18.0;
                     const double tl_vb_v5 = asds_mode_active_ ? 2.1 : 2.45;
@@ -6374,6 +6388,20 @@ private:
                 a_xy_cmd[0] - land_bxy_smooth_[0] - a_cor[0],
                 a_xy_cmd[1] - land_bxy_smooth_[1] - a_cor[1],
             };
+            if (gnc_v2.use_v82_zerohover_glide && landing_single_engine && (!vertical_body) &&
+                (!is_abort) && (!wave_off_divert_)) {
+                const double v_fb_ref =
+                    std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * std::max(h_vref, 0.0));
+                const double a_fb_req = std::max(
+                    a_vb_nom_v82,
+                    (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vref, 0.25))
+                );
+                az_net = clamp_val(
+                    a_fb_req + 1.8 * (vz_down - v_fb_ref),
+                    std::max(-3.0, t_min_1 / mass - g_loc),
+                    a_max_1_net
+                );
+            }
             if (landing_single_engine && (!in_hover_capture) && (!asds_vh_hold) &&
                 vz_down <= 0.78 * v_td) {
                 fz_req = t_min;

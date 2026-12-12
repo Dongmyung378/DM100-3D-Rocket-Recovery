@@ -4031,9 +4031,17 @@ class RtlsController3D:
                 tau_lead_mpc = (2.15 if self.gnc_v2.use_structural_filter else 0.55) * min(
                     1.0, max(lead_floor, (h_vref - 20.0) / 60.0)
                 )
-                z_tgt_v82 = 14.0 if h_vref > 32.0 else max(2.0, h_vref - 18.0)
+                z_tgt_v82 = 14.0 if h_vref > 24.0 else max(2.0, h_vref - 10.0)
+                a_min_z_v82 = max(0.25, t_min_1 / mass - g_loc + 0.45)
+                v_pmax_v82 = sqrt(
+                    max(
+                        v_td * v_td,
+                        vz_down * vz_down - 2.0 * a_min_z_v82 * max(h_vref - z_tgt_v82, 0.0),
+                    )
+                )
                 v_tgt_v82 = min(
                     sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82),
+                    v_pmax_v82,
                     max(2.5, vz_down + 1.0),
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
@@ -4145,7 +4153,7 @@ class RtlsController3D:
                     else:
                         z_tgt_mpc = 30.0 if h_vref > 42.0 else max(14.0, h_vref - 12.0)
                     if self.gnc_v2.use_v82_zerohover_glide:
-                        v_tgt_raw = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_mpc)
+                        v_tgt_raw = v_tgt_v82
                     elif use_v51_hiwind_rtls:
                         v_tgt_raw = sqrt(
                             v_td * v_td
@@ -4214,7 +4222,9 @@ class RtlsController3D:
                             tf_floor_w = 1.2
                         probes = []
                         t_kin_base_w = (
-                            1.14 * t_kin_m if self.gnc_v2.use_v82_zerohover_glide else t_kin_m
+                            (1.04 if z_tgt_mpc > 1.0 else 1.14) * t_kin_m
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else t_kin_m
                         )
                         for dt_off in offsets_w:
                             tf_c = max(tf_floor_w, t_kin_base_w + sync_sc * dt_off)
@@ -4316,11 +4326,20 @@ class RtlsController3D:
                 # keeps MPC smoothly active down to h=14 m whenever r_xy or stopping distance > 4 m.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    vb_trigger = (h_vref <= 14.0) or (
-                        (mpc_ref is None)
-                        and h_vref <= 20.0
-                        and r_xy_now < 1.80
-                        and tilt_now_deg < 3.0
+                    vb_trigger = (
+                        (h_vref <= 14.0)
+                        or (
+                            h_vref <= 18.0
+                            and r_xy_now < 1.10
+                            and v_xy_mag_now < 0.55
+                            and tilt_now_deg < 2.5
+                        )
+                        or (
+                            (mpc_ref is None)
+                            and h_vref <= 22.0
+                            and r_xy_now < 2.20
+                            and tilt_now_deg < 3.2
+                        )
                     )
                 elif self.vehicle.use_v50_full_thermo_tvc:
                     h_vb_v5 = 22.0 if self._asds_mode_active else 18.0
@@ -5160,6 +5179,22 @@ class RtlsController3D:
                 max_tilt = min(radians(18.5), max_tilt + theta_wind_trim)
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
+            if (
+                self.gnc_v2.use_v82_zerohover_glide
+                and self.landing_single_engine
+                and (not vertical_body)
+                and (not is_abort)
+                and (not self._wave_off_divert)
+            ):
+                v_fb_ref = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * max(h_vref, 0.0))
+                a_fb_req = max(
+                    a_vb_nom_v82,
+                    (vz_down * vz_down - v_td * v_td) / (2.0 * max(h_vref, 0.25)),
+                )
+                az_net = max(
+                    max(-3.0, t_min_1 / mass - g_loc),
+                    min(a_max_1_net, a_fb_req + 1.8 * (vz_down - v_fb_ref)),
+                )
             if (
                 self.landing_single_engine
                 and (not in_hover_capture)
@@ -7312,7 +7347,11 @@ class RtlsController3D:
                     ),
                 )
                 pre_taper = (
-                    _smoothstep((h - (h_ignite + 450.0)) / 750.0)
+                    (
+                        _smoothstep((h - (h_ignite + 220.0)) / 380.0)
+                        if self._asds_mode_active
+                        else _smoothstep((h - (h_ignite + 350.0)) / 550.0)
+                    )
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         _smoothstep((h - (h_ignite + 120.0)) / 280.0)
@@ -7371,7 +7410,7 @@ class RtlsController3D:
                         1.0 - 0.92 * w_trans_gl
                     )
                     qa_num_v82 = (
-                        (78.0 - 16.0 * w_sup) if self._asds_mode_active else (92.0 - 16.0 * w_sup)
+                        (82.0 - 24.0 * w_sup) if self._asds_mode_active else (92.0 - 16.0 * w_sup)
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     if alpha_env > 6.0:
