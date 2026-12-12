@@ -1012,7 +1012,11 @@ inline void coast_to_j2_j4_apogee(
     // 6. B11 + L11.5: Real Closed-Loop Finite-Burn Controlled SPOUA Deorbit (after payload release)
     const double m_dry_deorb = cfg.dry_mass_kg + cfg.unusable_fpr_kg;
     const double r_now = norm3(st.r);
-    const double r_p_deorb = earth::kWgs84RMean + cfg.deorbit_target_perigee_m;
+    // Account for WGS-84 polar flattening (~14.5 km lower at poles than R_mean) so polar/SSO
+    // deorbit burns target true geodetic 50 km perigee without high-altitude mesosphere skip.
+    const double sin_i_deorb = std::sin(deg2rad(res.inclination_deg));
+    const double r_surf_deorb = earth::kWgs84RMean - 14'500.0 * sin_i_deorb * sin_i_deorb;
+    const double r_p_deorb = r_surf_deorb + cfg.deorbit_target_perigee_m;
     const double a_deorb = 0.5 * (r_now + r_p_deorb);
     const double v_deorb_tgt =
         std::sqrt(std::max(1.0, earth::kWgs84Mu * (2.0 / r_now - 1.0 / a_deorb)));
@@ -1064,7 +1068,7 @@ inline void coast_to_j2_j4_apogee(
         bool ei_recorded = false;
         double t_re = 0.0;
         double arc_rad = 0.0;
-        for (int iter = 0; iter < 2'400 && t_re < 5'400.0; ++iter) {
+        for (int iter = 0; iter < 4'000 && t_re < 5'400.0; ++iter) {
             const auto aero_re =
                 detail::eval_stage2_aero(sd.r, sd.v, cfg.body_radius_m, cfg.f107_sfu, cfg.ap_index);
             const double h_cur = aero_re.h_geod_m;

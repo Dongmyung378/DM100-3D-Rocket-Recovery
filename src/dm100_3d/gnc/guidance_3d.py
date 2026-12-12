@@ -1360,6 +1360,7 @@ class RtlsController3D:
         vb_gimbal_max_step_deg: float | None = None,
         roll_rate_damp_only: bool = False,
         force_passive_fins: bool = False,
+        roll_accel_limit_deg_s2: float | None = None,
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1519,12 +1520,9 @@ class RtlsController3D:
             # side-loads above the 90% (4.5 deg/s^2) Block 2 safety cap, while restoring full
             # roll authority smoothly if |roll| grows past 1.5 deg.
             roll_urge_ign = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.5) / 1.5)
-            ign_roll_cap = (
-                (1.80 + 1.20 * roll_urge_ign)
-                if self.gnc_v2.use_v70_ground_vortex_ff
-                else (0.25 + 2.75 * roll_urge_ign)
-            )
-            roll_a_lim_deg = min(roll_a_lim_deg, ign_roll_cap)
+            roll_a_lim_deg = min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign)
+        if roll_accel_limit_deg_s2 is not None:
+            roll_a_lim_deg = min(roll_a_lim_deg, float(roll_accel_limit_deg_s2))
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
         des_r_vec = np.zeros(3, dtype=np.float64)
@@ -2441,7 +2439,7 @@ class RtlsController3D:
                     and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
                 )
                 target_gt_deg = (
-                    (51.5 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
+                    (54.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
                     if is_polar_gt
                     else 38.5
                 )
@@ -2450,10 +2448,18 @@ class RtlsController3D:
                 trim_span_deg = (
                     22.7
                     if asds_b2
-                    else (22.7 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
+                    else (24.5 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
                 )
                 trim_lim = radians(2.3 + trim_span_deg * _smoothstep((13_500.0 - q_pa) / 8_500.0))
-                gt_gain = 2.60 if (asds_b2 and q_pa < 9_500.0) else 1.60
+                gt_gain = (
+                    2.60
+                    if (asds_b2 and q_pa < 9_500.0)
+                    else (
+                        2.00
+                        if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 9_500.0)
+                        else 1.60
+                    )
+                )
                 pitch_x = flow_inert_x + max(
                     -trim_lim, min(trim_lim, gt_gain * (target_gt - flow_inert_x))
                 )
@@ -4362,7 +4368,7 @@ class RtlsController3D:
                     )
                     k_v_brk_deg = (
                         (
-                            (3.80 + 2.30 * w_v_hi)
+                            (4.20 + 2.50 * w_v_hi)
                             if self.gnc_v2.use_v70_ground_vortex_ff
                             else (3.20 + 2.05 * w_v_hi)
                         )
@@ -4372,7 +4378,7 @@ class RtlsController3D:
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = (
                         (
-                            (2.25 + 1.25 * w_v_hi)
+                            (2.45 + 1.35 * w_v_hi)
                             if self.gnc_v2.use_v70_ground_vortex_ff
                             else (1.95 + 1.15 * w_v_hi)
                         )
@@ -4566,7 +4572,7 @@ class RtlsController3D:
                 k_vb = (
                     (
                         (
-                            4.3
+                            4.7
                             if (self.gnc_v2.use_v70_ground_vortex_ff and self._asds_mode_active)
                             else 3.7
                         )
@@ -5050,7 +5056,7 @@ class RtlsController3D:
                 om_err_deg = degrees(hypot(float(om_w[0] - om_d_w[0]), float(om_w[1] - om_d_w[1])))
                 v_rel_vb = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                 w_vh_keep = (
-                    _smoothstep((v_rel_vb - 0.16) / 0.14)
+                    _smoothstep((v_rel_vb - 0.12) / 0.12)
                     if self.gnc_v2.use_v70_ground_vortex_ff
                     else _smoothstep((v_rel_vb - 0.22) / 0.16)
                 )
@@ -5215,10 +5221,10 @@ class RtlsController3D:
             and (not any_eo_lb)
             and active_engines == 3
             and el_lb < 0.45
-            and est.engine_throttle < (0.225 if self.gnc_v2.use_v70_ground_vortex_ff else 0.185)
+            and est.engine_throttle < (0.220 if self.gnc_v2.use_v70_ground_vortex_ff else 0.185)
         ):
-            kick_g_lb = 4.45 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90
-            kick_cap = 0.38 if self.gnc_v2.use_v70_ground_vortex_ff else 0.32
+            kick_g_lb = 4.10 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90
+            kick_cap = 0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.32
             kick_thr = min(kick_cap, (kick_g_lb * mass * 9.80665) / max(full_t, 1.0))
             throttle = max(
                 throttle, self.vehicle.propulsion.quantize_throttle(kick_thr, active_engines)
@@ -6162,10 +6168,17 @@ class RtlsController3D:
                             0.0,
                             rate_limit_deg_s=flip_rlim,
                             roll_rate_limit_deg_s=flip_roll_rlim,
-                            accel_limit_deg_s2=s.flip_accel_limit_deg_s2,
+                            accel_limit_deg_s2=(
+                                2.40
+                                if self.gnc_v2.use_v70_ground_vortex_ff
+                                else s.flip_accel_limit_deg_s2
+                            ),
                             high_q_guard=False,
                             target_omega_body_rad_s=flip_om_ff,
                             roll_rate_damp_only=self.vehicle.use_v60_core_physics,
+                            roll_accel_limit_deg_s2=(
+                                0.65 if self.gnc_v2.use_v70_ground_vortex_ff else None
+                            ),
                         )
                         cmd = ActuatorCommand3D(
                             gimbal_rad=gim,
@@ -6411,24 +6424,22 @@ class RtlsController3D:
                 coast_roll_rlim: float | None = None
                 coast_om_ff = (0.0, 0.0, 0.0)
                 coast_roll_damp = False
+                coast_roll_alim: float | None = None
                 if self.vehicle.use_v60_core_physics:
                     in_vac_coast = (q_pa < 150.0) and (
-                        (est.pos_enu_m[2] > 115_000.0 or est.vel_enu_m_s[2] > -20.0)
-                        if self.gnc_v2.use_v70_ground_vortex_ff
-                        else (
-                            (est.vel_enu_m_s[2] > -20.0)
-                            if self.gnc_v2.use_v65_smooth_gnc
-                            else (est.pos_enu_m[2] > 105_000.0 or est.vel_enu_m_s[2] > -80.0)
-                        )
+                        (est.vel_enu_m_s[2] > -20.0)
+                        if self.gnc_v2.use_v65_smooth_gnc
+                        else (est.pos_enu_m[2] > 105_000.0 or est.vel_enu_m_s[2] > -80.0)
                     )
                     coast_roll_damp = in_vac_coast
                     if not in_vac_coast:
-                        coast_roll_rlim = 5.0
+                        coast_roll_rlim = 6.0 if self.gnc_v2.use_v70_ground_vortex_ff else 5.0
                     if self.gnc_v2.use_v65_smooth_gnc:
                         coast_aguard = min(coast_aguard, 3.5)
                     if self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 250.0:
                         coast_alim = 1.50
                         coast_aguard = min(coast_aguard, 2.05)
+                        coast_roll_alim = 0.55
                 if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
@@ -6452,6 +6463,7 @@ class RtlsController3D:
                     accel_guard_deg_s2=coast_aguard,
                     target_omega_body_rad_s=coast_om_ff,
                     roll_rate_damp_only=coast_roll_damp,
+                    roll_accel_limit_deg_s2=coast_roll_alim,
                 )
                 cmd = ActuatorCommand3D(
                     gimbal_rad=gim,
@@ -6604,9 +6616,17 @@ class RtlsController3D:
                     eb_lim_v2 = (
                         min(
                             eb_lim,
-                            9.0
-                            - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0)
-                            - 4.8 * _smoothstep((q_pa - 19_000.0) / 5_000.0),
+                            (
+                                9.0
+                                - 3.0 * _smoothstep((q_pa - 8_000.0) / 5_000.0)
+                                - 4.5 * _smoothstep((q_pa - 13_000.0) / 6_000.0)
+                            )
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (
+                                9.0
+                                - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0)
+                                - 4.8 * _smoothstep((q_pa - 19_000.0) / 5_000.0)
+                            ),
                         )
                         if self._asds_mode_active
                         else min(
@@ -7043,7 +7063,7 @@ class RtlsController3D:
                     and (est.gps_blackout or ((int(self.estimator.sensor_health_mask) & 0x1F) != 0))
                 )
                 if nav_degraded_gl:
-                    deg_cap_gl = 6.5 - 3.0 * _smoothstep((q_pa - 5_000.0) / 5_000.0)
+                    deg_cap_gl = 2.8 - 1.6 * _smoothstep((q_pa - 3_000.0) / 4_000.0)
                     max_a_eff = min(max_a_eff, deg_cap_gl)
                 if a_nrm > max_a_eff and a_nrm > 1e-9:
                     raw_a_xy *= max_a_eff / a_nrm
@@ -7277,8 +7297,8 @@ class RtlsController3D:
                     gl_acc_lim = min(gl_acc_lim, 0.90)
                     gl_acc_guard = min(gl_acc_guard, 1.10)
                 if nav_degraded_gl and (not has_fj_gl):
-                    gl_acc_lim = min(gl_acc_lim, 0.78)
-                    gl_acc_guard = min(gl_acc_guard, 0.92)
+                    gl_acc_lim = min(gl_acc_lim, 1.05)
+                    gl_acc_guard = min(gl_acc_guard, 1.45)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
