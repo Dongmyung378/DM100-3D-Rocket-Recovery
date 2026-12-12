@@ -1202,7 +1202,9 @@ public:
                         opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
                         opts.has_accel_limit = true;
                         opts.accel_limit_deg_s2 =
-                            gnc_v2.use_v70_ground_vortex_ff ? 2.40 : s.flip_accel_limit_deg_s2;
+                            (gnc_v2.use_v70_ground_vortex_ff && (!asds_mode_active_))
+                                ? 2.40
+                                : s.flip_accel_limit_deg_s2;
                         opts.high_q_guard = false;
                         if (vehicle.use_v60_core_physics) {
                             opts.roll_rate_damp_only = true;
@@ -1479,7 +1481,7 @@ public:
                     opts.roll_rate_damp_only = in_vac_coast;
                     if (!in_vac_coast) {
                         opts.has_roll_rate_limit = true;
-                        opts.roll_rate_limit_deg_s = gnc_v2.use_v70_ground_vortex_ff ? 6.0 : 5.0;
+                        opts.roll_rate_limit_deg_s = gnc_v2.use_v70_ground_vortex_ff ? 7.5 : 5.0;
                     }
                     if (gnc_v2.use_v65_smooth_gnc) {
                         opts.accel_guard_deg_s2 = std::min(opts.accel_guard_deg_s2, 3.5);
@@ -1489,7 +1491,7 @@ public:
                         opts.accel_limit_deg_s2 = 1.50;
                         opts.accel_guard_deg_s2 = std::min(opts.accel_guard_deg_s2, 2.05);
                         opts.has_roll_accel_limit = true;
-                        opts.roll_accel_limit_deg_s2 = 0.55;
+                        opts.roll_accel_limit_deg_s2 = 0.85;
                     }
                 }
                 if (use_mer_coast) {
@@ -1634,7 +1636,7 @@ public:
                     raw_st = {0.0, 0.0};
                     tau_eb_st = 0.70;
                 } else if (gnc_v2.use_structural_filter) {
-                    const double eb_lim_v2 =
+                    double eb_lim_v2 =
                         asds_mode_active_
                             ? std::min(
                                   eb_lim,
@@ -1650,6 +1652,11 @@ public:
                                       ? (6.0 - 4.8 * smoothstep((q_pa - 6'000.0) / 7'000.0))
                                       : 6.0
                               );
+                    if (gnc_v2.use_v70_ground_vortex_ff && est.gps_blackout) {
+                        eb_lim_v2 = std::min(
+                            eb_lim_v2, 3.0 - 1.8 * smoothstep((q_pa - 4'000.0) / 4'000.0)
+                        );
+                    }
                     const double q_taper =
                         asds_mode_active_
                             ? smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5'500.0)
@@ -2023,10 +2030,9 @@ public:
                         ? std::min(max_a, 10.0)
                         : max_a;
                 const bool nav_degraded_gl =
-                    gnc_v2.use_v70_ground_vortex_ff &&
-                    (est.gps_blackout || ((estimator.sensor_health_mask_ & 0x1Fu) != 0u));
+                    gnc_v2.use_v70_ground_vortex_ff && est.gps_blackout;
                 if (nav_degraded_gl) {
-                    const double deg_cap_gl = 2.8 - 1.6 * smoothstep((q_pa - 3'000.0) / 4'000.0);
+                    const double deg_cap_gl = 4.2 - 1.8 * smoothstep((q_pa - 5'000.0) / 5'000.0);
                     max_a_eff = std::min(max_a_eff, deg_cap_gl);
                 }
                 if (a_nrm > max_a_eff && a_nrm > 1e-9) {
@@ -2228,8 +2234,8 @@ public:
                     gl_acc_guard = std::min(gl_acc_guard, 1.10);
                 }
                 if (nav_degraded_gl && (!has_fj_gl)) {
-                    gl_acc_lim = std::min(gl_acc_lim, 1.05);
-                    gl_acc_guard = std::min(gl_acc_guard, 1.45);
+                    gl_acc_lim = std::min(gl_acc_lim, 1.25);
+                    gl_acc_guard = std::min(gl_acc_guard, 1.75);
                 }
 
                 AttAllocOpts opts{};
@@ -2918,7 +2924,11 @@ private:
         }
         if (opts.ign_roll_guard) {
             const double roll_urge_ign = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.5) / 1.5);
-            roll_a_lim_deg = std::min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign);
+            const double ign_roll_cap =
+                (gnc_v2.use_v70_ground_vortex_ff && opts.allow_fin && q_pa > 2'500.0)
+                    ? (1.40 + 1.60 * roll_urge_ign)
+                    : (0.25 + 2.75 * roll_urge_ign);
+            roll_a_lim_deg = std::min(roll_a_lim_deg, ign_roll_cap);
         }
         if (opts.has_roll_accel_limit) {
             roll_a_lim_deg = std::min(roll_a_lim_deg, opts.roll_accel_limit_deg_s2);
@@ -3019,10 +3029,15 @@ private:
             tb[0] = 0.0;
             tb[1] = 0.0;
         }
-        if ((fdir_enabled && any_fj && fdir.has_fj_time &&
-             (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
-            opts.ign_roll_guard) {
+        if (fdir_enabled && any_fj && fdir.has_fj_time &&
+            (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) {
             tb[2] = 0.0;
+        } else if (opts.ign_roll_guard) {
+            if (gnc_v2.use_v70_ground_vortex_ff && opts.allow_fin && q_pa > 2'500.0) {
+                tb[2] = clamp_val(0.80 * tb[2], -1'600.0, 1'600.0);
+            } else {
+                tb[2] = 0.0;
+            }
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
@@ -3299,14 +3314,21 @@ private:
                 out.rcs_torque_body_nm[i] = clamp_val(out.rcs_torque_body_nm[i], -lim, lim);
             }
         }
+        const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+        const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
+        const double vac_q_lim_i = gnc_v2.use_v70_ground_vortex_ff ? 350.0 : 250.0;
+        const bool apply_vac_roll_cap =
+            ((!alloc_in.allow_fin_allocation) || q_pa < vac_q_lim_i) &&
+            (sizing_t <= 1.0 || est.fin_extension < 0.05) && (!any_fj) &&
+            std::abs(bg_tau[2]) < vac_bg_lim_i;
+        if (gnc_v2.use_v70_ground_vortex_ff && apply_vac_roll_cap) {
+            out.rcs_torque_body_nm[2] =
+                clamp_val(out.rcs_torque_body_nm[2], -vac_roll_cap_i, vac_roll_cap_i);
+        }
         if (gnc_v2.use_3rate_avionics) {
             inner_state_.base_gimbal_rad = out.gimbal_rad;
             inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
-            const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
-            const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
-            if (((!alloc_in.allow_fin_allocation) || q_pa < 250.0) &&
-                (sizing_t <= 1.0 || est.fin_extension < 0.05) && (!any_fj) &&
-                std::abs(bg_tau[2]) < vac_bg_lim_i) {
+            if (apply_vac_roll_cap) {
                 inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, vac_roll_cap_i);
             }
         }
@@ -3760,19 +3782,19 @@ private:
                     vehicle.use_v50_full_thermo_tvc &&
                     std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
                 const double target_gt_deg =
-                    is_polar_gt ? (gnc_v2.use_v70_ground_vortex_ff ? 54.0 : 42.0) : 38.5;
+                    is_polar_gt ? (gnc_v2.use_v70_ground_vortex_ff ? 58.0 : 42.0) : 38.5;
                 const double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
                 const double trim_span_deg =
                     asds_b2 ? 22.7
-                            : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 24.5 : 14.7);
+                            : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 28.0 : 14.7);
                 const double trim_lim =
                     deg2rad(2.3 + trim_span_deg * smoothstep((13'500.0 - q_pa) / 8'500.0));
                 const double gt_gain =
                     (asds_b2 && q_pa < 9'500.0)
                         ? 2.60
                         : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff && q_pa < 9'500.0)
-                               ? 2.00
+                               ? 2.50
                                : 1.60);
                 pitch_x = flow_inert_x +
                           clamp_val(gt_gain * (target_gt - flow_inert_x), -trim_lim, trim_lim);
@@ -4819,6 +4841,7 @@ private:
         const double a_avg_b = a_lo + 0.5 * (a_hi - a_lo) * std::min(h_vref / h_shape, 1.0);
         bool vertical_body = false;
         bool in_hover_capture = false;
+        bool asds_vh_hold = false;
         Vec2 vb_dir_xy{0.0, 0.0};
         MpcRefSample mpc_ref{};
         Vec2 p_lead_mpc{est.pos_enu_m[0], est.pos_enu_m[1]};
@@ -5784,6 +5807,22 @@ private:
                     a_xy_cmd[0] *= 3.5 / a_nrm;
                     a_xy_cmd[1] *= 3.5 / a_nrm;
                 }
+                if (asds_mode_active_ && gnc_v2.use_v70_ground_vortex_ff && (!is_abort) &&
+                    h_vref > 0.25 && h_vref < 7.5 && est.main_propellant_kg > 1'350.0) {
+                    const double v_rel_vb_h = std::hypot(v_xy[0], v_xy[1]);
+                    const double t_min_eff_vb =
+                        (t_min_1 + mass * std::max(0.0, land_bz_smooth_)) /
+                        std::max(mass * g_loc, 1.0);
+                    const double w_vh_hold =
+                        smoothstep((v_rel_vb_h - 0.30) / 0.14) *
+                        smoothstep((h_vref - 0.25) / 0.65) *
+                        (1.0 - smoothstep((t_min_eff_vb - 0.90) / 0.04));
+                    if (w_vh_hold > 1e-4) {
+                        const double az_vh_hold = clamp_val(2.0 * (-0.10 - vz_eff), -1.0, 2.5);
+                        az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold;
+                        asds_vh_hold = (w_vh_hold > 0.20);
+                    }
+                }
                 max_tilt = deg2rad(s.landing_divert_max_tilt_deg);
             } else {
                 const double t_kin = 2.0 * h_vref / std::max(vz_down + v_td, 1.0);
@@ -6001,7 +6040,8 @@ private:
                 a_xy_cmd[0] - land_bxy_smooth_[0] - a_cor[0],
                 a_xy_cmd[1] - land_bxy_smooth_[1] - a_cor[1],
             };
-            if (landing_single_engine && (!in_hover_capture) && vz_down <= 0.78 * v_td) {
+            if (landing_single_engine && (!in_hover_capture) && (!asds_vh_hold) &&
+                vz_down <= 0.78 * v_td) {
                 fz_req = t_min;
             } else {
                 const double prop_z = az_net + g_loc - b_z - a_cor[2];
