@@ -449,7 +449,9 @@ public:
                     u_hi[j] = hj - u_ref[static_cast<std::size_t>(j)];
                     u_feath[j] = feather_4[static_cast<std::size_t>(j)] - u_ref[static_cast<std::size_t>(j)];
                     for (int r = 0; r < 3; ++r) {
-                        const double val = b_fin[static_cast<std::size_t>(r * 4 + j)] * w_vec[static_cast<std::size_t>(r)];
+                        const auto r_idx = static_cast<std::size_t>(r);
+                        const double val =
+                            b_fin[r_idx * 4u + static_cast<std::size_t>(j)] * w_vec[r_idx];
                         wb[r][j] = val;
                         max_wb = std::max(max_wb, std::abs(val));
                     }

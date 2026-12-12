@@ -180,10 +180,12 @@ public:
                 const ProbeRank key = ranked[static_cast<std::size_t>(i)];
                 int j = i - 1;
                 while (j >= 0 && ranked[static_cast<std::size_t>(j)].rank > key.rank) {
-                    ranked[static_cast<std::size_t>(j + 1)] = ranked[static_cast<std::size_t>(j)];
+                    const auto j_idx = static_cast<std::size_t>(j);
+                    ranked[j_idx + 1u] = ranked[j_idx];
                     --j;
                 }
-                ranked[static_cast<std::size_t>(j + 1)] = key;
+                const std::size_t dst_idx = (j < 0) ? 0u : (static_cast<std::size_t>(j) + 1u);
+                ranked[dst_idx] = key;
             }
             const int n_try = std::min(np, 3);
             for (int r = 0; r < n_try; ++r) {
@@ -550,14 +552,16 @@ private:
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
-            double th_deg = cfg.final_tilt_deg;
-            if (k >= k_vert) {
-                th_deg = (k < kN) ? emg_kv_deg : cfg.final_tilt_deg;
-            } else {
-                const double frac_rem =
-                    static_cast<double>(k_vert - k) / static_cast<double>(std::max(k_vert, 1));
-                th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * std::pow(frac_rem, 0.75);
-            }
+            const double th_deg =
+                (k >= k_vert)
+                    ? ((k < kN) ? emg_kv_deg : cfg.final_tilt_deg)
+                    : (mid_tilt_deg +
+                       (top_tilt_deg - mid_tilt_deg) *
+                           std::pow(
+                               static_cast<double>(k_vert - k) /
+                                   static_cast<double>(std::max(k_vert, 1)),
+                               0.75
+                           ));
             theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
         }
 

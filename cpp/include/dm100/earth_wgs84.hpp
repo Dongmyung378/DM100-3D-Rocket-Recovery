@@ -182,18 +182,12 @@ struct GeodeticPointCpp {
         z + kWgs84Ep2 * kWgs84B * st * st * st,
         p - kWgs84E2 * kWgs84A * ct * ct * ct
     );
-    double alt = 0.0;
     for (int iter = 0; iter < 3; ++iter) {
         const double slat = std::sin(lat);
-        const double clat = std::cos(lat);
         const double r_n = kWgs84A / std::sqrt(1.0 - kWgs84E2 * slat * slat);
-        if (std::abs(clat) > 1e-6) {
-            alt = p / clat - r_n;
-        } else {
-            alt = std::abs(z) / std::max(std::abs(slat), 1e-12) - r_n * (1.0 - kWgs84E2);
-        }
         lat = std::atan2(z + kWgs84E2 * r_n * slat, p);
     }
+    double alt = 0.0;
     const double slat = std::sin(lat);
     const double clat = std::cos(lat);
     const double r_n = kWgs84A / std::sqrt(1.0 - kWgs84E2 * slat * slat);

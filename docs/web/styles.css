@@ -546,6 +546,9 @@ main {
   top: 12px;
   right: 12px;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 296px);
   gap: 4px;
   z-index: 6;
 }
