@@ -10,6 +10,9 @@
 namespace dm100::flex {
 
 inline constexpr std::array<double, 2> kBetaL = {4.730040744862704, 7.853204624095838};
+inline constexpr std::array<double, 2> kAlphaK = {0.982502214576238, 1.000777311907269};
+inline constexpr std::array<double, 2> kPhiEnd = {1.0, -0.9999999999998863};
+inline constexpr std::array<double, 2> kSigEndFactor = {0.9825022145762432, -1.0007773119071999};
 inline constexpr std::array<double, 16> kGlU = {
     0.0052995325041750307, 0.0277124884633837,    0.067184398806084122, 0.1222977958224985,
     0.19106187779867811,   0.27099161117138632,   0.35919822461037054,  0.45249374508118129,
@@ -24,13 +27,13 @@ inline constexpr std::array<double, 16> kGlWu = {
 };
 
 [[nodiscard]] inline double alpha_k(int mode_idx) noexcept {
-    const double bl = kBetaL[static_cast<std::size_t>(mode_idx)];
-    return (std::cosh(bl) - std::cos(bl)) / (std::sinh(bl) - std::sin(bl));
+    return kAlphaK[static_cast<std::size_t>(mode_idx)];
 }
 
 [[nodiscard]] inline Vec3 free_free_mode_eval(double z_m, double length_m, int mode_idx) noexcept {
-    const double bl = kBetaL[static_cast<std::size_t>(mode_idx)];
-    const double ak = alpha_k(mode_idx);
+    const auto idx = static_cast<std::size_t>(mode_idx);
+    const double bl = kBetaL[idx];
+    const double ak = kAlphaK[idx];
     const double beta = bl / std::max(length_m, 1e-6);
 
     if (z_m < 0.0) {
@@ -38,12 +41,8 @@ inline constexpr std::array<double, 16> kGlWu = {
         return {1.0 + z_m * sig0, sig0, 0.0};
     }
     if (z_m > length_m) {
-        const double c_bl = std::cos(bl);
-        const double ch_bl = std::cosh(bl);
-        const double s_bl = std::sin(bl);
-        const double sh_bl = std::sinh(bl);
-        const double phi_l = 0.5 * (ch_bl + c_bl - ak * (sh_bl + s_bl));
-        const double sig_l = 0.5 * beta * (sh_bl - s_bl - ak * (ch_bl + c_bl));
+        const double phi_l = kPhiEnd[idx];
+        const double sig_l = beta * kSigEndFactor[idx];
         return {phi_l + (z_m - length_m) * sig_l, sig_l, 0.0};
     }
 
@@ -57,6 +56,125 @@ inline constexpr std::array<double, 16> kGlWu = {
     const double kap = 0.5 * (beta * beta) * (ch - c - ak * (sh - s));
     return {phi, sig, kap};
 }
+
+/// v8.2 T1.2: Per-episode zero-heap cache for fixed Euler-Bernoulli modal evaluations.
+struct FlexStationCache {
+    bool valid{false};
+    double length_m{-1.0};
+    double body_length_m{-1.0};
+    double z_noz{-1e9};
+    double z_fin{-1e9};
+    double z_rcs{-1e9};
+    double z_imu{-1e9};
+    double z_eng{-1e9};
+
+    std::array<Vec3, 2> m_noz{};
+    std::array<Vec3, 2> m_fin{};
+    std::array<Vec3, 2> m_rcs{};
+    std::array<Vec3, 2> m_imu{};
+    std::array<Vec3, 2> m_tip{};
+    std::array<double, 2> kap_mid{};
+    std::array<double, 2> p_eng_sq{};
+    std::array<double, 2> p_fin_sq{};
+    std::array<double, 2> p_rcs_sq{};
+    std::array<double, 2> airframe_gl_acc{};
+    std::array<double, 2> upper_gl_acc{};
+    std::array<double, 16> sp8007_k0{};
+    std::array<double, 16> sp8007_k1{};
+
+    // Hot-keyed dynamic station cache (z_cp & z_cg hit 80-100% between flex & SP-8007)
+    double last_z_cp{-1e9};
+    std::array<Vec3, 2> m_cp{};
+    double last_z_cg{-1e9};
+    std::array<Vec3, 2> m_cg{};
+
+    void invalidate() noexcept {
+        valid = false;
+        length_m = -1.0;
+        last_z_cp = -1e9;
+        last_z_cg = -1e9;
+    }
+
+    void ensure(
+        double l_m,
+        double l_body_m,
+        double noz_m,
+        double fin_m,
+        double rcs_m,
+        double imu_m,
+        double eng_m
+    ) noexcept {
+        const double z_imu_c = std::min(imu_m, l_m);
+        if (valid && length_m == l_m && body_length_m == l_body_m && z_noz == noz_m &&
+            z_fin == fin_m && z_rcs == rcs_m && z_imu == z_imu_c && z_eng == eng_m) {
+            return;
+        }
+        valid = true;
+        length_m = l_m;
+        body_length_m = l_body_m;
+        z_noz = noz_m;
+        z_fin = fin_m;
+        z_rcs = rcs_m;
+        z_imu = z_imu_c;
+        z_eng = eng_m;
+        last_z_cp = -1e9;
+        last_z_cg = -1e9;
+
+        const double l_beam = std::max(l_m, 1.0);
+        const double l_b = clamp_val(l_body_m, 1.0, l_beam);
+        for (int k = 0; k < 2; ++k) {
+            const auto uk = static_cast<std::size_t>(k);
+            m_noz[uk] = free_free_mode_eval(noz_m, l_m, k);
+            m_fin[uk] = free_free_mode_eval(fin_m, l_m, k);
+            m_rcs[uk] = free_free_mode_eval(rcs_m, l_m, k);
+            m_imu[uk] = free_free_mode_eval(z_imu_c, l_m, k);
+            m_tip[uk] = free_free_mode_eval(l_m, l_m, k);
+            const double z_peak = (k == 0) ? (0.50 * l_m) : (0.31 * l_m);
+            kap_mid[uk] = std::abs(free_free_mode_eval(z_peak, l_m, k)[2]);
+
+            const double pe = free_free_mode_eval(eng_m, l_m, k)[0];
+            p_eng_sq[uk] = pe * pe;
+            p_fin_sq[uk] = m_fin[uk][0] * m_fin[uk][0];
+            p_rcs_sq[uk] = m_rcs[uk][0] * m_rcs[uk][0];
+
+            double acc_air = 0.0;
+            for (std::size_t i = 0; i < 16; ++i) {
+                const double p = free_free_mode_eval(kGlU[i] * l_body_m, l_m, k)[0];
+                acc_air += kGlWu[i] * p * p;
+            }
+            airframe_gl_acc[uk] = acc_air;
+
+            double acc_up = 0.0;
+            const double up_span = l_m - l_body_m;
+            if (up_span >= 1e-4) {
+                for (std::size_t i = 0; i < 16; ++i) {
+                    const double p = free_free_mode_eval(l_body_m + kGlU[i] * up_span, l_m, k)[0];
+                    acc_up += kGlWu[i] * p * p;
+                }
+            }
+            upper_gl_acc[uk] = acc_up;
+        }
+        for (int j = 0; j < 16; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const double z = l_b * (static_cast<double>(j) + 0.5) / 16.0;
+            sp8007_k0[uj] = free_free_mode_eval(z, l_beam, 0)[2];
+            sp8007_k1[uj] = free_free_mode_eval(z, l_beam, 1)[2];
+        }
+    }
+
+    inline void eval_cp_cg(double z_cp_c, double z_cg_c) noexcept {
+        if (last_z_cp != z_cp_c) {
+            last_z_cp = z_cp_c;
+            m_cp[0] = free_free_mode_eval(z_cp_c, length_m, 0);
+            m_cp[1] = free_free_mode_eval(z_cp_c, length_m, 1);
+        }
+        if (last_z_cg != z_cg_c) {
+            last_z_cg = z_cg_c;
+            m_cg[0] = free_free_mode_eval(z_cg_c, length_m, 0);
+            m_cg[1] = free_free_mode_eval(z_cg_c, length_m, 1);
+        }
+    }
+};
 
 struct FlexModalPropsOut {
     double length_m;
@@ -109,7 +227,8 @@ struct FlexModalPropsOut {
     double booster_zeta1,
     double booster_zeta2,
     double full_main_prop_kg = 69'500.0,
-    double meco_main_prop_kg = 12'300.0
+    double meco_main_prop_kg = 12'300.0,
+    const FlexStationCache* cache = nullptr
 ) noexcept {
     const double length_m = upper_attached ? (body_length_m + upper_length_m) : body_length_m;
     const double m_main = std::max(0.0, main_propellant_kg);
@@ -163,21 +282,38 @@ struct FlexModalPropsOut {
     };
 
     Vec2 gen_m{0.0, 0.0};
+    const bool use_cache = (cache != nullptr && cache->valid && cache->length_m == length_m &&
+                            cache->body_length_m == body_length_m &&
+                            cache->z_eng == engine_station_m && cache->z_fin == fin_station_m &&
+                            cache->z_rcs == rcs_station_m);
     for (int k = 0; k < 2; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
         double mk = 0.0;
-        const double p_eng = free_free_mode_eval(engine_station_m, length_m, k)[0];
         const double p_gear = free_free_mode_eval(gear_z, length_m, k)[0];
-        const double p_fin = free_free_mode_eval(fin_station_m, length_m, k)[0];
-        const double p_rcs = free_free_mode_eval(rcs_station_m, length_m, k)[0];
-        mk += engine_mass_kg * p_eng * p_eng + gear_mass_kg * p_gear * p_gear +
-              fin_mass_kg * p_fin * p_fin + m_rcs * p_rcs * p_rcs;
-        mk += uniform_seg_mk(airframe_mass_kg, 0.0, body_length_m, k);
+        if (use_cache) {
+            mk += engine_mass_kg * cache->p_eng_sq[uk] + gear_mass_kg * p_gear * p_gear +
+                  fin_mass_kg * cache->p_fin_sq[uk] + m_rcs * cache->p_rcs_sq[uk];
+            if (airframe_mass_kg > 1e-6) {
+                mk += airframe_mass_kg * cache->airframe_gl_acc[uk];
+            }
+        } else {
+            const double p_eng = free_free_mode_eval(engine_station_m, length_m, k)[0];
+            const double p_fin = free_free_mode_eval(fin_station_m, length_m, k)[0];
+            const double p_rcs = free_free_mode_eval(rcs_station_m, length_m, k)[0];
+            mk += engine_mass_kg * p_eng * p_eng + gear_mass_kg * p_gear * p_gear +
+                  fin_mass_kg * p_fin * p_fin + m_rcs * p_rcs * p_rcs;
+            mk += uniform_seg_mk(airframe_mass_kg, 0.0, body_length_m, k);
+        }
         mk += uniform_seg_mk(m_ch4, ch4_bottom_m, ch4_bottom_m + h_ch4, k);
         mk += uniform_seg_mk(m_lox, lox_bottom_m, lox_bottom_m + h_lox, k);
         if (upper_attached) {
-            mk += uniform_seg_mk(m_up, body_length_m, length_m, k);
+            if (use_cache && m_up > 1e-6 && (length_m - body_length_m) >= 1e-4) {
+                mk += m_up * cache->upper_gl_acc[uk];
+            } else {
+                mk += uniform_seg_mk(m_up, body_length_m, length_m, k);
+            }
         }
-        gen_m[static_cast<std::size_t>(k)] = clamp_val(mk, 0.21 * m_tot, 0.35 * m_tot);
+        gen_m[uk] = clamp_val(mk, 0.21 * m_tot, 0.35 * m_tot);
     }
 
     const double beta1 = kBetaL[0] / length_m;
@@ -250,7 +386,8 @@ struct FlexSubBuffer {
     double z_rcs,
     const Vec2& eo_tau_xy,
     const Vec2& buf_tau_xy,
-    const Vec2& slosh_f_xy = {0.0, 0.0}
+    const Vec2& slosh_f_xy = {0.0, 0.0},
+    FlexStationCache* cache = nullptr
 ) noexcept {
     const int n_sub_raw =
         std::max(1, static_cast<int>(std::llround(dt_s / std::max(dt_flex_s, 1e-4))));
@@ -265,24 +402,43 @@ struct FlexSubBuffer {
     const double f_rcs_y = -rcs_tau_xy[0] / rcs_arm;
 
     Vec2 phi_noz{}, sig_noz{}, phi_imu{}, sig_imu{}, phi_tip{}, kap_mid{}, u_x{}, u_y{};
+    const bool use_cache = (cache != nullptr && cache->valid && cache->length_m == length_m &&
+                            cache->z_noz == z_noz && cache->z_fin == z_fin &&
+                            cache->z_rcs == z_rcs && cache->z_imu == z_imu);
+    if (use_cache) {
+        cache->eval_cp_cg(z_cp, z_cg_c);
+    }
     for (int k = 0; k < 2; ++k) {
-        const auto m_noz = free_free_mode_eval(z_noz, length_m, k);
-        const auto m_fin = free_free_mode_eval(z_fin, length_m, k);
-        const auto m_rcs = free_free_mode_eval(z_rcs, length_m, k);
-        const auto m_cp = free_free_mode_eval(z_cp, length_m, k);
-        const auto m_cg = free_free_mode_eval(z_cg_c, length_m, k);
-        const auto m_imu = free_free_mode_eval(z_imu, length_m, k);
-        const auto m_tip = free_free_mode_eval(length_m, length_m, k);
-        const double z_peak = (k == 0) ? (0.50 * length_m) : (0.31 * length_m);
-        const auto m_mid = free_free_mode_eval(z_peak, length_m, k);
-
         const auto idx = static_cast<std::size_t>(k);
+        Vec3 m_noz{}, m_fin{}, m_rcs{}, m_cp{}, m_cg{}, m_imu{}, m_tip{};
+        double k_mid = 0.0;
+        if (use_cache) {
+            m_noz = cache->m_noz[idx];
+            m_fin = cache->m_fin[idx];
+            m_rcs = cache->m_rcs[idx];
+            m_cp = cache->m_cp[idx];
+            m_cg = cache->m_cg[idx];
+            m_imu = cache->m_imu[idx];
+            m_tip = cache->m_tip[idx];
+            k_mid = cache->kap_mid[idx];
+        } else {
+            m_noz = free_free_mode_eval(z_noz, length_m, k);
+            m_fin = free_free_mode_eval(z_fin, length_m, k);
+            m_rcs = free_free_mode_eval(z_rcs, length_m, k);
+            m_cp = free_free_mode_eval(z_cp, length_m, k);
+            m_cg = free_free_mode_eval(z_cg_c, length_m, k);
+            m_imu = free_free_mode_eval(z_imu, length_m, k);
+            m_tip = free_free_mode_eval(length_m, length_m, k);
+            const double z_peak = (k == 0) ? (0.50 * length_m) : (0.31 * length_m);
+            k_mid = std::abs(free_free_mode_eval(z_peak, length_m, k)[2]);
+        }
+
         phi_noz[idx] = m_noz[0];
         sig_noz[idx] = m_noz[1];
         phi_imu[idx] = m_imu[0];
         sig_imu[idx] = m_imu[1];
         phi_tip[idx] = m_tip[0];
-        kap_mid[idx] = std::abs(m_mid[2]);
+        kap_mid[idx] = k_mid;
 
         const double mk = gen_mass_kg[idx];
         const double qx = m_noz[0] * tvc_lat_xy[0] + m_fin[0] * fin_f_xy[0] + m_rcs[0] * f_rcs_x +
@@ -458,7 +614,8 @@ struct Sp8007BucklingOut {
     double tank_ullage_gauge_pa,
     double tank_wall_temp_k,
     double engine_mass_frac = 0.08,
-    double skin_eq_thickness_m = 0.0052
+    double skin_eq_thickness_m = 0.0052,
+    FlexStationCache* cache = nullptr
 ) noexcept {
     const double l_beam = std::max(length_m, 1.0);
     const double l_b = clamp_val(body_length_m, 1.0, l_beam);
@@ -504,13 +661,19 @@ struct Sp8007BucklingOut {
     const double f_rcs_y = -rcs_tau_xy[0] / rcs_arm;
 
     Vec2 d_eta_x{}, d_eta_y{};
+    const bool use_cache = (cache != nullptr && cache->valid && cache->length_m == l_beam &&
+                            cache->body_length_m == body_length_m && cache->z_noz == z_noz &&
+                            cache->z_fin == z_fin && cache->z_rcs == z_rcs);
+    if (use_cache) {
+        cache->eval_cp_cg(z_cp_c, z_cg_c);
+    }
     for (int k = 0; k < 2; ++k) {
-        const auto m_noz = free_free_mode_eval(z_noz, l_beam, k);
-        const auto m_fin = free_free_mode_eval(z_fin, l_beam, k);
-        const auto m_rcs = free_free_mode_eval(z_rcs, l_beam, k);
-        const auto m_cp = free_free_mode_eval(z_cp_c, l_beam, k);
-        const auto m_cg = free_free_mode_eval(z_cg_c, l_beam, k);
         const auto idx = static_cast<std::size_t>(k);
+        const Vec3 m_noz = use_cache ? cache->m_noz[idx] : free_free_mode_eval(z_noz, l_beam, k);
+        const Vec3 m_fin = use_cache ? cache->m_fin[idx] : free_free_mode_eval(z_fin, l_beam, k);
+        const Vec3 m_rcs = use_cache ? cache->m_rcs[idx] : free_free_mode_eval(z_rcs, l_beam, k);
+        const Vec3 m_cp = use_cache ? cache->m_cp[idx] : free_free_mode_eval(z_cp_c, l_beam, k);
+        const Vec3 m_cg = use_cache ? cache->m_cg[idx] : free_free_mode_eval(z_cg_c, l_beam, k);
         const double mk = std::max(gen_mass_kg[idx], 1.0);
         const double om_k = 2.0 * kPi * std::max(freq_hz[idx], 0.5);
         const double w2_k = om_k * om_k;
@@ -577,8 +740,12 @@ struct Sp8007BucklingOut {
             mx += buf_tau_xy[1];
             my -= buf_tau_xy[0];
         }
-        const double k0 = free_free_mode_eval(z, l_beam, 0)[2];
-        const double k1 = free_free_mode_eval(z, l_beam, 1)[2];
+        const double k0 =
+            use_cache ? cache->sp8007_k0[static_cast<std::size_t>(j)]
+                      : free_free_mode_eval(z, l_beam, 0)[2];
+        const double k1 =
+            use_cache ? cache->sp8007_k1[static_cast<std::size_t>(j)]
+                      : free_free_mode_eval(z, l_beam, 1)[2];
         mx += ei_eff_nm2 * (k0 * d_eta_x[0] + k1 * d_eta_x[1]);
         my += ei_eff_nm2 * (k0 * d_eta_y[0] + k1 * d_eta_y[1]);
 

@@ -180,6 +180,7 @@ struct PassiveRk4EvalContextCpp {
     bool planar_coriolis_only{false};
     double latitude_deg{37.0};
     double launch_longitude_deg{0.0};
+    double launch_r_m0{-1.0};
     double g_step_ref{9.80665};
     double total_mass_kg{0.0};
     double rho_ratio_ge{1.0};
@@ -191,6 +192,8 @@ struct PassiveRk4EvalContextCpp {
     Vec3 extra_wind{0.0, 0.0, 0.0};
     Vec3 fixed_force_world_n{0.0, 0.0, 0.0};
     Vec3 fixed_torque_body_nm{0.0, 0.0, 0.0};
+    bool has_k1_cache{false};
+    std::array<double, 6> k1_qfrc_passive{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     int eval_count{0};
 };
 
@@ -930,6 +933,16 @@ public:
         m->geom_friction[3 * asds_gid + 0] = clamp_val(mu_slide, 0.15, 0.95);
     }
 
+    /// v8.2 T1.4: Toggle MuJoCo collision detection (0-ULP bit-exact when z > 100 m).
+    inline void set_contact_enabled(bool enabled) noexcept {
+        if (!m) return;
+        if (enabled) {
+            m->opt.disableflags &= ~mjDSBL_CONTACT;
+        } else {
+            m->opt.disableflags |= mjDSBL_CONTACT;
+        }
+    }
+
     /// L15.4: Contact-zone A-stability guard (`implicitfast` integrator + `solref[0] >= 2*dt`).
     inline void set_contact_solver_guard(bool enable_implicitfast, double dt_s) noexcept {
         if (!m) return;
@@ -957,8 +970,15 @@ inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept 
         return;
     }
     const MuJoCoBodyBridge& b = *ctx->body;
-    const int qa = b.booster_qpos_adr;
     const int da = b.booster_dof_adr;
+    if (ctx->has_k1_cache && ctx->eval_count == 0 && d->time == ctx->mj_time0_s) {
+        for (int i = 0; i < 6; ++i) {
+            d->qfrc_passive[da + i] += ctx->k1_qfrc_passive[static_cast<std::size_t>(i)];
+        }
+        ++ctx->eval_count;
+        return;
+    }
+    const int qa = b.booster_qpos_adr;
     const double cg_m = b.current_mp.cg_station_m;
     const double tot_m = (ctx->total_mass_kg > 0.0) ? ctx->total_mass_kg : b.current_mp.total_mass_kg;
 
@@ -972,10 +992,11 @@ inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept 
     const Mat3 r_wb = coords::quat_to_rotmat(cs.q_canon);
     const double t_stage = ctx->t0_s + (d->time - ctx->mj_time0_s);
 
-    const auto ft_s = forces::compute_forces_and_torques_3d(
-        cs.p_com[2],
+    const auto ft_s = forces::compute_forces_and_torques_3d_precomp(
+        ctx->atmo_lut->at(cs.p_com[2]),
+        ctx->wind_lut->at(cs.p_com[2], t_stage),
+        r_wb,
         cs.v_com,
-        cs.q_canon,
         om_b,
         cg_m,
         ctx->throttle_actual,
@@ -983,9 +1004,6 @@ inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept 
         ctx->rcs_torque_body_nm,
         ctx->fin_deflection_rad,
         ctx->fin_extension,
-        *ctx->atmo_lut,
-        *ctx->wind_lut,
-        t_stage,
         *ctx->force_params,
         ctx->upper_attached,
         ctx->thrust_scale,
@@ -1008,7 +1026,7 @@ inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept 
     if (ctx->use_v70_global_env) {
         const auto lv_s = earth::wgs84_local_vertical_j2_j4_and_transport(
             cs.p_com, cs.v_com, ctx->latitude_deg, ctx->launch_longitude_deg,
-            ctx->coriolis_enabled, ctx->planar_coriolis_only
+            ctx->coriolis_enabled, ctx->planar_coriolis_only, ctx->launch_r_m0
         );
         a_cor_s = lv_s.transport_coriolis_enu_m_s2;
         g_live = lv_s.gravity_down_m_s2;

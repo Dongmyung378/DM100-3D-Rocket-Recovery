@@ -33,13 +33,31 @@ public:
     virtual ~IRngStream() = default;
     [[nodiscard]] virtual double next_normal() = 0;
     [[nodiscard]] virtual double next_uniform() = 0;
+
+    /// v8.2 T1.6: Non-virtual fast-path for Philox4x64-10 (0-ULP bit-exact).
+    [[nodiscard]] inline double next_normal_fast() {
+        return philox_ptr_ ? philox_ptr_->next_normal() : next_normal();
+    }
+    [[nodiscard]] inline double next_uniform_fast() {
+        return philox_ptr_ ? philox_ptr_->next_uniform() : next_uniform();
+    }
+
+protected:
+    dm100::rng::Philox4x64Rng* philox_ptr_{nullptr};
 };
 
 /// L15.5: Zero-heap cross-platform deterministic Philox4x64-10 IRngStream implementation.
 class PhiloxRngStream final : public IRngStream {
 public:
     explicit PhiloxRngStream(std::uint64_t seed = 0ULL, std::uint64_t stream_id = 0ULL) noexcept
-        : rng_(seed, stream_id) {}
+        : rng_(seed, stream_id) {
+        philox_ptr_ = &rng_;
+    }
+
+    PhiloxRngStream(const PhiloxRngStream&) = delete;
+    PhiloxRngStream& operator=(const PhiloxRngStream&) = delete;
+    PhiloxRngStream(PhiloxRngStream&&) = delete;
+    PhiloxRngStream& operator=(PhiloxRngStream&&) = delete;
 
     void reset(std::uint64_t seed, std::uint64_t stream_id = 0ULL) noexcept {
         rng_.reset(seed, stream_id);
@@ -179,12 +197,12 @@ public:
         const double sig_w = 0.7 * sig_h;
 
         if (settings.use_wind_frame_v70) {
-            const double nu = rng->next_normal();
-            const double nv0 = rng->next_normal();
-            const double nv1 = rng->next_normal();
-            const double nw0 = rng->next_normal();
-            const double nw1 = rng->next_normal();
-            const double np0 = rng->next_normal();
+            const double nu = rng->next_normal_fast();
+            const double nv0 = rng->next_normal_fast();
+            const double nv1 = rng->next_normal_fast();
+            const double nw0 = rng->next_normal_fast();
+            const double nw1 = rng->next_normal_fast();
+            const double np0 = rng->next_normal_fast();
 
             // Exact 1st-order longitudinal Dryden (OU process)
             const double tau_u = std::max(lu / v_eff, 0.05);
@@ -523,6 +541,20 @@ public:
     bool has_fj_triggered{false};
     double fin_jam_triggered_time_s{0.0};
 
+    // v8.2 T1.6: Cached exp(-dt/tau) constants (0-ULP bit-exact)
+    double cl_cached_dt_{-1.0};
+    double cl_cached_tau_nom_{-1.0};
+    double cl_cached_tau_fail_{-1.0};
+    double cl_alpha_nom_{0.0};
+    double cl_alpha_fail_{0.0};
+    double cl_alpha_up_{0.0};
+    double cl_alpha_dn_{0.0};
+    double cl_alpha_ch_{0.0};
+    double cl_decay_tail_{1.0};
+    double fj_cached_dt_{-1.0};
+    double fj_cached_tau_{-1.0};
+    double fj_alpha_nom_{0.0};
+
     void init(
         const abi::VehicleConfigCpp& v,
         const FaultSettingsCpp& s,
@@ -652,13 +684,24 @@ public:
 
         const double tau_nom = std::max(engine_tau_s, 1e-3);
         const double tau_fail = std::max(s.engine_out_spindown_tau_s, 0.05);
-        const double alpha_nom = 1.0 - std::exp(-dt_s / tau_nom);
-        const double alpha_fail = 1.0 - std::exp(-dt_s / tau_fail);
+        if (dt_s != cl_cached_dt_ || tau_nom != cl_cached_tau_nom_ || tau_fail != cl_cached_tau_fail_) {
+            cl_cached_dt_ = dt_s;
+            cl_cached_tau_nom_ = tau_nom;
+            cl_cached_tau_fail_ = tau_fail;
+            cl_alpha_nom_ = 1.0 - std::exp(-dt_s / tau_nom);
+            cl_alpha_fail_ = 1.0 - std::exp(-dt_s / tau_fail);
+            cl_alpha_up_ = 1.0 - std::exp(-dt_s / std::max(tau_nom, 0.045));
+            cl_alpha_dn_ = 1.0 - std::exp(-dt_s / std::max(tau_nom * 1.65, 0.075));
+            cl_alpha_ch_ = 1.0 - std::exp(-dt_s / 0.025);
+            cl_decay_tail_ = std::exp(-dt_s / 0.15);
+        }
+        const double alpha_nom = cl_alpha_nom_;
+        const double alpha_fail = cl_alpha_fail_;
         // L1.3: 2-state asymmetric turbopump spool + 0.15 s manifold tailoff
-        const double alpha_up = 1.0 - std::exp(-dt_s / std::max(tau_nom, 0.045));
-        const double alpha_dn = 1.0 - std::exp(-dt_s / std::max(tau_nom * 1.65, 0.075));
-        const double alpha_ch = 1.0 - std::exp(-dt_s / 0.025);
-        const double decay_tail = std::exp(-dt_s / 0.15);
+        const double alpha_up = cl_alpha_up_;
+        const double alpha_dn = cl_alpha_dn_;
+        const double alpha_ch = cl_alpha_ch_;
+        const double decay_tail = cl_decay_tail_;
         double min_ign = s.engine_ign_delay_s_7[0];
         for (std::size_t i = 1; i < 7; ++i) min_ign = std::min(min_ign, s.engine_ign_delay_s_7[i]);
 
@@ -869,16 +912,27 @@ public:
             }
         }
 
-        const double q_pos = std::max(0.0, dynamic_pressure_pa);
-        const double jam_rate_eff = fin_rate_rad_s / (1.0 + q_pos / 12'500.0);
-        const double tau_jam =
-            std::max(fin_tau_s * (0.25 + 1.75 * std::min(1.0, q_pos / 12'500.0)), 1e-3);
-        const double alpha_jam = 1.0 - std::exp(-dt_s / tau_jam);
-        const double alpha_nom = 1.0 - std::exp(-dt_s / fin_tau_s);
+        if (dt_s != fj_cached_dt_ || fin_tau_s != fj_cached_tau_) {
+            fj_cached_dt_ = dt_s;
+            fj_cached_tau_ = fin_tau_s;
+            fj_alpha_nom_ = 1.0 - std::exp(-dt_s / fin_tau_s);
+        }
+        const double alpha_nom = fj_alpha_nom_;
+        double jam_rate_eff = 0.0;
+        double alpha_jam = 0.0;
+        bool jam_coeffs_ready = false;
 
         for (std::size_t i = 0; i < 4; ++i) {
             if (fin_jammed[i]) {
                 if (!has_fin_jam_target_[i] || fin_jam_locked_[i]) continue;
+                if (!jam_coeffs_ready) {
+                    const double q_pos = std::max(0.0, dynamic_pressure_pa);
+                    jam_rate_eff = fin_rate_rad_s / (1.0 + q_pos / 12'500.0);
+                    const double tau_jam =
+                        std::max(fin_tau_s * (0.25 + 1.75 * std::min(1.0, q_pos / 12'500.0)), 1e-3);
+                    alpha_jam = 1.0 - std::exp(-dt_s / tau_jam);
+                    jam_coeffs_ready = true;
+                }
                 const double diff = fin_jam_target_rad_[i] - fin_deflection[i];
                 const double max_step = jam_rate_eff * dt_s;
                 if (std::abs(diff) <= 1e-4) {
@@ -1062,17 +1116,25 @@ public:
     ) {
         Vec3 g_n{0.0, 0.0, 0.0};
         if (g_std_ > 0.0) {
-            g_n = {rng->next_normal() * g_std_, rng->next_normal() * g_std_, rng->next_normal() * g_std_};
+            g_n = {
+                rng->next_normal_fast() * g_std_,
+                rng->next_normal_fast() * g_std_,
+                rng->next_normal_fast() * g_std_,
+            };
         }
         Vec3 a_n{0.0, 0.0, 0.0};
         if (a_std_ > 0.0) {
-            a_n = {rng->next_normal() * a_std_, rng->next_normal() * a_std_, rng->next_normal() * a_std_};
+            a_n = {
+                rng->next_normal_fast() * a_std_,
+                rng->next_normal_fast() * a_std_,
+                rng->next_normal_fast() * a_std_,
+            };
         }
         if (thrust_ratio > 1e-3 && settings.thrust_vib_rms_m_s2 > 0.0) {
             const double vs = settings.thrust_vib_rms_m_s2 * std::min(1.0, thrust_ratio);
-            a_n[0] += rng->next_normal() * vs;
-            a_n[1] += rng->next_normal() * vs;
-            a_n[2] += rng->next_normal() * vs;
+            a_n[0] += rng->next_normal_fast() * vs;
+            a_n[1] += rng->next_normal_fast() * vs;
+            a_n[2] += rng->next_normal_fast() * vs;
         }
         (void)imu_filter_.step(om_true, ac_true, flex_om, flex_ac, g_n, a_n);
     }

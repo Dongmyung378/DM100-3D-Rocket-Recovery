@@ -122,15 +122,13 @@ struct ForcesTorquesOut {
            (speed_m_s * speed_m_s * speed_m_s);
 }
 
-[[nodiscard]] inline BodyAeroOut compute_body_aero_3d(
-    double altitude_m,
+[[nodiscard]] inline BodyAeroOut compute_body_aero_3d_precomp(
+    const Vec3& atm,
+    const Vec3& w_lut,
     const Vec3& vel_enu_m_s,
     const Mat3& rot_wb,
     const Vec3& omega_body_rad_s,
     double cg_station_m,
-    const atmo::AtmosphereLUTCORE& atmo_lut,
-    const atmo::Wind3DLUTCORE& wind_lut,
-    double time_s,
     const VehicleForceParams& p,
     double drag_scale,
     bool upper_attached,
@@ -140,10 +138,8 @@ struct ForcesTorquesOut {
     const Vec3& extra_wind_enu_m_s,
     double throttle_for_base_drag = 0.0
 ) noexcept {
-    const Vec3 atm = atmo_lut.at(altitude_m);
     const double t_k = atm[0];
     const double rho = atm[2];
-    const Vec3 w_lut = wind_lut.at(altitude_m, time_s);
     const double wx = w_lut[0] + extra_wind_enu_m_s[0];
     const double wy = w_lut[1] + extra_wind_enu_m_s[1];
     const double wz = w_lut[2] + extra_wind_enu_m_s[2];
@@ -287,17 +283,51 @@ struct ForcesTorquesOut {
     return {f_world, tau_body, q, heat_flux, mach, alpha_tot_deg, aero_roll_deg};
 }
 
-[[nodiscard]] inline FinsAeroOut compute_fins_aero_3d(
+[[nodiscard]] inline BodyAeroOut compute_body_aero_3d(
     double altitude_m,
+    const Vec3& vel_enu_m_s,
+    const Mat3& rot_wb,
+    const Vec3& omega_body_rad_s,
+    double cg_station_m,
+    const atmo::AtmosphereLUTCORE& atmo_lut,
+    const atmo::Wind3DLUTCORE& wind_lut,
+    double time_s,
+    const VehicleForceParams& p,
+    double drag_scale,
+    bool upper_attached,
+    const Vec3& body_offset_body_m,
+    double axial_drag_multiplier,
+    double cp_shift_m,
+    const Vec3& extra_wind_enu_m_s,
+    double throttle_for_base_drag = 0.0
+) noexcept {
+    return compute_body_aero_3d_precomp(
+        atmo_lut.at(altitude_m),
+        wind_lut.at(altitude_m, time_s),
+        vel_enu_m_s,
+        rot_wb,
+        omega_body_rad_s,
+        cg_station_m,
+        p,
+        drag_scale,
+        upper_attached,
+        body_offset_body_m,
+        axial_drag_multiplier,
+        cp_shift_m,
+        extra_wind_enu_m_s,
+        throttle_for_base_drag
+    );
+}
+
+[[nodiscard]] inline FinsAeroOut compute_fins_aero_3d_precomp(
+    const Vec3& atm,
+    const Vec3& w_lut,
     const Vec3& vel_enu_m_s,
     const Mat3& rot_wb,
     const Vec3& omega_body_rad_s,
     double cg_station_m,
     const Vec4& fin_deflection_rad,
     double fin_extension,
-    const atmo::AtmosphereLUTCORE& atmo_lut,
-    const atmo::Wind3DLUTCORE& wind_lut,
-    double time_s,
     const VehicleForceParams& p,
     double drag_scale,
     bool upper_attached,
@@ -307,10 +337,8 @@ struct ForcesTorquesOut {
     if (upper_attached || fin_extension <= 1e-9) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
     }
-    const Vec3 atm = atmo_lut.at(altitude_m);
     const double t_k = atm[0];
     const double rho = atm[2];
-    const Vec3 w_lut = wind_lut.at(altitude_m, time_s);
     const Vec3 v_rel_w{
         vel_enu_m_s[0] - (w_lut[0] + extra_wind_enu_m_s[0]),
         vel_enu_m_s[1] - (w_lut[1] + extra_wind_enu_m_s[1]),
@@ -448,6 +476,43 @@ struct ForcesTorquesOut {
     return {m3_mul_v3(rot_wb, total_f_b), total_tau_b, hinges};
 }
 
+[[nodiscard]] inline FinsAeroOut compute_fins_aero_3d(
+    double altitude_m,
+    const Vec3& vel_enu_m_s,
+    const Mat3& rot_wb,
+    const Vec3& omega_body_rad_s,
+    double cg_station_m,
+    const Vec4& fin_deflection_rad,
+    double fin_extension,
+    const atmo::AtmosphereLUTCORE& atmo_lut,
+    const atmo::Wind3DLUTCORE& wind_lut,
+    double time_s,
+    const VehicleForceParams& p,
+    double drag_scale,
+    bool upper_attached,
+    const Vec3& body_offset_body_m,
+    const Vec3& extra_wind_enu_m_s
+) noexcept {
+    if (upper_attached || fin_extension <= 1e-9) {
+        return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
+    }
+    return compute_fins_aero_3d_precomp(
+        atmo_lut.at(altitude_m),
+        wind_lut.at(altitude_m, time_s),
+        vel_enu_m_s,
+        rot_wb,
+        omega_body_rad_s,
+        cg_station_m,
+        fin_deflection_rad,
+        fin_extension,
+        p,
+        drag_scale,
+        upper_attached,
+        body_offset_body_m,
+        extra_wind_enu_m_s
+    );
+}
+
 [[nodiscard]] inline Vec3 compute_coriolis_and_centrifugal_3d(
     double altitude_m,
     const Vec3& vel_enu_m_s,
@@ -469,10 +534,11 @@ struct ForcesTorquesOut {
     return {ax, ay, az};
 }
 
-[[nodiscard]] inline ForcesTorquesOut compute_forces_and_torques_3d(
-    double altitude_m,
+[[nodiscard]] inline ForcesTorquesOut compute_forces_and_torques_3d_precomp(
+    const Vec3& atm,
+    const Vec3& w_lut,
+    const Mat3& rot_wb,
     const Vec3& vel_enu_m_s,
-    const Vec4& quat_wxyz,
     const Vec3& omega_body_rad_s,
     double cg_station_m,
     double throttle_actual,
@@ -480,9 +546,6 @@ struct ForcesTorquesOut {
     const Vec3& rcs_torque_body_nm,
     const Vec4& fin_deflection_rad,
     double fin_extension,
-    const atmo::AtmosphereLUTCORE& atmo_lut,
-    const atmo::Wind3DLUTCORE& wind_lut,
-    double time_s,
     const VehicleForceParams& p,
     bool upper_attached,
     double thrust_scale,
@@ -493,9 +556,8 @@ struct ForcesTorquesOut {
     double cp_shift_m,
     const Vec3& extra_wind_enu_m_s,
     int active_engines = 7
-) {
-    const Mat3 rot_wb = coords::quat_to_rotmat(quat_wxyz);
-    const double pressure_pa = atmo_lut.at(altitude_m)[1];
+) noexcept {
+    const double pressure_pa = atm[1];
 
     double thrust = 0.0;
     double main_flow = 0.0;
@@ -530,15 +592,13 @@ struct ForcesTorquesOut {
          std::abs(rcs_torque_body_nm[2]) / p.body_radius_m) /
         (p.rcs_isp_s * kG0);
 
-    const BodyAeroOut ba = compute_body_aero_3d(
-        altitude_m,
+    const BodyAeroOut ba = compute_body_aero_3d_precomp(
+        atm,
+        w_lut,
         vel_enu_m_s,
         rot_wb,
         omega_body_rad_s,
         cg_station_m,
-        atmo_lut,
-        wind_lut,
-        time_s,
         p,
         drag_scale,
         upper_attached,
@@ -548,17 +608,15 @@ struct ForcesTorquesOut {
         extra_wind_enu_m_s,
         throttle_actual
     );
-    const FinsAeroOut fa = compute_fins_aero_3d(
-        altitude_m,
+    const FinsAeroOut fa = compute_fins_aero_3d_precomp(
+        atm,
+        w_lut,
         vel_enu_m_s,
         rot_wb,
         omega_body_rad_s,
         cg_station_m,
         fin_deflection_rad,
         fin_extension,
-        atmo_lut,
-        wind_lut,
-        time_s,
         p,
         drag_scale,
         upper_attached,
@@ -611,6 +669,56 @@ struct ForcesTorquesOut {
         ba.alpha_deg,
         ba.aero_roll_deg,
     };
+}
+
+[[nodiscard]] inline ForcesTorquesOut compute_forces_and_torques_3d(
+    double altitude_m,
+    const Vec3& vel_enu_m_s,
+    const Vec4& quat_wxyz,
+    const Vec3& omega_body_rad_s,
+    double cg_station_m,
+    double throttle_actual,
+    const Vec2& gimbal_rad,
+    const Vec3& rcs_torque_body_nm,
+    const Vec4& fin_deflection_rad,
+    double fin_extension,
+    const atmo::AtmosphereLUTCORE& atmo_lut,
+    const atmo::Wind3DLUTCORE& wind_lut,
+    double time_s,
+    const VehicleForceParams& p,
+    bool upper_attached,
+    double thrust_scale,
+    double drag_scale,
+    double delivered_ratio,
+    const Vec3& body_offset_body_m,
+    double axial_drag_multiplier,
+    double cp_shift_m,
+    const Vec3& extra_wind_enu_m_s,
+    int active_engines = 7
+) {
+    return compute_forces_and_torques_3d_precomp(
+        atmo_lut.at(altitude_m),
+        wind_lut.at(altitude_m, time_s),
+        coords::quat_to_rotmat(quat_wxyz),
+        vel_enu_m_s,
+        omega_body_rad_s,
+        cg_station_m,
+        throttle_actual,
+        gimbal_rad,
+        rcs_torque_body_nm,
+        fin_deflection_rad,
+        fin_extension,
+        p,
+        upper_attached,
+        thrust_scale,
+        drag_scale,
+        delivered_ratio,
+        body_offset_body_m,
+        axial_drag_multiplier,
+        cp_shift_m,
+        extra_wind_enu_m_s,
+        active_engines
+    );
 }
 
 }  // namespace dm100::forces

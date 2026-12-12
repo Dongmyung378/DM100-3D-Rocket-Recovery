@@ -282,22 +282,39 @@ struct LocalVerticalGravityOutCpp {
     double launch_lat_deg,
     double launch_lon_deg = 0.0,
     bool coriolis_enabled = true,
-    bool planar_coriolis_only = false
+    bool planar_coriolis_only = false,
+    double launch_r_m0 = -1.0
 ) noexcept {
     const double h = pos_enu_m[2] > 0.0 ? pos_enu_m[2] : 0.0;
-    const auto [r_m0, r_n0] = wgs84_radii_of_curvature(launch_lat_deg);
-    (void)r_n0;
+    const double r_m0 =
+        (launch_r_m0 > 0.0) ? launch_r_m0 : wgs84_radii_of_curvature(launch_lat_deg).first;
     const double dlat_deg = (pos_enu_m[1] / (r_m0 + h)) * kRadToDeg;
     const double lat_deg = clamp_val(launch_lat_deg + dlat_deg, -89.999, 89.999);
-    const auto [r_m, r_n] = wgs84_radii_of_curvature(lat_deg);
     const double lat_rad = lat_deg * kDegToRad;
     const double slat = std::sin(lat_rad);
-    const double clat = std::max(std::cos(lat_rad), 1e-6);
+    const double clat_raw = std::cos(lat_rad);
+    const double clat = std::max(clat_raw, 1e-6);
+    const double w_sq = 1.0 - kWgs84E2 * slat * slat;
+    const double w = std::sqrt(w_sq);
+    const double r_n = kWgs84A / w;
+    const double r_m = kWgs84A * (1.0 - kWgs84E2) / (w_sq * w);
     const double dlon_deg = (pos_enu_m[0] / ((r_n + h) * clat)) * kRadToDeg;
     const double lon_deg = launch_lon_deg + dlon_deg;
+    const double lon_rad = lon_deg * kDegToRad;
+    const double slon = std::sin(lon_rad);
+    const double clon = std::cos(lon_rad);
 
-    const Vec3 r_ecef = geodetic_to_ecef(lat_deg, lon_deg, pos_enu_m[2]);
-    const Mat3 r_ecef_loc = enu_to_ecef_rotmat(lat_deg, lon_deg);
+    const double alt = pos_enu_m[2];
+    const Vec3 r_ecef{
+        (r_n + alt) * clat_raw * clon,
+        (r_n + alt) * clat_raw * slon,
+        (r_n * (1.0 - kWgs84E2) + alt) * slat,
+    };
+    const Mat3 r_ecef_loc{
+        -slon, -slat * clon, clat_raw * clon,
+         clon, -slat * slon, clat_raw * slon,
+          0.0,     clat_raw,            slat,
+    };
     const Vec3 g_j24_ecef = eci_j2_j4_gravity(r_ecef);
     const double om2 = kWgs84Omega * kWgs84Omega;
     const Vec3 g_eff_ecef{

@@ -140,6 +140,23 @@ public:
     std::array<double, kMaxComp> a_pitch_{}, ph_pitch_{};
     std::array<double, kMaxComp> a_yaw_{}, ph_yaw_{};
 
+    // v8.2 T1.1: Packed active-component SoA cos/sin phasor tables (1 sincos/comp vs 6)
+    int n_active_comp_{0};
+    std::array<double, kMaxComp> act_omega_{};
+    std::array<double, kMaxComp> act_omega2_{};
+    std::array<double, kMaxComp> act_neg_k_cos_{};
+    std::array<double, kMaxComp> act_neg_k_sin_{};
+    std::array<double, kMaxComp> act_amp_wave_{};
+    std::array<double, kMaxComp> act_phase_wave_{};
+    std::array<double, kMaxComp> ac_surge_{}, as_surge_{};
+    std::array<double, kMaxComp> ac_sway_{}, as_sway_{};
+    std::array<double, kMaxComp> ac_heave_{}, as_heave_{};
+    std::array<double, kMaxComp> ac_roll_{}, as_roll_{};
+    std::array<double, kMaxComp> ac_pitch_{}, as_pitch_{};
+    std::array<double, kMaxComp> ac_yaw_{}, as_yaw_{};
+    double act_m0_sum_{0.0};
+    double k_p_stokes_{0.0};
+
     double cos_barge_{1.0};
     double sin_barge_{0.0};
     double cos_wave_{1.0};
@@ -327,6 +344,7 @@ public:
                 fill_rao(ui, w, k, a, ph, std::cos(w_rad_i), std::sin(w_rad_i),
                          std::cos(rel_i), std::sin(rel_i));
             }
+            build_active_phasor_tables();
             return;
         }
 
@@ -389,6 +407,45 @@ public:
             }
             fill_rao(ui, w, k, a, ph, cos_wi, sin_wi, cos_rel_i, sin_rel_i);
         }
+        build_active_phasor_tables();
+    }
+
+    void build_active_phasor_tables() noexcept {
+        n_active_comp_ = 0;
+        act_m0_sum_ = 0.0;
+        const double w_p = (2.0 * kPi) / std::max(cfg.tp_s, 2.0);
+        k_p_stokes_ = solve_dispersion_k(w_p, cfg.water_depth_m);
+        for (int i = 0; i < n_comp_; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const bool any_nonzero =
+                (amp_wave_[ui] > 0.0) || (a_surge_[ui] != 0.0) || (a_sway_[ui] != 0.0) ||
+                (a_heave_[ui] != 0.0) || (a_roll_[ui] != 0.0) || (a_pitch_[ui] != 0.0) ||
+                (a_yaw_[ui] != 0.0);
+            if (!any_nonzero) continue;
+            const auto k = static_cast<std::size_t>(n_active_comp_++);
+            const double w = omega_[ui];
+            act_omega_[k] = w;
+            act_omega2_[k] = w * w;
+            act_neg_k_cos_[k] = -wavenumber_[ui] * cos_wave_i_[ui];
+            act_neg_k_sin_[k] = -wavenumber_[ui] * sin_wave_i_[ui];
+            act_amp_wave_[k] = amp_wave_[ui];
+            act_phase_wave_[k] = phase_wave_[ui];
+            if (amp_wave_[ui] > 0.0) {
+                act_m0_sum_ += 0.5 * amp_wave_[ui] * amp_wave_[ui];
+            }
+            ac_surge_[k] = a_surge_[ui] * std::cos(ph_surge_[ui]);
+            as_surge_[k] = a_surge_[ui] * std::sin(ph_surge_[ui]);
+            ac_sway_[k] = a_sway_[ui] * std::cos(ph_sway_[ui]);
+            as_sway_[k] = a_sway_[ui] * std::sin(ph_sway_[ui]);
+            ac_heave_[k] = a_heave_[ui] * std::cos(ph_heave_[ui]);
+            as_heave_[k] = a_heave_[ui] * std::sin(ph_heave_[ui]);
+            ac_roll_[k] = a_roll_[ui] * std::cos(ph_roll_[ui]);
+            as_roll_[k] = a_roll_[ui] * std::sin(ph_roll_[ui]);
+            ac_pitch_[k] = a_pitch_[ui] * std::cos(ph_pitch_[ui]);
+            as_pitch_[k] = a_pitch_[ui] * std::sin(ph_pitch_[ui]);
+            ac_yaw_[k] = a_yaw_[ui] * std::cos(ph_yaw_[ui]);
+            as_yaw_[k] = a_yaw_[ui] * std::sin(ph_yaw_[ui]);
+        }
     }
 
     [[nodiscard]] double wave_elevation_at(double x_enu_m, double y_enu_m, double t_s) const noexcept {
@@ -396,23 +453,20 @@ public:
         const double dx = x_enu_m - cfg.anchor_xy_m[0];
         const double dy = y_enu_m - cfg.anchor_xy_m[1];
         double eta1 = 0.0;
-        double m0_sum = 0.0;
-        for (int i = 0; i < n_comp_; ++i) {
+        for (int i = 0; i < n_active_comp_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            const double a = amp_wave_[ui];
+            const double a = act_amp_wave_[ui];
             if (a <= 0.0) continue;
-            const double proj = dx * cos_wave_i_[ui] + dy * sin_wave_i_[ui];
-            const double theta = omega_[ui] * t_s - wavenumber_[ui] * proj + phase_wave_[ui];
+            const double theta =
+                act_omega_[ui] * t_s + act_neg_k_cos_[ui] * dx + act_neg_k_sin_[ui] * dy +
+                act_phase_wave_[ui];
             eta1 += a * std::cos(theta);
-            m0_sum += 0.5 * a * a;
         }
         const bool stokes2 = cfg.use_stokes_2nd_order || cfg.use_v70_ocean_v2;
-        if (stokes2 && m0_sum > 1e-12) {
+        if (stokes2 && act_m0_sum_ > 1e-12) {
             // L13.1: Tayfun 2nd-order nonlinear sea-surface elevation (exact sum/difference bound
             // waves -> sharper crests, flatter troughs, zero mean, skewness ~ 3 * k_p * sigma).
-            const double w_p = (2.0 * kPi) / std::max(cfg.tp_s, 2.0);
-            const double k_p = solve_dispersion_k(w_p, cfg.water_depth_m);
-            return eta1 + 0.5 * k_p * (eta1 * eta1 - m0_sum);
+            return eta1 + 0.5 * k_p_stokes_ * (eta1 * eta1 - act_m0_sum_);
         }
         return eta1;
     }
@@ -439,31 +493,52 @@ public:
         double psi = 0.0, psi_d = 0.0, psi_dd = 0.0;
 
         const bool has_off = (dx_barge_m != 0.0) || (dy_barge_m != 0.0);
-        for (int i = 0; i < n_comp_; ++i) {
+        for (int i = 0; i < n_active_comp_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            const double w = omega_[ui];
-            const double w2 = w * w;
-            const double phase_shift =
-                has_off ? (-wavenumber_[ui] * (dx_barge_m * cos_wave_i_[ui] + dy_barge_m * sin_wave_i_[ui]))
-                        : 0.0;
-            const double wt = w * t_s + phase_shift;
+            const double w = act_omega_[ui];
+            const double w2 = act_omega2_[ui];
+            const double wt =
+                has_off
+                    ? (w * t_s + act_neg_k_cos_[ui] * dx_barge_m + act_neg_k_sin_[ui] * dy_barge_m)
+                    : (w * t_s);
+            const double c_wt = std::cos(wt);
+            const double s_wt = std::sin(wt);
 
-            auto accum = [&](double amp, double ph, double& v0, double& v1, double& v2) noexcept {
-                if (amp == 0.0) return;
-                const double ang = wt + ph;
-                const double c = std::cos(ang);
-                const double s = std::sin(ang);
-                v0 += amp * c;
-                v1 -= amp * w * s;
-                v2 -= amp * w2 * c;
-            };
+            const double vx_c = ac_surge_[ui] * c_wt - as_surge_[ui] * s_wt;
+            const double vx_s = as_surge_[ui] * c_wt + ac_surge_[ui] * s_wt;
+            sx += vx_c;
+            sx_d -= w * vx_s;
+            sx_dd -= w2 * vx_c;
 
-            accum(a_surge_[ui], ph_surge_[ui], sx, sx_d, sx_dd);
-            accum(a_sway_[ui], ph_sway_[ui], sy, sy_d, sy_dd);
-            accum(a_heave_[ui], ph_heave_[ui], sz, sz_d, sz_dd);
-            accum(a_roll_[ui], ph_roll_[ui], phi, phi_d, phi_dd);
-            accum(a_pitch_[ui], ph_pitch_[ui], th, th_d, th_dd);
-            accum(a_yaw_[ui], ph_yaw_[ui], psi, psi_d, psi_dd);
+            const double vy_c = ac_sway_[ui] * c_wt - as_sway_[ui] * s_wt;
+            const double vy_s = as_sway_[ui] * c_wt + ac_sway_[ui] * s_wt;
+            sy += vy_c;
+            sy_d -= w * vy_s;
+            sy_dd -= w2 * vy_c;
+
+            const double vz_c = ac_heave_[ui] * c_wt - as_heave_[ui] * s_wt;
+            const double vz_s = as_heave_[ui] * c_wt + ac_heave_[ui] * s_wt;
+            sz += vz_c;
+            sz_d -= w * vz_s;
+            sz_dd -= w2 * vz_c;
+
+            const double vr_c = ac_roll_[ui] * c_wt - as_roll_[ui] * s_wt;
+            const double vr_s = as_roll_[ui] * c_wt + ac_roll_[ui] * s_wt;
+            phi += vr_c;
+            phi_d -= w * vr_s;
+            phi_dd -= w2 * vr_c;
+
+            const double vp_c = ac_pitch_[ui] * c_wt - as_pitch_[ui] * s_wt;
+            const double vp_s = as_pitch_[ui] * c_wt + ac_pitch_[ui] * s_wt;
+            th += vp_c;
+            th_d -= w * vp_s;
+            th_dd -= w2 * vp_c;
+
+            const double vw_c = ac_yaw_[ui] * c_wt - as_yaw_[ui] * s_wt;
+            const double vw_s = as_yaw_[ui] * c_wt + ac_yaw_[ui] * s_wt;
+            psi += vw_c;
+            psi_d -= w * vw_s;
+            psi_dd -= w2 * vw_c;
         }
 
         // Exact ZYX Euler (yaw_tot = barge_heading + psi, pitch = th, roll = phi)
