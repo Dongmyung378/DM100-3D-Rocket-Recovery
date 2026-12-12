@@ -211,6 +211,8 @@ def main() -> None:
             "dm100_r_v53",
             "dm100_r_v70",
             "dm100_r_asds_v70",
+            "dm100_r_v82",
+            "dm100_r_asds_v82",
         ],
     )
     parser.add_argument(
@@ -231,6 +233,8 @@ def main() -> None:
             "dm100r_asds_wet_v65",
             "dm100r_v70",
             "dm100r_asds_wet_v70",
+            "dm100r_v82",
+            "dm100r_asds_wet_v82",
         ],
     )
     parser.add_argument(
@@ -251,6 +255,8 @@ def main() -> None:
             "dm100r_asds_wet_v65",
             "dm100r_v70",
             "dm100r_asds_wet_v70",
+            "dm100r_v82",
+            "dm100r_asds_wet_v82",
         ],
     )
     parser.add_argument(

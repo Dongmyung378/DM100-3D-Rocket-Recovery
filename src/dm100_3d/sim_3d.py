@@ -574,6 +574,15 @@ class MuJoCoPlant3D:
         self.barge_peak_impact_heel_deg: float = 0.0
         self.peak_slosh_mode2_freq_hz: float = 0.0
         self.srp_spm_active: bool = False
+        # v8.2.0 Hard Certification Gate telemetry (zero-hover hoverslam & lifting-body glide)
+        self.climb_duration_s: float = 0.0
+        self.hover_duration_s: float = 0.0
+        self.crawl_duration_s: float = 0.0
+        self.landing_burn_duration_s: float = 0.0
+        self.leg_deploy_start_time_s: float | None = None
+        self.peak_glide_alpha_deg: float = 0.0
+        self.subsonic_glide_alpha_sum: float = 0.0
+        self.subsonic_glide_ticks: int = 0
         self._plant_liftoff_time_s: float | None = None
         self._last_saha_blackout: bool = False
         self.peak_tps_nozzle_k: float = 288.15
@@ -1676,9 +1685,14 @@ class MuJoCoPlant3D:
         inner_acc_s = 0.0
         imu_flex_acc_s = 0.0
         for sub_i in range(n_sub):
-            imu_flex_acc_s += dt
-            n_500hz = max(1, int(floor((imu_flex_acc_s + 1e-9) / 0.002)))
-            imu_flex_acc_s -= 0.002 * n_500hz
+            if self.config.gnc_v2.use_3rate_avionics:
+                imu_flex_acc_s += dt
+                n_500hz = max(1, int(floor((imu_flex_acc_s + 1e-9) / 0.002)))
+                imu_flex_acc_s -= 0.002 * n_500hz
+                n_flex_override: int | None = n_500hz
+            else:
+                n_500hz = max(1, int(round(dt / 0.002)))
+                n_flex_override = None
             # B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
             if self.config.gnc_v2.use_3rate_avionics and inner_controller is not None and sub_i > 0:
                 inner_acc_s += dt
@@ -2395,7 +2409,7 @@ class MuJoCoPlant3D:
                     buffet_torque_body_xy_nm=flex_buf_xy,
                     settings=self.flex_settings,
                     slosh_force_body_xy_n=flex_slosh_xy,
-                    n_sub_override=n_500hz,
+                    n_sub_override=n_flex_override,
                 )
                 self.flex_state = flex_samples[-1].state
                 if self.vehicle.use_v60_core_physics and (sub_i == n_sub - 1):
@@ -3593,6 +3607,43 @@ class MuJoCoPlant3D:
         ps["max_throttle_cmd"] = max(ps["max_throttle_cmd"], cmd.throttle_cmd)
         ps["steps"] += 1
 
+        # v8.2 Hard Certification Gate telemetry (1:1 mirror of episode_runner.hpp)
+        if self.leg_deploy_start_time_s is None and self.gear_extension > 0.01:
+            self.leg_deploy_start_time_s = self.time_s
+        if last_ft is not None:
+            p_m, v_m, _, _ = self.body.get_com_state()
+            if self.phase == "aero_glide" and last_ft.dynamic_pressure_pa >= 150.0:
+                if last_ft.total_alpha_deg > self.peak_glide_alpha_deg:
+                    self.peak_glide_alpha_deg = float(last_ft.total_alpha_deg)
+                if (
+                    last_ft.mach < 0.90
+                    and last_ft.dynamic_pressure_pa >= 1_000.0
+                    and float(p_m[2]) < 14_000.0
+                ):
+                    self.subsonic_glide_alpha_sum += float(last_ft.total_alpha_deg)
+                    self.subsonic_glide_ticks += 1
+            elif self.phase == "landing_burn" and self.touchdown_time_s is None:
+                self.landing_burn_duration_s += duration_s
+                z_surf_m = 0.0
+                vz_surf_m = 0.0
+                if self.asds_wave is not None and self.mission_mode == "ASDS":
+                    dk_m = self.asds_wave.evaluate(self.time_s)
+                    z_surf_m = float(dk_m.pos_enu_m[2])
+                    vz_surf_m = float(dk_m.vel_enu_m_s[2])
+                h_agl_rel = (
+                    float(p_m[2])
+                    - self.body.current_mass_props.cg_station_m
+                    + self.vehicle.landing_gear.foot_station_m
+                ) - z_surf_m
+                vz_rel = float(v_m[2]) - vz_surf_m
+                if h_agl_rel < 150.0:
+                    if vz_rel > 0.05:
+                        self.climb_duration_s += duration_s
+                    if h_agl_rel > 1.5 and vz_rel > -1.0:
+                        self.hover_duration_s += duration_s
+                    if h_agl_rel > 5.0 and vz_rel > -2.5:
+                        self.crawl_duration_s += duration_s
+
         if (
             self.config.record_replay
             and self.time_s >= self._next_replay_s - 1e-9
@@ -3833,6 +3884,29 @@ class MuJoCoPlant3D:
                 criteria["chopstick_caught_stable"] = bool(self.chopstick_caught_stable)
             if self.scenario.expected_mission_mode == "PAD_ABORT":
                 criteria["pad_abort_executed"] = False
+            if (
+                self.config.gnc_v2.use_v82_zerohover_glide
+                and self.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                and (not pv2.chopstick_catch_enabled)
+                and (not pv2.gear_deploy_fail)
+            ):
+                is_asds_v82 = self.mission_mode == "ASDS"
+                fc_v82 = self.first_contact_record or {}
+                vz_td_v82 = abs(float(fc_v82.get("vertical_foot_speed_m_s") or 99.0))
+                criteria["v82_zero_climb"] = self.climb_duration_s <= 0.0 + eps
+                criteria["v82_zero_hover"] = self.hover_duration_s <= 0.50 + eps
+                criteria["v82_zero_crawl"] = (
+                    self.crawl_duration_s <= (2.50 if is_asds_v82 else 1.50) + eps
+                )
+                criteria["v82_landing_burn_time"] = (
+                    self.landing_burn_duration_s <= (36.0 if is_asds_v82 else 31.0) + eps
+                )
+                criteria["v82_touchdown_vz"] = vz_td_v82 <= 1.20 + eps
+                if pv2.pogo_enabled:
+                    criteria["v82_pogo_strict"] = self.peak_pogo_g <= 0.25 + eps
+                if pv2.use_v70_ocean_physics:
+                    criteria["v82_ali_thermal"] = self.peak_ali_inner_wall_k <= 440.0 + eps
+                    criteria["v82_strut_binding"] = self.max_strut_binding_ratio < 1.0
             failed = [k for k, v in criteria.items() if not v]
             is_abort = self.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
             expected_ok_outcome = (
@@ -4248,6 +4322,31 @@ class MuJoCoPlant3D:
                 if pv2.use_v70_ocean_physics
                 else None
             ),
+            "v82_zerohover_glide_metrics": (
+                {
+                    "climb_duration_s": self.climb_duration_s,
+                    "hover_duration_s": self.hover_duration_s,
+                    "crawl_duration_s": self.crawl_duration_s,
+                    "landing_burn_duration_s": self.landing_burn_duration_s,
+                    "leg_deploy_start_time_s": self.leg_deploy_start_time_s,
+                    "leg_deploy_before_td_s": (
+                        (self.touchdown_time_s - self.leg_deploy_start_time_s)
+                        if (
+                            self.touchdown_time_s is not None
+                            and self.leg_deploy_start_time_s is not None
+                        )
+                        else None
+                    ),
+                    "peak_glide_alpha_deg": self.peak_glide_alpha_deg,
+                    "mean_subsonic_glide_alpha_deg": (
+                        self.subsonic_glide_alpha_sum / self.subsonic_glide_ticks
+                        if self.subsonic_glide_ticks > 0
+                        else 0.0
+                    ),
+                }
+                if self.config.gnc_v2.use_v82_zerohover_glide
+                else None
+            ),
             "physics_v2_metrics": (
                 {
                     "peak_srp_drag_reduction": self.peak_srp_drag_reduction,
@@ -4371,12 +4470,33 @@ def run_flight_3d(
     if scfg.gnc_v2.any_enabled() and isinstance(ctrl, RtlsController3D):
         summary["expected_mission_mode"] = scen.expected_mission_mode
         if ctrl.online_mpc is not None:
+            mpc_tot = int(ctrl.online_mpc.total_solves)
+            mpc_val = int(ctrl.online_mpc.total_valid_solves)
+            mpc_conv = int(getattr(ctrl.online_mpc, "total_converged_solves", 0))
             summary["mpc_metrics"] = {
-                "total_solves": ctrl.online_mpc.total_solves,
-                "valid_solves": ctrl.online_mpc.total_valid_solves,
+                "total_solves": mpc_tot,
+                "valid_solves": mpc_val,
+                "converged_solves": mpc_conv,
+                "valid_rate": (mpc_val / mpc_tot) if mpc_tot > 0 else 1.0,
+                "converged_rate": (mpc_conv / mpc_tot) if mpc_tot > 0 else 1.0,
                 "max_solve_ms": ctrl.online_mpc.max_solve_ms,
                 "max_iterations": ctrl.online_mpc.max_iterations,
             }
+            if (
+                scfg.gnc_v2.use_v82_zerohover_glide
+                and summary.get("outcome") != "pad_abort"
+                and summary.get("mission_mode") != "DOWNRANGE_SPLASHDOWN_ABORT"
+                and (not ctrl.wave_off_divert)
+                and mpc_tot > 0
+            ):
+                admm_ok = (mpc_val / mpc_tot >= 0.98) and (mpc_conv / mpc_tot >= 0.95)
+                summary["criteria"]["v82_admm_health"] = admm_ok
+                if not admm_ok:
+                    if "v82_admm_health" not in summary["failed_criteria"]:
+                        summary["failed_criteria"].append("v82_admm_health")
+                    summary["requirements_passed"] = False
+                    if not summary["catastrophic_failure"]:
+                        summary["outcome_tier"] = "SURVIVED_OUT_OF_SPEC"
         if ctrl.fdir is not None:
             summary["fdir_metrics"] = {
                 "engine_out_detected_time_s": ctrl.fdir.engine_out_detected_time_s,

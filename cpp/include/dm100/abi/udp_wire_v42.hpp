@@ -333,6 +333,8 @@ inline constexpr std::uint32_t kInitUseV65NumHardening = 1u << 23;
 inline constexpr std::uint32_t kInitUseV65ThermoProp = 1u << 24;
 inline constexpr std::uint32_t kInitUseV65SmoothGnc = 1u << 25;
 inline constexpr std::uint32_t kInitUseV65AutonomyFdir = 1u << 26;
+inline constexpr std::uint32_t kInitUseV70GroundVortexFf = 1u << 27;
+inline constexpr std::uint32_t kInitUseV82ZeroHoverGlide = 1u << 28;
 
 // Actuator bool_flags bit assignments
 inline constexpr std::uint32_t kActDeployFins = 1u << 0;

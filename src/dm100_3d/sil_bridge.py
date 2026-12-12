@@ -156,6 +156,8 @@ _INIT_USE_V65_NUM_HARDENING = 1 << 23
 _INIT_USE_V65_THERMO_PROP = 1 << 24
 _INIT_USE_V65_SMOOTH_GNC = 1 << 25
 _INIT_USE_V65_AUTONOMY_FDIR = 1 << 26
+_INIT_USE_V70_GROUND_VORTEX_FF = 1 << 27
+_INIT_USE_V82_ZEROHOVER_GLIDE = 1 << 28
 
 _ACT_DEPLOY_FINS = 1 << 0
 _ACT_DEPLOY_GEAR = 1 << 1
@@ -344,6 +346,10 @@ def encode_init_req(
         bf |= _INIT_USE_V65_SMOOTH_GNC
     if gnc_v2.use_v65_autonomy_fdir:
         bf |= _INIT_USE_V65_AUTONOMY_FDIR
+    if gnc_v2.use_v70_ground_vortex_ff:
+        bf |= _INIT_USE_V70_GROUND_VORTEX_FF
+    if gnc_v2.use_v82_zerohover_glide:
+        bf |= _INIT_USE_V82_ZEROHOVER_GLIDE
 
     return INIT_REQ_STRUCT.pack(
         float(atmo.latitude_deg),

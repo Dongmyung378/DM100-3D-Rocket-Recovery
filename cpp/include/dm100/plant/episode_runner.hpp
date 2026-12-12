@@ -490,6 +490,16 @@ struct EpisodeResultCpp {
     double barge_peak_impact_heel_deg{0.0};
     double peak_slosh_mode2_freq_hz{0.0};
     bool srp_spm_active{false};
+    // v8.2.0 Hard Certification Gate telemetry (zero-hover hoverslam & lifting-body glide)
+    double climb_duration_s{0.0};
+    double hover_duration_s{0.0};
+    double crawl_duration_s{0.0};
+    double landing_burn_duration_s{0.0};
+    bool has_leg_deploy_start{false};
+    double leg_deploy_start_time_s{0.0};
+    double peak_glide_alpha_deg{0.0};
+    double subsonic_glide_alpha_sum{0.0};
+    int subsonic_glide_ticks{0};
 
     // Records
     bool has_separation_time{false};
@@ -1820,10 +1830,17 @@ private:
         bool cummins_stepped_tick = false;
 
         for (int sub_i = 0; sub_i < n_sub; ++sub_i) {
-            imu_flex_acc_s += dt;
-            const int n_500hz =
-                std::max(1, static_cast<int>(std::floor((imu_flex_acc_s + 1e-9) / 0.002)));
-            imu_flex_acc_s -= 0.002 * static_cast<double>(n_500hz);
+            int n_500hz = 1;
+            int n_flex_override = 0;
+            if (flags.use_3rate_avionics) {
+                imu_flex_acc_s += dt;
+                n_500hz =
+                    std::max(1, static_cast<int>(std::floor((imu_flex_acc_s + 1e-9) / 0.002)));
+                imu_flex_acc_s -= 0.002 * static_cast<double>(n_500hz);
+                n_flex_override = n_500hz;
+            } else {
+                n_500hz = std::max(1, static_cast<int>(std::llround(dt / 0.002)));
+            }
             // B14: 200 Hz inner attitude loop sub-tick using strictly causal IMU angular rate
             if (flags.use_3rate_avionics && ctrl != nullptr && sub_i > 0) {
                 inner_acc_s += dt;
@@ -2449,7 +2466,7 @@ private:
                     flex_noz_xy, {fin_f_b[0], fin_f_b[1]}, {body_aero_b[0], body_aero_b[1]},
                     {rcs_cmd[0], rcs_cmd[1]}, cp_nom,
                     vehicle.nozzle_station_m, vehicle.fin_station_m, vehicle.rcs_station_m,
-                    flex_eo_xy, flex_buf_xy, flex_slosh_xy, &flex_cache_, n_500hz
+                    flex_eo_xy, flex_buf_xy, flex_slosh_xy, &flex_cache_, n_flex_override
                 );
                 const auto& last_fs = flex_samples.back();
                 flex_eta_x = last_fs.eta_x;
@@ -3536,6 +3553,50 @@ private:
             ps.max_throttle = std::max(ps.max_throttle, engine_throttle);
             ps.max_throttle_cmd = std::max(ps.max_throttle_cmd, cmd.throttle_cmd);
             ++ps.steps;
+        }
+
+        // v8.2 Hard Certification Gate telemetry (zero-hover hoverslam & lifting-body glide)
+        if ((!res.has_leg_deploy_start) && gear_extension > 0.01) {
+            res.has_leg_deploy_start = true;
+            res.leg_deploy_start_time_s = time_s;
+        }
+        if (has_last_ft) {
+            Vec3 p_m{}, v_m{}, om_m{};
+            Vec4 q_m{};
+            body.get_com_state(p_m, v_m, q_m, om_m);
+            if (phase == abi::PhaseId::AeroGlide && last_ft.dynamic_pressure_pa >= 150.0) {
+                if (last_ft.total_alpha_deg > res.peak_glide_alpha_deg) {
+                    res.peak_glide_alpha_deg = last_ft.total_alpha_deg;
+                }
+                if (last_ft.mach < 0.90 && last_ft.dynamic_pressure_pa >= 1'000.0 &&
+                    p_m[2] < 14'000.0) {
+                    res.subsonic_glide_alpha_sum += last_ft.total_alpha_deg;
+                    ++res.subsonic_glide_ticks;
+                }
+            } else if (phase == abi::PhaseId::LandingBurn && (!res.has_touchdown_time)) {
+                res.landing_burn_duration_s += duration_s;
+                double z_surf_m = 0.0;
+                double vz_surf_m = 0.0;
+                if (has_asds && mission_mode == abi::MissionModeId::Asds) {
+                    const asds::DeckStateCpp dk_m = current_deck_state(time_s);
+                    z_surf_m = dk_m.pos_enu_m[2];
+                    vz_surf_m = dk_m.vel_enu_m_s[2];
+                }
+                const double h_agl_rel =
+                    (p_m[2] - body.current_mp.cg_station_m + vehicle.gear_foot_station_m) - z_surf_m;
+                const double vz_rel = v_m[2] - vz_surf_m;
+                if (h_agl_rel < 150.0) {
+                    if (vz_rel > 0.05) {
+                        res.climb_duration_s += duration_s;
+                    }
+                    if (h_agl_rel > 1.5 && vz_rel > -1.0) {
+                        res.hover_duration_s += duration_s;
+                    }
+                    if (h_agl_rel > 5.0 && vz_rel > -2.5) {
+                        res.crawl_duration_s += duration_s;
+                    }
+                }
+            }
         }
 
         // Optional 50 Hz replay frame capture

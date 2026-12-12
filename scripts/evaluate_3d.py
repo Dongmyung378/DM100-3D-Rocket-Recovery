@@ -69,6 +69,10 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.dm100_r_v70()
     if preset == "dm100_r_asds_v70":
         return DM100VehicleConfig.dm100_r_asds_v70()
+    if preset == "dm100_r_v82":
+        return DM100VehicleConfig.dm100_r_v82()
+    if preset == "dm100_r_asds_v82":
+        return DM100VehicleConfig.dm100_r_asds_v82()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -101,6 +105,10 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.dm100r_v70()
     if preset == "dm100r_asds_wet_v70":
         return PhysicsV2Config.dm100r_asds_wet_v70()
+    if preset == "dm100r_v82":
+        return PhysicsV2Config.dm100r_v82()
+    if preset == "dm100r_asds_wet_v82":
+        return PhysicsV2Config.dm100r_asds_wet_v82()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -133,6 +141,10 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.dm100r_v70()
     if preset == "dm100r_asds_wet_v70":
         return GncV2Config.dm100r_asds_wet_v70()
+    if preset == "dm100r_v82":
+        return GncV2Config.dm100r_v82()
+    if preset == "dm100r_asds_wet_v82":
+        return GncV2Config.dm100r_asds_wet_v82()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -221,7 +233,7 @@ def _run_one(
                     use_hydraulic_lockout=True,
                     tps_thermal_enabled=True,
                 )
-            elif phys_preset == "dm100r_v70":
+            elif phys_preset in ("dm100r_v70", "dm100r_v82"):
                 phys_v2 = replace(
                     phys_v2,
                     use_crush_core_gear=True,
@@ -237,7 +249,7 @@ def _run_one(
                     use_philox_rng=True,
                     use_v70_ocean_physics=True,
                 )
-            elif phys_preset == "dm100r_asds_wet_v70":
+            elif phys_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82"):
                 phys_v2 = replace(
                     phys_v2,
                     use_crush_core_gear=True,
@@ -277,8 +289,9 @@ def _run_one(
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
                 )
-            elif gnc_preset in ("dm100r_v65", "dm100r_v70"):
-                v70_ff = gnc_preset == "dm100r_v70"
+            elif gnc_preset in ("dm100r_v65", "dm100r_v70", "dm100r_v82"):
+                v70_ff = gnc_preset in ("dm100r_v70", "dm100r_v82")
+                v82_zh = gnc_preset == "dm100r_v82"
                 if gnc_v2.use_asds_landing:
                     gnc_v2 = replace(
                         gnc_v2,
@@ -291,6 +304,7 @@ def _run_one(
                         use_v65_smooth_gnc=True,
                         use_v65_autonomy_fdir=True,
                         use_v70_ground_vortex_ff=v70_ff,
+                        use_v82_zerohover_glide=v82_zh,
                     )
                 else:
                     gnc_v2 = replace(
@@ -307,8 +321,9 @@ def _run_one(
                         use_v65_smooth_gnc=True,
                         use_v65_autonomy_fdir=True,
                         use_v70_ground_vortex_ff=v70_ff,
+                        use_v82_zerohover_glide=v82_zh,
                     )
-            elif gnc_preset == "dm100r_asds_wet_v70":
+            elif gnc_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82"):
                 gnc_v2 = replace(
                     gnc_v2,
                     use_block2_margin_hardening=True,
@@ -320,6 +335,7 @@ def _run_one(
                     use_v65_smooth_gnc=True,
                     use_v65_autonomy_fdir=True,
                     use_v70_ground_vortex_ff=True,
+                    use_v82_zerohover_glide=(gnc_preset == "dm100r_asds_wet_v82"),
                 )
             elif gnc_preset == "dm100r_asds_wet_v65":
                 gnc_v2 = replace(
@@ -344,13 +360,23 @@ def _run_one(
                 )
         else:
             gnc_v2 = _resolve_gnc_v2(gnc_preset)
-        # v5.1.0 DM100-R natural ballistic ASDS station (288 km; leaves Legacy Block 2 @ 358 km)
+        # v5.1.0 / v8.2 DM100-R natural ballistic ASDS station (288 km RTLS-cfg / 315 km ASDS-cfg)
         if (
-            vehicle_preset == "dm100_r"
+            vehicle_preset in ("dm100_r", "dm100_r_v82")
             and (phys_v2.asds_enabled or gnc_v2.use_asds_landing)
             and abs(float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0) <= 30_000.0
         ):
             new_anchor = remap_asds_anchor_for_dm100_r(phys_v2.asds_anchor_xy_m)
+            phys_v2 = replace(phys_v2, asds_anchor_xy_m=new_anchor)
+            gnc_v2 = replace(gnc_v2, asds_anchor_xy_m=new_anchor)
+        elif (
+            vehicle_preset == "dm100_r_asds_v82"
+            and (phys_v2.asds_enabled or gnc_v2.use_asds_landing)
+            and abs(float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0) <= 30_000.0
+        ):
+            dx_a = float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0
+            dy_a = float(phys_v2.asds_anchor_xy_m[1]) - (-5_600.0)
+            new_anchor = (315_000.0 + dx_a, -4_800.0 + dy_a)
             phys_v2 = replace(phys_v2, asds_anchor_xy_m=new_anchor)
             gnc_v2 = replace(gnc_v2, asds_anchor_xy_m=new_anchor)
         if rl_mode != "none" or cbf_enabled:
@@ -628,6 +654,8 @@ def main() -> None:
             "dm100_r_v53",
             "dm100_r_v70",
             "dm100_r_asds_v70",
+            "dm100_r_v82",
+            "dm100_r_asds_v82",
         ],
         help="Vehicle preset: legacy, block2, chopstick_block2, dm100_r, dm100_r_asds, dm100_r_v53",
     )
@@ -649,6 +677,8 @@ def main() -> None:
             "dm100r_asds_wet_v65",
             "dm100r_v70",
             "dm100r_asds_wet_v70",
+            "dm100r_v82",
+            "dm100r_asds_wet_v82",
         ],
         help="PhysicsV2Config preset",
     )
@@ -670,6 +700,8 @@ def main() -> None:
             "dm100r_asds_wet_v65",
             "dm100r_v70",
             "dm100r_asds_wet_v70",
+            "dm100r_v82",
+            "dm100r_asds_wet_v82",
         ],
         help="GncV2Config preset",
     )

@@ -235,19 +235,20 @@ struct MpcRequestCpp {
     Vec3 a_aero_now_enu_m_s2{0.0, 0.0, 0.0};
     double ground_effect_coeff{0.0};
     double z_target_m{30.0};
-    // v2.3.0 Moving-Deck GFOLD MPC fields (unused when moving_deck == false)
+    // v2.3.0 / v8.2 Moving-Deck GFOLD MPC fields (up to 9 monotonic wave-sync probes)
     bool moving_deck{false};
     int n_deck_probes{0};
-    std::array<double, 5> probe_tfs_s{};
-    std::array<Vec3, 5> probe_deck_pos_enu{};
-    std::array<Vec3, 5> probe_deck_vel_enu{};
-    std::array<Vec3, 5> probe_deck_normal_enu{};
+    std::array<double, 9> probe_tfs_s{};
+    std::array<Vec3, 9> probe_deck_pos_enu{};
+    std::array<Vec3, 9> probe_deck_vel_enu{};
+    std::array<Vec3, 9> probe_deck_normal_enu{};
     double wave_sync_weight{12.0};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
 struct MpcSolutionCpp {
     bool feasible{false};
+    bool converged{false};
     double solve_ms{0.0};
     int iterations{0};
     double plan_start_s{0.0};
@@ -260,6 +261,7 @@ struct MpcSolutionCpp {
     std::array<Vec3, 16> accel_enu_m_s2{};
     int total_solves{0};
     int total_valid_solves{0};
+    int total_converged_solves{0};
     int max_iterations{0};
     double max_solve_ms{0.0};
 };
@@ -301,6 +303,7 @@ struct FswDiagnosticsCpp {
     bool vertical_body{false};
     int mpc_solves{0};
     int mpc_valid_solves{0};
+    int mpc_converged_solves{0};
     int mpc_max_iter{0};
     bool last_step_mpc_solved{false};
     double last_step_mpc_solve_ms{0.0};
@@ -572,6 +575,8 @@ struct GncV2ConfigCpp {
     bool use_v65_autonomy_fdir{false};
     // v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
     bool use_v70_ground_vortex_ff{false};
+    // v8.2.0 True Zero-Hover Monotonic Hoverslam, 3-Axis Schur ADMM & 12-15 deg Lifting Glide
+    bool use_v82_zerohover_glide{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

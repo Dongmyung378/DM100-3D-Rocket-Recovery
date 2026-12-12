@@ -296,6 +296,7 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_v65_smooth_gnc = nb::cast<bool>(gv2_obj.attr("use_v65_smooth_gnc"));
     g.use_v65_autonomy_fdir = nb::cast<bool>(gv2_obj.attr("use_v65_autonomy_fdir"));
     g.use_v70_ground_vortex_ff = nb::cast<bool>(gv2_obj.attr("use_v70_ground_vortex_ff"));
+    g.use_v82_zerohover_glide = nb::cast<bool>(gv2_obj.attr("use_v82_zerohover_glide"));
     return g;
 }
 
@@ -515,7 +516,7 @@ public:
         nb::object sol;
         if (req.n_deck_probes > 0) {
             nb::list probes;
-            const int np = std::min(req.n_deck_probes, 5);
+            const int np = std::min(req.n_deck_probes, 9);
             for (int i = 0; i < np; ++i) {
                 const auto ui = static_cast<std::size_t>(i);
                 probes.append(std::make_tuple(
@@ -1415,6 +1416,15 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("barge_peak_impact_heel_deg") = r.barge_peak_impact_heel_deg;
     plant_obj.attr("peak_slosh_mode2_freq_hz") = r.peak_slosh_mode2_freq_hz;
     plant_obj.attr("srp_spm_active") = r.srp_spm_active;
+    plant_obj.attr("climb_duration_s") = r.climb_duration_s;
+    plant_obj.attr("hover_duration_s") = r.hover_duration_s;
+    plant_obj.attr("crawl_duration_s") = r.crawl_duration_s;
+    plant_obj.attr("landing_burn_duration_s") = r.landing_burn_duration_s;
+    plant_obj.attr("leg_deploy_start_time_s") =
+        r.has_leg_deploy_start ? nb::cast(r.leg_deploy_start_time_s) : nb::none();
+    plant_obj.attr("peak_glide_alpha_deg") = r.peak_glide_alpha_deg;
+    plant_obj.attr("subsonic_glide_alpha_sum") = r.subsonic_glide_alpha_sum;
+    plant_obj.attr("subsonic_glide_ticks") = r.subsonic_glide_ticks;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;
@@ -1653,6 +1663,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         if (!mpc_obj.is_none()) {
             mpc_obj.attr("total_solves") = r.fsw_diag.mpc_solves;
             mpc_obj.attr("total_valid_solves") = r.fsw_diag.mpc_valid_solves;
+            mpc_obj.attr("total_converged_solves") = r.fsw_diag.mpc_converged_solves;
             mpc_obj.attr("max_iterations") = r.fsw_diag.mpc_max_iter;
             mpc_obj.attr("max_solve_ms") = r.fsw_diag.socp_solve_ms;
         }
@@ -2375,7 +2386,8 @@ void register_v22_bindings(nb::module_& m) {
                double w_du,
                int admm_iters_pass0,
                int admm_iters_pass1,
-               bool moving_deck_enabled) {
+               bool moving_deck_enabled,
+               bool use_v82_mode) {
                 gnc::GfoldAdmmConfigCpp cfg{};
                 cfg.max_tilt_deg = max_tilt_deg;
                 cfg.glide_slope_max_deg = glide_slope_max_deg;
@@ -2384,6 +2396,7 @@ void register_v22_bindings(nb::module_& m) {
                 cfg.admm_iters_pass0 = admm_iters_pass0;
                 cfg.admm_iters_pass1 = admm_iters_pass1;
                 cfg.moving_deck_enabled = moving_deck_enabled;
+                cfg.use_v82_mode = use_v82_mode;
                 self.reset(cfg);
             },
             nb::arg("max_tilt_deg") = 11.5,
@@ -2392,7 +2405,8 @@ void register_v22_bindings(nb::module_& m) {
             nb::arg("w_du") = 0.08,
             nb::arg("admm_iters_pass0") = 55,
             nb::arg("admm_iters_pass1") = 30,
-            nb::arg("moving_deck_enabled") = false
+            nb::arg("moving_deck_enabled") = false,
+            nb::arg("use_v82_mode") = false
         )
         .def(
             "solve_tuple",
@@ -2429,7 +2443,7 @@ void register_v22_bindings(nb::module_& m) {
                 req.wave_sync_weight = wave_sync_weight;
                 if (!deck_probes_obj.is_none()) {
                     nb::sequence seq = nb::cast<nb::sequence>(deck_probes_obj);
-                    const int np = std::min<int>(static_cast<int>(nb::len(seq)), 5);
+                    const int np = std::min<int>(static_cast<int>(nb::len(seq)), 9);
                     req.moving_deck = (np > 0);
                     req.n_deck_probes = np;
                     for (int i = 0; i < np; ++i) {
@@ -2488,7 +2502,12 @@ void register_v22_bindings(nb::module_& m) {
             nb::arg("z_target_m") = 10.6,
             nb::arg("deck_probes") = nb::none(),
             nb::arg("wave_sync_weight") = 12.0
-        );
+        )
+        .def_ro("total_solves", &gnc::GfoldMpcAdmmCpp::total_solves)
+        .def_ro("total_valid_solves", &gnc::GfoldMpcAdmmCpp::total_valid_solves)
+        .def_ro("total_converged_solves", &gnc::GfoldMpcAdmmCpp::total_converged_solves)
+        .def_ro("max_iterations", &gnc::GfoldMpcAdmmCpp::max_iterations)
+        .def_ro("max_solve_ms", &gnc::GfoldMpcAdmmCpp::max_solve_ms);
 
     // v7.0.0 Batch 7.0-B Standalone Physics & Ocean Kernels
     m.def("asds_solve_dispersion_k", &asds::solve_dispersion_k, nb::arg("omega"), nb::arg("depth_m"));

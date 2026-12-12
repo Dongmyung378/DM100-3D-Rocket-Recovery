@@ -51,6 +51,7 @@ struct GfoldAdmmConfigCpp {
     int admm_iters_pass0{55};
     int admm_iters_pass1{30};
     bool moving_deck_enabled{false};
+    bool use_v82_mode{false};
 };
 
 class GfoldMpcAdmmCpp final : public abi::IMpcSolver {
@@ -67,6 +68,7 @@ public:
     double last_valid_solve_time_s{-1e9};
     int total_solves{0};
     int total_valid_solves{0};
+    int total_converged_solves{0};
     int max_iterations{0};
     double max_solve_ms{0.0};
 
@@ -78,6 +80,7 @@ public:
         last_valid_solve_time_s = -1e9;
         total_solves = 0;
         total_valid_solves = 0;
+        total_converged_solves = 0;
         max_iterations = 0;
         max_solve_ms = 0.0;
     }
@@ -105,22 +108,38 @@ public:
         const double r_xy_ref = std::hypot(req.pos0_enu_m[0] - ox_ref, req.pos0_enu_m[1] - oy_ref);
         const double tf_lat_extra =
             (r_xy_ref > 40.0) ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) : 0.0;
-        const double tf_lo =
-            std::max(1.0, std::max((vz_down - std::abs(req.v_touchdown_m_s)) / a_max_net, 0.80 * t_kin));
-        const double tf_hi_phys =
-            std::min({48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra});
-        const double tf_hi = std::max(tf_lo + 1.0, tf_hi_phys);
+        double tf_lo = 1.0;
+        double tf_hi = 2.0;
+        if (cfg.use_v82_mode) {
+            const double dv_z = std::max(vz_down - std::abs(req.v_touchdown_m_s), 0.5);
+            const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
+            const double tf_hi_mono =
+                (a_min_z_net > 0.25) ? (1.08 * dv_z / a_min_z_net) : 38.0;
+            tf_lo = std::max(0.8, std::max(dv_z / a_max_net, 0.52 * t_kin));
+            const double tf_hi_phys = std::min(
+                {38.0, 0.98 * t_prop_max, tf_hi_mono, 1.38 * t_kin + tf_lat_extra}
+            );
+            tf_hi = std::max(tf_lo + 0.8, tf_hi_phys);
+        } else {
+            tf_lo = std::max(
+                1.0, std::max((vz_down - std::abs(req.v_touchdown_m_s)) / a_max_net, 0.80 * t_kin)
+            );
+            const double tf_hi_phys =
+                std::min({48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra});
+            tf_hi = std::max(tf_lo + 1.0, tf_hi_phys);
+        }
 
         const int k_vert = compute_k_vert(z0 - z_deck_ref, req.z_target_m, z_deck_ref);
 
         // Pre-compute exponentially decaying 3D aero drag + terminal ground-effect acceleration
+        const double h_aero_gain = cfg.use_v82_mode ? 0.0 : cfg.horiz_aero_decay_gain;
         std::array<Vec3, kN> a_ext{};
         for (int k = 0; k < kN; ++k) {
             const double s_mid = (static_cast<double>(k) + 0.5) / static_cast<double>(kN);
             const double frac = 1.0 - s_mid;
             const double exp_h = std::exp(-2.5 * s_mid);
-            const double ax_e = cfg.horiz_aero_decay_gain * req.a_aero_now_enu_m_s2[0] * exp_h;
-            const double ay_e = cfg.horiz_aero_decay_gain * req.a_aero_now_enu_m_s2[1] * exp_h;
+            const double ax_e = h_aero_gain * req.a_aero_now_enu_m_s2[0] * exp_h;
+            const double ay_e = h_aero_gain * req.a_aero_now_enu_m_s2[1] * exp_h;
             double az_e = req.a_aero_now_enu_m_s2[2] * (frac * frac);
             const double h_est = req.z_target_m + dz * (frac * frac);
             if (req.ground_effect_coeff > 0.0 && h_est < 15.0) {
@@ -147,8 +166,12 @@ public:
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
                 const double score =
-                    cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
-                    25.0 * cand.term_pos_err_m * cand.term_pos_err_m;
+                    cfg.use_v82_mode
+                        ? (cand.fuel_burned_kg + wave_pen + 120.0 * cand.term_pos_err_m +
+                           35.0 * cand.term_pos_err_m * cand.term_pos_err_m +
+                           (cand.converged ? 0.0 : 25.0))
+                        : (cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
+                           25.0 * cand.term_pos_err_m * cand.term_pos_err_m);
                 if ((!best.feasible) || score < best_score) {
                     best = cand;
                     best_score = score;
@@ -157,15 +180,17 @@ public:
         };
 
         if (use_probes) {
-            const int np = std::min(req.n_deck_probes, 5);
+            const int np_max = cfg.use_v82_mode ? 9 : 5;
+            const int np = std::min(req.n_deck_probes, np_max);
             struct ProbeRank {
                 double rank;
                 double wave_pen;
                 double tf;
                 int idx;
             };
-            std::array<ProbeRank, 5> ranked{};
+            std::array<ProbeRank, 9> ranked{};
             const double w_sync = std::max(0.0, req.wave_sync_weight);
+            const double w_dt_rank = cfg.use_v82_mode ? 10.0 : 12.0;
             for (int i = 0; i < np; ++i) {
                 const auto idx = static_cast<std::size_t>(i);
                 const double tf_cl = clamp_val(req.probe_tfs_s[idx], tf_lo, tf_hi * 1.15);
@@ -173,9 +198,9 @@ public:
                 const Vec3& v_p = req.probe_deck_vel_enu[idx];
                 const double sin_tilt = std::hypot(n_p[0], n_p[1]);
                 const double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
-                ranked[idx] = {w_pen + 12.0 * std::abs(tf_cl - t_kin), w_pen, tf_cl, i};
+                ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_kin), w_pen, tf_cl, i};
             }
-            // Insertion sort on <= 5 elements (zero heap, bounded)
+            // Insertion sort on <= 9 elements (zero heap, bounded)
             for (int i = 1; i < np; ++i) {
                 const ProbeRank key = ranked[static_cast<std::size_t>(i)];
                 int j = i - 1;
@@ -187,7 +212,7 @@ public:
                 const std::size_t dst_idx = (j < 0) ? 0u : (static_cast<std::size_t>(j) + 1u);
                 ranked[dst_idx] = key;
             }
-            const int n_try = std::min(np, 3);
+            const int n_try = std::min(np, cfg.use_v82_mode ? 4 : 3);
             for (int r = 0; r < n_try; ++r) {
                 const auto& pr = ranked[static_cast<std::size_t>(r)];
                 const auto pidx = static_cast<std::size_t>(pr.idx);
@@ -259,21 +284,34 @@ public:
                         try_tf(tf_nbr, p_zero, v_zero, n_up, 0.0);
                     }
                 } else {
-                    try_tf(0.5 * (tf_lo + tf_hi), p_zero, v_zero, n_up, 0.0);
+                    if (cfg.use_v82_mode) {
+                        try_tf(clamp_val(t_kin, tf_lo, tf_hi), p_zero, v_zero, n_up, 0.0);
+                    }
+                    if (!best.feasible) {
+                        try_tf(0.5 * (tf_lo + tf_hi), p_zero, v_zero, n_up, 0.0);
+                    }
                     if (!best.feasible) {
                         try_tf(clamp_val(tf_lo + 0.78 * (tf_hi - tf_lo), tf_lo, tf_hi),
                                p_zero, v_zero, n_up, 0.0);
                     }
                     if (!best.feasible) {
-                        try_tf(clamp_val(tf_hi * 1.10, tf_lo, tf_hi * 1.25),
-                               p_zero, v_zero, n_up, 0.0, true);
+                        try_tf(
+                            cfg.use_v82_mode ? clamp_val(t_kin, tf_lo, tf_hi)
+                                             : clamp_val(tf_hi * 1.10, tf_lo, tf_hi * 1.25),
+                            p_zero, v_zero, n_up, 0.0, true
+                        );
                     }
                 }
             } else {
-                const double tf_0 = tf_lo + 0.42 * (tf_hi - tf_lo);
+                const double tf_0 = cfg.use_v82_mode
+                                        ? clamp_val(t_kin, tf_lo, tf_hi)
+                                        : (tf_lo + 0.42 * (tf_hi - tf_lo));
                 try_tf(tf_0, p_zero, v_zero, n_up, 0.0);
-                const double tf_1 = tf_lo + 0.72 * (tf_hi - tf_lo);
+                const double tf_1 = tf_lo + (cfg.use_v82_mode ? 0.65 : 0.72) * (tf_hi - tf_lo);
                 try_tf(tf_1, p_zero, v_zero, n_up, 0.0);
+                if (cfg.use_v82_mode && (!best.feasible)) {
+                    try_tf(clamp_val(t_kin, tf_lo, tf_hi), p_zero, v_zero, n_up, 0.0, true);
+                }
             }
         }
 
@@ -290,14 +328,17 @@ public:
 
         if (best.feasible) {
             ++total_valid_solves;
+            if (best.converged) ++total_converged_solves;
             last_valid_solve_time_s = req.time_s;
             out.feasible = true;
+            out.converged = best.converged;
             out.is_foh = true;
             out.plan_start_s = req.time_s;
             out.flight_time_s = best.flight_time_s;
             out.dt_s = best.dt_s;
             out.n_steps = kN;
             out.total_valid_solves = total_valid_solves;
+            out.total_converged_solves = total_converged_solves;
             for (std::size_t k = 0; k < kMs; ++k) {
                 out.pos_enu_m[k] = best.pos[k];
                 out.vel_enu_m_s[k] = best.vel[k];
@@ -307,6 +348,7 @@ public:
             last_valid = out;
         } else {
             out.total_valid_solves = total_valid_solves;
+            out.total_converged_solves = total_converged_solves;
         }
         return out;
     }
@@ -335,6 +377,7 @@ public:
 private:
     struct CandidateResult {
         bool feasible{false};
+        bool converged{false};
         int iterations{0};
         double flight_time_s{0.0};
         double dt_s{0.0};
@@ -566,7 +609,8 @@ private:
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
-        const double rho_u = cfg.rho_u;
+        const double rho_u =
+            cfg.use_v82_mode ? clamp_val(1.8 + 0.08 * tf, 2.0, 3.2) : cfg.rho_u;
         const double tf2 = std::max(tf * tf, 1.0);
         const double rho_p = 4.0 / (tf2 * tf2);
         const double wp_xy = cfg.w_term_p_xy / tf2;
@@ -592,8 +636,11 @@ private:
                 }
                 const double diag_xy = (i == j) ? (cfg.w_lat_u + rho_u) : 0.0;
                 const double diag_z = (i == j) ? (cfg.w_z_quad + rho_u) : 0.0;
+                // v8.2: H_xy omits soft terminal penalty (exact Woodbury/Schur below -> cond ~ 20)
                 const double term_xy =
-                    wp_xy * Mp[kN][i] * Mp[kN][j] + wv_xy * Mv[kN][i] * Mv[kN][j];
+                    cfg.use_v82_mode
+                        ? 0.0
+                        : (wp_xy * Mp[kN][i] * Mp[kN][j] + wv_xy * Mv[kN][i] * Mv[kN][j]);
                 H_xy[i][j] = diag_xy + slew_term + gs_term + term_xy;
                 H_z[i][j] = diag_z + slew_term + gs_term;
             }
@@ -627,13 +674,43 @@ private:
         const double bz0 = z_targ_abs - p_free[2][kN];
         const double bz1 = vz_targ_abs - v_free[2][kN];
 
+        // v8.2: Exact Woodbury / 2x2 Schur complement for X and Y terminal equality (shared L_xy!)
+        VecM yxy0{}, yxy1{};
+        double sxy_i00 = 0.0, sxy_i01 = 0.0, sxy_i11 = 0.0;
+        double bxy0[2]{0.0, 0.0};
+        double bxy1[2]{0.0, 0.0};
+        if (cfg.use_v82_mode) {
+            cholesky_solve(L_xy, az0, yxy0);
+            cholesky_solve(L_xy, az1, yxy1);
+            const double reg_p = relaxed ? 2e-2 : 1e-5;
+            const double reg_v = relaxed ? 1e-2 : 1e-4;
+            double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
+            for (std::size_t i = 0; i < kMs; ++i) {
+                sx00 += az0[i] * yxy0[i];
+                sx01 += az0[i] * yxy1[i];
+                sx11 += az1[i] * yxy1[i];
+            }
+            const double det_xy = sx00 * sx11 - sx01 * sx01;
+            if (std::abs(det_xy) < 1e-18 || !std::isfinite(det_xy)) return res;
+            const double inv_det_xy = 1.0 / det_xy;
+            sxy_i00 = sx11 * inv_det_xy;
+            sxy_i01 = -sx01 * inv_det_xy;
+            sxy_i11 = sx00 * inv_det_xy;
+            for (std::size_t ax = 0; ax < 2; ++ax) {
+                bxy0[ax] = 0.0 - p_free[ax][kN];
+                bxy1[ax] = v_targ[ax] - v_free[ax][kN];
+            }
+        }
+
         // Precompute static RHS contributions from terminal XY targets & linear fuel cost
         VecM lin_xy_base[2]{};
-        for (std::size_t ax = 0; ax < 2; ++ax) {
-            const double ep = 0.0 - p_free[ax][kN];
-            const double ev = v_targ[ax] - v_free[ax][kN];
-            for (std::size_t i = 0; i < kMs; ++i) {
-                lin_xy_base[ax][i] = wp_xy * Mp[kN][i] * ep + wv_xy * Mv[kN][i] * ev;
+        if (!cfg.use_v82_mode) {
+            for (std::size_t ax = 0; ax < 2; ++ax) {
+                const double ep = 0.0 - p_free[ax][kN];
+                const double ev = v_targ[ax] - v_free[ax][kN];
+                for (std::size_t i = 0; i < kMs; ++i) {
+                    lin_xy_base[ax][i] = wp_xy * Mp[kN][i] * ep + wv_xy * Mv[kN][i] * ev;
+                }
             }
         }
         VecM lin_z_fuel{};
@@ -710,6 +787,7 @@ private:
 
         const double tan_gs = std::tan(deg2rad(cfg.glide_slope_max_deg));
         int total_iters = 0;
+        bool last_pass_converged = false;
 
         // 5. Two outer sequential mass-linearization passes (L9.1)
         for (int pass = 0; pass < 2; ++pass) {
@@ -717,14 +795,30 @@ private:
             for (std::size_t k = 0; k < kMs; ++k) {
                 const double mk = std::max(m_nodes[k], m_dry);
                 a_min_k[k] = req.t_min_n / mk;
-                a_max_k[k] = std::max(a_min_k[k] + 0.1, req.t_max_n / mk);
+                double a_max_raw = req.t_max_n / mk;
+                if (cfg.use_v82_mode && static_cast<int>(k) >= k_vert) {
+                    const double frac_t =
+                        (kN > k_vert)
+                            ? static_cast<double>(static_cast<int>(k) - k_vert) /
+                                  static_cast<double>(kN - k_vert)
+                            : 1.0;
+                    const double cap_k = 0.88 - 0.16 * frac_t;
+                    a_max_raw = std::max(a_min_k[k] + 0.5, cap_k * a_max_raw);
+                }
+                a_max_k[k] = std::max(a_min_k[k] + 0.1, a_max_raw);
             }
 
-            const int max_it_pass = (pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1;
+            const int max_it_pass =
+                cfg.use_v82_mode
+                    ? ((pass == 0) ? std::max(cfg.admm_iters_pass0, 60)
+                                   : std::max(cfg.admm_iters_pass1, 55))
+                    : ((pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1);
+            const int min_it_exit = cfg.use_v82_mode ? 10 : 12;
+            bool pass_conv = false;
             for (int it = 0; it < max_it_pass; ++it) {
                 ++total_iters;
 
-                // (a) u-update for x, y (Cholesky solve)
+                // (a) u-update for x, y (Cholesky + v8.2 exact 2x2 Schur complement)
                 for (std::size_t ax = 0; ax < 2; ++ax) {
                     VecM rhs{};
                     for (std::size_t i = 0; i < kMs; ++i) {
@@ -736,7 +830,23 @@ private:
                         }
                         rhs[i] = val + rho_p * gs_r;
                     }
-                    cholesky_solve(L_xy, rhs, u[ax]);
+                    if (cfg.use_v82_mode) {
+                        VecM u_unc{};
+                        cholesky_solve(L_xy, rhs, u_unc);
+                        double r0 = -bxy0[ax];
+                        double r1 = -bxy1[ax];
+                        for (std::size_t i = 0; i < kMs; ++i) {
+                            r0 += az0[i] * u_unc[i];
+                            r1 += az1[i] * u_unc[i];
+                        }
+                        const double nu0 = sxy_i00 * r0 + sxy_i01 * r1;
+                        const double nu1 = sxy_i01 * r0 + sxy_i11 * r1;
+                        for (std::size_t i = 0; i < kMs; ++i) {
+                            u[ax][i] = u_unc[i] - nu0 * yxy0[i] - nu1 * yxy1[i];
+                        }
+                    } else {
+                        cholesky_solve(L_xy, rhs, u[ax]);
+                    }
                 }
 
                 // (b) u-update for z (Cholesky + exact 2x2 Schur complement for terminal z, vz)
@@ -813,9 +923,13 @@ private:
                     }
                 }
 
-                if (it >= 12 && max_prim_u < 1.5e-2 && max_dual_u < 1.5e-2) {
+                if (it >= min_it_exit && max_prim_u < 1.5e-2 && max_dual_u < 1.5e-2) {
+                    pass_conv = true;
                     break;
                 }
+            }
+            if (pass == 1) {
+                last_pass_converged = pass_conv;
             }
 
             // Update exact sequential mass profile along cone-feasible projected controls w_k
@@ -863,10 +977,22 @@ private:
         const double xy_err = std::hypot(res.pos[kN][0] - ox, res.pos[kN][1] - oy);
         const bool fuel_ok = m_nodes[kN] >= m_dry - 1.0;
         const bool finite_ok = std::isfinite(z_err) && std::isfinite(vz_err) && std::isfinite(xy_err);
+        bool mono_ok = true;
+        if (cfg.use_v82_mode) {
+            for (int k = 1; k <= kN; ++k) {
+                const double vz_k = res.vel[static_cast<std::size_t>(k)][2];
+                const double vz_rel_k = vz_k - v_targ[2];
+                if (vz_k > 0.02 || vz_rel_k > -0.35) {
+                    mono_ok = false;
+                    break;
+                }
+            }
+        }
         const double z_tol = relaxed ? 4.2 : 2.5;
         const double vz_tol = relaxed ? 2.8 : 1.8;
-        if (finite_ok && fuel_ok && z_err <= z_tol && vz_err <= vz_tol) {
+        if (finite_ok && fuel_ok && mono_ok && z_err <= z_tol && vz_err <= vz_tol) {
             res.feasible = true;
+            res.converged = last_pass_converged;
             res.fuel_burned_kg = std::max(0.0, m0 - m_nodes[kN]);
             res.term_pos_err_m = xy_err;
         }

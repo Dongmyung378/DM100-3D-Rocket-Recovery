@@ -484,6 +484,42 @@ class DM100VehicleConfig:
             upper_stage=replace(base.upper_stage, **up_kw),  # type: ignore[arg-type]
         )
 
+    @classmethod
+    def dm100_r_v82(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v8.2 RTLS (`1,700 kg`, exact `100,000 kg` GLOW) with Falcon 9-grade lifting fins.
+
+        Mass-neutral upgrade over `dm100_r_v70`: forged titanium lattice fins enlarged from
+        `0.95 -> 1.20 m^2/fin` (`3.80 -> 4.80 m^2` installed) with `30 deg` deflection range
+        for sustained `12-15 deg` subsonic lifting-body glide while preserving `>= 3.5 deg` roll
+        authority headroom.
+        """
+        base = cls.dm100_r_v70(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v82",
+            fins=replace(
+                base.fins,
+                installed_area_m2=4.80,
+                per_fin_area_m2=1.20,
+                deflection_limit_deg=30.0,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_asds_v82(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v8.2 Ocean ASDS (`2,100 kg`, exact `100,000 kg` GLOW) with lifting grid fins."""
+        base = cls.dm100_r_asds_v70(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v82",
+            fins=replace(
+                base.fins,
+                installed_area_m2=4.80,
+                per_fin_area_m2=1.20,
+                deflection_limit_deg=30.0,
+            ),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DualTankGeometry:
@@ -994,6 +1030,22 @@ class PhysicsV2Config:
             **overrides,  # type: ignore[arg-type]
         )
 
+    @classmethod
+    def dm100r_v82(cls, **overrides: object) -> PhysicsV2Config:
+        """v8.2 Full-Multiphysics RTLS stack (exact v7.0 full physics, zero feature loss)."""
+        return cls.dm100r_v70(**overrides)
+
+    @classmethod
+    def dm100r_asds_wet_v82(
+        cls,
+        *,
+        sea_state: int = 3,
+        wave_seed: int = 31001,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v8.2 Full-Multiphysics Wet ASDS stack (exact v7.0 full ocean/barge physics)."""
+        return cls.dm100r_asds_wet_v70(sea_state=sea_state, wave_seed=wave_seed, **overrides)
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -1054,6 +1106,8 @@ class GncV2Config:
     use_v65_autonomy_fdir: bool = False
     # v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
     use_v70_ground_vortex_ff: bool = False
+    # v8.2.0 True Zero-Hover Monotonic Hoverslam, 3-Axis Schur ADMM & 12-15 deg Lifting Glide
+    use_v82_zerohover_glide: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -1083,6 +1137,7 @@ class GncV2Config:
                 self.use_v65_smooth_gnc,
                 self.use_v65_autonomy_fdir,
                 self.use_v70_ground_vortex_ff,
+                self.use_v82_zerohover_glide,
             )
         )
 
@@ -1321,6 +1376,34 @@ class GncV2Config:
         params: dict[str, object] = {"use_v70_ground_vortex_ff": True}
         params.update(overrides)
         return cls.dm100r_asds_wet_v65(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+            **params,
+        )
+
+    @classmethod
+    def dm100r_v82(cls, **overrides: object) -> GncV2Config:
+        """v8.2 RTLS GNC: 3-axis Schur ADMM MPC, true zero-hover hoverslam & 12-15 deg glide."""
+        params: dict[str, object] = {"use_v82_zerohover_glide": True}
+        params.update(overrides)
+        return cls.dm100r_v70(**params)
+
+    @classmethod
+    def dm100r_asds_wet_v82(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v8.2 Wet-ASDS GNC: 3-axis Schur ADMM MPC, 9-probe wave sync & zero-hover hoverslam."""
+        params: dict[str, object] = {"use_v82_zerohover_glide": True}
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v70(
             anchor_xy_m=anchor_xy_m,
             auto_select=auto_select,
             deck_mean_z_m=deck_mean_z_m,
