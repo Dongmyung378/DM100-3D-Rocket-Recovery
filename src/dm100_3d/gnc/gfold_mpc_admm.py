@@ -800,7 +800,7 @@ class OnlineGfoldMpcAdmm3D:
             tf_hi = max(tf_lo + 1.0, min(48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra))
         k_vert = self._compute_k_vert(z0 - z_deck_ref, z_target_m, z_deck_ref)
 
-        h_aero_gain = 0.45 if self.cfg.use_v82_mode else self.cfg.horiz_aero_decay_gain
+        h_aero_gain = 0.0 if self.cfg.use_v82_mode else self.cfg.horiz_aero_decay_gain
         a_ext = np.zeros((self.K_N, 3), dtype=np.float64)
         for k in range(self.K_N):
             s_mid = (k + 0.5) / self.K_N

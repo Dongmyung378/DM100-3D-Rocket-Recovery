@@ -1198,7 +1198,7 @@ class RtlsController3D:
         )
         if self._asds_mode_active:
             asds_bb_bias = (
-                -720.0
+                350.0
                 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active))
                 else (165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0)
             )
@@ -1216,7 +1216,7 @@ class RtlsController3D:
             )
         else:
             rtls_bb_off = (
-                580.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
+                520.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
             )
             if non_east_az:
                 target_xy = np.array(
@@ -4017,20 +4017,13 @@ class RtlsController3D:
             ):
                 v_xy_lead_now = hypot(v_rel_xy[0], v_rel_xy[1])
                 lead_floor = (
-                    0.35 + 0.45 * _smoothstep((h_vref - 15.0) / 45.0)
-                    if self.gnc_v2.use_v82_zerohover_glide
-                    else (
-                        0.65 + 0.35 * _smoothstep((v_xy_lead_now - 3.5) / 4.5)
-                        if self.gnc_v2.use_block2_margin_hardening
-                        else 0.65
-                    )
+                    0.65 + 0.35 * _smoothstep((v_xy_lead_now - 3.5) / 4.5)
+                    if self.gnc_v2.use_block2_margin_hardening
+                    else 0.65
                 )
                 tau_lead_mpc = (2.15 if self.gnc_v2.use_structural_filter else 0.55) * min(
                     1.0, max(lead_floor, (h_vref - 20.0) / 60.0)
                 )
-                if self.gnc_v2.use_v82_zerohover_glide:
-                    t_go_lead_v82 = 2.0 * max(h_vref, 1.0) / max(vz_down + v_td, 1.0)
-                    tau_lead_mpc = min(tau_lead_mpc, 0.35 * t_go_lead_v82)
                 # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
                 # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
                 dt_mid = min(0.70, 0.40 * tau_lead_mpc)
@@ -7267,7 +7260,7 @@ class RtlsController3D:
                 q_lift_w_asds = (1.0 - _smoothstep((q_pa - 4_800.0) / 2_200.0)) * r_safe_asds
                 h_above = max(h - h_ignite, 150.0)
                 k_gl_base = (
-                    0.180
+                    0.210
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         0.120
@@ -7280,7 +7273,7 @@ class RtlsController3D:
                     )
                 )
                 k_gl_lo = (
-                    (0.10 if has_fj_gl else 0.135)
+                    (0.10 if has_fj_gl else 0.155)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         (
@@ -7295,14 +7288,14 @@ class RtlsController3D:
                 k_gl = max(
                     k_gl_lo,
                     min(
-                        0.33
+                        0.36
                         if self.gnc_v2.use_v82_zerohover_glide
                         else (0.34 if self.vehicle.use_v50_full_thermo_tvc else 0.28),
                         k_gl_base * (5_000.0 / max(h_above, 1_500.0)),
                     ),
                 )
                 pre_taper = (
-                    _smoothstep((h - (h_ignite + 280.0)) / 420.0)
+                    _smoothstep((h - (h_ignite + 340.0)) / 460.0)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         _smoothstep((h - (h_ignite + 120.0)) / 280.0)
@@ -7350,11 +7343,11 @@ class RtlsController3D:
                     )
                     alpha_sub_base = 14.5 if self._asds_mode_active else 14.8
                     alpha_sub = alpha_sub_base * (
-                        1.0 - 0.52 * _smoothstep((q_pa - 8_200.0) / 2_200.0)
+                        1.0 - 0.54 * _smoothstep((q_pa - 7_600.0) / 2_200.0)
                     )
-                    alpha_sup_base = 6.8 if self._asds_mode_active else 7.3
+                    alpha_sup_base = 6.4 if self._asds_mode_active else 6.9
                     alpha_sup = alpha_sup_base * (
-                        1.0 - 0.48 * _smoothstep((q_pa - 10_800.0) / 3_800.0)
+                        1.0 - 0.52 * _smoothstep((q_pa - 10_500.0) / 3_500.0)
                     )
                     w_sup = _smoothstep((mach_gl - 0.88) / 0.34)
                     alpha_env = ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (

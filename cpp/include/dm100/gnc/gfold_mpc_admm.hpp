@@ -140,7 +140,8 @@ public:
         const int k_vert = compute_k_vert(z0 - z_deck_ref, req.z_target_m, z_deck_ref);
 
         // Pre-compute exponentially decaying 3D aero drag + terminal ground-effect acceleration
-        const double h_aero_gain = cfg.use_v82_mode ? 0.45 : cfg.horiz_aero_decay_gain;
+        // v8.2: h_aero_gain=0.0 because fsw_guidance subtracts land_bxy_smooth_ + aero_f/m once!
+        const double h_aero_gain = cfg.use_v82_mode ? 0.0 : cfg.horiz_aero_decay_gain;
         std::array<Vec3, kN> a_ext{};
         for (int k = 0; k < kN; ++k) {
             const double s_mid = (static_cast<double>(k) + 0.5) / static_cast<double>(kN);
