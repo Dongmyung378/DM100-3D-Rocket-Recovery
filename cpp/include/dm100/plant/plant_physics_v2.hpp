@@ -86,6 +86,10 @@ public:
     double prev_vg_{0.0};
     double prev_wg_{0.0};
     Vec3 last_rot_gust_rad_s_{0.0, 0.0, 0.0};
+    // v8.1: Parallel-transport orthonormal wind frame (zero branch-cut basis jumps)
+    bool has_wind_frame_{false};
+    Vec3 wf_eu_{0.0, 0.0, 1.0};
+    Vec3 wf_ev_{0.0, 1.0, 0.0};
 
     void init(const DrydenSettingsCpp& s, IRngStream* r) noexcept {
         settings = s;
@@ -100,6 +104,9 @@ public:
         prev_vg_ = 0.0;
         prev_wg_ = 0.0;
         last_rot_gust_rad_s_ = {0.0, 0.0, 0.0};
+        has_wind_frame_ = false;
+        wf_eu_ = {0.0, 0.0, 1.0};
+        wf_ev_ = {0.0, 1.0, 0.0};
     }
 
     [[nodiscard]] Vec3 jet_shear_wind_enu(double altitude_m) const noexcept {
@@ -194,18 +201,46 @@ public:
             const double vg = clamp_val(vg_raw, -cap_h, cap_h);
             const double wg = clamp_val(wg_raw, -cap_w, cap_w);
 
-            // Build orthonormal wind frame (e_u along relative airspeed, singularity-free)
-            Vec3 e_u{0.0, 0.0, 1.0};
+            // Build continuous parallel-transport orthonormal wind frame (zero branch-cut jumps)
+            Vec3 e_u = has_wind_frame_ ? wf_eu_ : Vec3{0.0, 0.0, 1.0};
             if (vel_rel_enu_m_s != nullptr) {
                 const double vn = norm3(*vel_rel_enu_m_s);
                 if (vn > 1.0) {
                     e_u = (*vel_rel_enu_m_s) * (1.0 / vn);
                 }
             }
-            const Vec3 ref_v = (std::abs(e_u[2]) < 0.90) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
-            const Vec3 v_tmp = cross3(ref_v, e_u);
-            const double vt_n = std::max(norm3(v_tmp), 1e-12);
-            const Vec3 e_v = v_tmp * (1.0 / vt_n);
+            Vec3 e_v{0.0, 1.0, 0.0};
+            if (!has_wind_frame_) {
+                const Vec3 ref_v = (std::abs(e_u[2]) < 0.90) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
+                const Vec3 v_tmp = cross3(ref_v, e_u);
+                const double vt_n = std::max(norm3(v_tmp), 1e-12);
+                e_v = v_tmp * (1.0 / vt_n);
+                has_wind_frame_ = true;
+            } else {
+                // Minimal Rodrigues rotation transporting wf_ev_ from wf_eu_ to e_u
+                const double c = clamp_val(v3_dot(wf_eu_, e_u), -1.0, 1.0);
+                const Vec3 ax = cross3(wf_eu_, e_u);
+                const double ax_n = norm3(ax);
+                Vec3 ev_rot = wf_ev_;
+                if (ax_n > 1e-12) {
+                    const Vec3 k = ax * (1.0 / ax_n);
+                    const double k_dot_v = v3_dot(k, wf_ev_);
+                    const Vec3 k_x_v = cross3(k, wf_ev_);
+                    ev_rot = wf_ev_ * c + k_x_v * ax_n + k * (k_dot_v * (1.0 - c));
+                }
+                const Vec3 ev_proj = ev_rot - e_u * v3_dot(ev_rot, e_u);
+                const double ev_n = norm3(ev_proj);
+                if (ev_n > 1e-9) {
+                    e_v = ev_proj * (1.0 / ev_n);
+                } else {
+                    const Vec3 ref_v =
+                        (std::abs(e_u[2]) < 0.90) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
+                    const Vec3 v_tmp = cross3(ref_v, e_u);
+                    e_v = v_tmp * (1.0 / std::max(norm3(v_tmp), 1e-12));
+                }
+            }
+            wf_eu_ = e_u;
+            wf_ev_ = e_v;
             const Vec3 e_w = cross3(e_u, e_v);
 
             last_gust_ = {

@@ -3530,8 +3530,23 @@ class MuJoCoPlant3D:
                             and rate <= rate_lim
                             and legs_grounded_ok
                         )
-                        self.outcome = "landed" if self.standing_stable else "standing_unstable"
-                        return
+                        if (
+                            (not self.standing_stable)
+                            and (not self.body_ground_collision)
+                            and on_deck_ok
+                            and self.engine_throttle <= 1e-3
+                            and tilt_now <= 2.0
+                            and spd <= 0.05
+                            and rate <= 0.25
+                            and (not legs_grounded_ok)
+                            and (
+                                self.time_s - self.touchdown_time_s < gear.settle_duration_s + 0.15
+                            )
+                        ):
+                            pass
+                        else:
+                            self.outcome = "landed" if self.standing_stable else "standing_unstable"
+                            return
 
             eff_deadline = (
                 max(self.config.deadline_s, 800.0)

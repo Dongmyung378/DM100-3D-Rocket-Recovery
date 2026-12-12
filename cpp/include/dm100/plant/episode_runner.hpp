@@ -3414,9 +3414,17 @@ private:
                             (engine_throttle <= 1e-3) &&
                             (tilt_now <= timing.max_standing_tilt_deg) &&
                             (spd <= spd_lim) && (rate <= rate_lim) && legs_grounded_ok;
-                        res.standing_stable = stable ? 1 : 0;
-                        outcome = stable ? "landed" : "standing_unstable";
-                        return;
+                        if ((!stable) && (!res.body_ground_collision) && on_deck_ok &&
+                            (engine_throttle <= 1e-3) && (tilt_now <= 2.0) &&
+                            (spd <= 0.05) && (rate <= 0.25) && (!legs_grounded_ok) &&
+                            (time_s - res.touchdown_time_s < vehicle.gear_settle_duration_s + 0.15)) {
+                            // Dead-still collet-locked vehicle experiencing a 1-tick micro-gap
+                            // contact flicker: wait up to 0.15 s before finalizing standing check.
+                        } else {
+                            res.standing_stable = stable ? 1 : 0;
+                            outcome = stable ? "landed" : "standing_unstable";
+                            return;
+                        }
                     }
                 }
             }

@@ -81,6 +81,9 @@ class DrydenTurbulence3D:
         self._prev_vg = 0.0
         self._prev_wg = 0.0
         self._last_rot_gust = (0.0, 0.0, 0.0)
+        self._has_wind_frame = False
+        self._wf_eu = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        self._wf_ev = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 
     def reset(self) -> None:
         self._u = 0.0
@@ -93,6 +96,9 @@ class DrydenTurbulence3D:
         self._prev_vg = 0.0
         self._prev_wg = 0.0
         self._last_rot_gust = (0.0, 0.0, 0.0)
+        self._has_wind_frame = False
+        self._wf_eu = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        self._wf_ev = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 
     @property
     def last_gust_enu_m_s(self) -> tuple[float, float, float]:
@@ -178,19 +184,49 @@ class DrydenTurbulence3D:
             vg = max(-cap_h, min(cap_h, vg_raw))
             wg = max(-cap_w, min(cap_w, wg_raw))
 
-            e_u = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            e_u = (
+                self._wf_eu.copy()
+                if self._has_wind_frame
+                else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            )
             if vel_rel_enu_m_s is not None:
                 vr = np.asarray(vel_rel_enu_m_s, dtype=np.float64).reshape(3)
                 vn = float(np.linalg.norm(vr))
                 if vn > 1.0:
                     e_u = vr / vn
-            ref_v = (
-                np.array([0.0, 0.0, 1.0], dtype=np.float64)
-                if abs(float(e_u[2])) < 0.90
-                else np.array([1.0, 0.0, 0.0], dtype=np.float64)
-            )
-            v_tmp = np.cross(ref_v, e_u)
-            e_v = v_tmp / max(float(np.linalg.norm(v_tmp)), 1e-12)
+            if not self._has_wind_frame:
+                ref_v = (
+                    np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                    if abs(float(e_u[2])) < 0.90
+                    else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                )
+                v_tmp = np.cross(ref_v, e_u)
+                e_v = v_tmp / max(float(np.linalg.norm(v_tmp)), 1e-12)
+                self._has_wind_frame = True
+            else:
+                c = max(-1.0, min(1.0, float(np.dot(self._wf_eu, e_u))))
+                ax = np.cross(self._wf_eu, e_u)
+                ax_n = float(np.linalg.norm(ax))
+                ev_rot = self._wf_ev.copy()
+                if ax_n > 1e-12:
+                    k = ax / ax_n
+                    k_dot_v = float(np.dot(k, self._wf_ev))
+                    k_x_v = np.cross(k, self._wf_ev)
+                    ev_rot = self._wf_ev * c + k_x_v * ax_n + k * (k_dot_v * (1.0 - c))
+                ev_proj = ev_rot - e_u * float(np.dot(ev_rot, e_u))
+                ev_n = float(np.linalg.norm(ev_proj))
+                if ev_n > 1e-9:
+                    e_v = ev_proj / ev_n
+                else:
+                    ref_v = (
+                        np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                        if abs(float(e_u[2])) < 0.90
+                        else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                    )
+                    v_tmp = np.cross(ref_v, e_u)
+                    e_v = v_tmp / max(float(np.linalg.norm(v_tmp)), 1e-12)
+            self._wf_eu = e_u
+            self._wf_ev = e_v
             e_w = np.cross(e_u, e_v)
             g_enu = ug * e_u + vg * e_v + wg * e_w
             self._last_gust = (float(g_enu[0] + jx), float(g_enu[1] + jy), float(g_enu[2] + jz))

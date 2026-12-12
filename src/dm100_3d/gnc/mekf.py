@@ -1757,7 +1757,9 @@ class CausalEstimator3D:
             dtype=np.float64,
         )
         res_3 = d_l_dt - tau_model
+        asds_eb_idle_dob = False
         land_low_q_dob = False
+        vac_coast_dob = False
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds
             asds_glide_dob = (
@@ -1767,7 +1769,7 @@ class CausalEstimator3D:
                 and (pkt.fin_extension > 0.5)
             )
             asds_eb_idle_dob = (
-                self.gnc_v2.use_asds_landing
+                (self.gnc_v2.use_asds_landing or self.gnc_v2.use_v70_ground_vortex_ff)
                 and (not pkt.upper_attached)
                 and (0.01 <= pkt.engine_throttle < 0.12)
                 and (pkt.fin_extension > 0.5)
@@ -1785,6 +1787,12 @@ class CausalEstimator3D:
                 and (pkt.engine_throttle >= 0.01)
                 and (float(self.p[2]) < 3_500.0)
                 and (float(ft.dynamic_pressure_pa) > 80.0)
+            )
+            vac_coast_dob = (
+                self.gnc_v2.use_v70_ground_vortex_ff
+                and (not pkt.upper_attached)
+                and (pkt.engine_throttle < 0.01)
+                and (float(ft.dynamic_pressure_pa) < 20.0)
             )
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
@@ -1811,7 +1819,7 @@ class CausalEstimator3D:
                 else (
                     tau_gl
                     if asds_glide_dob
-                    else (0.14 if block2_ign_dob else (0.11 if land_low_q_dob else 0.50))
+                    else (0.14 if block2_ign_dob else (0.095 if land_low_q_dob else 0.50))
                 )
             )
             tau_z = 0.25
@@ -1831,12 +1839,13 @@ class CausalEstimator3D:
         if self.gnc_v2.use_v65_smooth_gnc:
             # L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
             is_glide_dob = matched_dob and asds_glide_dob
+            is_eb_idle_dob = matched_dob and asds_eb_idle_dob
             tau_xy_m = (
                 max(tau_xy, 0.085)
-                if is_glide_dob
-                else (max(tau_xy, 0.11) if (matched_dob and land_low_q_dob) else max(tau_xy, 0.16))
+                if (is_glide_dob or is_eb_idle_dob)
+                else (max(tau_xy, 0.095) if (matched_dob and land_low_q_dob) else max(tau_xy, 0.16))
             )
-            tau_z_m = 0.22
+            tau_z_m = 0.10 if (matched_dob and vac_coast_dob) else 0.22
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
                 float(i_vec[0]) * float(om_b[0]),

@@ -541,9 +541,9 @@ inline void coast_to_j2_j4_apogee(
         const double A_lt = (c1 * dvr_des - b1 * dr_des) / det;
         const double B_lt = (-c0 * dvr_des + b0 * dr_des) / det;
         // At current time (t = 0 in t_go frame): f_r = A_lt + B_lt * 0 = A_lt
-        // Damp extreme radial command for smooth 6DOF TVC tracking
+        // Damp extreme radial command for smooth 6DOF TVC tracking & lower gravity/cosine loss
         const double f_r_lt = A_lt + 0.0 * B_lt;
-        f_r = clamp_val(f_r_lt, -0.25, 0.42);
+        f_r = clamp_val(f_r_lt, -0.20, 0.34);
     } else {
         // Terminal phase (t_go <= 8 s): direct radial velocity + gravity balance
         const double a_r_cmd = g_eff + (v_r_target_m_s - v_r) / std::max(t_go, 2.5);
@@ -704,7 +704,7 @@ inline void coast_to_j2_j4_apogee(
     // Target transfer orbit perigee = 185 km, apogee = r_target
     const double a_xfer_tgt = 0.5 * ((earth::kWgs84RMean + 185'000.0) + r_target);
     const double v_t_xfer_tgt = std::sqrt(
-        std::max(1.0, earth::kWgs84Mu * (2.0 / (earth::kWgs84RMean + 205'000.0) - 1.0 / a_xfer_tgt))
+        std::max(1.0, earth::kWgs84Mu * (2.0 / (earth::kWgs84RMean + 195'000.0) - 1.0 / a_xfer_tgt))
     );
 
     for (int iter = 0; iter < 6'000 && st.m_prop > 0.0 && burn1_s < 520.0; ++iter) {
@@ -769,10 +769,10 @@ inline void coast_to_j2_j4_apogee(
         const double mdot_cmd = thr_cmd / std::max(ve_vac, 100.0);
 
         const double alt_m = r_mag - earth::kWgs84RMean;
-        const double v_r_tgt = clamp_val((190'000.0 - alt_m) * 0.0040, 0.0, 380.0);
+        const double v_r_tgt = clamp_val((185'000.0 - alt_m) * 0.0034, 0.0, 310.0);
         const Vec3 u_cmd = detail::compute_upfg_steering_eci(
             st.r, st.v, a_thr_mag, ve_vac,
-            earth::kWgs84RMean + 205'000.0, v_t_xfer_tgt, v_r_tgt,
+            earth::kWgs84RMean + 195'000.0, v_t_xfer_tgt, v_r_tgt,
             h_hat_target, plane_steer
         );
 
