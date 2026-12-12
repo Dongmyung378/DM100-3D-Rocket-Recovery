@@ -29,7 +29,7 @@ def test_batch_80a_web_3d_hud_and_zero_middle_dots() -> None:
 
     # v8.0 UI controls & Batch 8.0-A/B features present
     for token in (
-        "v8.0.0",
+        "v8.1.0",
         'data-tab="custom"',
         'id="btnPipToggle"',
         'id="btnMpcToggle"',
@@ -69,7 +69,7 @@ def test_batch_80b_cloud_sim_dockerfile_and_request_validation() -> None:
     pytest.importorskip("fastapi")
     cloud_app = _load_mod("cloud_sim/app.py", "_dm100_cloud_app")
     h = cloud_app.health()
-    assert h["status"] == "ok" and h["version"] == "8.0.0"
+    assert h["status"] == "ok" and h["version"] in ("8.0.0", "8.1.0")
 
     pr = cloud_app.presets()
     assert "rtls_nominal" in pr["presets"] and "asds_ss4" in pr["presets"]

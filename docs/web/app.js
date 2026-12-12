@@ -1,4 +1,4 @@
-/* DM100-R (v8.0.0) Interactive Three.js 3D Mission Replay, Custom 6DOF Lab & 12k Earth MC Explorer */
+/* DM100-R (v8.1.0) Interactive Three.js 3D Mission Replay, Custom 6DOF Lab & 12k Earth MC Explorer */
 (function () {
   "use strict";
 
@@ -4632,11 +4632,11 @@
         "0",
       ],
       [
-        "v7.0 – v8.0",
-        "Multiphysics Cummins+UPFG, DO-178C RTM & Live Cloud Studio",
-        `WGS-84 J2–J4 Wander-Azimuth, NRLMSISE-00, Cummins 6DOF + 4-DP ASDS, Rubin POGO, 2-Node Al-Li TPS (<=347 K), 210/210 Pytest (0 B Heap), 18/18 RTM, Hermite/SLERP + PiP + Custom Cloud Lab (SHA ${shaShort})`,
-        "99.8% / 100.0% Land",
-        "0 S1 Hull / 600",
+        "v7.0 – v8.1",
+        "Precision GNC, DOLILU Polar SSO, Cummins+UPFG & Live Cloud Studio",
+        `WGS-84 J2–J4 Wander-Azimuth, NRLMSISE-00, Cummins 6DOF + 4-DP ASDS, Rubin POGO, 2-Node Al-Li TPS (<=348.4 K), DOLILU 10 km Polar SSO Lead, SpaceX 96.4%/95.3% Burn, 213/213 Pytest (0 B Heap), 18/18 RTM (SHA ${shaShort})`,
+        "100.00% (600/600)",
+        "0 / 600",
       ],
     ];
     document.getElementById("certBody").innerHTML = rows
@@ -4665,7 +4665,7 @@
         throw new Error("Three.js or Plotly CDN script failed to load (check network connectivity).");
       }
       initThree();
-      const resp = await fetch("data/showcase_bundle.json?v=8.0.0");
+      const resp = await fetch("data/showcase_bundle.json?v=8.1.0");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bundle = await resp.json();
     } catch (err) {
@@ -4697,9 +4697,9 @@
 
     // Build MC switcher pills (DM100-R v7.0 multiphysics + v5.3.0 12k suites)
     const MC_PILL_LABELS = {
-      dm100r_v70_rtls_400: "v7.0 RTLS 400 (64D)",
-      dm100r_v70_asds_wet_200: "v7.0 Cummins ASDS 200",
-      dm100r_v70_fault_80: "v7.0 Compound Fault 80",
+      dm100r_v70_rtls_400: "v8.1 RTLS 400 (64D)",
+      dm100r_v70_asds_wet_200: "v8.1 Cummins ASDS 200",
+      dm100r_v70_fault_80: "v8.1 Compound Fault 80",
       dm100r_mc_10000: "RTLS 10k",
       dm100r_asds_wet_2000: "Wet ASDS 2k",
       dm100r_fault_160: "Faults 160",
@@ -4803,19 +4803,19 @@
 
     initCustomLab();
 
-    const shaShortBoot = String(bundle.repo_ref || "2e8df2b").slice(0, 7);
+    const shaShortBoot = String(bundle.repo_ref || "c452dad").slice(0, 7);
     const execP99BootUs = ((bundle.wcet && bundle.wcet.udp_sil_loopback && bundle.wcet.udp_sil_loopback.fsw_exec_p99_ms) || 0.025) * 1000.0;
     const stripSubEl = document.getElementById("certStripSub");
     if (stripSubEl) {
-      stripSubEl.textContent = `210/210 Pytest (0 B Heap) | 18/18 DO-178C RTM | 3-Rate C++20 ADMM MPC | 315 km Cummins 6DOF+DP ASDS | Dual-View PiP | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
+      stripSubEl.textContent = `213/213 Pytest (0 B Heap) | 18/18 DO-178C RTM | 3-Rate C++20 ADMM MPC | 315 km Cummins 6DOF+DP ASDS | Dual-View PiP | Native C++20 FSW ${execP99BootUs.toFixed(1)} μs`;
     }
     const mcHintEl = document.getElementById("mcCertHint");
     if (mcHintEl) {
-      mcHintEl.textContent = `v7.0 Multiphysics 680 Flights (${shaShortBoot}) | v5.3.0 Baseline 12,360 Flights (a0705f4)`;
+      mcHintEl.textContent = `v8.1 Multiphysics 680 Flights (${shaShortBoot} | 600/600 Nominal 100%) | v5.3.0 Baseline 12,360 Flights (a0705f4)`;
     }
     const footerVerEl = document.getElementById("footerVer");
     if (footerVerEl) {
-      footerVerEl.textContent = `DM100-R (v8.0.0) | 3-Rate Zero-Heap C++20 | Certified ${shaShortBoot}`;
+      footerVerEl.textContent = `DM100-R (v8.1.0) | 3-Rate Zero-Heap C++20 | Certified ${shaShortBoot}`;
     }
 
     const firstMissionKey = bundle.replays.dm100r_rtls ? "dm100r_rtls" : Object.keys(bundle.replays)[0];

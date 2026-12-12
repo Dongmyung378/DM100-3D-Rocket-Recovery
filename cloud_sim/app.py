@@ -296,8 +296,8 @@ def run_custom_simulation_sync(req: CustomSimRequest) -> dict[str, Any]:
 
 
 app = FastAPI(
-    title="DM100-R v8.0 Cloud 6DOF Simulator",
-    version="8.0.0",
+    title="DM100-R v8.1 Cloud 6DOF Simulator",
+    version="8.1.0",
     description="Zero-cost C++20 6DOF reusable launch vehicle custom environment simulator API.",
 )
 app.add_middleware(
@@ -313,7 +313,7 @@ def health() -> dict[str, Any]:
     cpp = get_cpp_backend()
     return {
         "status": "ok",
-        "version": "8.0.0",
+        "version": "8.1.0",
         "backend": active_backend_name(),
         "fsw_abi": int(cpp.fsw_abi_version()) if cpp is not None else None,
     }

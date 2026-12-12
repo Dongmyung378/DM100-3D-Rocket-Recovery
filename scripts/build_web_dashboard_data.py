@@ -856,7 +856,7 @@ def main() -> None:
     wcet_data = _load_json_any(RESULTS_DIR / "v40_fsw_wcet_profile.json") or {}
 
     bundle = {
-        "version": "8.0.0-dm100r" if args.v70 else "5.3.0-dm100r",
+        "version": "8.1.0-dm100r" if args.v70 else "5.3.0-dm100r",
         "repo_ref": replays_repo_ref,
         "vehicle": "DM100-R",
         "fsw_abi_version": int(wcet_data.get("fsw_abi_version", 420)),
