@@ -543,11 +543,11 @@ inline void coast_to_j2_j4_apogee(
         // At current time (t = 0 in t_go frame): f_r = A_lt + B_lt * 0 = A_lt
         // Damp extreme radial command for smooth 6DOF TVC tracking & lower gravity/cosine loss
         const double f_r_lt = A_lt + 0.0 * B_lt;
-        f_r = clamp_val(f_r_lt, -0.20, 0.34);
+        f_r = clamp_val(f_r_lt, -0.04, 0.30);
     } else {
         // Terminal phase (t_go <= 8 s): direct radial velocity + gravity balance
         const double a_r_cmd = g_eff + (v_r_target_m_s - v_r) / std::max(t_go, 2.5);
-        f_r = clamp_val(a_r_cmd / std::max(a_thr_mag, 1.0), -0.18, 0.35);
+        f_r = clamp_val(a_r_cmd / std::max(a_thr_mag, 1.0), -0.04, 0.30);
     }
 
     // Out-of-plane inclination/RAAN steering component along u_n
@@ -772,7 +772,7 @@ inline void coast_to_j2_j4_apogee(
         const double v_r_tgt = clamp_val((185'000.0 - alt_m) * 0.0034, 0.0, 310.0);
         const Vec3 u_cmd = detail::compute_upfg_steering_eci(
             st.r, st.v, a_thr_mag, ve_vac,
-            earth::kWgs84RMean + 195'000.0, v_t_xfer_tgt, v_r_tgt,
+            std::max(r_mag, earth::kWgs84RMean + 195'000.0), v_t_xfer_tgt, v_r_tgt,
             h_hat_target, plane_steer
         );
 
