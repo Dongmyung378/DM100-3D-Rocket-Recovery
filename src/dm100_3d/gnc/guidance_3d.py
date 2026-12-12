@@ -2250,14 +2250,14 @@ class RtlsController3D:
             a_lo = a_lo_safe
             a_hi_fast = min(
                 a_max_1 - 1.60,
-                max(a_lo + 3.2, a_min_1 + 0.76 * (a_max_1 - a_min_1)),
+                max(a_lo + 3.2, a_min_1 + 0.72 * (a_max_1 - a_min_1)),
             )
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe
-            h_sh_nom = 360.0 if self._asds_mode_active else 330.0
-            h_shape = (1.0 - wd) * h_sh_nom + wd * 460.0
-            ign_margin = (65.0 if self._asds_mode_active else 52.0) + 25.0 * wd
+            h_sh_nom = 440.0 if self._asds_mode_active else 400.0
+            h_shape = (1.0 - wd) * h_sh_nom + wd * 520.0
+            ign_margin = (70.0 if self._asds_mode_active else 60.0) + 25.0 * wd
             v_top = sqrt(v_td * v_td + (a_lo + a_hi) * h_shape)
-            v_sw_nom = 74.0 if self._asds_mode_active else 72.0
+            v_sw_nom = 78.0 if self._asds_mode_active else 76.0
             v_sw = min(s.landing_v_switch_m_s, max(v_sw_nom, 0.92 * v_top))
         elif self.vehicle.use_v43_hoverslam_sep:
             p_tx = self._asds_target_xy[0] if self._asds_mode_active else 0.0
@@ -3302,7 +3302,7 @@ class RtlsController3D:
         a_min_1_w = max(a_min_1_chk, 1.03 * t_min_1 / m_light - g_loc)
         a_min_1_eff = a_min_1_w + 0.25
         a_max_1_net = max(a_min_1_eff + 2.5, t_max_1 / mass - g_loc)
-        a_vb_nom_v82 = max(1.15, min(2.20, max(1.15, (t_min_1 / mass - g_loc) + 0.35)))
+        a_vb_nom_v82 = max(2.40, min(3.30, (t_min_1 / mass - g_loc) + 0.55))
         a_lo_safe = (
             a_vb_nom_v82
             if self.gnc_v2.use_v82_zerohover_glide
@@ -3338,13 +3338,13 @@ class RtlsController3D:
             a_hi_v51 = a_hi_safe
             h_shape_v51 = 680.0
             a_lo = a_vb_nom_v82
-            a_mid = min(a_max_1_net - 1.8, max(a_lo + 2.4, 4.8 if self._asds_mode_active else 5.4))
+            a_mid = min(a_max_1_net - 1.8, max(a_lo + 2.2, 4.8 if self._asds_mode_active else 5.4))
             a_hi = min(
                 a_max_1_net - 1.5,
-                max(a_mid + 1.8, a_min_1_chk + 0.76 * (a_max_1_net - a_min_1_chk)),
+                max(a_mid + 1.8, a_min_1_chk + 0.72 * (a_max_1_net - a_min_1_chk)),
             )
             h_flare = 14.0
-            h_shape = 360.0 if self._asds_mode_active else 330.0
+            h_shape = 440.0 if self._asds_mode_active else 400.0
         elif self.vehicle.use_v43_hoverslam_sep:
             r_div_b = hypot(p_rel_xy[0], p_rel_xy[1])
             v_div_b = hypot(v_rel_xy[0], v_rel_xy[1])
@@ -4007,7 +4007,7 @@ class RtlsController3D:
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
-            mpc_gate_h_min = 12.0
+            mpc_gate_h_min = 14.0 if self.gnc_v2.use_v82_zerohover_glide else 12.0
             if (
                 allow_online_mpc
                 and (not self.in_vertical_body)
@@ -4069,8 +4069,8 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    mpc_min_h = 12.0
-                    if h_vref <= 12.0:
+                    mpc_min_h = 14.0
+                    if h_vref <= 14.0:
                         self._mpc_terminal_latched = True
                 elif self.vehicle.use_v50_full_thermo_tvc:
                     h_lat_v5 = 22.0 if self._asds_mode_active else 18.0
@@ -4211,8 +4211,11 @@ class RtlsController3D:
                             )
                             tf_floor_w = 1.2
                         probes = []
+                        t_kin_base_w = (
+                            1.14 * t_kin_m if self.gnc_v2.use_v82_zerohover_glide else t_kin_m
+                        )
                         for dt_off in offsets_w:
-                            tf_c = max(tf_floor_w, t_kin_m + sync_sc * dt_off)
+                            tf_c = max(tf_floor_w, t_kin_base_w + sync_sc * dt_off)
                             pr_c = self.wave_predictor.predict(est.time_s + tf_c + t_vb_est)
                             probes.append((tf_c, pr_c.pos_enu_m, pr_c.vel_enu_m_s, pr_c.normal_enu))
                         asds_tmin_pad = (
@@ -4311,9 +4314,9 @@ class RtlsController3D:
                 # keeps MPC smoothly active down to h=14 m whenever r_xy or stopping distance > 4 m.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    vb_trigger = (h_vref <= 12.0) or (
+                    vb_trigger = (h_vref <= 14.0) or (
                         (mpc_ref is None)
-                        and h_vref <= 18.0
+                        and h_vref <= 20.0
                         and r_xy_now < 1.80
                         and tilt_now_deg < 3.0
                     )
@@ -7330,7 +7333,7 @@ class RtlsController3D:
                     alpha_env = ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (
                         1.0 - 0.92 * w_trans_gl
                     )
-                    alpha_qa = 90.0 / max(q_pa * 1e-3, 1.0)
+                    alpha_qa = 84.0 / max(q_pa * 1e-3, 1.0)
                     if alpha_env > 6.0:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82
                     q_cap = min(hi_z_cap, alpha_env, alpha_qa, 15.0)
@@ -7732,14 +7735,14 @@ class RtlsController3D:
                     )
                     gl_acc_lim = max(0.38, gl_acc_lim - q_shave_a)
                     gl_acc_guard = max(0.62, gl_acc_guard - q_shave_a)
-                if self.gnc_v2.use_v82_zerohover_glide and (not has_fj_gl) and q_pa > 7_000.0:
+                if self.gnc_v2.use_v82_zerohover_glide and (not has_fj_gl) and q_pa > 6_500.0:
                     roll_ok_v82 = 1.0 - _smoothstep((roll_err_gl - 1.0) / 0.8)
                     q_sh_v82 = roll_ok_v82 * (
-                        0.36 * _smoothstep((q_pa - 7_000.0) / 3_000.0)
-                        + 0.28 * _smoothstep((q_pa - 11_000.0) / 3_500.0)
+                        0.40 * _smoothstep((q_pa - 6_500.0) / 3_000.0)
+                        + 0.30 * _smoothstep((q_pa - 10_500.0) / 3_500.0)
                     )
-                    gl_acc_lim = max(0.42, gl_acc_lim - q_sh_v82)
-                    gl_acc_guard = max(0.68, gl_acc_guard - q_sh_v82)
+                    gl_acc_lim = max(0.38, gl_acc_lim - q_sh_v82)
+                    gl_acc_guard = max(0.64, gl_acc_guard - q_sh_v82)
                 if (
                     self.gnc_v2.use_v65_smooth_gnc
                     and (not has_fj_gl)

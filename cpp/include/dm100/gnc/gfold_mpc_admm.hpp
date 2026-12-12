@@ -113,17 +113,19 @@ public:
         const double oy_ref = use_probes ? req.probe_deck_pos_enu[0][1] : 0.0;
         const double r_xy_ref = std::hypot(req.pos0_enu_m[0] - ox_ref, req.pos0_enu_m[1] - oy_ref);
         const double tf_lat_extra =
-            (r_xy_ref > 40.0) ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) : 0.0;
+            (r_xy_ref > 40.0)
+                ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, cfg.use_v82_mode ? 5.5 : 12.0)
+                : 0.0;
         double tf_lo = 1.0;
         double tf_hi = 2.0;
         if (cfg.use_v82_mode) {
             const double dv_z = std::max(vz_down - std::abs(req.v_touchdown_m_s), 0.5);
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
-                (a_min_z_net > 0.25) ? (1.08 * dv_z / a_min_z_net) : 36.0;
-            tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.72 * t_kin));
+                (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
+            tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
             const double tf_hi_phys = std::min(
-                {36.0, 0.98 * t_prop_max, tf_hi_mono, 1.32 * t_kin + tf_lat_extra}
+                {34.0, 0.98 * t_prop_max, tf_hi_mono, 1.45 * t_kin + tf_lat_extra}
             );
             tf_hi = std::max(tf_lo + 0.8, tf_hi_phys);
         } else {
@@ -156,6 +158,7 @@ public:
             a_ext[static_cast<std::size_t>(k)] = {ax_e, ay_e, az_e};
         }
 
+        const double t_nom_v82 = clamp_val(1.14 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
         int max_it = 0;
@@ -171,7 +174,7 @@ public:
             );
             if (cand.iterations > max_it) max_it = cand.iterations;
             if (cand.feasible) {
-                const double dtf_kin = cand.flight_time_s - t_kin;
+                const double dtf_kin = cand.flight_time_s - t_nom_v82;
                 const double score =
                     cfg.use_v82_mode
                         ? (cand.fuel_burned_kg + wave_pen + 8.0 * dtf_kin * dtf_kin +
@@ -206,7 +209,8 @@ public:
                 const Vec3& v_p = req.probe_deck_vel_enu[idx];
                 const double sin_tilt = std::hypot(n_p[0], n_p[1]);
                 const double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
-                ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_kin), w_pen, tf_cl, i};
+                const double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
+                ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_ref_rk), w_pen, tf_cl, i};
             }
             // Insertion sort on <= 9 elements (zero heap, bounded)
             for (int i = 1; i < np; ++i) {
@@ -281,7 +285,8 @@ public:
             if (has_last_valid) {
                 const double dt_el = std::max(0.0, req.time_s - last_valid.plan_start_s);
                 const double tf_pred = last_valid.flight_time_s - dt_el;
-                const double tf_c = clamp_val(0.50 * tf_pred + 0.50 * t_kin, tf_lo, tf_hi);
+                const double t_tgt_rtls = cfg.use_v82_mode ? t_nom_v82 : t_kin;
+                const double tf_c = clamp_val(0.50 * tf_pred + 0.50 * t_tgt_rtls, tf_lo, tf_hi);
                 try_tf(tf_c, p_zero, v_zero, n_up, 0.0);
                 // 1 fast refinement neighbor or fallback bracket
                 if (best.feasible) {
@@ -289,7 +294,7 @@ public:
                         cfg.use_v82_mode
                             ? ((best.term_pos_err_m > 0.8)
                                    ? clamp_val(tf_c + 0.75, tf_lo, tf_hi)
-                                   : clamp_val(t_kin, tf_lo, tf_hi))
+                                   : t_nom_v82)
                             : ((best.term_pos_err_m > 1.0)
                                    ? clamp_val(tf_c + 0.80, tf_lo, tf_hi)
                                    : clamp_val(tf_c - 0.35, tf_lo, tf_hi));
@@ -298,7 +303,7 @@ public:
                     }
                 } else {
                     if (cfg.use_v82_mode) {
-                        try_tf(clamp_val(t_kin, tf_lo, tf_hi), p_zero, v_zero, n_up, 0.0);
+                        try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0);
                     }
                     if (!best.feasible) {
                         try_tf(0.5 * (tf_lo + tf_hi), p_zero, v_zero, n_up, 0.0);
@@ -309,21 +314,20 @@ public:
                     }
                     if (!best.feasible) {
                         try_tf(
-                            cfg.use_v82_mode ? clamp_val(t_kin, tf_lo, tf_hi)
+                            cfg.use_v82_mode ? t_nom_v82
                                              : clamp_val(tf_hi * 1.10, tf_lo, tf_hi * 1.25),
                             p_zero, v_zero, n_up, 0.0, true
                         );
                     }
                 }
             } else {
-                const double tf_0 = cfg.use_v82_mode
-                                        ? clamp_val(t_kin, tf_lo, tf_hi)
-                                        : (tf_lo + 0.42 * (tf_hi - tf_lo));
+                const double tf_0 =
+                    cfg.use_v82_mode ? t_nom_v82 : (tf_lo + 0.42 * (tf_hi - tf_lo));
                 try_tf(tf_0, p_zero, v_zero, n_up, 0.0);
                 const double tf_1 = tf_lo + (cfg.use_v82_mode ? 0.65 : 0.72) * (tf_hi - tf_lo);
                 try_tf(tf_1, p_zero, v_zero, n_up, 0.0);
                 if (cfg.use_v82_mode && (!best.feasible)) {
-                    try_tf(clamp_val(t_kin, tf_lo, tf_hi), p_zero, v_zero, n_up, 0.0, true);
+                    try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0, true);
                 }
             }
         }
@@ -678,7 +682,13 @@ private:
                     slew_term = -w_du_eff;
                 }
                 const double diag_xy = (i == j) ? (w_lat_eff + rho_u) : 0.0;
-                const double diag_z = (i == j) ? (w_z_eff + rho_u) : 0.0;
+                const double fl_w =
+                    (cfg.use_v82_mode && i == j && static_cast<int>(i) >= k_vert)
+                        ? (0.70 *
+                           static_cast<double>(static_cast<int>(i) - k_vert + 1) /
+                           static_cast<double>(std::max(kN - k_vert + 1, 1)))
+                        : 0.0;
+                const double diag_z = (i == j) ? (w_z_eff + rho_u + fl_w) : 0.0;
                 // v8.2: H_xy omits soft terminal penalty (exact Woodbury/Schur below -> cond ~ 15)
                 const double term_xy =
                     cfg.use_v82_mode
@@ -759,10 +769,24 @@ private:
                 }
             }
         }
+        const double m0_fl = std::max(req.mass0_kg, 100.0);
+        const double a_min_fl = req.t_min_n / m0_fl;
+        const double a_max_fl = req.t_max_n / m0_fl;
+        const double a_fl_tgt = clamp_val(
+            req.gravity_m_s2 + 3.4,
+            a_min_fl + 0.4,
+            std::max(a_min_fl + 0.5, a_max_fl - 3.0)
+        );
         VecM lin_z_fuel{};
         for (std::size_t i = 0; i < kMs; ++i) {
             const double w_trap = (i == 0 || i == kMs - 1u) ? 0.5 : 1.0;
-            lin_z_fuel[i] = -w_fuel_eff * w_trap * dt;
+            const double fl_w =
+                (cfg.use_v82_mode && static_cast<int>(i) >= k_vert)
+                    ? (0.70 *
+                       static_cast<double>(static_cast<int>(i) - k_vert + 1) /
+                       static_cast<double>(std::max(kN - k_vert + 1, 1)))
+                    : 0.0;
+            lin_z_fuel[i] = -w_fuel_eff * w_trap * dt + fl_w * a_fl_tgt;
         }
 
         // 4. Warm-start control u & initial mass profile m_nodes[0..N]
@@ -1039,7 +1063,7 @@ private:
             for (int k = 1; k <= kN; ++k) {
                 const double vz_k = res.vel[static_cast<std::size_t>(k)][2];
                 const double vz_rel_k = vz_k - v_targ[2];
-                if (vz_k > 0.02 || vz_rel_k > -0.35) {
+                if (vz_k > 0.02 || vz_rel_k > -0.20) {
                     mono_ok = false;
                     break;
                 }
