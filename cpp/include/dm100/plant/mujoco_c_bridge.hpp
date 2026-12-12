@@ -20,8 +20,10 @@
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
+#include "dm100/atmosphere_wind.hpp"
 #include "dm100/coords.hpp"
 #include "dm100/earth_wgs84.hpp"
+#include "dm100/forces_3d.hpp"
 #include "dm100/linalg.hpp"
 
 #ifdef _WIN32
@@ -54,6 +56,7 @@ struct MuJoCoApi {
     FnSetConst mj_setConst{nullptr};
     FnContactForce mj_contactForce{nullptr};
     FnVersion mj_version{nullptr};
+    mjfGeneric* mjcb_passive_ptr{nullptr};
 
     [[nodiscard]] bool loaded() const noexcept {
         return mj_step && mj_forward && mj_setConst && mj_contactForce && mj_version;
@@ -125,6 +128,7 @@ private:
         a.mj_setConst = reinterpret_cast<FnSetConst>(resolve_symbol("mj_setConst"));
         a.mj_contactForce = reinterpret_cast<FnContactForce>(resolve_symbol("mj_contactForce"));
         a.mj_version = reinterpret_cast<FnVersion>(resolve_symbol("mj_version"));
+        a.mjcb_passive_ptr = reinterpret_cast<mjfGeneric*>(resolve_symbol("mjcb_passive"));
         const int rt_ver = a.mj_version();
         // Verify runtime MuJoCo library matches compile-time headers (prevents struct offset drift)
         if (rt_ver != mjVERSION_HEADER) {
@@ -150,6 +154,49 @@ struct ContactSampleCpp {
     bool asds_deck_contact{false};
     bool ocean_ground_contact{false};
 };
+
+class MuJoCoBodyBridge;
+
+/// v6.0.0 L15.2 / L15.3: Thread-local context for true RK4 sub-stage `mjcb_passive` wrench eval.
+struct PassiveRk4EvalContextCpp {
+    const MuJoCoBodyBridge* body{nullptr};
+    const forces::VehicleForceParams* force_params{nullptr};
+    const atmo::AtmosphereLUTCORE* atmo_lut{nullptr};
+    const atmo::Wind3DLUTCORE* wind_lut{nullptr};
+    double t0_s{0.0};
+    double mj_time0_s{0.0};
+    double throttle_actual{0.0};
+    double delivered_ratio_eff{1.0};
+    double thrust_scale{1.0};
+    double drag_scale{1.0};
+    double fin_extension{0.0};
+    double srp_drag_mult{1.0};
+    double cp_shift_total{0.0};
+    int active_engines{7};
+    bool upper_attached{true};
+    bool earth_wgs84_j2{false};
+    bool use_v70_global_env{false};
+    bool coriolis_enabled{true};
+    bool planar_coriolis_only{false};
+    double latitude_deg{37.0};
+    double launch_longitude_deg{0.0};
+    double g_step_ref{9.80665};
+    double total_mass_kg{0.0};
+    double rho_ratio_ge{1.0};
+    double jet_damp_coeff{0.0};
+    Vec2 gimbal_rad{0.0, 0.0};
+    Vec3 rcs_torque_body_nm{0.0, 0.0, 0.0};
+    Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
+    Vec3 b_off{0.0, 0.0, 0.0};
+    Vec3 extra_wind{0.0, 0.0, 0.0};
+    Vec3 fixed_force_world_n{0.0, 0.0, 0.0};
+    Vec3 fixed_torque_body_nm{0.0, 0.0, 0.0};
+    int eval_count{0};
+};
+
+inline thread_local PassiveRk4EvalContextCpp* g_passive_rk4_ctx = nullptr;
+
+inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept;
 
 /// Direct C++20 mirror of `MuJoCoRocketBody` operating on Python-owned `mjModel*`/`mjData*`.
 /// Uses `booster_qpos_adr`/`booster_dof_adr` and supports v2.3.0 `<freejoint>` ASDS barge!
@@ -204,6 +251,12 @@ public:
     double gear_lockout_damping_mult{1.5};
     Vec4 leg_plastic_crush_m{0.0, 0.0, 0.0, 0.0};
     double lockout_blend{0.0};
+    // v6.0.0 L5.2 / B22 per-leg bumpless collet latch state (zero 2.8x bounce kick)
+    std::array<bool, 4> leg_collet_latched{false, false, false, false};
+    Vec4 leg_latch_time_s{0.0, 0.0, 0.0, 0.0};
+    Vec4 leg_latch_stroke_m{0.0, 0.0, 0.0, 0.0};
+    Vec4 leg_latch_q0_m{0.0, 0.0, 0.0, 0.0};
+    Vec4 leg_lockout_blend{0.0, 0.0, 0.0, 0.0};
 
     // v2.3.0 ASDS moving deck state
     bool asds_enabled{false};
@@ -383,7 +436,9 @@ public:
         double inertia_roll_scale,
         bool dual_tank,
         double rcs_propellant_kg,
-        int struts_active_override = -1  // -1 = keep current, 0 = false, 1 = true
+        int struts_active_override = -1,  // -1 = keep current, 0 = false, 1 = true
+        double m_lox_override_kg = -1.0,
+        double m_ch4_override_kg = -1.0
     ) {
         const double dep = clamp_val(gear_ext, 0.0, 1.0);
         gear_extension = dep;
@@ -398,7 +453,10 @@ public:
             inertia_scale,
             inertia_roll_scale,
             dual_tank,
-            rcs_propellant_kg
+            rcs_propellant_kg,
+            nullptr,
+            m_lox_override_kg,
+            m_ch4_override_kg
         );
 
         bool active = (struts_active_override < 0) ? struts_active : (struts_active_override != 0);
@@ -436,11 +494,21 @@ public:
             m->geom_conaffinity[gid] = active ? 1 : 0;
             m->jnt_range[2 * jid + 0] = 0.0;
             m->jnt_range[2 * jid + 1] = active ? vehicle.gear_max_leg_stroke_m : 1e-6;
+            const double k_m_i = (vehicle.use_v60_core_physics && leg_collet_latched[i])
+                                     ? (1.0 + (gear_lockout_stiffness_mult - 1.0) * leg_lockout_blend[i])
+                                     : k_mult;
+            const double c_m_i = (vehicle.use_v60_core_physics && leg_collet_latched[i])
+                                     ? (1.0 + (gear_lockout_damping_mult - 1.0) * leg_lockout_blend[i])
+                                     : c_mult;
             m->jnt_stiffness[jid] =
-                active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_mult)
+                active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_m_i)
                        : 0.0;
-            m->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_mult) : 0.0;
-            if (active && use_crush_core_gear) {
+            m->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_m_i) : 0.0;
+            if (active && vehicle.use_v60_core_physics && leg_collet_latched[i]) {
+                m->qpos_spring[leg_qpos_adrs[i]] =
+                    leg_latch_stroke_m[i] -
+                    (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_m_i, 1.0);
+            } else if (active && use_crush_core_gear) {
                 m->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
             }
 
@@ -690,8 +758,138 @@ public:
         lock_stowed_legs();
     }
 
+    /// v6.0.0 L15.2 / L15.3: Step MuJoCo RK4 with state-dependent wrenches evaluated at k1..k4.
+    inline void step_physics_rk4_passive(
+        double dt_s,
+        PassiveRk4EvalContextCpp& ctx,
+        bool has_explicit_gravity,
+        double gravity_m_s2,
+        const Vec3& p_com_enu_m
+    ) noexcept {
+        m->opt.timestep = dt_s;
+        const double g_mag = has_explicit_gravity
+                                 ? gravity_m_s2
+                                 : earth::fast_gravity(p_com_enu_m[2]);
+        m->opt.gravity[0] = 0.0;
+        m->opt.gravity[1] = 0.0;
+        m->opt.gravity[2] = -g_mag;
+
+        std::memset(d->xfrc_applied, 0, static_cast<std::size_t>(m->nbody) * 6 * sizeof(mjtNum));
+        if (asds_enabled && asds_bid >= 0 && asds_qpos_adr >= 0 && asds_dof_adr >= 0) {
+            mjtNum* aqp = d->qpos + asds_qpos_adr;
+            mjtNum* aqv = d->qvel + asds_dof_adr;
+            aqp[0] = asds_pos_enu[0];
+            aqp[1] = asds_pos_enu[1];
+            aqp[2] = asds_pos_enu[2];
+            aqp[3] = asds_quat_wxyz[0];
+            aqp[4] = asds_quat_wxyz[1];
+            aqp[5] = asds_quat_wxyz[2];
+            aqp[6] = asds_quat_wxyz[3];
+            const Vec3 om_b = mat3_t_vec(asds_rot_wb, asds_omega_world);
+            const Vec3 al_b = mat3_t_vec(asds_rot_wb, asds_alpha_world);
+            aqv[0] = asds_vel_enu[0];
+            aqv[1] = asds_vel_enu[1];
+            aqv[2] = asds_vel_enu[2];
+            aqv[3] = om_b[0];
+            aqv[4] = om_b[1];
+            aqv[5] = om_b[2];
+            mjtNum* axfrc = d->xfrc_applied + 6 * asds_bid;
+            axfrc[0] = kAsdsBargeMassKg * asds_accel_enu[0];
+            axfrc[1] = kAsdsBargeMassKg * asds_accel_enu[1];
+            axfrc[2] = kAsdsBargeMassKg * (asds_accel_enu[2] + g_mag);
+            const Vec3 i_om{
+                kAsdsBargeInertiaDiag[0] * om_b[0],
+                kAsdsBargeInertiaDiag[1] * om_b[1],
+                kAsdsBargeInertiaDiag[2] * om_b[2],
+            };
+            const Vec3 tau_b_barge{
+                kAsdsBargeInertiaDiag[0] * al_b[0] + (om_b[1] * i_om[2] - om_b[2] * i_om[1]),
+                kAsdsBargeInertiaDiag[1] * al_b[1] + (om_b[2] * i_om[0] - om_b[0] * i_om[2]),
+                kAsdsBargeInertiaDiag[2] * al_b[2] + (om_b[0] * i_om[1] - om_b[1] * i_om[0]),
+            };
+            const Vec3 tau_w_barge = mat3_vec(asds_rot_wb, tau_b_barge);
+            axfrc[3] = tau_w_barge[0];
+            axfrc[4] = tau_w_barge[1];
+            axfrc[5] = tau_w_barge[2];
+        }
+
+        ctx.body = this;
+        ctx.mj_time0_s = d->time;
+        ctx.g_step_ref = g_mag;
+        ctx.eval_count = 0;
+        const mjfGeneric prev_cb = *(api_->mjcb_passive_ptr);
+        PassiveRk4EvalContextCpp* prev_ctx = g_passive_rk4_ctx;
+        g_passive_rk4_ctx = &ctx;
+        *(api_->mjcb_passive_ptr) = &dm100_mjcb_passive_trampoline;
+        api_->mj_step(m, d);
+        *(api_->mjcb_passive_ptr) = prev_cb;
+        g_passive_rk4_ctx = prev_ctx;
+        lock_stowed_legs();
+    }
+
     inline void step_block2_gear_mechanics(bool has_touchdown, double t_since_td_s) noexcept {
-        if (!struts_active || (!use_crush_core_gear && !use_hydraulic_lockout)) {
+        if (!struts_active) {
+            return;
+        }
+        if (vehicle.use_v60_core_physics) {
+            // L5.2 / B22: Bilinear elastic-plastic honeycomb crush-core, 4x asymmetric
+            // oleo-pneumatic rebound damper (implicitly integrated via dof_damping), and
+            // per-leg bumpless collet latching (zero 2.8x upward force jump).
+            const double y_m = gear_crush_yield_m;
+            const double p_max = gear_crush_max_plastic_m;
+            double max_blend = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                const double s_i = d->qpos[leg_qpos_adrs[i]];
+                const double sd_i = d->qvel[leg_dof_adrs[i]];
+                if (use_crush_core_gear && (!leg_collet_latched[i])) {
+                    if (sd_i > 0.0 && (s_i - leg_plastic_crush_m[i]) > y_m) {
+                        const double new_p = std::min(s_i - y_m, p_max);
+                        if (new_p > leg_plastic_crush_m[i]) {
+                            leg_plastic_crush_m[i] = new_p;
+                        }
+                    }
+                    m->qpos_spring[leg_qpos_adrs[i]] = leg_plastic_crush_m[i];
+                }
+                if (use_hydraulic_lockout && has_touchdown && t_since_td_s >= gear_lockout_delay_s) {
+                    if ((!leg_collet_latched[i]) && s_i > 0.02 && sd_i <= 0.05) {
+                        leg_collet_latched[i] = true;
+                        leg_latch_time_s[i] = t_since_td_s;
+                        leg_latch_stroke_m[i] = s_i;
+                        leg_latch_q0_m[i] = use_crush_core_gear ? leg_plastic_crush_m[i] : 0.0;
+                    }
+                    if (leg_collet_latched[i]) {
+                        const double u =
+                            clamp_val((t_since_td_s - leg_latch_time_s[i]) / 0.40, 0.0, 1.0);
+                        leg_lockout_blend[i] = u * u * (3.0 - 2.0 * u);
+                    }
+                } else if (!has_touchdown) {
+                    leg_collet_latched[i] = false;
+                    leg_lockout_blend[i] = 0.0;
+                }
+                const double b_i = leg_lockout_blend[i];
+                if (b_i > max_blend) max_blend = b_i;
+                const double k_mult_i = 1.0 + (gear_lockout_stiffness_mult - 1.0) * b_i;
+                const double c_mult_i = 1.0 + (gear_lockout_damping_mult - 1.0) * b_i;
+                m->jnt_stiffness[leg_jids[i]] =
+                    vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_mult_i;
+                if (leg_collet_latched[i]) {
+                    // Exact bumpless collet transfer: k_new*(s_latch - q_new) == k_old*(s_latch - q0)
+                    m->qpos_spring[leg_qpos_adrs[i]] =
+                        leg_latch_stroke_m[i] -
+                        (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_mult_i, 1.0);
+                }
+                // Asymmetric oleo-pneumatic damping: smooth quadratic compression + 4x rebound check-valve
+                const double oleo_fac =
+                    (sd_i >= 0.0)
+                        ? (1.0 + std::min(0.80, 0.35 * sd_i))
+                        : (4.0 + std::min(2.00, 0.70 * (-sd_i)));
+                m->dof_damping[leg_dof_adrs[i]] =
+                    vehicle.gear_per_leg_damping_n_s_m * c_mult_i * oleo_fac;
+            }
+            lockout_blend = max_blend;
+            return;
+        }
+        if (!use_crush_core_gear && !use_hydraulic_lockout) {
             return;
         }
         if (use_crush_core_gear) {
@@ -725,6 +923,129 @@ public:
             }
         }
     }
+
+    /// L13.4: Live Stribeck wet-deck sliding friction update on ASDS deck geom (zero-heap).
+    inline void set_asds_friction_mu(double mu_slide) noexcept {
+        if (!m || asds_gid < 0 || asds_gid >= m->ngeom) return;
+        m->geom_friction[3 * asds_gid + 0] = clamp_val(mu_slide, 0.15, 0.95);
+    }
+
+    /// L15.4: Contact-zone A-stability guard (`implicitfast` integrator + `solref[0] >= 2*dt`).
+    inline void set_contact_solver_guard(bool enable_implicitfast, double dt_s) noexcept {
+        if (!m) return;
+        m->opt.integrator = enable_implicitfast ? mjINT_IMPLICITFAST : mjINT_RK4;
+        if (enable_implicitfast && dt_s > 0.0) {
+            const double min_tc = 2.0 * dt_s;
+            auto clamp_geom_sr = [&](int gid) noexcept {
+                if (gid >= 0 && gid < m->ngeom) {
+                    if (m->geom_solref[2 * gid] < min_tc) {
+                        m->geom_solref[2 * gid] = min_tc;
+                    }
+                }
+            };
+            clamp_geom_sr(ground_gid);
+            clamp_geom_sr(sloped_pad_gid);
+            clamp_geom_sr(asds_gid);
+            for (int i = 0; i < 4; ++i) clamp_geom_sr(leg_gids[static_cast<std::size_t>(i)]);
+        }
+    }
 };
+
+inline void dm100_mjcb_passive_trampoline(const mjModel* m, mjData* d) noexcept {
+    PassiveRk4EvalContextCpp* ctx = g_passive_rk4_ctx;
+    if (!ctx || !ctx->body || ctx->body->m != m || ctx->body->d != d) {
+        return;
+    }
+    const MuJoCoBodyBridge& b = *ctx->body;
+    const int qa = b.booster_qpos_adr;
+    const int da = b.booster_dof_adr;
+    const double cg_m = b.current_mp.cg_station_m;
+    const double tot_m = (ctx->total_mass_kg > 0.0) ? ctx->total_mass_kg : b.current_mp.total_mass_kg;
+
+    const mjtNum* qp = d->qpos + qa;
+    const mjtNum* qv = d->qvel + da;
+    const Vec3 p_base{qp[0], qp[1], qp[2]};
+    const Vec4 q_raw{qp[3], qp[4], qp[5], qp[6]};
+    const Vec3 v_base{qv[0], qv[1], qv[2]};
+    const Vec3 om_b{qv[3], qv[4], qv[5]};
+    const auto cs = coords::com_state_from_base(p_base, q_raw, v_base, om_b, cg_m);
+    const Mat3 r_wb = coords::quat_to_rotmat(cs.q_canon);
+    const double t_stage = ctx->t0_s + (d->time - ctx->mj_time0_s);
+
+    const auto ft_s = forces::compute_forces_and_torques_3d(
+        cs.p_com[2],
+        cs.v_com,
+        cs.q_canon,
+        om_b,
+        cg_m,
+        ctx->throttle_actual,
+        ctx->gimbal_rad,
+        ctx->rcs_torque_body_nm,
+        ctx->fin_deflection_rad,
+        ctx->fin_extension,
+        *ctx->atmo_lut,
+        *ctx->wind_lut,
+        t_stage,
+        *ctx->force_params,
+        ctx->upper_attached,
+        ctx->thrust_scale,
+        ctx->drag_scale,
+        ctx->delivered_ratio_eff,
+        ctx->b_off,
+        ctx->srp_drag_mult,
+        ctx->cp_shift_total,
+        ctx->extra_wind,
+        ctx->active_engines
+    );
+
+    Vec3 f_w = ft_s.force_world_n + ctx->fixed_force_world_n;
+    if (ctx->rho_ratio_ge < 1.0 - 1e-9) {
+        f_w = f_w + ft_s.aero_force_world_n * (ctx->rho_ratio_ge - 1.0);
+    }
+
+    Vec3 a_cor_s{};
+    double g_live = ctx->g_step_ref;
+    if (ctx->use_v70_global_env) {
+        const auto lv_s = earth::wgs84_local_vertical_j2_j4_and_transport(
+            cs.p_com, cs.v_com, ctx->latitude_deg, ctx->launch_longitude_deg,
+            ctx->coriolis_enabled, ctx->planar_coriolis_only
+        );
+        a_cor_s = lv_s.transport_coriolis_enu_m_s2;
+        g_live = lv_s.gravity_down_m_s2;
+    } else if (ctx->earth_wgs84_j2) {
+        a_cor_s = earth::wgs84_coriolis_and_transport_enu(
+            cs.p_com[2], cs.v_com, ctx->latitude_deg, ctx->coriolis_enabled,
+            ctx->planar_coriolis_only
+        );
+        g_live = earth::wgs84_normal_gravity(ctx->latitude_deg, cs.p_com[2]);
+    } else {
+        a_cor_s = forces::compute_coriolis_and_centrifugal_3d(
+            cs.p_com[2], cs.v_com, ctx->latitude_deg, ctx->coriolis_enabled,
+            ctx->planar_coriolis_only
+        );
+        g_live = earth::fast_gravity(cs.p_com[2]);
+    }
+    f_w[0] += a_cor_s[0] * tot_m;
+    f_w[1] += a_cor_s[1] * tot_m;
+    f_w[2] += (a_cor_s[2] + (ctx->g_step_ref - g_live)) * tot_m;
+
+    // L15.3: Reynolds-transport variable-mass rotational jet damping at live omega_b
+    const Vec3 tau_jet_b{
+        -ctx->jet_damp_coeff * om_b[0],
+        -ctx->jet_damp_coeff * om_b[1],
+        0.0,
+    };
+    const Vec3 tau_b = ft_s.torque_body_nm + ctx->fixed_torque_body_nm + tau_jet_b;
+
+    // Exact virtual-work map of COM wrench (f_w, tau_b) to freejoint base DOFs qfrc_passive[da..da+5]
+    const Vec3 f_b = mat3_t_vec(r_wb, f_w);
+    d->qfrc_passive[da + 0] += f_w[0];
+    d->qfrc_passive[da + 1] += f_w[1];
+    d->qfrc_passive[da + 2] += f_w[2];
+    d->qfrc_passive[da + 3] += tau_b[0] - cg_m * f_b[1];
+    d->qfrc_passive[da + 4] += tau_b[1] + cg_m * f_b[0];
+    d->qfrc_passive[da + 5] += tau_b[2];
+    ++ctx->eval_count;
+}
 
 }  // namespace dm100::plant

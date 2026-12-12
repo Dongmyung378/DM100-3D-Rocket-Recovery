@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
-  <title>DM100-R — 6DOF Rocket Explorer</title>
-  <link rel="stylesheet" href="styles.css?v=5.3.0" />
+  <title>DM100-R v8.1 — 6DOF Rocket Explorer &amp; Custom Sim Lab</title>
+  <link rel="stylesheet" href="styles.css?v=8.1.0" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 </head>
@@ -24,13 +24,14 @@
       <div>
         <div class="brand-title-row">
           <span class="brand-title">DM100-R</span>
-          <span class="brand-ver">v5.3.0</span>
+          <span class="brand-ver">v8.1.0</span>
         </div>
         <p class="brand-sub">6DOF REUSABLE LAUNCH VEHICLE EXPLORER</p>
       </div>
     </div>
     <nav class="tabs" role="tablist" aria-label="Explorer sections">
       <button class="active" data-tab="replay" role="tab" aria-selected="true">3D Replay</button>
+      <button data-tab="custom" role="tab" aria-selected="false">Custom Lab</button>
       <button data-tab="mc" role="tab" aria-selected="false">Monte Carlo</button>
       <button data-tab="fsw" role="tab" aria-selected="false">WCET &amp; Cert</button>
     </nav>
@@ -42,9 +43,9 @@
     <div class="cert-strip" role="status">
       <div class="cert-strip-left">
         <span class="cert-check" aria-hidden="true">✓</span>
-        <span class="cert-strip-title">12,360 / 12,360 (100%) Certified</span>
+        <span class="cert-strip-title">DM100-R v8.1 Certified (600/600 Nominal 100% + 12,360 Baseline)</span>
         <span class="cert-strip-sep">|</span>
-        <span class="cert-strip-sub" id="certStripSub">0 Catastrophic | Mach 1.53–1.91 Supersonic Entry Burn | Unified Crisp Zero-Hover Hoverslam | Engine-Out (7→6) FDIR | Onboard Cam | Native C++20 FSW</span>
+        <span class="cert-strip-sub" id="certStripSub">213/213 Pytest (0 B Heap) | 18/18 DO-178C RTM | 3-Rate C++20 ADMM MPC | 315 km Cummins 6DOF+DP ASDS | Dual-View PiP | Custom Cloud Lab</span>
       </div>
     </div>
 
@@ -79,8 +80,8 @@
                 <div class="hud-kv"><span>Fins</span><strong id="hudFins">0%</strong></div>
                 <div class="hud-kv"><span>AoA / Mach</span><strong id="hudAoa">0.0° / M0.0</strong></div>
                 <div class="hud-kv"><span>Pressure (q)</span><strong id="hudPress">0.0 kPa</strong></div>
-                <div class="hud-kv"><span>Skin Temp</span><strong id="hudTemp">15 °C (288 K)</strong></div>
-                <div class="hud-kv"><span id="hudAuxLabel">RCS Fuel</span><strong id="hudAuxVal">120 kg</strong></div>
+                <div class="hud-kv"><span>Skin / Al-Li</span><strong id="hudTemp">15 °C (288 K)</strong></div>
+                <div class="hud-kv"><span id="hudAuxLabel">RCS Fuel</span><strong id="hudAuxVal">140 kg</strong></div>
               </div>
               <div class="hud-engines">
                 <div class="hud-eng-clusters">
@@ -130,8 +131,14 @@
             <div class="cam-bar">
               <button class="cam-btn active" data-cam="follow">Follow</button>
               <button class="cam-btn" data-cam="onboard">Onboard Cam</button>
+              <button class="cam-btn" data-cam="chase">Chase</button>
               <button class="cam-btn" data-cam="pad">Pad / Barge</button>
               <button class="cam-btn" data-cam="overview">Overview</button>
+              <button class="cam-btn" id="btnPipToggle" type="button" title="Toggle live SpaceX-style Onboard Picture-in-Picture">PiP Cam</button>
+              <button class="cam-btn toggle-on" id="btnMpcToggle" type="button" title="Toggle 3D FOH ADMM MPC predicted trajectory ribbon">MPC Ribbon</button>
+            </div>
+            <div class="pip-frame" id="pipFrame" aria-hidden="true">
+              <span class="pip-badge">ONBOARD INTERSTAGE CAM</span>
             </div>
           </div>
           <div class="controls-bar">
@@ -153,9 +160,13 @@
         <div class="card" style="display:flex; flex-direction:column;">
           <div class="card-head">
             <h2>Flight Summary</h2>
-            <span class="sub">Float64 C++20 / MuJoCo</span>
+            <span class="sub">3-Rate C++20 Zero-Heap | Click Plot to Seek</span>
           </div>
           <div class="kpi-strip" id="missionKpis"></div>
+          <details class="margin-drawer" id="marginDrawer">
+            <summary>v8.1 Multiphysics Safety &amp; DO-178C Margin Audit</summary>
+            <div class="margin-grid" id="marginDrawerBody"></div>
+          </details>
           <div class="plot-divider"></div>
           <div id="plotAlt" class="plot-box"></div>
           <div id="plotVelThr" class="plot-box"></div>
@@ -164,11 +175,99 @@
       </div>
     </section>
 
+    <!-- TAB 1B: CUSTOM ENVIRONMENT 6DOF CLOUD LAB (Batch 8.0-B) -->
+    <section id="tab-custom" class="tab-panel">
+      <div class="mc-grid" style="margin-top:0;">
+        <div class="card">
+          <div class="card-head">
+            <h2>Custom Environment 6DOF Lab</h2>
+            <span class="sub">Live Native C++20 _dm100_cpp + MuJoCo Backend ($0 Cloud)</span>
+          </div>
+          <div class="custom-lab-body">
+            <div class="slider-row">
+              <label for="custMode">Mission Mode</label>
+              <select id="custMode" class="btn">
+                <option value="rtls">Earth RTLS (LC-01, 1.7 t LEO)</option>
+                <option value="asds">Wet ASDS Cummins 6DOF Barge (315 km, 2.1 t)</option>
+                <option value="polar_sso">Polar SSO 98.2° RTLS (202° Azimuth)</option>
+                <option value="engine_out">Engine-Out (7→6) Ascent FDIR RTLS</option>
+              </select>
+            </div>
+            <div class="slider-row">
+              <label for="custWindG">Surface Wind <span class="mono" id="custWindGVal">+3.0 m/s</span></label>
+              <input id="custWindG" type="range" min="-12" max="12" step="0.5" value="3.0" />
+            </div>
+            <div class="slider-row">
+              <label for="custWindA">Jetstream Aloft (10.5 km) <span class="mono" id="custWindAVal">+12.0 m/s</span></label>
+              <input id="custWindA" type="range" min="-35" max="35" step="1.0" value="12.0" />
+            </div>
+            <div class="slider-row">
+              <label for="custWindAz">Wind Azimuth <span class="mono" id="custWindAzVal">45°</span></label>
+              <input id="custWindAz" type="range" min="0" max="360" step="5" value="45" />
+            </div>
+            <div class="slider-row">
+              <label for="custSeaState">ASDS Sea State (TMA + Swell + Tayfun) <span class="mono" id="custSeaStateVal">SS3</span></label>
+              <input id="custSeaState" type="range" min="0" max="5" step="1" value="3" />
+            </div>
+            <div class="slider-row">
+              <label for="custSlope">RTLS Pad Slope <span class="mono" id="custSlopeVal">0.0°</span></label>
+              <input id="custSlope" type="range" min="0" max="3.0" step="0.2" value="0.0" />
+            </div>
+            <div class="slider-row">
+              <label for="custBlackout">Reentry Plasma GPS Blackout <span class="mono" id="custBlackoutVal">0 s</span></label>
+              <input id="custBlackout" type="range" min="0" max="45" step="5" value="0" />
+            </div>
+            <div class="slider-row">
+              <label for="custDryden">Dryden 6DOF Turbulence Sigma <span class="mono" id="custDrydenVal">1.2 m/s</span></label>
+              <input id="custDryden" type="range" min="0" max="3.5" step="0.1" value="1.2" />
+            </div>
+            <div class="slider-row">
+              <label for="custSeed">Philox4x64-10 Deterministic Seed</label>
+              <input id="custSeed" type="number" class="text-input" value="80001" min="1" max="2000000000" />
+            </div>
+            <div class="slider-row">
+              <label for="custApiUrl">Free Cloud Backend URL (HF Spaces / Cloud Run / Local)</label>
+              <input id="custApiUrl" type="url" class="text-input" placeholder="Auto (same origin or http://127.0.0.1:7860)" />
+            </div>
+            <div class="custom-actions">
+              <button id="btnRunCustomSim" class="btn primary" type="button">Run 6DOF C++20 Simulation</button>
+              <button id="btnCheckCloudHealth" class="btn" type="button">Check Backend Status</button>
+            </div>
+            <div id="customSimStatus" class="custom-status">
+              Ready. Configure environment sliders above and click Run 6DOF C++20 Simulation to execute a full launch-to-touchdown flight and open it directly in the 3D Replay viewport.
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Live Simulation Architecture &amp; Zero-Cost Hosting</h2>
+            <span class="sub">Hugging Face Spaces / Cloud Run Free Tier</span>
+          </div>
+          <div class="custom-lab-body">
+            <p style="margin-top:0;">
+              This explorer pairs a zero-cost static Three.js WebGL2 frontend with a containerized C++20 FastAPI backend (<code>cloud_sim/app.py</code> &amp; <code>cloud_sim/Dockerfile</code>) that compiles <code>_dm100_cpp</code> with <code>-O3 -ffp-contract=off</code>.
+            </p>
+            <div class="kpi-strip" id="customResultKpis">
+              <div class="kpi"><label>Engine</label><div class="val accent">C++20 + MuJoCo</div></div>
+              <div class="kpi"><label>Physics Stack</label><div class="val ok">DM100-R v8.1</div></div>
+              <div class="kpi"><label>Flight Solve</label><div class="val">~1.2 s / flight</div></div>
+              <div class="kpi"><label>API Cost</label><div class="val ok">$0 / Free Tier</div></div>
+            </div>
+            <pre class="code-block" style="margin-top:12px; border:1px solid var(--line); border-radius:4px;"># Local instant start (serves both Web 3D &amp; /api/simulate):
+uvicorn cloud_sim.app:app --host 127.0.0.1 --port 7860
+
+# Zero-cost cloud deploy (Hugging Face Spaces Docker SDK):
+# Push repo with cloud_sim/Dockerfile -> automatic HTTPS endpoint</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 2: MONTE CARLO EXPLORER -->
     <section id="tab-mc" class="tab-panel">
       <div class="mission-bar">
         <div class="pill-group" id="mcPills"></div>
-        <div class="hint-text" id="mcCertHint">Single-SHA a0705f4 | 12,360 / 12,360 (100%)</div>
+        <div class="hint-text" id="mcCertHint">v8.1 Multiphysics 680 Flights (c452dad | 600/600 Nominal 100%) | v5.3.0 Baseline 12,360 Flights (a0705f4)</div>
       </div>
 
       <div class="card">
@@ -240,7 +339,7 @@
 
       <div class="card" style="margin-top:15px;">
         <div class="card-head">
-          <h2>Certification History (v2.2 → v5.3.0)</h2>
+          <h2>Certification History (v2.2 → v8.1.0)</h2>
           <span class="sub">Core Milestones &amp; Upgrades</span>
         </div>
         <div style="overflow-x:auto;">
@@ -261,11 +360,11 @@
     </section>
 
     <footer class="site-footer">
-      <span id="footerVer">DM100-R (v5.3.0) | Single-SHA a0705f4 Certified</span>
-      <span>C++20 FSW | MuJoCo | MIT License</span>
+      <span id="footerVer">DM100-R (v8.1.0) | 3-Rate Zero-Heap C++20 Certified</span>
+      <span>C++20 FSW | MuJoCo | DO-178C RTM 18/18 | MIT License</span>
     </footer>
   </main>
 
-  <script src="app.js?v=5.3.0"></script>
+  <script src="app.js?v=8.1.0"></script>
 </body>
 </html>

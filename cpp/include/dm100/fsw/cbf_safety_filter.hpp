@@ -47,6 +47,11 @@ struct CbfFilterInputCpp {
     Vec2 prev_theta_dot_rad_s{0.0, 0.0};  // Previous thrust tilt rate [rad/s]
     double max_tilt_rate_rad_s{0.17453292519943295};   // 10 deg/s rotational CBF rate bound
     double max_tilt_accel_rad_s2{0.06981317007977318}; // 4.0 deg/s^2 rotational CBF accel bound
+    // v6.0 L9.2: Complete 5+1 barrier verification, min-thrust halfspace, rigid-body HOCBF & slew fallback
+    bool use_v60_cbf_hardening{false};
+    bool has_body_attitude{false};
+    Vec2 body_tilt_xy_rad{0.0, 0.0};
+    Vec2 body_tilt_rate_xy_rad_s{0.0, 0.0};
 };
 
 struct CbfFilterOutputCpp {
@@ -155,7 +160,24 @@ public:
 
         double uz_min = a_min * cos_th;
         double uz_max = a_max;
-        if (v_down_ex > 0.25 && h_vert < 18.0) {
+        if (in.use_v60_cbf_hardening) {
+            if (v_down_ex > 0.10 && h_vert < 26.0) {
+                constexpr double kGammaZ = 1.60;
+                const double w_v =
+                    smoothstep((26.0 - h_vert) / 10.0) * smoothstep((v_down_ex - 0.10) / 0.25);
+                const double rhs = (-in.vz_rel_m_s - kGammaZ * h_vert) * a_dec_safe /
+                                   std::max(v_down_ex, 0.35);
+                double uz_cbf = in.gravity_m_s2 - in.a_aero_enu[2] + rhs;
+                if (h_vert >= 0.0 && in.u_nominal_enu[2] >= uz_min) {
+                    uz_cbf = std::min(uz_cbf, in.u_nominal_enu[2]);
+                }
+                const double uz_blend = (1.0 - w_v) * uz_min + w_v * uz_cbf;
+                if (uz_blend > uz_min) {
+                    uz_min = std::min(uz_blend, a_max);
+                    out.vert_barrier_active = true;
+                }
+            }
+        } else if (v_down_ex > 0.25 && h_vert < 18.0) {
             constexpr double kGammaZ = 1.60;
             // Exact Lie-derivative lower bound:
             // dh_z/dt = vz_rel + (v_down_ex / a_dec_safe) * (u_z + a_aero_z - g)
@@ -201,7 +223,8 @@ public:
         bool use_lat_hs = false;
         Vec2 n_r{0.0, 0.0};
         double b_r = 1e9;
-        if (r_stop > 0.75 * r_safe && r_stop > 0.5) {
+        const double lat_start_frac = in.use_v60_cbf_hardening ? 0.55 : 0.75;
+        if (r_stop > lat_start_frac * r_safe && r_stop > 0.5) {
             n_r = {p_stop[0] / r_stop, p_stop[1] / r_stop};
             const double vr_dot = n_r[0] * in.v_rel_xy[0] + n_r[1] * in.v_rel_xy[1];
             const double a_aero_r = n_r[0] * in.a_aero_enu[0] + n_r[1] * in.a_aero_enu[1];
@@ -209,6 +232,11 @@ public:
             // Keep half-space feasible with respect to nominal authority
             const double min_feasible_br = -a_max * std::sin(clamp_val(in.max_tilt_rad, 0.01, 0.65));
             b_r = std::max(b_r, min_feasible_br);
+            if (in.use_v60_cbf_hardening) {
+                const double w_lat =
+                    smoothstep((r_stop - 0.55 * r_safe) / std::max(0.20 * r_safe, 0.5));
+                b_r += (1.0 - w_lat) * 20.0;
+            }
             if (h_lat >= 0.0) {
                 const double nom_r = n_r[0] * in.u_nominal_enu[0] + n_r[1] * in.u_nominal_enu[1];
                 b_r = std::max(b_r, nom_r);
@@ -223,14 +251,14 @@ public:
         Vec2 th_hi{1.0, 1.0};
         Vec2 prev_th{0.0, 0.0};
         const double dt = std::max(in.dt_s, 1e-3);
+        const Vec2 nom_th{
+            std::atan2(in.u_nominal_enu[0], std::max(in.u_nominal_enu[2], 1.0)),
+            std::atan2(in.u_nominal_enu[1], std::max(in.u_nominal_enu[2], 1.0)),
+        };
         if (in.has_prev_u && in.prev_u_enu[2] > 1.0) {
             prev_th = {
                 std::atan2(in.prev_u_enu[0], in.prev_u_enu[2]),
                 std::atan2(in.prev_u_enu[1], in.prev_u_enu[2]),
-            };
-            const Vec2 nom_th{
-                std::atan2(in.u_nominal_enu[0], std::max(in.u_nominal_enu[2], 1.0)),
-                std::atan2(in.u_nominal_enu[1], std::max(in.u_nominal_enu[2], 1.0)),
             };
             const double w_lim = std::max(0.02, in.max_tilt_rate_rad_s);
             const double a_lim = std::max(0.01, in.max_tilt_accel_rad_s2);
@@ -242,19 +270,51 @@ public:
             }
             use_rot_box = true;
         }
+        if (in.use_v60_cbf_hardening && in.has_body_attitude) {
+            // L9.2: Rigid-body attitude & angular-rate HOCBF bound on thrust tilt
+            const double th_lim = clamp_val(in.max_tilt_rad, 0.02, 0.65);
+            const double w_lim = std::max(0.02, in.max_tilt_rate_rad_s);
+            const double a_lim = std::max(0.01, in.max_tilt_accel_rad_s2);
+            for (std::size_t k = 0; k < 2; ++k) {
+                const double th_b = in.body_tilt_xy_rad[k];
+                const double om_b = in.body_tilt_rate_xy_rad_s[k];
+                const double om_lo_hocbf = std::max(-w_lim, -2.0 * (th_lim + th_b));
+                const double om_hi_hocbf = std::min(w_lim, 2.0 * (th_lim - th_b));
+                const double om_lo_k = std::max(om_lo_hocbf, om_b - a_lim * dt);
+                const double om_hi_k = std::min(om_hi_hocbf, om_b + a_lim * dt);
+                const double lo_b = std::min(th_b + om_lo_k * dt, nom_th[k]);
+                const double hi_b = std::max(th_b + om_hi_k * dt, nom_th[k]);
+                if (use_rot_box) {
+                    th_lo[k] = std::min(std::max(th_lo[k], lo_b), nom_th[k]);
+                    th_hi[k] = std::max(std::min(th_hi[k], hi_b), nom_th[k]);
+                } else {
+                    th_lo[k] = lo_b;
+                    th_hi[k] = hi_b;
+                }
+            }
+            use_rot_box = true;
+        }
 
-        // 4. Dykstra's Alternating Projection on R^3 across 5 closed convex sets:
-        //    C0: vertical slab u_z in [uz_min, uz_max]
-        //    C1: lateral CBF half-space n_r . u_xy <= b_r
-        //    C2: thrust ball ||u||_2 <= a_max
-        //    C3: deck-normal tilt cone SOC
-        //    C4: rotational rate/accel trust box on (u_x/u_z, u_y/u_z) linearized at u_z_ref
+        // L9.2: Inscribed convex minimum-thrust halfspace C5: u_hat . u >= a_min_hs
+        const double u_nom_nrm = v3_norm(in.u_nominal_enu);
+        const Vec3 u_hat_min =
+            (u_nom_nrm > 1e-6)
+                ? Vec3{
+                      in.u_nominal_enu[0] / u_nom_nrm,
+                      in.u_nominal_enu[1] / u_nom_nrm,
+                      in.u_nominal_enu[2] / u_nom_nrm,
+                  }
+                : n_unit;
+        const double a_min_hs = std::min(a_min, a_max - 1e-3);
+
+        // 4. Dykstra's Alternating Projection on R^3 across closed convex sets C0..C5
         Vec3 u = in.u_des_enu;
         Vec3 d0{0.0, 0.0, 0.0};
         Vec3 d1{0.0, 0.0, 0.0};
         Vec3 d2{0.0, 0.0, 0.0};
         Vec3 d3{0.0, 0.0, 0.0};
         Vec3 d4{0.0, 0.0, 0.0};
+        Vec3 d5{0.0, 0.0, 0.0};
 
         const double uz_ref_rot = std::max(uz_min, std::min(uz_max, in.u_nominal_enu[2]));
         const Vec2 ux_lo{uz_ref_rot * std::tan(th_lo[0]), uz_ref_rot * std::tan(th_lo[1])};
@@ -317,6 +377,22 @@ public:
                 u = p;
             }
 
+            // C5: Inscribed convex minimum-thrust halfspace u_hat_min . u >= a_min_hs
+            if (in.use_v60_cbf_hardening) {
+                const Vec3 y = v3_add(u, d5);
+                Vec3 p = y;
+                const double viol = a_min_hs - v3_dot(u_hat_min, y);
+                if (viol > 0.0) {
+                    p = {
+                        y[0] + viol * u_hat_min[0],
+                        y[1] + viol * u_hat_min[1],
+                        y[2] + viol * u_hat_min[2],
+                    };
+                }
+                d5 = v3_sub(y, p);
+                u = p;
+            }
+
             if (v3_norm(v3_sub(u, u_prev_iter)) < kTol) {
                 ++iter;
                 break;
@@ -324,7 +400,7 @@ public:
         }
         out.dykstra_iters = iter;
 
-        // 5. Strict feasibility verification; unconditional zero-regression fallback on violation
+        // 5. Strict feasibility verification; slew-blended / unconditional fallback on violation
         const bool fin_ok = is_fin3(u);
         const double z_cone = v3_dot(u, n_unit);
         const Vec3 perp_cone{
@@ -335,9 +411,37 @@ public:
         const bool cone_ok = (z_cone >= -1e-4) && (v3_norm(perp_cone) <= z_cone * tan_th + 1e-2);
         const bool ball_ok = v3_norm(u) <= a_max + 1e-2;
         const bool slab_ok = (u[2] >= uz_min - 2e-2) && (u[2] <= uz_max + 2e-2);
+        const bool lat_ok =
+            (!in.use_v60_cbf_hardening) || (!use_lat_hs) ||
+            ((n_r[0] * u[0] + n_r[1] * u[1]) <= b_r + 2e-2);
+        const bool rot_ok =
+            (!in.use_v60_cbf_hardening) || (!use_rot_box) ||
+            (u[0] >= ux_lo[0] - 2e-2 && u[0] <= ux_hi[0] + 2e-2 && u[1] >= ux_lo[1] - 2e-2 &&
+             u[1] <= ux_hi[1] + 2e-2);
+        const bool min_thr_ok =
+            (!in.use_v60_cbf_hardening) || (v3_norm(u) >= a_min_hs - 2e-2);
 
-        if (!fin_ok || !cone_ok || !ball_ok || !slab_ok) {
-            out.u_safe_enu = in.u_nominal_enu;
+        if (!fin_ok || !cone_ok || !ball_ok || !slab_ok || !lat_ok || !rot_ok || !min_thr_ok) {
+            if (in.use_v60_cbf_hardening && in.has_prev_u && is_fin3(in.prev_u_enu) &&
+                in.prev_u_enu[2] > 1.0 && in.u_nominal_enu[2] > 1.0) {
+                // L9.2: Slew-blended fallback prevents 1-tick jump from contaminating C4 rate state
+                const double uz_fb = clamp_val(in.u_nominal_enu[2], uz_min, uz_max);
+                const double max_dth = std::max(0.02, in.max_tilt_rate_rad_s) * dt;
+                const double th_fb_x =
+                    prev_th[0] + clamp_val(nom_th[0] - prev_th[0], -max_dth, max_dth);
+                const double th_fb_y =
+                    prev_th[1] + clamp_val(nom_th[1] - prev_th[1], -max_dth, max_dth);
+                Vec3 u_fb{uz_fb * std::tan(th_fb_x), uz_fb * std::tan(th_fb_y), uz_fb};
+                u_fb = project_soc_cone(u_fb, n_unit, tan_th);
+                const double nrm_fb = v3_norm(u_fb);
+                if (nrm_fb > a_max && nrm_fb > 1e-12) {
+                    const double s_fb = a_max / nrm_fb;
+                    u_fb = {u_fb[0] * s_fb, u_fb[1] * s_fb, u_fb[2] * s_fb};
+                }
+                out.u_safe_enu = u_fb;
+            } else {
+                out.u_safe_enu = in.u_nominal_enu;
+            }
             out.fallback_used = true;
             out.intervened = true;
         } else {

@@ -7,7 +7,7 @@ inventory (`vehicle_systems.py`) and extends cold separation to full 6DOF moment
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import atan2, cos, hypot, isfinite, pi, radians, sin, sqrt
+from math import acos, atan2, cos, exp, hypot, isfinite, pi, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -228,6 +228,108 @@ def feed_rates(
     )
 
 
+def step_propellant_utilization(
+    m_lox_kg: float,
+    m_ch4_kg: float,
+    delivered_flow_kg_s: float,
+    tank_pressure_pa: float,
+    axial_accel_m_s2: float,
+    dt_s: float,
+    of_nom: float,
+    lox_density_kg_m3: float,
+    ch4_density_kg_m3: float,
+    tank_inner_radius_m: float,
+    dome_depth_m: float,
+) -> tuple[float, float, float, float, float, bool]:
+    """L1.2 independent LOX/CH4 PU & head-driven O/F shift (exact mirror of C++20)."""
+    m_l = max(0.0, float(m_lox_kg))
+    m_c = max(0.0, float(m_ch4_kg))
+    area = pi * tank_inner_radius_m * tank_inner_radius_m
+    v_dome = (2.0 / 3.0) * area * max(0.0, dome_depth_m)
+
+    def _fill_h(m_kg: float, rho: float) -> float:
+        v = m_kg / max(1.0, rho)
+        if dome_depth_m <= 1e-9:
+            return v / area
+        if v <= v_dome:
+            w = max(0.0, min(1.0, v / v_dome))
+            eta = max(
+                0.0,
+                min(1.0, 1.0 + 2.0 * cos((2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0)),
+            )
+            return eta * dome_depth_m
+        return dome_depth_m + (v - v_dome) / area
+
+    h_l = _fill_h(m_l, lox_density_kg_m3)
+    h_c = _fill_h(m_c, ch4_density_kg_m3)
+    a_ax = max(0.0, float(axial_accel_m_s2))
+    p_ull = max(100_000.0, float(tank_pressure_pa))
+    f_l_nom = of_nom / (1.0 + of_nom)
+    mdot_l_nom = max(0.0, float(delivered_flow_kg_s)) * f_l_nom
+    mdot_c_nom = max(0.0, float(delivered_flow_kg_s)) - mdot_l_nom
+    p_in_l = p_ull + lox_density_kg_m3 * a_ax * h_l - 0.12 * mdot_l_nom * mdot_l_nom
+    p_in_c = p_ull + ch4_density_kg_m3 * a_ax * h_c - 0.95 * mdot_c_nom * mdot_c_nom
+    p_in_l_ref = 350_000.0 + 1_141.0 * 9.80665 * 6.7 - 0.12 * 370.0 * 370.0
+    p_in_c_ref = 350_000.0 + 422.0 * 9.80665 * 5.0 - 0.95 * 103.0 * 103.0
+    head_ratio = sqrt((max(p_in_l, 80_000.0) / p_in_l_ref) / (max(p_in_c, 80_000.0) / p_in_c_ref))
+    of_open = max(3.20, min(4.00, of_nom * head_ratio))
+    pu_trim = 1.0
+    if m_l > 5.0 and m_c > 2.0:
+        ratio_err = (m_l / m_c) / of_nom - 1.0
+        pu_trim = max(0.96, min(1.04, 1.0 + 1.8 * ratio_err))
+    of_act = max(3.15, min(4.05, of_open * pu_trim))
+    d_of = of_act - 3.55
+    cstar_eff = max(0.94, min(1.0, 1.0 - 0.045 * d_of * d_of))
+    dm_tot = max(0.0, float(delivered_flow_kg_s)) * max(0.0, float(dt_s))
+    dm_l = dm_tot * (of_act / (1.0 + of_act))
+    dm_c = dm_tot - dm_l
+    dryout = (dm_tot > 1e-9) and ((dm_l > m_l + 1e-9) or (dm_c > m_c + 1e-9))
+    return (max(0.0, m_l - dm_l), max(0.0, m_c - dm_c), of_act, cstar_eff, pu_trim, dryout)
+
+
+def compute_npsha_3d(
+    tank_pressure_pa: float,
+    liquid_temp_k: float,
+    liquid_mass_kg: float,
+    liquid_density_kg_m3: float,
+    tank_inner_radius_m: float,
+    dome_depth_m: float,
+    axial_accel_m_s2: float,
+    line_flow_kg_s: float,
+    is_lox: bool,
+) -> tuple[float, float, float, bool]:
+    """L1.3 hydrostatic + Antoine cryogenic vapor-pressure NPSHa (exact C++20 mirror)."""
+    rho = max(100.0, float(liquid_density_kg_m3))
+    t_k = max(65.0, min(145.0, float(liquid_temp_k)))
+    t_nbp = 90.2 if is_lox else 111.7
+    a_ant = 7.85 if is_lox else 8.10
+    p_vap = 101_325.0 * exp(max(-8.0, min(3.5, a_ant * (1.0 - t_nbp / t_k))))
+
+    area = pi * tank_inner_radius_m * tank_inner_radius_m
+    v_dome = (2.0 / 3.0) * area * max(0.0, dome_depth_m)
+    v_liq = max(0.0, float(liquid_mass_kg)) / rho
+    if dome_depth_m <= 1e-9:
+        h_liq = v_liq / max(area, 1e-6)
+    elif v_liq <= v_dome:
+        w = max(0.0, min(1.0, v_liq / max(v_dome, 1e-9)))
+        eta = max(
+            0.0,
+            min(1.0, 1.0 + 2.0 * cos((2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0)),
+        )
+        h_liq = eta * dome_depth_m
+    else:
+        h_liq = dome_depth_m + (v_liq - v_dome) / max(area, 1e-6)
+
+    a_ax = max(0.0, float(axial_accel_m_s2))
+    k_line = 0.12 if is_lox else 0.95
+    dp_line = k_line * float(line_flow_kg_s) * float(line_flow_kg_s)
+    p_inlet = float(tank_pressure_pa) + rho * a_ax * h_liq - dp_line
+    npsha_m = (p_inlet - p_vap) / (rho * G0)
+    margin_m = npsha_m - 6.5
+    cavitating = (float(line_flow_kg_s) > 2.0) and (margin_m < 0.0)
+    return (npsha_m, p_vap, margin_m, cavitating)
+
+
 def ignition_ready(
     state: FeedState,
     tank_pressure_pa: float,
@@ -305,10 +407,26 @@ def separation_event_3d(
     om_b_post = om_b + d_om_b
     om_u_post = om_b + d_om_u
 
-    # Audit linear momentum conservation
+    # Audit linear & angular momentum conservation (L11.6)
     p_lin_pre = m_tot * v_stack
     p_lin_post = booster_mass_kg * v_b_post + upper_mass_kg * v_u_post
     lin_res = float(np.linalg.norm(p_lin_post - p_lin_pre))
+    v_b_rel_pre_b = np.cross(om_b, r_b_rel)
+    v_u_rel_pre_b = np.cross(om_b, r_u_rel)
+    v_b_rel_post_b = v_b_rel_pre_b - j_body_on_upper / booster_mass_kg
+    v_u_rel_post_b = v_u_rel_pre_b + j_body_on_upper / upper_mass_kg
+    l_pre = (
+        (ib + iu) * om_b
+        + np.cross(r_b_rel, booster_mass_kg * v_b_rel_pre_b)
+        + np.cross(r_u_rel, upper_mass_kg * v_u_rel_pre_b)
+    )
+    l_post = (
+        ib * om_b_post
+        + iu * om_u_post
+        + np.cross(r_b_rel, booster_mass_kg * v_b_rel_post_b)
+        + np.cross(r_u_rel, upper_mass_kg * v_u_rel_post_b)
+    )
+    ang_res = float(np.linalg.norm(l_post - l_pre))
 
     return {
         "booster_pos_enu_m": p_b,
@@ -318,6 +436,7 @@ def separation_event_3d(
         "upper_vel_enu_m_s": v_u_post,
         "upper_omega_body_rad_s": om_u_post,
         "linear_momentum_residual_kg_m_s": lin_res,
+        "angular_momentum_residual_nm_s": ang_res,
         "pulse_accel_rad_s2": float(np.linalg.norm(d_om_b) / settings.effective_duration_s),
     }
 

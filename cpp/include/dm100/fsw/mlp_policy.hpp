@@ -13,8 +13,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <vector>
 
+#include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/linalg.hpp"
 
 namespace dm100::fsw {
@@ -71,38 +71,34 @@ inline constexpr std::size_t kRlMaxHidden = 128;
     return obs;
 }
 
-/// Immutable float64 weight pack for a 2-hidden-layer tanh MLP (`obs -> h1 -> h2 -> act`).
+/// Zero-heap float64 weight pack for a 2-hidden-layer tanh MLP (`obs -> h1 -> h2 -> act`).
 struct MlpPolicyWeightsCpp {
-    std::size_t obs_dim{kRlObsDim};
-    std::size_t hidden1{64};
-    std::size_t hidden2{64};
-    std::size_t act_dim{kRlActDim};
-    std::vector<double> obs_mean{};  // [obs_dim]
-    std::vector<double> obs_std{};   // [obs_dim]
-    std::vector<double> w1{};        // [hidden1 * obs_dim] row-major
-    std::vector<double> b1{};        // [hidden1]
-    std::vector<double> w2{};        // [hidden2 * hidden1] row-major
-    std::vector<double> b2{};        // [hidden2]
-    std::vector<double> w3{};        // [act_dim * hidden2] row-major
-    std::vector<double> b3{};        // [act_dim]
+    std::size_t obs_dim{0};
+    std::size_t hidden1{0};
+    std::size_t hidden2{0};
+    std::size_t act_dim{0};
+    std::array<double, kRlObsDim> obs_mean{};
+    std::array<double, kRlObsDim> obs_std{};
+    std::array<double, kRlMaxHidden * kRlObsDim> w1{};
+    std::array<double, kRlMaxHidden> b1{};
+    std::array<double, kRlMaxHidden * kRlMaxHidden> w2{};
+    std::array<double, kRlMaxHidden> b2{};
+    std::array<double, kRlActDim * kRlMaxHidden> w3{};
+    std::array<double, kRlActDim> b3{};
 
     [[nodiscard]] bool is_valid() const noexcept {
         if (obs_dim == 0 || obs_dim > kRlObsDim) return false;
         if (act_dim == 0 || act_dim > kRlActDim) return false;
         if (hidden1 == 0 || hidden1 > kRlMaxHidden) return false;
         if (hidden2 == 0 || hidden2 > kRlMaxHidden) return false;
-        if (obs_mean.size() != obs_dim || obs_std.size() != obs_dim) return false;
-        if (w1.size() != hidden1 * obs_dim || b1.size() != hidden1) return false;
-        if (w2.size() != hidden2 * hidden1 || b2.size() != hidden2) return false;
-        if (w3.size() != act_dim * hidden2 || b3.size() != act_dim) return false;
-        auto all_finite = [](const std::vector<double>& v) noexcept {
-            for (double x : v) {
-                if (!std::isfinite(x)) return false;
-            }
-            return true;
-        };
-        return all_finite(obs_mean) && all_finite(obs_std) && all_finite(w1) && all_finite(b1) &&
-               all_finite(w2) && all_finite(b2) && all_finite(w3) && all_finite(b3);
+        return all_finite_ptr(obs_mean.data(), obs_dim) &&
+               all_finite_ptr(obs_std.data(), obs_dim) &&
+               all_finite_ptr(w1.data(), hidden1 * obs_dim) &&
+               all_finite_ptr(b1.data(), hidden1) &&
+               all_finite_ptr(w2.data(), hidden2 * hidden1) &&
+               all_finite_ptr(b2.data(), hidden2) &&
+               all_finite_ptr(w3.data(), act_dim * hidden2) &&
+               all_finite_ptr(b3.data(), act_dim);
     }
 };
 
@@ -111,23 +107,26 @@ struct MlpForwardResultCpp {
     bool valid{false};
 };
 
-/// Zero-allocation float64 MLP inference engine (`< 0.02 ms` WCET).
+/// Zero-allocation float64 MLP inference engine (`< 0.02 ms` WCET, JPL Rule 3 compliant).
 class MlpPolicyCpp {
 public:
-    MlpPolicyCpp() = default;
+    MlpPolicyCpp() noexcept = default;
 
-    explicit MlpPolicyCpp(MlpPolicyWeightsCpp weights) noexcept
-        : weights_(std::move(weights)), loaded_(weights_.is_valid()) {}
+    explicit MlpPolicyCpp(const MlpPolicyWeightsCpp& weights) noexcept
+        : weights_(weights), loaded_(weights_.is_valid()) {}
 
     [[nodiscard]] bool loaded() const noexcept { return loaded_; }
 
     void reset() noexcept {
-        weights_ = MlpPolicyWeightsCpp{};
+        weights_.obs_dim = 0;
+        weights_.hidden1 = 0;
+        weights_.hidden2 = 0;
+        weights_.act_dim = 0;
         loaded_ = false;
     }
 
-    void load(MlpPolicyWeightsCpp weights) noexcept {
-        weights_ = std::move(weights);
+    void load(const MlpPolicyWeightsCpp& weights) noexcept {
+        weights_ = weights;
         loaded_ = weights_.is_valid();
     }
 

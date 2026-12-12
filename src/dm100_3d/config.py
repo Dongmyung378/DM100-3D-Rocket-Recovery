@@ -7,8 +7,8 @@ inherit directly from DM100 2D (`DM100-2D-Rocket-Recovery`) and extend cleanly t
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from math import pi
+from dataclasses import dataclass, field, replace
+from math import acos, cos, pi, sqrt
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ LEG_UNIT_DIRS: tuple[tuple[float, float], ...] = (
 )
 LEGACY_ASDS_ANCHOR_XY_M: tuple[float, float] = (358_000.0, -5_600.0)
 DM100R_BALLISTIC_ASDS_ANCHOR_XY_M: tuple[float, float] = (288_000.0, -4_400.0)
+DM100R_V60_ASDS_ANCHOR_XY_M: tuple[float, float] = (315_000.0, -4_800.0)
 
 
 def remap_asds_anchor_for_dm100_r(anchor_xy_m: tuple[float, float]) -> tuple[float, float]:
@@ -189,6 +190,12 @@ class UpperStageConfig:
     use_peg_guidance: bool = False
     max_axial_g: float = 4.5
     deorbit_dv_m_s: float = 0.0
+    # Milestone v7.0 Batch 7.0-A (B11, L11.1-L11.6) authoritative C++20 6DOF UPFG & SPOUA deorbit
+    use_v70_6dof_upfg: bool = False
+    target_inclination_deg: float = -1.0
+    execute_controlled_deorbit: bool = True
+    launch_longitude_deg: float = 0.0
+    epoch_gmst_rad: float = 0.0
 
     @property
     def total_mass_kg(self) -> float:
@@ -240,6 +247,7 @@ class DM100VehicleConfig:
     ascent_gate: AscentGateConfig = field(default_factory=AscentGateConfig)
     use_v43_hoverslam_sep: bool = False
     use_v50_full_thermo_tvc: bool = False
+    use_v60_core_physics: bool = False
 
     @property
     def booster_dry_mass_kg(self) -> float:
@@ -327,31 +335,10 @@ class DM100VehicleConfig:
         )
 
     @classmethod
-    def dm100_r(cls) -> DM100VehicleConfig:
-        """DM100-R Realistic 100-Ton Reusable Methalox Launch Vehicle (`1,500 kg @ 700 km`).
-
-        First-principles CDR-verified mass, propulsion, tank-dome, and thermal budget
-        (exact `100,000.0 kg` GLOW = `76,000 kg` Stage 1 + `24,000 kg` Stage 2 Stack):
-          - Stage 1 Dry `6,650 kg` (`IMF1 = 8.75%`): 7 x `190 kg` (`T/W = 118.8`) 260-bar
-            staged-combustion Methalox engines (`1,330 kg`), Al-Li 2195 cryo tanks + thrust
-            structure + interstage + `300 kg` Inconel/cork TPS + `+300 kg` unallocated NASA
-            growth margin (`3,770 kg`), crush-core/lockout legs (`950 kg`), and forged Ti
-            grid fins (`600 kg`, `0.95 m^2/fin`, `tau = 0.045 s`, `90 deg/s`).
-          - Stage 1 Propellants `69,350 kg`: `69,230 kg` LOX/LCH4 + `120 kg` Hot-gas
-            GOX/GCH4 RCS (`Isp = 260 s`, `10.5 kN`).
-          - Stage 1 Propulsion: `1,550 kN` SL (`TWR = 1.58`, `1.35` on 6/7 EO), `Isp_sl = 332 s`
-            (`Isp_vac = 362.6 s`), `36%` min single-engine throttle (`TWR_min = 0.80`).
-          - Stage 2 Stack `24,000 kg` (`9.2 m` = `4.6 m` elliptical-dome tank + `4.6 m` fairing,
-            total vehicle `33.2 m`, `L/D = 10.71`):
-              * Stage 2 Dry `1,450 kg` (`IMF2 = 6.51%`, incl. `320 kg` Vac engine + `+110 kg`
-                unallocated margin)
-              * Separable Carbon-Honeycomb Fairing `220 kg` (jettisoned at `110 km` vacuum)
-              * Stage 2 Propellant `20,830 kg` (`Isp_vac = 380 s` RVac realistic ceiling,
-                closed-loop PEG steering, `<= 4.5 g` throttle-down, `180 m/s` deorbit reserve)
-              * Payload `1,500 kg` (`1.50%` reusable payload fraction to `700 km` circular orbit)
-        """
+    def dm100_r_v53(cls) -> DM100VehicleConfig:
+        """Archived DM100-R v5.3.0 baseline (`1,500 kg @ 700 km`) for controlled A/B comparison."""
         return cls(
-            vehicle_name="DM100-R",
+            vehicle_name="DM100-R-v53",
             geometry=VehicleGeometry(
                 engine_mass_kg=1_330.0,
                 airframe_mass_kg=3_770.0,
@@ -390,6 +377,111 @@ class DM100VehicleConfig:
             ),
             use_v43_hoverslam_sep=True,
             use_v50_full_thermo_tvc=True,
+            use_v60_core_physics=False,
+        )
+
+    @classmethod
+    def dm100_r(cls) -> DM100VehicleConfig:
+        """DM100-R v6.0.0 100-Ton Reusable Methalox Vehicle (`1,700 kg @ 700 km` RTLS/Polar-SSO).
+
+        Exact `100,000.0 kg` GLOW = `73,930 kg` Stage 1 + `26,070 kg` Stage 2 Stack (B01):
+          - Stage 1 Dry `6,650 kg` (`IMF1 = 8.99%`): 7 x `190 kg` staged-combustion Methalox
+            engines (`1,330 kg`), Al-Li 2195 tanks/airframe/TPS (`3,770 kg`), crush-core/lockout
+            legs (`950 kg`), forged Ti grid fins (`600 kg`).
+          - Stage 1 Propellants `67,280 kg`: `67,140 kg` LOX/LCH4 (SpaceX-class 95-96.7% burn)
+            + `140 kg` Hot-gas GOX/GCH4 RCS (`Isp = 260 s`, worst-case reserve `>= 50 kg`).
+          - Stage 2 Stack `26,070 kg` (`9.5 m`, total vehicle `33.5 m`):
+              * Stage 2 Dry `1,550 kg` (+100 kg honest tank-growth structure), Fairing `220 kg`
+              * Stage 2 Propellant `22,600 kg` (`265 kN`, `Isp_vac = 380 s`, `TWR2 = 1.04`,
+                PEG steering, `<= 4.5 g` cap, `180 m/s` deorbit reserve)
+              * Payload `1,700 kg` (`1.70%` reusable payload fraction to `700 km` circular orbit)
+        """
+        return cls(
+            vehicle_name="DM100-R",
+            geometry=VehicleGeometry(
+                engine_mass_kg=1_330.0,
+                airframe_mass_kg=3_770.0,
+                gear_mass_kg=950.0,
+                upper_length_m=9.5,
+            ),
+            propellant=PropellantBudget(main_propellant_kg=67_140.0, rcs_propellant_kg=140.0),
+            propulsion=PropulsionConfig(sea_level_isp_s=332.0),
+            fins=GridFinConfig(
+                installed_area_m2=3.8,
+                per_fin_area_m2=0.95,
+                deflection_rate_deg_s=90.0,
+                actuator_time_constant_s=0.045,
+            ),
+            landing_gear=LandingGearConfig(
+                per_leg_stiffness_n_m=115_000.0,
+                per_leg_damping_n_s_m=26_000.0,
+            ),
+            upper_stage=UpperStageConfig(
+                dry_mass_kg=1_550.0,
+                fairing_mass_kg=220.0,
+                fairing_jettison_alt_m=110_000.0,
+                propellant_mass_kg=22_600.0,
+                payload_mass_kg=1_700.0,
+                vacuum_thrust_n=265_000.0,
+                vacuum_isp_s=380.0,
+                ignition_coast_s=4.8,
+                separation_rel_speed_m_s=2.2,
+                stage2_plume_impingement_enabled=True,
+                use_peg_guidance=True,
+                max_axial_g=4.5,
+                deorbit_dv_m_s=180.0,
+            ),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=12_000.0,
+                separation_min_speed_m_s=1_420.0,
+            ),
+            use_v43_hoverslam_sep=True,
+            use_v50_full_thermo_tvc=True,
+            use_v60_core_physics=True,
+        )
+
+    @classmethod
+    def dm100_r_asds(cls) -> DM100VehicleConfig:
+        """DM100-R v6.0.0 Ocean ASDS (`2,100 kg @ 700 km`, `315 km` downrange barge, `+23.5%`).
+
+        Exact `100,000.0 kg` GLOW = `73,530 kg` Stage 1 (`66,740 kg` main + `140 kg` RCS)
+        + `26,470 kg` Stage 2 Stack (`1,550 kg` dry + `220 kg` fairing + `22,600 kg` prop
+        + `2,100 kg` payload), MECO at `11,000 kg` reserve.
+        """
+        base = cls.dm100_r()
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS",
+            propellant=PropellantBudget(main_propellant_kg=66_740.0, rcs_propellant_kg=140.0),
+            upper_stage=replace(base.upper_stage, payload_mass_kg=2_100.0),
+            ascent_gate=AscentGateConfig(
+                separation_min_main_propellant_kg=11_000.0,
+                separation_min_speed_m_s=1_420.0,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_v70(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v7.0.0 RTLS with 6DOF Stage-2 UPFG, Fairing Heat-Flux Gate & SPOUA Deorbit."""
+        base = cls.dm100_r()
+        up_kw: dict[str, object] = {"use_v70_6dof_upfg": True}
+        up_kw.update(upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v70",
+            upper_stage=replace(base.upper_stage, **up_kw),  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100_r_asds_v70(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v7.0.0 Ocean ASDS (`2,100 kg`) with 6DOF Stage-2 UPFG & SPOUA Deorbit."""
+        base = cls.dm100_r_asds()
+        up_kw: dict[str, object] = {"use_v70_6dof_upfg": True}
+        up_kw.update(upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v70",
+            upper_stage=replace(base.upper_stage, **up_kw),  # type: ignore[arg-type]
         )
 
 
@@ -580,6 +672,27 @@ class PhysicsV2Config:
     chopstick_rail_height_m: float = 32.0
     chopstick_pin_station_m: float = 23.2
     chopstick_capture_radius_m: float = 2.40
+    # v6.5.0 Batch 6.5-C Hardware Gear Deployment Fault Injection (plant-only; B09 wave-off)
+    gear_deploy_fail: bool = False
+    # v7.0.0 Batch 7.0-A Global Geodesy, NRLMSISE-00, Wind-Frame Dryden, 24m Pusher & Philox RNG
+    use_v70_global_env: bool = False
+    launch_longitude_deg: float = 0.0
+    epoch_gmst_rad: float = 0.0
+    f107_sfu: float = 150.0
+    ap_index: float = 15.0
+    use_philox_rng: bool = False
+    # v7.0.0 Batch 7.0-B Ocean/Barge Cummins 6DOF + DP, Stribeck, B15 Ground Vortex,
+    # L1.4 Rubin POGO, L2.3 Mode-2 Slosh, L3.3/L3.4 SRP/4-Leg Aero, L4.3-L4.5 TPS, L5.3/L5.4
+    use_v70_ocean_physics: bool = False
+    asds_swell_hs_m: float = 0.0
+    asds_swell_tp_s: float = 14.0
+    asds_swell_heading_deg: float = -55.0
+    asds_water_depth_m: float = 250.0
+    asds_use_stokes_2nd_order: bool = False
+    asds_ocean_current_xy_m_s: tuple[float, float] = (0.45, -0.20)
+    asds_dp_thruster_fault_index: int = -1
+    pogo_accumulator_enabled: bool = True
+    leg_deploy_scale_4: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
 
     def any_enabled(self) -> bool:
         return any(
@@ -604,6 +717,8 @@ class PhysicsV2Config:
                 self.tps_thermal_enabled,
                 self.fts_corridor_enabled,
                 self.chopstick_catch_enabled,
+                self.use_v70_global_env,
+                self.use_v70_ocean_physics,
             )
         )
 
@@ -775,6 +890,37 @@ class PhysicsV2Config:
         )
 
     @classmethod
+    def dm100r_asds_wet_v60(
+        cls,
+        *,
+        sea_state: int = 3,
+        hs_m: float | None = None,
+        tp_s: float | None = None,
+        wave_heading_deg: float = 35.0,
+        barge_heading_deg: float = 0.0,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        wave_seed: int = 31001,
+        deck_friction_mu: float = 0.32,
+        directional_spread_deg: float = 28.0,
+        dp_drift_amp_m: float = 1.5,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v6.0.0 DM100-R-ASDS 2.1t payload 315 km ballistic ASDS station + 5-zone TPS."""
+        return cls.dm100r_asds_wet_v51(
+            sea_state=sea_state,
+            hs_m=hs_m,
+            tp_s=tp_s,
+            wave_heading_deg=wave_heading_deg,
+            barge_heading_deg=barge_heading_deg,
+            anchor_xy_m=anchor_xy_m,
+            wave_seed=wave_seed,
+            deck_friction_mu=deck_friction_mu,
+            directional_spread_deg=directional_spread_deg,
+            dp_drift_amp_m=dp_drift_amp_m,
+            **overrides,
+        )
+
+    @classmethod
     def full_v32(cls, **overrides: object) -> PhysicsV2Config:
         """v3.2.0 Full Real-World Launch, Propulsion, Aero-Thermal & Sensor-FDIR stack."""
         return cls(
@@ -811,6 +957,40 @@ class PhysicsV2Config:
             use_crush_core_gear=False,
             use_hydraulic_lockout=False,
             chopstick_catch_enabled=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100r_v70(cls, **overrides: object) -> PhysicsV2Config:
+        """v7.0.0 Full Physics: Global WGS-84 J2-J4, NRLMSISE-00, Dryden, Philox & Batch 7.0-B."""
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            cls.full_v32(),
+            use_v70_global_env=True,
+            use_philox_rng=True,
+            use_v70_ocean_physics=True,
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    @classmethod
+    def dm100r_asds_wet_v70(
+        cls,
+        *,
+        sea_state: int = 3,
+        wave_seed: int = 31001,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v7.0.0 Full Wet ASDS: Cummins 6DOF Barge + DP, 2D TMA+Swell, Stribeck & Batch 7.0-B."""
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            cls.dm100r_asds_wet_v60(sea_state=sea_state, wave_seed=wave_seed),
+            use_v70_global_env=True,
+            use_philox_rng=True,
+            use_v70_ocean_physics=True,
+            asds_swell_hs_m=0.45,
+            asds_use_stokes_2nd_order=True,
             **overrides,  # type: ignore[arg-type]
         )
 
@@ -862,6 +1042,18 @@ class GncV2Config:
     use_chopstick_catch: bool = False
     chopstick_rail_height_m: float = 32.0
     chopstick_pin_station_m: float = 23.2
+    # v6.5.0 Native C++20 5 Hz FOH ADMM MPC, 3-Rate Avionics, L9.3 Allocator & L15.4 Hardening
+    use_native_cpp_mpc: bool = False
+    use_3rate_avionics: bool = False
+    use_v65_allocator: bool = False
+    use_v65_numerical_hardening: bool = False
+    # v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
+    use_v65_thermo_prop: bool = False
+    use_v65_smooth_gnc: bool = False
+    # v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
+    use_v65_autonomy_fdir: bool = False
+    # v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
+    use_v70_ground_vortex_ff: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -883,6 +1075,14 @@ class GncV2Config:
                 self.use_ullage_sequencer,
                 self.use_sensor_fdir,
                 self.use_chopstick_catch,
+                self.use_native_cpp_mpc,
+                self.use_3rate_avionics,
+                self.use_v65_allocator,
+                self.use_v65_numerical_hardening,
+                self.use_v65_thermo_prop,
+                self.use_v65_smooth_gnc,
+                self.use_v65_autonomy_fdir,
+                self.use_v70_ground_vortex_ff,
             )
         )
 
@@ -1008,6 +1208,23 @@ class GncV2Config:
         )
 
     @classmethod
+    def dm100r_asds_wet_v60(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+    ) -> GncV2Config:
+        """v6.0.0 DM100-R-ASDS 2.1t payload 315 km ballistic ASDS station GNC preset."""
+        return cls.dm100r_asds_wet_v51(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+        )
+
+    @classmethod
     def full_v32(cls, **overrides: object) -> GncV2Config:
         """v3.2.0 Block 2 GNC + Hold-Down/Ullage Sequencers + Integrated Causal Sensor FDIR."""
         return cls(
@@ -1031,6 +1248,86 @@ class GncV2Config:
         """v4.0.0 Full v3.2 GNC + Mechazilla Chopstick Tower Catch terminal hover-capture."""
         return cls.full_v32(use_chopstick_catch=True, **overrides)
 
+    @classmethod
+    def dm100r_v65(cls, **overrides: object) -> GncV2Config:
+        """v6.5.0 RTLS/Polar-SSO GNC: 5 Hz native C++20 FOH ADMM MPC + 3-rate avionics + L9.3."""
+        params: dict[str, object] = {
+            "use_native_cpp_mpc": True,
+            "use_3rate_avionics": True,
+            "use_v65_allocator": True,
+            "use_v65_numerical_hardening": True,
+            "use_v65_thermo_prop": True,
+            "use_v65_smooth_gnc": True,
+            "use_v65_autonomy_fdir": True,
+        }
+        params.update(overrides)
+        return cls.full_v32(**params)  # type: ignore[arg-type]
+
+    @classmethod
+    def dm100r_asds_wet_v65(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v6.5.0 DM100-R-ASDS 2.1t 315 km Wet-Deck GNC with 5 Hz native ADMM MPC & 3-rate."""
+        params: dict[str, object] = {
+            "use_wgs84_gravity": True,
+            "use_dual_tank_mass_props": True,
+            "use_srp_iip_feedforward": True,
+            "use_ground_effect_feedforward": True,
+            "use_structural_filter": True,
+            "use_strapdown_mekf": True,
+            "use_online_mpc": True,
+            "use_fdir_v2": True,
+            "use_asds_landing": True,
+            "asds_auto_select": bool(auto_select),
+            "asds_anchor_xy_m": (float(anchor_xy_m[0]), float(anchor_xy_m[1])),
+            "asds_deck_mean_z_m": float(deck_mean_z_m),
+            "asds_wave_sync_weight": float(wave_sync_weight),
+            "use_block2_margin_hardening": True,
+            "use_native_cpp_mpc": True,
+            "use_3rate_avionics": True,
+            "use_v65_allocator": True,
+            "use_v65_numerical_hardening": True,
+            "use_v65_thermo_prop": True,
+            "use_v65_smooth_gnc": True,
+            "use_v65_autonomy_fdir": True,
+        }
+        params.update(overrides)
+        return cls(**params)  # type: ignore[arg-type]
+
+    @classmethod
+    def dm100r_v70(cls, **overrides: object) -> GncV2Config:
+        """v7.0.0 RTLS/Polar-SSO GNC: v6.5 full stack + B15 causal ground-vortex feedforward."""
+        params: dict[str, object] = {"use_v70_ground_vortex_ff": True}
+        params.update(overrides)
+        return cls.dm100r_v65(**params)
+
+    @classmethod
+    def dm100r_asds_wet_v70(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v7.0.0 Wet-ASDS GNC: v6.5 full stack + B15 causal ground-vortex feedforward."""
+        params: dict[str, object] = {"use_v70_ground_vortex_ff": True}
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v65(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+            **params,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class MassProperties3D:
@@ -1040,20 +1337,102 @@ class MassProperties3D:
     fuel_height_m: float
 
 
+def elliptical_tank_liquid_props(
+    liquid_mass_kg: float,
+    density_kg_m3: float,
+    radius_m: float,
+    bottom_m: float,
+    dome_depth_m: float,
+    use_dome: bool,
+) -> tuple[float, float, float, float, float]:
+    """Return `(height_m, cg_station_m, i_lat_cg, i_zz_solid, surf_radius_m)`.
+
+    Exact IEEE-754 float64 mirror of `dm100::abi::elliptical_tank_liquid_props`.
+    """
+    m = max(0.0, float(liquid_mass_kg))
+    rho = max(1.0, float(density_kg_m3))
+    r = max(0.05, float(radius_m))
+    r2 = r * r
+    area = pi * r2
+    if m <= 1e-12:
+        sr = r * sqrt(0.08) if (use_dome and dome_depth_m > 1e-9) else r
+        return (0.0, float(bottom_m), 0.0, 0.0, sr)
+    if (not use_dome) or dome_depth_m <= 1e-9:
+        h = m / (rho * area)
+        cg = float(bottom_m) + 0.5 * h
+        i_lat = m * (h * h / 12.0 + r2 / 4.0)
+        i_zz = 0.5 * m * r2
+        return (h, cg, i_lat, i_zz, r)
+    b = float(dome_depth_m)
+    v_liq = m / rho
+    v_dome = (2.0 / 3.0) * area * b
+    if v_liq <= v_dome:
+        w = max(0.0, min(1.0, v_liq / v_dome))
+        ang = (2.0 * pi - acos(max(-1.0, min(1.0, 1.0 - w)))) / 3.0
+        eta = max(0.0, min(1.0, 1.0 + 2.0 * cos(ang)))
+        h = eta * b
+        y_cg = (b * eta * (8.0 - 3.0 * eta) / (4.0 * (3.0 - eta))) if eta > 1e-12 else 0.0
+        e3 = eta * eta * eta
+        e4 = e3 * eta
+        e5 = e4 * eta
+        i_zz = 0.5 * rho * pi * (r2 * r2) * b * ((4.0 / 3.0) * e3 - e4 + 0.2 * e5)
+        i_lat_apex = 0.5 * i_zz + rho * area * (b * b * b) * (0.5 * e4 - 0.2 * e5)
+        i_lat = max(0.0, i_lat_apex - m * y_cg * y_cg)
+        surf_r = r * sqrt(max(0.08, 2.0 * eta - eta * eta))
+        return (h, float(bottom_m) + y_cg, i_lat, i_zz, surf_r)
+    h_cyl = (v_liq - v_dome) / area
+    h = b + h_cyl
+    m_dome = rho * v_dome
+    m_cyl = max(0.0, m - m_dome)
+    y_dome = 0.625 * b
+    y_cyl = b + 0.5 * h_cyl
+    y_cg = (m_dome * y_dome + m_cyl * y_cyl) / m
+    i_zz = 0.4 * m_dome * r2 + 0.5 * m_cyl * r2
+    i_lat_dome_cg = m_dome * (0.2 * r2 + (19.0 / 320.0) * b * b)
+    i_lat_cyl_cg = m_cyl * (h_cyl * h_cyl / 12.0 + 0.25 * r2)
+    dy_d = y_dome - y_cg
+    dy_c = y_cyl - y_cg
+    i_lat = i_lat_dome_cg + m_dome * dy_d * dy_d + i_lat_cyl_cg + m_cyl * dy_c * dy_c
+    return (h, float(bottom_m) + y_cg, i_lat, i_zz, r)
+
+
 def dual_tank_propellant_levels(
     main_propellant_kg: float,
     geom: DualTankGeometry | None = None,
+    *,
+    use_dome: bool = False,
+    m_lox_override_kg: float | None = None,
+    m_ch4_override_kg: float | None = None,
 ) -> tuple[float, float, float, float, float, float]:
     """Return `(m_lox, h_lox, cg_lox, m_ch4, h_ch4, cg_ch4)` for common-bulkhead LOX/CH4 tanks."""
     dtg = geom or DualTankGeometry()
     main = max(0.0, float(main_propellant_kg))
-    area = pi * dtg.tank_inner_radius_m * dtg.tank_inner_radius_m
-    m_lox = main * dtg.lox_mass_fraction
-    m_ch4 = main - m_lox
-    h_lox = m_lox / (dtg.lox_density_kg_m3 * area)
-    h_ch4 = m_ch4 / (dtg.ch4_density_kg_m3 * area)
-    cg_lox = dtg.lox_bottom_m + 0.5 * h_lox
-    cg_ch4 = dtg.ch4_bottom_m + 0.5 * h_ch4
+    m_lox = (
+        max(0.0, float(m_lox_override_kg))
+        if m_lox_override_kg is not None
+        else (main * dtg.lox_mass_fraction)
+    )
+    m_ch4 = (
+        max(0.0, float(m_ch4_override_kg))
+        if m_ch4_override_kg is not None
+        else max(0.0, main - m_lox)
+    )
+    h_lox, cg_lox, _, _, _ = elliptical_tank_liquid_props(
+        m_lox,
+        dtg.lox_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.lox_bottom_m,
+        dtg.common_bulkhead_dome_depth_m,
+        use_dome,
+    )
+    h_ch4, cg_ch4, _, _, _ = elliptical_tank_liquid_props(
+        m_ch4,
+        dtg.ch4_density_kg_m3,
+        dtg.tank_inner_radius_m,
+        dtg.ch4_bottom_m,
+        dtg.common_bulkhead_dome_depth_m,
+        use_dome,
+    )
     return (m_lox, h_lox, cg_lox, m_ch4, h_ch4, cg_ch4)
 
 
@@ -1069,6 +1448,8 @@ def mass_properties_3d(
     dual_tank: bool = False,
     rcs_propellant_kg: float | None = None,
     dual_tank_geom: DualTankGeometry | None = None,
+    m_lox_override_kg: float | None = None,
+    m_ch4_override_kg: float | None = None,
 ) -> MassProperties3D:
     """Compute exact 3D mass, COM station, and diagonal inertia (Ixx, Iyy, Izz).
 
@@ -1104,8 +1485,37 @@ def mass_properties_3d(
         r = g.body_radius_m
         r2 = r * r
         r_in = dtg.tank_inner_radius_m
-        r_in2 = r_in * r_in
-        m_lox, h_lox, st_lox, m_ch4, h_ch4, st_ch4 = dual_tank_propellant_levels(main_prop, dtg)
+        use_dome = cfg.use_v60_core_physics
+        m_lox = (
+            max(0.0, float(m_lox_override_kg))
+            if m_lox_override_kg is not None
+            else (main_prop * dtg.lox_mass_fraction)
+        )
+        m_ch4 = (
+            max(0.0, float(m_ch4_override_kg))
+            if m_ch4_override_kg is not None
+            else max(0.0, main_prop - m_lox)
+        )
+        h_lox, st_lox, i_lox, izz_lox_solid, _ = elliptical_tank_liquid_props(
+            m_lox,
+            dtg.lox_density_kg_m3,
+            r_in,
+            dtg.lox_bottom_m,
+            dtg.common_bulkhead_dome_depth_m,
+            use_dome,
+        )
+        h_ch4, st_ch4, i_ch4, izz_ch4_solid, _ = elliptical_tank_liquid_props(
+            m_ch4,
+            dtg.ch4_density_kg_m3,
+            r_in,
+            dtg.ch4_bottom_m,
+            dtg.common_bulkhead_dome_depth_m,
+            use_dome,
+        )
+        # L2.4: Baffled cryogenic liquid roll-inertia participation factor (~18% vs rigid solid)
+        kappa_roll = 0.18 if cfg.use_v60_core_physics else 1.0
+        izz_lox = kappa_roll * izz_lox_solid
+        izz_ch4 = kappa_roll * izz_ch4_solid
 
         dep = max(0.0, min(1.0, gear_extension))
         gear_st = (1.0 - dep) * g.gear_retracted_station_m + dep * g.gear_deployed_station_m
@@ -1123,11 +1533,6 @@ def mass_properties_3d(
         m_gear = g.gear_mass_kg
         i_gear = m_gear * (gear_r**2)
         izz_gear = m_gear * (gear_r**2)
-
-        i_lox = m_lox * (h_lox * h_lox / 12.0 + r_in2 / 4.0)
-        izz_lox = 0.5 * m_lox * r_in2
-        i_ch4 = m_ch4 * (h_ch4 * h_ch4 / 12.0 + r_in2 / 4.0)
-        izz_ch4 = 0.5 * m_ch4 * r_in2
 
         s_rcs = g.rcs_station_m
         i_rcs = rcs_mass * (0.5 * r2)

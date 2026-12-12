@@ -14,7 +14,7 @@ Conventions:
 
 from __future__ import annotations
 
-from math import acos, atan2, cos, isfinite, sin, sqrt
+from math import acos, atan2, cos, isfinite, radians, sin, sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -207,6 +207,41 @@ def roll_angle_rad(q_wxyz: ArrayLike) -> float:
     y0 /= float(np.linalg.norm(y0))
     x0 = np.cross(y0, zb)
     return atan2(float(-yb @ x0), float(yb @ y0))
+
+
+def pointing_dir_to_quat_az_wxyz(
+    dir_enu: ArrayLike, launch_azimuth_deg: float
+) -> NDArray[np.float64]:
+    """L7.1: 360-degree singularity-free Hopf parallel-transport pointing quaternion."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return cpp.pointing_dir_to_quat_az_wxyz(dir_enu, float(launch_azimuth_deg))
+    d = np.asarray(dir_enu, dtype=np.float64).reshape(3)
+    nrm = float(np.linalg.norm(d))
+    zb = np.array([0.0, 0.0, 1.0], dtype=np.float64) if nrm < 1e-12 else d / nrm
+    if float(zb[2]) > -0.999:
+        return normalize_quat_wxyz(
+            np.array([1.0 + float(zb[2]), -float(zb[1]), float(zb[0]), 0.0], dtype=np.float64),
+            canonical=True,
+        )
+    az = radians(float(launch_azimuth_deg))
+    return normalize_quat_wxyz(
+        np.array([0.0, -cos(az), sin(az), 0.0], dtype=np.float64), canonical=True
+    )
+
+
+def roll_angle_az_rad(q_wxyz: ArrayLike, launch_azimuth_deg: float) -> float:
+    """L7.1: 360-degree singularity-free Hopf parallel-transport roll angle about body +z_b."""
+    cpp = get_cpp_backend()
+    if cpp is not None:
+        return float(cpp.roll_angle_az_rad(q_wxyz, float(launch_azimuth_deg)))
+    u = normalize_quat_wxyz(q_wxyz, canonical=True)
+    zb = quat_to_rotmat(u)[:, 2]
+    q_ref = pointing_dir_to_quat_az_wxyz(zb, launch_azimuth_deg)
+    q_rel = quat_multiply_wxyz(quat_conjugate_wxyz(q_ref), u)
+    if float(q_rel[0]) < 0.0:
+        q_rel = -q_rel
+    return 2.0 * atan2(float(q_rel[3]), float(q_rel[0]))
 
 
 def com_to_base_pos_enu(

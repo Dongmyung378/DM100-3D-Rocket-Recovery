@@ -1,0 +1,107 @@
+{
+  "schema_version": "dm100_ue5_v80_cinematics",
+  "ue_version": "5.4",
+  "niagara_systems": [
+    {
+      "asset_name": "NS_DM100_Exhaust_Plume",
+      "content_path": "/Game/DM100/VFX/NS_DM100_Exhaust_Plume",
+      "local_space": true,
+      "spawn_rate_max": 2400.0,
+      "driver_mpc_param": "PlumeExpansionRatio",
+      "description": "7x Methalox Mach-diamond core + ISA pressure altitude vacuum bloom"
+    },
+    {
+      "asset_name": "NS_DM100_RCS_ColdGas",
+      "content_path": "/Game/DM100/VFX/NS_DM100_RCS_ColdGas",
+      "local_space": true,
+      "spawn_rate_max": 600.0,
+      "driver_mpc_param": "RcsPodIntensity",
+      "description": "4x interstage causal nitrogen cold/hot-gas attitude puffs"
+    },
+    {
+      "asset_name": "NS_DM100_Reentry_Plasma",
+      "content_path": "/Game/DM100/VFX/NS_DM100_Reentry_Plasma",
+      "local_space": true,
+      "spawn_rate_max": 1200.0,
+      "driver_mpc_param": "ReentryPlasmaHeat",
+      "description": "Hypersonic aft plasma sheath + SRP detached bow shock embers"
+    },
+    {
+      "asset_name": "NS_DM100_Pad_Steam_Deluge",
+      "content_path": "/Game/DM100/VFX/NS_DM100_Pad_Steam_Deluge",
+      "local_space": false,
+      "spawn_rate_max": 1800.0,
+      "driver_mpc_param": "GroundWashIntensity",
+      "description": "LC-01 liftoff water-deluge steam trench and landing exhaust cloud"
+    },
+    {
+      "asset_name": "NS_DM100_Ocean_Spray",
+      "content_path": "/Game/DM100/VFX/NS_DM100_Ocean_Spray",
+      "local_space": false,
+      "spawn_rate_max": 1400.0,
+      "driver_mpc_param": "OceanSprayIntensity",
+      "description": "Marmac-304 wet-deck radial plume spray and Sea State 3-5 bow mist"
+    }
+  ],
+  "ocean_gerstner_params": {
+    "significant_wave_height_m": 2.5,
+    "peak_period_s": 10.0,
+    "choppiness": 0.68,
+    "foam_threshold": 0.52,
+    "pbr_roughness": 0.08
+  },
+  "cameras": {
+    "Cam_LC01_Tower": {
+      "focal_length_mm": 35.0,
+      "role": "Liftoff clamp release and umbilical swing-arm retraction"
+    },
+    "Cam_Onboard_Interstage": {
+      "focal_length_mm": 18.0,
+      "mount_local_cm": [
+        285.0,
+        95.0,
+        2335.0
+      ],
+      "look_local_cm": [
+        35.0,
+        0.0,
+        -1800.0
+      ],
+      "role": "SpaceX-style grid-fin downward onboard cam across reentry and landing"
+    },
+    "Cam_ASDS_Deck": {
+      "focal_length_mm": 24.0,
+      "mount_barge_local_cm": [
+        3200.0,
+        -1650.0,
+        240.0
+      ],
+      "role": "Marmac-304 corner deck camera looking up at Wet-ASDS hoverslam and Octagrabber"
+    },
+    "Cam_Chase_Belly": {
+      "focal_length_mm": 50.0,
+      "role": "Velocity-aligned tracking telephoto for Mach 1.5 entry burn and hoverslam"
+    }
+  },
+  "rtx3060_4k60_mrq": {
+    "resolution": [
+      3840,
+      2160
+    ],
+    "fps": 60,
+    "spatial_samples": 4,
+    "temporal_samples": 1,
+    "high_res_tile_count": 2,
+    "high_res_overlap_ratio": 0.1,
+    "engine_warmup_frames": 60,
+    "render_warmup_frames": 4,
+    "cvars": {
+      "r.Streaming.PoolSize": 1536.0,
+      "r.TranslucencyLightingVolumeDim": 32.0,
+      "r.MotionBlurQuality": 0.0,
+      "r.ToneMapper.Sharpen": 0.55,
+      "r.Shadow.CSM.MaxCascades": 4.0,
+      "r.SkyAtmosphere.FastSkyLUT": 1.0
+    }
+  }
+}

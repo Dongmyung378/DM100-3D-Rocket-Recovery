@@ -62,6 +62,27 @@ class UpperStageOrbitResult:
     fairing_jettisoned: bool = False
     deorbit_propellant_kg: float = 0.0
     peak_axial_g: float | None = None
+    # Milestone v7.0 Batch 7.0-A (B11, L11.1-L11.6) 6DOF UPFG, Fairing Gate & SPOUA Deorbit
+    burn2_duration_s: float = 0.0
+    coast_duration_s: float = 0.0
+    nodal_period_s: float | None = None
+    inclination_error_deg: float | None = None
+    max_tvc_gimbal_deg: float | None = None
+    max_attitude_err_deg: float | None = None
+    boiloff_lost_kg: float = 0.0
+    chilldown_used_kg: float = 0.0
+    drag_dv_loss_m_s: float = 0.0
+    backpressure_dv_loss_m_s: float = 0.0
+    fairing_jettison_alt_km: float | None = None
+    fairing_jettison_heat_flux_w_m2: float | None = None
+    min_fairing_payload_clearance_m: float | None = None
+    deorbit_completed: bool = False
+    deorbit_burn_duration_s: float = 0.0
+    deorbit_dv_m_s: float = 0.0
+    entry_interface_120km_fpa_deg: float | None = None
+    entry_interface_speed_m_s: float | None = None
+    spoua_footprint_3sigma_km: float | None = None
+    casualty_expectation_ec: float | None = None
 
 
 def _heading_pitch_to_quat_wxyz(
@@ -303,9 +324,101 @@ def evaluate_upper_stage_orbit_3d(
     settings: UpperStageConfig | None = None,
     replay_hz: float = 50.0,
     use_wgs84_j2: bool = False,
+    launch_longitude_deg: float | None = None,
+    epoch_gmst_rad: float | None = None,
+    f107_sfu: float | None = None,
+    ap_index: float | None = None,
 ) -> UpperStageOrbitResult:
     """Evaluate 3D 2-burn 700 km circular orbit insertion and record 25 s separation trajectory."""
     s = settings or UpperStageConfig()
+    if s.use_v70_6dof_upfg:
+        from dm100_3d._backend import get_cpp_backend
+
+        cpp = get_cpp_backend()
+        if cpp is not None and hasattr(cpp, "evaluate_stage2_6dof_upfg"):
+            lon_eff = (
+                s.launch_longitude_deg if launch_longitude_deg is None else launch_longitude_deg
+            )
+            gmst_eff = s.epoch_gmst_rad if epoch_gmst_rad is None else epoch_gmst_rad
+            f107_eff = 150.0 if f107_sfu is None else f107_sfu
+            ap_eff = 15.0 if ap_index is None else ap_index
+            raw = cpp.evaluate_stage2_6dof_upfg(
+                tuple(float(v) for v in pos_sep_enu_m),
+                tuple(float(v) for v in vel_sep_enu_m_s),
+                {
+                    "dry_mass_kg": float(s.dry_mass_kg),
+                    "propellant_mass_kg": float(s.propellant_mass_kg),
+                    "payload_mass_kg": float(s.payload_mass_kg),
+                    "fairing_mass_kg": float(s.fairing_mass_kg),
+                    "fairing_jettison_min_alt_m": 95_000.0,
+                    "fairing_max_heat_flux_w_m2": 1_135.0,
+                    "fairing_max_q_pa": 15.0,
+                    "vacuum_thrust_n": float(s.vacuum_thrust_n),
+                    "vacuum_isp_s": float(s.vacuum_isp_s),
+                    "target_altitude_m": float(s.target_altitude_m),
+                    "altitude_tolerance_m": float(s.altitude_tolerance_m),
+                    "target_inclination_deg": float(s.target_inclination_deg),
+                    "ignition_coast_s": float(s.ignition_coast_s),
+                    "max_axial_g": float(s.max_axial_g),
+                    "f107_sfu": float(f107_eff),
+                    "ap_index": float(ap_eff),
+                    "launch_latitude_deg": float(latitude_deg),
+                    "launch_longitude_deg": float(lon_eff),
+                    "epoch_gmst_rad": float(gmst_eff),
+                    "execute_controlled_deorbit": bool(s.execute_controlled_deorbit),
+                    "replay_post_sep_duration_s": float(s.replay_post_sep_duration_s),
+                    "replay_hz": float(replay_hz),
+                },
+            )
+            samps = tuple(
+                UpperStageTrajectorySample(
+                    time_since_sep_s=float(t_s),
+                    pos_enu_m=(float(p[0]), float(p[1]), float(p[2])),
+                    quat_wxyz=(float(q[0]), float(q[1]), float(q[2]), float(q[3])),
+                    engine_lit=bool(lit),
+                )
+                for t_s, p, q, lit in raw["replay_samples"]
+            )
+            return UpperStageOrbitResult(
+                orbit_inserted=bool(raw["orbit_inserted"]),
+                target_altitude_km=float(raw["target_altitude_km"]),
+                payload_mass_kg=float(raw["payload_mass_kg"]),
+                burn1_duration_s=float(raw["burn1_duration_s"]),
+                transfer_perigee_km=float(raw["transfer_perigee_km"]),
+                transfer_apogee_km=float(raw["transfer_apogee_km"]),
+                final_perigee_km=float(raw["final_perigee_km"]),
+                final_apogee_km=float(raw["final_apogee_km"]),
+                circular_speed_m_s=float(raw["circular_speed_m_s"]),
+                circularization_dv_m_s=float(raw["circularization_dv_m_s"]),
+                upper_propellant_remaining_kg=float(raw["upper_propellant_remaining_kg"]),
+                replay_samples=samps,
+                mean_radius_altitude_km=float(raw["mean_radius_altitude_km"]),
+                mean_eccentricity=float(raw["mean_eccentricity"]),
+                inclination_deg=float(raw["inclination_deg"]),
+                fairing_jettisoned=bool(raw["fairing_jettisoned"]),
+                deorbit_propellant_kg=float(raw["deorbit_propellant_kg"]),
+                peak_axial_g=float(raw["peak_axial_g"]),
+                burn2_duration_s=float(raw["burn2_duration_s"]),
+                coast_duration_s=float(raw["coast_duration_s"]),
+                nodal_period_s=float(raw["nodal_period_s"]),
+                inclination_error_deg=float(raw["inclination_error_deg"]),
+                max_tvc_gimbal_deg=float(raw["max_tvc_gimbal_deg"]),
+                max_attitude_err_deg=float(raw["max_attitude_err_deg"]),
+                boiloff_lost_kg=float(raw["boiloff_lost_kg"]),
+                chilldown_used_kg=float(raw["chilldown_used_kg"]),
+                drag_dv_loss_m_s=float(raw["drag_dv_loss_m_s"]),
+                backpressure_dv_loss_m_s=float(raw["backpressure_dv_loss_m_s"]),
+                fairing_jettison_alt_km=float(raw["fairing_jettison_alt_km"]),
+                fairing_jettison_heat_flux_w_m2=float(raw["fairing_jettison_heat_flux_w_m2"]),
+                min_fairing_payload_clearance_m=float(raw["min_fairing_payload_clearance_m"]),
+                deorbit_completed=bool(raw["deorbit_completed"]),
+                deorbit_burn_duration_s=float(raw["deorbit_burn_duration_s"]),
+                deorbit_dv_m_s=float(raw["deorbit_dv_m_s"]),
+                entry_interface_120km_fpa_deg=float(raw["entry_interface_120km_fpa_deg"]),
+                entry_interface_speed_m_s=float(raw["entry_interface_speed_m_s"]),
+                spoua_footprint_3sigma_km=float(raw["spoua_footprint_3sigma_km"]),
+                casualty_expectation_ec=float(raw["casualty_expectation_ec"]),
+            )
     x_sep, y_sep, z_sep = (
         float(pos_sep_enu_m[0]),
         float(pos_sep_enu_m[1]),

@@ -1,0 +1,130 @@
+{
+  "source_report": "docs\\results\\v65_cert\\mc_v65_rtls_report.json",
+  "evt_tail": {
+    "metric_name": "min_safety_margin",
+    "n_samples": 400,
+    "spec_limit": 0.0,
+    "lower_tail": true,
+    "threshold_u": 0.11711749717829652,
+    "n_exceedances": 60,
+    "tail_fraction": 0.15,
+    "gpd_shape_xi": 0.75,
+    "gpd_scale_sigma": 0.1184597586796637,
+    "empirical_failures": 34,
+    "empirical_fail_rate": 0.085,
+    "clopper_pearson_95_upper": 0.11155262460269837,
+    "gpd_fail_prob": 0.07159115341111535,
+    "gpd_fail_prob_95_upper": 0.09879016730841239,
+    "return_level_1e4": -37.79451080774235,
+    "return_level_1e6": -1203.5905906305154,
+    "return_level_1e6_95_bound": -2200.990450537053,
+    "finite_upper_endpoint": null
+  },
+  "lhs_sensitivity_top15": [
+    {
+      "name": "thrust_global_scale",
+      "spearman_rho": -0.3640852815840348,
+      "r2_rank": 0.13255809226612592,
+      "s1_binned_proxy": 0.0464038814801266,
+      "n_samples": 400
+    },
+    {
+      "name": "jet_shear_peak_m_s",
+      "spearman_rho": -0.06463983308252791,
+      "r2_rank": 0.004178308020937069,
+      "s1_binned_proxy": 0.05503767666547973,
+      "n_samples": 400
+    },
+    {
+      "name": "propellant_load_scale",
+      "spearman_rho": 8.025157745228113e-05,
+      "r2_rank": 6.440315683579477e-09,
+      "s1_binned_proxy": 0.05148210370986577,
+      "n_samples": 400
+    },
+    {
+      "name": "accel_bias_z_mg",
+      "spearman_rho": 0.027590604830305634,
+      "r2_rank": 0.0007612414749020846,
+      "s1_binned_proxy": 0.046516891445249994,
+      "n_samples": 400
+    },
+    {
+      "name": "upper_wind_azimuth_deg",
+      "spearman_rho": 0.06515724950304093,
+      "r2_rank": 0.004245467162801528,
+      "s1_binned_proxy": 0.041903465081129146,
+      "n_samples": 400
+    },
+    {
+      "name": "accel_vrw_scale",
+      "spearman_rho": 0.021513797882522973,
+      "r2_rank": 0.0004628434993300499,
+      "s1_binned_proxy": 0.03386657841197584,
+      "n_samples": 400
+    },
+    {
+      "name": "leg_stiffness_scale_2",
+      "spearman_rho": 0.052134181017180675,
+      "r2_rank": 0.002717972830332162,
+      "s1_binned_proxy": 0.03171138577600705,
+      "n_samples": 400
+    },
+    {
+      "name": "jet_shear_azimuth_deg",
+      "spearman_rho": -0.011064029978333535,
+      "r2_rank": 0.00012241275936146316,
+      "s1_binned_proxy": 0.029991389582694893,
+      "n_samples": 400
+    },
+    {
+      "name": "wind_azimuth_deg",
+      "spearman_rho": 0.02425810182549397,
+      "r2_rank": 0.0005884555041760338,
+      "s1_binned_proxy": 0.027829682427203763,
+      "n_samples": 400
+    },
+    {
+      "name": "wind_aloft_jet",
+      "spearman_rho": 0.04197288753334249,
+      "r2_rank": 0.0017617232878866173,
+      "s1_binned_proxy": 0.027055286356257927,
+      "n_samples": 400
+    },
+    {
+      "name": "flex_freq_mode2_scale",
+      "spearman_rho": -0.08901606222997267,
+      "r2_rank": 0.007923859334930368,
+      "s1_binned_proxy": 0.02676780862905571,
+      "n_samples": 400
+    },
+    {
+      "name": "wind_forecast_err",
+      "spearman_rho": -0.04232370692916776,
+      "r2_rank": 0.001791296168226083,
+      "s1_binned_proxy": 0.026464404741264824,
+      "n_samples": 400
+    },
+    {
+      "name": "pogo_coupling_gain",
+      "spearman_rho": 0.03555276133716,
+      "r2_rank": 0.0012639988386970588,
+      "s1_binned_proxy": 0.02617905714501438,
+      "n_samples": 400
+    },
+    {
+      "name": "inertia_roll_scale",
+      "spearman_rho": 0.04684901463015393,
+      "r2_rank": 0.002194830171816377,
+      "s1_binned_proxy": 0.024925613068061674,
+      "n_samples": 400
+    },
+    {
+      "name": "gyro_bias_y_deg_s",
+      "spearman_rho": -0.07277505549122446,
+      "r2_rank": 0.005296208701750799,
+      "s1_binned_proxy": 0.02408169423257328,
+      "n_samples": 400
+    }
+  ]
+}

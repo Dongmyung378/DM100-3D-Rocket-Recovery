@@ -4,12 +4,25 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "dm100-3d"
-version = "5.3.0"
-description = "DM100 3D: Flight-qualifiable C++20 6DOF reusable launch vehicle recovery (RTLS, Wet ASDS, Mechazilla Catch, Mars 0.38g SRP), Gymnasium API, Three.js Web Explorer & UE 5.4 pipeline"
+version = "7.0.0"
+description = "DM100-R 3D: Flight-certified ISO C++20 6DOF reusable methalox launch vehicle simulator (RTLS, 6DOF Cummins Wet-ASDS, 6DOF Stage-2 UPFG + SPOUA deorbit, 5 Hz ADMM GFOLD MPC, Safe-RL Gymnasium benchmark)"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10,<3.14"
-keywords = ["rocket", "mujoco", "6dof", "rtls", "gfold", "socp", "mekf", "unreal-engine"]
+keywords = [
+    "rocket",
+    "mujoco",
+    "6dof",
+    "rtls",
+    "asds",
+    "gfold",
+    "mpc",
+    "cbf",
+    "mekf",
+    "safe-rl",
+    "flight-software",
+    "unreal-engine",
+]
 dependencies = [
     "numpy>=1.24,<3",
     "scipy>=1.10,<2",
@@ -18,13 +31,21 @@ dependencies = [
     "PyYAML>=6.0,<7",
 ]
 
+[project.scripts]
+dm100-run = "dm100_3d.cli:main_run"
+dm100-eval = "dm100_3d.cli:main_eval"
+dm100-bench = "dm100_3d.cli:main_bench"
+dm100-web = "dm100_3d.cli:main_web"
+
 [project.optional-dependencies]
 assets = ["trimesh>=4.4,<5"]
 kaggle = ["kaggle>=1.6,<2", "six>=1.16"]
 viz = ["Pillow>=10.0,<13", "matplotlib>=3.8,<4"]
+gym = ["gymnasium>=0.29,<2"]
 dev = [
     "pytest>=8,<9",
     "ruff>=0.6,<1",
+    "mypy>=1.10,<2",
     "trimesh>=4.4,<5",
     "kaggle>=1.6,<2",
     "six>=1.16",
@@ -36,6 +57,7 @@ dev = [
 
 [project.urls]
 Repository = "https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery"
+Homepage = "https://park-dongmyung.com"
 
 [tool.scikit-build]
 wheel.packages = ["src/dm100_3d"]
@@ -48,7 +70,10 @@ editable.rebuild = false
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
-markers = ["slow: full closed-loop 6DOF flight tests (offloaded to Kaggle CPU shards)"]
+markers = [
+    "slow: full closed-loop 6DOF flight tests (offloaded to Kaggle CPU shards)",
+    "req(ids): DM100-R requirement IDs traced in configs/requirements_dm100_r.yaml",
+]
 
 [tool.ruff]
 target-version = "py310"
@@ -56,3 +81,10 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "SIM", "UP"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
+files = ["src/dm100_3d/gym_env.py", "src/dm100_3d/cli.py", "src/dm100_3d/__init__.py"]

@@ -36,17 +36,21 @@ from dm100_3d.config import (
 )
 from dm100_3d.coords import (
     normalize_quat_wxyz,
+    pointing_dir_to_quat_az_wxyz,
     quat_conjugate_wxyz,
     quat_multiply_wxyz,
     quat_to_rotmat,
+    roll_angle_az_rad,
     roll_angle_rad,
     rotmat_to_quat_wxyz,
     tilt_angle_rad,
 )
 from dm100_3d.gnc.allocation_3d import Allocation3DInput, PriorityControlAllocator3D
 from dm100_3d.gnc.fdir_3d import CausalFdir3D, FdirStatus3D
+from dm100_3d.gnc.gfold_mpc_admm import GfoldAdmmConfig, OnlineGfoldMpcAdmm3D
 from dm100_3d.gnc.mekf import CausalEstimator3D, EstimatedState3D, SensorConfig3D
 from dm100_3d.gnc.mpc_gfold_3d import MpcGfold3DConfig, OnlineGfoldMpc3D
+from dm100_3d.gnc.notch_filter import StructuralFilter3D, StructuralFilterConfig
 from dm100_3d.gnc.socp_gfold import (
     Gfold3DProblem,
     Gfold3DSolution,
@@ -278,6 +282,7 @@ class RtlsController3D:
         self.last_diag = GuidanceDiagnostics3D()
         self._was_upper_attached: bool = True
         self._sep_detected_time_s: float | None = None
+        self._prop_filt_kg: float | None = None
         self._gear_deploy_latched: bool = False
         self._land_divert_w: float = 0.0
         self._last_ig_divert_w: float = 0.0
@@ -292,6 +297,37 @@ class RtlsController3D:
         self._liftoff_time_s: float | None = None
         self._fsw_zero_g_coast_s: float = 0.0
         self._ullage_remaining_s: float = 0.0
+        # v6.5.0 Smooth Ascent, Boostback, Entry, Glide & Terminal Hoverslam state
+        self._has_asc_pitch_filt: bool = False
+        self._asc_pitch_filt_xy: list[float] = [0.0, 0.0]
+        self._asc_a_lat_lpf_xy: list[float] = [0.0, 0.0]
+        self._w_qa_lr_filt: float = 0.0
+        self._has_prev_asc_thr: bool = False
+        self._prev_asc_thr: float = 0.0
+        self._asc_soft_meco_stage: int = 0
+        self._has_boost_dir_target: bool = False
+        self._boost_dir_target_xy: NDArray[np.float64] = np.array([-1.0, 0.0], dtype=np.float64)
+        self._fsw_base_tps_k: float = 288.15
+        self._fsw_fin_tps_k: float = 288.15
+        self._eb_tailoff_active: bool = False
+        self._eb_tailoff_start_s: float = 0.0
+        self._eb_tailoff_thr0: float = 0.0
+        self._has_glide_iip_prev: bool = False
+        self._glide_iip_prev_xy: list[float] = [0.0, 0.0]
+        self._glide_iip_vel_xy: list[float] = [0.0, 0.0]
+        self._has_prev_land_u: bool = False
+        self._prev_land_u_enu: tuple[float, float, float] = (0.0, 0.0, 9.81)
+        self._prev_land_mode_id: int = 0
+        self._land_mode_blend_start_s: float = -1e9
+        self._land_mode_blend_u0: tuple[float, float, float] = (0.0, 0.0, 9.81)
+        self._land_rcs_db_filt: float = 0.0
+        # v6.5.0 Batch 6.5-C Autonomous Diverts (B08 RTLS->ASDS, B09 Terminal Wave-Off)
+        self.rtls_to_asds_divert: bool = False
+        self.wave_off_divert: bool = False
+        self.wave_off_time_s: float | None = None
+        self._gear_deploy_start_s: float | None = None
+        self._wave_off_deck_tilt_s: float = 0.0
+        self._wave_off_target_xy: tuple[float, float] = (70.0, 0.0)
         # M3 online 2 Hz log-mass GFOLD MPC & causal FDIR state (None when flags disabled)
         self.fdir: CausalFdir3D | None = (
             CausalFdir3D(
@@ -300,20 +336,35 @@ class RtlsController3D:
                 observation_delay_steps=self.sensor_config.observation_delay_steps,
                 action_delay_steps=self.sensor_config.action_delay_steps,
                 allow_powered_fin_jam_fdir=self.gnc_v2.use_block2_margin_hardening,
+                asds_fallback_available=self.gnc_v2.use_asds_landing,
             )
             if self.gnc_v2.use_fdir_v2
             else None
         )
-        self.online_mpc: OnlineGfoldMpc3D | None = (
-            OnlineGfoldMpc3D(
+        self.online_mpc: OnlineGfoldMpc3D | OnlineGfoldMpcAdmm3D | None = None
+        if self.gnc_v2.use_native_cpp_mpc:
+            self.online_mpc = OnlineGfoldMpcAdmm3D(
+                GfoldAdmmConfig(moving_deck_enabled=bool(self.gnc_v2.use_asds_landing))
+            )
+        elif self.gnc_v2.use_online_mpc:
+            self.online_mpc = OnlineGfoldMpc3D(
                 MpcGfold3DConfig(
                     moving_deck_enabled=bool(self.gnc_v2.use_asds_landing),
                     deterministic_asds_probes=bool(self.gnc_v2.use_block2_margin_hardening),
                 )
             )
-            if self.gnc_v2.use_online_mpc
-            else None
-        )
+        # v6.5.0 B14 200 Hz inner attitude loop state & 200 Hz mass-scheduled CSI notch
+        self._inner_csi_200hz: StructuralFilter3D | None = None
+        if self.gnc_v2.use_3rate_avionics:
+            self._inner_csi_200hz = StructuralFilter3D(
+                StructuralFilterConfig(sample_rate_hz=200.0), upper_attached=True
+            )
+            self._inner_csi_200hz.enable_mass_scheduled(
+                self.vehicle.propellant.main_propellant_kg, sample_rate_hz=200.0
+            )
+        self._inner_state: dict[str, object] | None = None
+        self._inner_loop_ticks: int = 0
+        self._last_diff_thr_7: tuple[float, ...] | None = None
         # v2.3.0 ASDS 6DOF moving-deck wave predictor & RTLS/ASDS auto-selector
         self.wave_predictor: CausalWavePredictor3D | None = (
             CausalWavePredictor3D(
@@ -331,6 +382,8 @@ class RtlsController3D:
         self._has_last_deck_om: bool = False
         self._last_deck_om_t_s: float = 0.0
         self._last_deck_om_w: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._last_deck_pos_enu: tuple[float, float, float] = (0.0, 0.0, 4.0)
+        self._last_deck_vel_enu: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._asds_target_xy: tuple[float, float] = (
             float(self.gnc_v2.asds_anchor_xy_m[0]),
             float(self.gnc_v2.asds_anchor_xy_m[1]),
@@ -407,9 +460,36 @@ class RtlsController3D:
         p.use_srp_iip_feedforward = bool(self.gnc_v2.use_srp_iip_feedforward)
         p.srp_nominal_eta = float(self.gnc_v2.srp_nominal_eta)
         p.use_structural_filter = bool(self.gnc_v2.use_structural_filter)
+        p.use_v60_core_physics = bool(v.use_v60_core_physics)
+        p.use_v65_rk2 = bool(self.gnc_v2.use_v65_smooth_gnc)
+        p.boostback_engines = 3
         return p
 
+    def _step_fsw_tps_observer(self, est: EstimatedState3D, q_pa: float) -> None:
+        v_air = self._air_vel(est)
+        spd = float(np.linalg.norm(v_air))
+        _, _, rho = self.forecast_atmo.at(est.pos_enu_m[2])
+        qdot_stag = compute_stagnation_heat_flux_w_m2(rho, spd, self.vehicle.geometry.body_radius_m)
+        thr_on = 1.0 if est.engine_throttle > 0.02 else 0.0
+        q_base_in = 0.28 * qdot_stag + thr_on * 45_000.0 * _smoothstep((q_pa - 500.0) / 4_000.0)
+        q_fin_in = 0.62 * qdot_stag * est.fin_extension
+        sigma_sb = 5.670374419e-8
+        t0_4 = 288.15 * 288.15 * 288.15 * 288.15
+        tb2 = self._fsw_base_tps_k * self._fsw_base_tps_k
+        tf2 = self._fsw_fin_tps_k * self._fsw_fin_tps_k
+        q_base_rad = 0.85 * sigma_sb * (tb2 * tb2 - t0_4)
+        q_fin_rad = 0.85 * sigma_sb * (tf2 * tf2 - t0_4)
+        dt = self.settings.control_dt_s
+        self._fsw_base_tps_k = max(
+            220.0, min(2_200.0, self._fsw_base_tps_k + ((q_base_in - q_base_rad) / 12_000.0) * dt)
+        )
+        self._fsw_fin_tps_k = max(
+            220.0, min(2_200.0, self._fsw_fin_tps_k + ((q_fin_in - q_fin_rad) / 9_500.0) * dt)
+        )
+
     def _effective_mission_mode(self) -> str:
+        if self.wave_off_divert:
+            return "DOWNRANGE_SPLASHDOWN_ABORT"
         if self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
             return "DOWNRANGE_SPLASHDOWN_ABORT"
         if self._asds_mode_active:
@@ -709,9 +789,18 @@ class RtlsController3D:
             orig_q_cut = self._cpp_traj_params.entry_q_cutoff_pa
             orig_q_trig = self._cpp_traj_params.entry_q_trigger_pa
             orig_h_trig = self._cpp_traj_params.entry_heat_trigger_w_m2
+            orig_v65_rk2 = self._cpp_traj_params.use_v65_rk2
+            orig_bb_eng = self._cpp_traj_params.boostback_engines
             self._cpp_traj_params.entry_q_cutoff_pa = float(eff_q_cut)
             self._cpp_traj_params.entry_q_trigger_pa = float(eff_q_trig)
             self._cpp_traj_params.entry_heat_trigger_w_m2 = float(eff_heat_trig)
+            if self.gnc_v2.use_v65_smooth_gnc:
+                self._cpp_traj_params.use_v65_rk2 = True
+                self._cpp_traj_params.boostback_engines = (
+                    max(1, min(3, int(self.fdir.select_3eng_mask()[1])))
+                    if self.fdir is not None
+                    else 3
+                )
             try:
                 return cpp.predict_rtls_iip_3d(
                     (float(x), float(y), float(z)),
@@ -736,14 +825,178 @@ class RtlsController3D:
                 self._cpp_traj_params.entry_q_cutoff_pa = orig_q_cut
                 self._cpp_traj_params.entry_q_trigger_pa = orig_q_trig
                 self._cpp_traj_params.entry_heat_trigger_w_m2 = orig_h_trig
+                self._cpp_traj_params.use_v65_rk2 = orig_v65_rk2
+                self._cpp_traj_params.boostback_engines = orig_bb_eng
 
         b_xy_sq = float(boost_dir_xy[0]) ** 2 + float(boost_dir_xy[1]) ** 2
         b_dir_z = sqrt(max(0.0, 1.0 - b_xy_sq)) if b_xy_sq < 0.999999 else 0.0
+        bb_eng_v65 = (
+            max(1, min(3, int(self.fdir.select_3eng_mask()[1])))
+            if (self.gnc_v2.use_v65_smooth_gnc and self.fdir is not None)
+            else 3
+        )
+        lo_bb_v65 = self.vehicle.propulsion.throttle_bounds(bb_eng_v65)[0]
+        bias_alt_m_v65 = 7_000.0 if self.gnc_v2.use_structural_filter else 14_000.0
+
+        def _eval_deriv_rk2(
+            z_s: float,
+            vx_s: float,
+            vy_s: float,
+            vz_s: float,
+            m_s: float,
+            t_s: float,
+            el_s: float,
+            boosting_s: bool,
+            entry_act_s: bool,
+        ) -> tuple[float, float, float, float, float]:
+            t_ks, p_pas, rho_s = self.forecast_atmo.at(z_s)
+            wxs, wys, _ = self.forecast_wind.at(z_s, t_s)
+            rxs, rys, rzs = vx_s - wxs, vy_s - wys, vz_s
+            spds = sqrt(rxs * rxs + rys * rys + rzs * rzs)
+            qs = 0.5 * rho_s * spds * spds
+            machs = spds / sqrt(1.4 * R_AIR * t_ks) if spds > 1.0 else 0.0
+            corrs = 1.0 + tdr * exp(-(((machs - 1.0) / 0.2) ** 2))
+            fin_ds = (
+                fin_area_eff * fin_cd0
+                if (not boosting_s and z_s < self.settings.fin_deploy_altitude_m and vz_s < 0.0)
+                else 0.0
+            )
+            drags = drag_scale_est * qs * (corrs * cd_desc * ax_area + fin_ds)
+            inv_ss = 1.0 / max(spds, 1.0)
+            fxs = -drags * (rxs * inv_ss)
+            fys = -drags * (rys * inv_ss)
+            fzs = -drags * (rzs * inv_ss)
+            flows = 0.0
+            if boosting_s:
+                if el_s >= ign_wait:
+                    full_ts, _ = compute_engine_thrust_3d(1.0, p_pas, self.vehicle)
+                    min_ms = max(
+                        self.vehicle.booster_dry_mass_kg - 1_000.0,
+                        m_s - 0.01 * self.vehicle.launch_mass_kg,
+                    )
+                    max_bb_ts = self.settings.boostback_max_load_g * G0 * min_ms / 1.03
+                    ramps = (
+                        _smoothstep((el_s - ign_wait) / 2.00) if est.engine_throttle < 0.05 else 1.0
+                    )
+                    t_rem_bb = burn_duration_s - el_s
+                    tail_w = (
+                        _smoothstep(max(0.0, min(1.0, t_rem_bb / 0.60))) if t_rem_bb < 0.60 else 1.0
+                    )
+                    bb_cap_eng = bb_thr_cap * (bb_eng_v65 / 3.0)
+                    bb_req_s = lo_bb_v65 + ramps * tail_w * max(0.0, bb_cap_eng - lo_bb_v65)
+                    bb_thrs = self.vehicle.propulsion.quantize_throttle(
+                        min(bb_req_s, max_bb_ts / max(full_ts, 1.0)), bb_eng_v65
+                    )
+                    thrusts, flows = compute_engine_thrust_3d(
+                        bb_thrs, p_pas, self.vehicle, active_engines=bb_eng_v65
+                    )
+                    fxs += float(boost_dir_xy[0]) * thrusts
+                    fys += float(boost_dir_xy[1]) * thrusts
+                    fzs += b_dir_z * thrusts
+            elif entry_act_s:
+                full_ts, _ = compute_engine_thrust_3d(1.0, p_pas, self.vehicle)
+                min_ms = max(
+                    self.vehicle.booster_dry_mass_kg - 1_000.0,
+                    m_s - 0.01 * self.vehicle.launch_mass_kg,
+                )
+                max_ts = max(
+                    0.0, (self.settings.entry_max_load_g * G0 * min_ms - 1.15 * drags) / 1.03
+                )
+                raw_thrs = max(0.0, max_ts / max(full_ts, 1.0))
+                eb_engs = 1 if (qs > 12_000.0 and raw_thrs < lo_bb_v65) else bb_eng_v65
+                e_thrs = self.vehicle.propulsion.quantize_throttle(raw_thrs, eb_engs)
+                thrusts, flows = compute_engine_thrust_3d(
+                    e_thrs, p_pas, self.vehicle, active_engines=eb_engs
+                )
+                if self.gnc_v2.use_srp_iip_feedforward:
+                    body_drag_only = drag_scale_est * qs * corrs * cd_desc * ax_area
+                    srp_mult = srp_nominal_drag_multiplier(
+                        mach=machs,
+                        v_air_zb_m_s=-spds,
+                        thrust_n=thrusts,
+                        dynamic_pressure_pa=qs,
+                        body_radius_m=r,
+                        eta_nom=self.gnc_v2.srp_nominal_eta,
+                    )
+                    delta_drag = body_drag_only * (1.0 - srp_mult)
+                    fxs += delta_drag * (rxs * inv_ss)
+                    fys += delta_drag * (rys * inv_ss)
+                    fzs += delta_drag * (rzs * inv_ss)
+                fxs += thrusts * (-rxs * inv_ss)
+                fys += thrusts * (-rys * inv_ss)
+                fzs += thrusts * (-rzs * inv_ss)
+            m_eff = max(self.vehicle.booster_dry_mass_kg, m_s)
+            h_cs = z_s if z_s > 0.0 else 0.0
+            if self.gnc_v2.use_wgs84_gravity:
+                r_m_w, r_n_w = wgs84_radii_of_curvature(self.forecast_atmo_settings.latitude_deg)
+                a_cent_zs = (vx_s * vx_s) / (r_n_w + h_cs) + (vy_s * vy_s) / (r_m_w + h_cs)
+            else:
+                a_cent_zs = (vx_s * vx_s + vy_s * vy_s) / (EARTH_RADIUS_M + h_cs)
+            axs = (
+                fxs / m_eff
+                - 2.0 * (om_y * vz_s - om_z * vy_s)
+                + (bx if z_s < bias_alt_m_v65 else 0.0)
+            )
+            ays = fys / m_eff - 2.0 * (om_z * vx_s) + (by if z_s < bias_alt_m_v65 else 0.0)
+            azs = fzs / m_eff - self._gravity(z_s) + 2.0 * om_y * vx_s + a_cent_zs
+            return axs, ays, azs, flows, qs
+
         while z > handoff_z_m and elapsed < 580.0:
             step = dt
             boosting = elapsed < burn_duration_s - 1e-9
             if boosting and elapsed + step > burn_duration_s:
                 step = max(1e-4, burn_duration_s - elapsed)
+
+            if self.gnc_v2.use_v65_smooth_gnc:
+                if (not boosting) and (not entry_done) and vz < 0.0 and z < 68_000.0:
+                    _, _, rho0_s = self.forecast_atmo.at(z)
+                    wx0_s, wy0_s, _ = self.forecast_wind.at(z, t)
+                    spd0_s = sqrt((vx - wx0_s) ** 2 + (vy - wy0_s) ** 2 + vz * vz)
+                    q0_s = 0.5 * rho0_s * spd0_s * spd0_s
+                    qdot0_s = compute_stagnation_heat_flux_w_m2(rho0_s, spd0_s, r)
+                    if not entry_active:
+                        if (
+                            q0_s >= self.settings.entry_min_ignite_q_pa
+                            or qdot0_s >= self.settings.entry_min_ignite_heat_w_m2
+                        ):
+                            pq, pqd = self._predict_unpowered_peak_q_3d(
+                                (x, y, z), (vx, vy, vz), mass, t, dt=0.45
+                            )
+                            if pq > eff_q_trig or pqd > eff_heat_trig:
+                                entry_active = True
+                    else:
+                        pq, pqd = self._predict_unpowered_peak_q_3d(
+                            (x, y, z), (vx, vy, vz), mass, t, dt=0.45
+                        )
+                        if (
+                            pq <= eff_q_cut and pqd <= self.settings.entry_heat_cutoff_w_m2
+                        ) or z < 11_000.0:
+                            entry_active = False
+                            entry_done = True
+                ax1, ay1, az1, fl1, q1 = _eval_deriv_rk2(
+                    z, vx, vy, vz, mass, t, elapsed, boosting, entry_active
+                )
+                peak_q = max(peak_q, q1)
+                half = 0.5 * step
+                zm = z + vz * half
+                vxm = vx + ax1 * half
+                vym = vy + ay1 * half
+                vzm = vz + az1 * half
+                mm = max(self.vehicle.booster_dry_mass_kg, mass - fl1 * half)
+                ax2, ay2, az2, fl2, q2 = _eval_deriv_rk2(
+                    zm, vxm, vym, vzm, mm, t + half, elapsed + half, boosting, entry_active
+                )
+                peak_q = max(peak_q, q2)
+                x += vxm * step
+                y += vym * step
+                z += vzm * step
+                vx += ax2 * step
+                vy += ay2 * step
+                vz += az2 * step
+                mass = max(self.vehicle.booster_dry_mass_kg, mass - fl2 * step)
+                t += step
+                elapsed += step
+                continue
 
             t_k, p_pa, rho = self.forecast_atmo.at(z)
             wx, wy, _ = self.forecast_wind.at(z, t)
@@ -784,7 +1037,9 @@ class RtlsController3D:
                     bb_thr = self.vehicle.propulsion.quantize_throttle(
                         min(bb_req, max_bb_t / max(full_t, 1.0)), 3
                     )
-                    thrust, flow = compute_engine_thrust_3d(bb_thr, p_pa, self.vehicle)
+                    thrust, flow = compute_engine_thrust_3d(
+                        bb_thr, p_pa, self.vehicle, active_engines=3
+                    )
                     fx += float(boost_dir_xy[0]) * thrust
                     fy += float(boost_dir_xy[1]) * thrust
                     fz += b_dir_z * thrust
@@ -821,7 +1076,9 @@ class RtlsController3D:
                     lo3, _ = self.vehicle.propulsion.throttle_bounds(3)
                     eb_eng = 1 if (q > 12_000.0 and raw_thr < lo3) else 3
                     e_thr = self.vehicle.propulsion.quantize_throttle(raw_thr, eb_eng)
-                    thrust, flow = compute_engine_thrust_3d(e_thr, p_pa, self.vehicle)
+                    thrust, flow = compute_engine_thrust_3d(
+                        e_thr, p_pa, self.vehicle, active_engines=eb_eng
+                    )
                     if self.gnc_v2.use_srp_iip_feedforward:
                         body_drag_only = drag_scale_est * q * corr * cd_desc * ax_area
                         srp_mult = srp_nominal_drag_multiplier(
@@ -961,6 +1218,8 @@ class RtlsController3D:
             return
 
         def _clamp_asds_bdir(bd: NDArray[np.float64]) -> NDArray[np.float64]:
+            if self.vehicle.use_v60_core_physics:
+                return bd
             if (not self._asds_mode_active) and (not non_east_az):
                 return bd
             max_by = 0.82 if self._asds_mode_active else 0.90
@@ -971,7 +1230,13 @@ class RtlsController3D:
 
         # Aim opposite the unpowered IIP miss vector (cancels X downrange AND Y crossrange/Coriolis)
         b_dir = _clamp_asds_bdir(-miss_vec0 / miss_dist0)
-        self.boost_dir_xy = b_dir
+        if self.gnc_v2.use_v65_smooth_gnc and self.phase == "boostback":
+            self._boost_dir_target_xy = b_dir.copy()
+            self._has_boost_dir_target = True
+        else:
+            self.boost_dir_xy = b_dir
+            self._boost_dir_target_xy = b_dir.copy()
+            self._has_boost_dir_target = True
 
         # Solve burn duration along `b_dir` where projection of miss onto -b_dir crosses 0
         cache: dict[float, float] = {}
@@ -1050,7 +1315,13 @@ class RtlsController3D:
             )
             b_dir /= float(np.linalg.norm(b_dir))
             b_dir = _clamp_asds_bdir(b_dir)
-            self.boost_dir_xy = b_dir
+            if self.gnc_v2.use_v65_smooth_gnc and self.phase == "boostback":
+                self._boost_dir_target_xy = b_dir.copy()
+                self._has_boost_dir_target = True
+            else:
+                self.boost_dir_xy = b_dir
+                self._boost_dir_target_xy = b_dir.copy()
+                self._has_boost_dir_target = True
             if res_norm > 150.0:
                 cache.clear()
                 dur = solve_dur()
@@ -1087,6 +1358,9 @@ class RtlsController3D:
         target_omega_body_rad_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
         ign_roll_guard: bool = False,
         vb_gimbal_max_step_deg: float | None = None,
+        roll_rate_damp_only: bool = False,
+        force_passive_fins: bool = False,
+        roll_accel_limit_deg_s2: float | None = None,
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1102,8 +1376,18 @@ class RtlsController3D:
         om_b = np.asarray(est.omega_body_rad_s, dtype=np.float64)
 
         t_k_a, p_pa_a, rho_a = self.forecast_atmo.at(est.pos_enu_m[2])
-        cur_t, _ = compute_engine_thrust_3d(est.engine_throttle, p_pa_a, self.vehicle)
-        cmd_t, _ = compute_engine_thrust_3d(throttle_cmd, p_pa_a, self.vehicle)
+        cur_eng_a = est.active_engines if est.active_engines > 0 else 7
+        cmd_eng_a = cur_eng_a
+        if engine_mask_7 is not None:
+            cnt_e = sum(1 for b in engine_mask_7 if b)
+            if cnt_e > 0:
+                cmd_eng_a = cnt_e
+        cur_t, _ = compute_engine_thrust_3d(
+            est.engine_throttle, p_pa_a, self.vehicle, active_engines=cur_eng_a
+        )
+        cmd_t, _ = compute_engine_thrust_3d(
+            throttle_cmd, p_pa_a, self.vehicle, active_engines=cmd_eng_a
+        )
         fut_t = cmd_t + (cur_t - cmd_t) * exp(
             -s.control_dt_s / self.vehicle.propulsion.nominal_engine_tau_s
         )
@@ -1159,7 +1443,7 @@ class RtlsController3D:
             self.gnc_v2.use_block2_margin_hardening
             and (not est.upper_attached)
             and est.fin_extension >= 0.05
-            and q_pa < self.vehicle.fins.control_min_q_pa
+            and (q_pa < self.vehicle.fins.control_min_q_pa or (force_passive_fins and q_pa < 180.0))
         )
         if passive_low_q_fins:
             _, fa_lo_tau, _ = compute_fins_aero_3d(
@@ -1180,11 +1464,30 @@ class RtlsController3D:
         # Decoupled 2-axis pointing error (body X/Y) + direct geometric zero-roll error (body Z)
         # Prevents large 130 deg 3D flip geodesics from inducing parasitic geometric roll!
         q_des = normalize_quat_wxyz(target_quat_wxyz, canonical=True)
-        q_err = quat_multiply_wxyz(quat_conjugate_wxyz(q_est), q_des)
-        if q_err[0] < 0.0:
-            q_err = -q_err
-        err_vec = 2.0 * q_err[1:4]
-        err_vec[2] = -roll_angle_rad(q_est)
+        if self.vehicle.use_v60_core_physics and roll_rate_damp_only:
+            z_des = quat_to_rotmat(q_des)[:, 2]
+            d_b = r_wb.T @ z_des
+            s_xy = hypot(float(d_b[0]), float(d_b[1]))
+            ang = atan2(s_xy, max(-1.0, min(1.0, float(d_b[2]))))
+            if s_xy > 1e-6:
+                err_vec = np.array(
+                    [ang * (-float(d_b[1]) / s_xy), ang * (float(d_b[0]) / s_xy), 0.0],
+                    dtype=np.float64,
+                )
+            elif float(d_b[2]) < 0.0:
+                err_vec = np.array([0.0, pi, 0.0], dtype=np.float64)
+            else:
+                err_vec = np.zeros(3, dtype=np.float64)
+        else:
+            q_err = quat_multiply_wxyz(quat_conjugate_wxyz(q_est), q_des)
+            if q_err[0] < 0.0:
+                q_err = -q_err
+            err_vec = 2.0 * q_err[1:4]
+            err_vec[2] = (
+                -roll_angle_az_rad(q_est, self.gnc_v2.launch_azimuth_deg)
+                if self.vehicle.use_v60_core_physics
+                else -roll_angle_rad(q_est)
+            )
 
         r_lim_xy = radians(rate_limit_deg_s or s.attitude_rate_limit_deg_s)
         a_lim_xy = radians(accel_limit_deg_s2 or s.attitude_accel_limit_deg_s2)
@@ -1217,10 +1520,19 @@ class RtlsController3D:
             # side-loads above the 90% (4.5 deg/s^2) Block 2 safety cap, while restoring full
             # roll authority smoothly if |roll| grows past 1.5 deg.
             roll_urge_ign = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.5) / 1.5)
-            roll_a_lim_deg = min(roll_a_lim_deg, 0.25 + 2.75 * roll_urge_ign)
+            ign_roll_cap = (
+                (1.80 + 1.20 * roll_urge_ign)
+                if (self.gnc_v2.use_v70_ground_vortex_ff and allow_fin and q_pa > 2_500.0)
+                else (0.25 + 2.75 * roll_urge_ign)
+            )
+            roll_a_lim_deg = min(roll_a_lim_deg, ign_roll_cap)
+        if roll_accel_limit_deg_s2 is not None:
+            roll_a_lim_deg = min(roll_a_lim_deg, float(roll_accel_limit_deg_s2))
         a_lims = (a_lim_xy, a_lim_xy, radians(roll_a_lim_deg))
 
+        des_r_vec = np.zeros(3, dtype=np.float64)
         des_alpha = np.zeros(3, dtype=np.float64)
+        kd_used = [1.0, 1.0, 2.0]
         fb_lim_xy = (
             min(r_lim_xy, radians(fb_rate_limit_deg_s))
             if fb_rate_limit_deg_s is not None
@@ -1231,8 +1543,26 @@ class RtlsController3D:
             e = float(err_vec[ax])
             stop_r = sqrt(2.0 * 0.78 * a_lims[ax] * abs(e))
             if self.gnc_v2.use_structural_filter:
-                # Locked CDR Rev 3.1 §3.1 CSI-certified gains (all 9 regimes GM>=6 dB, PM>=35 deg)
-                if ax == 2:
+                if self.vehicle.use_v60_core_physics:
+                    # B04: v6.0.0 12-regime honest CSI-certified gains
+                    # (all 12 regimes GM>=8.0 dB, PM>=50 deg, Ms<=1.75, F1/F2<=-10 dB)
+                    if ax == 2:
+                        kp = 1.10
+                        kd = 2.70
+                    elif est.upper_attached:
+                        kp = 0.30
+                        kd = 1.08
+                    else:
+                        kp = 0.48
+                        kd = (
+                            (1.85 if self._asds_mode_active else 1.80)
+                            if (
+                                self.gnc_v2.use_block2_margin_hardening
+                                and (fb_rate_limit_deg_s is not None)
+                            )
+                            else 1.42
+                        )
+                elif ax == 2:
                     kp = 1.35 if self.gnc_v2.use_block2_margin_hardening else 1.20
                     kd = 3.10 if self.gnc_v2.use_block2_margin_hardening else 2.50
                 elif est.upper_attached:
@@ -1252,11 +1582,22 @@ class RtlsController3D:
                 kp = 3.2 if ax == 2 else 1.8
                 kd = 5.5 if ax == 2 else 4.2
             fb_r = (1.0 if e >= 0.0 else -1.0) * min(fb_lims[ax], kp * abs(e), stop_r)
-            des_r = max(
+            des_r_vec[ax] = max(
                 -r_lims[ax],
                 min(r_lims[ax], float(target_omega_body_rad_s[ax]) + fb_r),
             )
-            des_alpha[ax] = max(-a_lims[ax], min(a_lims[ax], kd * (des_r - float(om_b[ax]))))
+            kd_used[ax] = kd
+        if self.gnc_v2.use_v65_smooth_gnc:
+            r_xy_n = hypot(float(des_r_vec[0]), float(des_r_vec[1]))
+            if r_xy_n > r_lim_xy and r_xy_n > 1e-12:
+                sc_r = r_lim_xy / r_xy_n
+                des_r_vec[0] *= sc_r
+                des_r_vec[1] *= sc_r
+        for ax in range(3):
+            des_alpha[ax] = max(
+                -a_lims[ax],
+                min(a_lims[ax], kd_used[ax] * (float(des_r_vec[ax]) - float(om_b[ax]))),
+            )
 
         # Clamp pitch/yaw norm to a_lim_xy, and full 3D vector norm inside accel_guard_deg_s2
         xy_norm = hypot(float(des_alpha[0]), float(des_alpha[1]))
@@ -1305,8 +1646,6 @@ class RtlsController3D:
             and self.fdir.fin_jam_detected_time_s is not None
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
         ) or ign_roll_guard:
-            # Suppress Roll DOB during Fin-Jam reconfiguration or the 0.45 s 3-engine landing
-            # ignition side-load pulse so transient disturbance cannot wind up wrong-sign roll bias.
             tb[2] = 0.0
         if (
             self.fdir is not None
@@ -1331,10 +1670,32 @@ class RtlsController3D:
                     gimbal_rad=est.gimbal_rad,
                 )
                 btau_b = btau_b + np.asarray(asym_ff, dtype=np.float64)
+        if (
+            self.vehicle.use_v60_core_physics
+            and self.fdir is not None
+            and self.fdir.gimbal_jammed
+            and cur_t > 1.0
+        ):
+            gy_j = float(self.fdir.gimbal_jam_rad[0])
+            gx_j = float(self.fdir.gimbal_jam_rad[1])
+            gm_j = hypot(gy_j, gx_j)
+            sm_j = (sin(gm_j) / gm_j) if gm_j > 1e-12 else 1.0
+            lev_j = cg - self.vehicle.geometry.nozzle_station_m
+            btau_b = btau_b + np.array(
+                [lev_j * cur_t * gx_j * sm_j, -lev_j * cur_t * gy_j * sm_j, 0.0],
+                dtype=np.float64,
+            )
         req_tau = i_vec * des_alpha + gyro_ff - btau_b - tb
         bg_tau = btau_b - gyro_ff + tb
 
-        if throttle_cmd <= 1e-3 or (est.engine_throttle < 1e-3 and throttle_cmd > 0.0):
+        tvc_jammed = (
+            self.vehicle.use_v60_core_physics and self.fdir is not None and self.fdir.gimbal_jammed
+        )
+        if (
+            tvc_jammed
+            or throttle_cmd <= 1e-3
+            or (est.engine_throttle < 1e-3 and throttle_cmd > 0.0)
+        ):
             sizing_t = 0.0
         else:
             sizing_t = max(cur_t, fut_t)
@@ -1361,11 +1722,17 @@ class RtlsController3D:
         has_fin_jam = self.fdir is not None and any(self.fdir.fin_jammed)
         if (
             not est.upper_attached
+            and (not passive_low_q_fins)
             and est.fin_extension >= 0.05
             and q_pa >= self.vehicle.fins.control_min_q_pa
         ):
-            dx_ref = max(-0.25, min(0.25, ax_ret))
-            dy_ref = max(-0.25, min(0.25, ay_ret))
+            ref_lim_op = (
+                radians(self.vehicle.fins.deflection_limit_deg)
+                if self.gnc_v2.use_v70_ground_vortex_ff
+                else 0.25
+            )
+            dx_ref = max(-ref_lim_op, min(ref_lim_op, ax_ret))
+            dy_ref = max(-ref_lim_op, min(ref_lim_op, ay_ret))
             u_fin = radians(1.0)
 
             def _eval_fin(d4: tuple[float, float, float, float]) -> NDArray[np.float64]:
@@ -1450,9 +1817,29 @@ class RtlsController3D:
                     float(t_ref[2]),
                 )
                 fin_eff_exact = (eff_x, eff_y, eff_z)
+                if self.gnc_v2.use_v70_ground_vortex_ff and self.gnc_v2.use_v65_allocator:
+                    fin_ref_def = (dy_ref, dy_ref, dx_ref, dx_ref)
+                    fin_ref_tau = (float(t_ref[0]), float(t_ref[1]), float(t_ref[2]))
 
         lever = cg - self.vehicle.geometry.nozzle_station_m
         fin_arm_z = self.vehicle.fins.station_m - cg
+        v65_mask_7: tuple[bool, ...] | None = None
+        v65_base_thr = 0.0
+        v65_f1_n = 0.0
+        if self.gnc_v2.use_v65_allocator and throttle_cmd > 1e-3 and (not tvc_jammed):
+            if engine_mask_7 is not None:
+                v65_mask_7 = tuple(bool(b) for b in engine_mask_7)
+            elif cmd_eng_a >= 7:
+                v65_mask_7 = (True, True, True, True, True, True, True)
+            elif cmd_eng_a >= 3:
+                v65_mask_7 = (True, True, False, False, True, False, False)
+            elif cmd_eng_a >= 1:
+                v65_mask_7 = (True, False, False, False, False, False, False)
+            else:
+                v65_mask_7 = (False, False, False, False, False, False, False)
+            v65_base_thr = float(throttle_cmd)
+            full_t_v65, _ = compute_engine_thrust_3d(1.0, p_pa_a, self.vehicle)
+            v65_f1_n = full_t_v65 / max(self.vehicle.propulsion.engine_count, 1)
         out = self.allocator.allocate(
             Allocation3DInput(
                 requested_torque_body_nm=(float(req_tau[0]), float(req_tau[1]), float(req_tau[2])),
@@ -1515,14 +1902,51 @@ class RtlsController3D:
                     if vb_gimbal_max_step_deg is not None
                     else (1.0 if self.gnc_v2.use_structural_filter else 1.6)
                 ),
+                use_v65_allocator=bool(self.gnc_v2.use_v65_allocator),
+                engine_mask_7=v65_mask_7,
+                base_throttle_total=v65_base_thr,
+                single_engine_full_thrust_n=v65_f1_n,
             )
         )
+        if self.gnc_v2.use_v65_allocator and out.engine_throttles_7 is not None:
+            self._last_diff_thr_7 = out.engine_throttles_7
+        if self.gnc_v2.use_3rate_avionics:
+            prop_c = self.vehicle.propulsion
+            self._inner_state = {
+                "upper_attached": bool(est.upper_attached),
+                "on_pad": bool(est.on_pad),
+                "touchdown_detected": bool(est.touchdown_detected),
+                "rcs_available": bool(est.rcs_propellant_kg > 0.0),
+                "has_thrust_tilt": thrust_tilt_cmd_body_xy is not None,
+                "main_prop_kg": float(est.main_propellant_kg),
+                "lever_arm_m": float(lever),
+                "sizing_thrust_n": float(sizing_t),
+                "eff_rcs_xy": (
+                    min(prop_c.rcs_torque_limit_nm, 55_000.0)
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else prop_c.rcs_torque_limit_nm
+                ),
+                "eff_rcs_z": (
+                    min(prop_c.rcs_roll_torque_limit_nm, 12_000.0)
+                    if self.vehicle.use_v50_full_thermo_tvc
+                    else prop_c.rcs_roll_torque_limit_nm
+                ),
+                "i_low": (float(i_low[0]), float(i_low[1]), float(i_low[2])),
+                "kd_vec": (float(kd_used[0]), float(kd_used[1]), float(kd_used[2])),
+                "a_lims": (float(a_lims[0]), float(a_lims[1]), float(a_lims[2])),
+                "last_om_50hz": (float(om_b[0]), float(om_b[1]), float(om_b[2])),
+                "gyro_bias": (
+                    float(est.gyro_bias_body_rad_s[0]),
+                    float(est.gyro_bias_body_rad_s[1]),
+                    float(est.gyro_bias_body_rad_s[2]),
+                ),
+            }
         # Guard pre-separation RCS torque against lighter post-separation booster inertia
         fin_cmd_out = out.fin_deflection_rad
         if (
             (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
             and allow_fin
-            and (not has_fin_jam)
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
             and (not est.upper_attached)
             and q_pa > 6_000.0
             and est.fin_extension > 0.5
@@ -1561,7 +1985,133 @@ class RtlsController3D:
                 max(-lims_sep[1], min(lims_sep[1], rcs_cmd[1])),
                 max(-lims_sep[2], min(lims_sep[2], rcs_cmd[2])),
             )
+        vac_roll_cap_i = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+        vac_bg_lim_i = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
+        vac_q_lim_i = 350.0 if self.gnc_v2.use_v70_ground_vortex_ff else 250.0
+        apply_vac_roll_cap = (
+            ((not allow_fin) or q_pa < vac_q_lim_i)
+            and (sizing_t <= 1.0 or est.fin_extension < 0.05)
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
+            and abs(float(bg_tau[2])) < vac_bg_lim_i
+        )
+        if self.gnc_v2.use_v70_ground_vortex_ff and apply_vac_roll_cap:
+            rcs_cmd = (
+                rcs_cmd[0],
+                rcs_cmd[1],
+                max(-vac_roll_cap_i, min(vac_roll_cap_i, float(rcs_cmd[2]))),
+            )
+        if self.gnc_v2.use_3rate_avionics and self._inner_state is not None:
+            self._inner_state["base_gimbal_rad"] = (
+                float(out.gimbal_rad[0]),
+                float(out.gimbal_rad[1]),
+            )
+            self._inner_state["base_rcs_nm"] = (
+                float(rcs_cmd[0]),
+                float(rcs_cmd[1]),
+                float(rcs_cmd[2]),
+            )
+            if apply_vac_roll_cap:
+                self._inner_state["eff_rcs_z"] = min(
+                    float(self._inner_state["eff_rcs_z"]), vac_roll_cap_i
+                )
         return out.gimbal_rad, rcs_cmd, fin_cmd_out
+
+    def step_inner_attitude_200hz(
+        self,
+        omega_imu_raw_rad_s: tuple[float, float, float],
+        dt_inner_s: float,
+        cmd_io: ActuatorCommand3D,
+    ) -> ActuatorCommand3D:
+        """B14: 200 Hz inner attitude rate-damping loop (exact mirror of C++20 FSW)."""
+        st = self._inner_state
+        if (
+            (not self.gnc_v2.use_3rate_avionics)
+            or st is None
+            or bool(st["on_pad"])
+            or bool(st["touchdown_detected"])
+            or dt_inner_s <= 0.0
+        ):
+            return cmd_io
+        self._inner_loop_ticks += 1
+        gb = st["gyro_bias"]  # type: ignore[assignment]
+        om_corr = np.array(
+            [
+                float(omega_imu_raw_rad_s[0]) - float(gb[0]),
+                float(omega_imu_raw_rad_s[1]) - float(gb[1]),
+                float(omega_imu_raw_rad_s[2]) - float(gb[2]),
+            ],
+            dtype=np.float64,
+        )
+        if self._inner_csi_200hz is not None:
+            om_corr = self._inner_csi_200hz.filter_sample(
+                om_corr,
+                upper_attached=bool(st["upper_attached"]),
+                main_prop_kg=float(st["main_prop_kg"]),
+            )
+        last_om = st["last_om_50hz"]  # type: ignore[assignment]
+        kd_vec = st["kd_vec"]  # type: ignore[assignment]
+        a_lims = st["a_lims"]  # type: ignore[assignment]
+        i_low = st["i_low"]  # type: ignore[assignment]
+        base_gim = st.get("base_gimbal_rad", cmd_io.gimbal_rad)  # type: ignore[assignment]
+        base_rcs = st.get("base_rcs_nm", cmd_io.rcs_torque_nm)  # type: ignore[assignment]
+        dom_cap = radians(3.0)
+        d_tau = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            d_om = max(-dom_cap, min(dom_cap, float(om_corr[ax]) - float(last_om[ax])))
+            d_lim = 0.25 * float(a_lims[ax])
+            d_alpha = max(-d_lim, min(d_lim, -0.50 * float(kd_vec[ax]) * d_om))
+            d_tau[ax] = float(i_low[ax]) * d_alpha
+
+        gim = [float(cmd_io.gimbal_rad[0]), float(cmd_io.gimbal_rad[1])]
+        rcs = [
+            float(cmd_io.rcs_torque_nm[0]),
+            float(cmd_io.rcs_torque_nm[1]),
+            float(cmd_io.rcs_torque_nm[2]),
+        ]
+        sizing_t = float(st["sizing_thrust_n"])
+        lever = float(st["lever_arm_m"])
+        t_lev = (lever * sizing_t) if (sizing_t > 1.0 and cmd_io.throttle_cmd > 1e-3) else 0.0
+        g_lim = radians(self.vehicle.propulsion.gimbal_limit_deg)
+        g_step_max = radians(self.vehicle.propulsion.gimbal_rate_deg_s) * dt_inner_s
+        d_tau_tvc = [0.0, 0.0]
+        if t_lev > 1.0 and (not bool(st["has_thrust_tilt"])):
+            b_gy = float(base_gim[0])
+            b_gx = float(base_gim[1])
+            d_gy = max(-g_step_max, min(g_step_max, -d_tau[1] / t_lev))
+            d_gx = max(-g_step_max, min(g_step_max, d_tau[0] / t_lev))
+            new_gy = b_gy + d_gy
+            new_gx = b_gx + d_gx
+            g_mag = hypot(new_gy, new_gx)
+            if g_mag > g_lim and g_mag > 1e-12:
+                new_gy *= g_lim / g_mag
+                new_gx *= g_lim / g_mag
+            d_tau_tvc[0] = t_lev * (new_gx - b_gx)
+            d_tau_tvc[1] = -t_lev * (new_gy - b_gy)
+            gim = [new_gy, new_gx]
+
+        if bool(st["rcs_available"]) and (not bool(st["upper_attached"])):
+            r_lims = (float(st["eff_rcs_xy"]), float(st["eff_rcs_xy"]), float(st["eff_rcs_z"]))
+            res_d = (d_tau[0] - d_tau_tvc[0], d_tau[1] - d_tau_tvc[1], d_tau[2])
+            for ax in range(3):
+                b_rcs = float(base_rcs[ax])
+                allow_ax = (
+                    (t_lev <= 1.0)
+                    or (ax == 2 and abs(b_rcs) > 1.0)
+                    or (bool(st["has_thrust_tilt"]) and ax < 2)
+                )
+                if not allow_ax:
+                    continue
+                thresh = 1_500.0 if ax < 2 else 250.0
+                if abs(b_rcs) > 1.0 or abs(res_d[ax]) > thresh:
+                    rcs[ax] = max(-r_lims[ax], min(r_lims[ax], b_rcs + res_d[ax]))
+                else:
+                    rcs[ax] = b_rcs
+
+        return replace(
+            cmd_io,
+            gimbal_rad=(float(gim[0]), float(gim[1])),
+            rcs_torque_nm=(float(rcs[0]), float(rcs[1]), float(rcs[2])),
+        )
 
     def _compute_hoverslam_ignition_height(self, est: EstimatedState3D, mass: float) -> float:
         s = self.settings
@@ -1595,14 +2145,24 @@ class RtlsController3D:
             v = max(v_td, v + dv * dt_lag)
 
         full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
-        _, hi3 = self.vehicle.propulsion.throttle_bounds(3)
-        thr_3 = self.vehicle.propulsion.quantize_throttle(
-            min(hi3, 3.75 * G0 * m / max(full_t, 1.0)), 3
+        n_stage_a = (
+            max(1, self.fdir.select_3eng_mask()[1])
+            if (self.vehicle.use_v60_core_physics and self.fdir is not None)
+            else 3
         )
-        t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
-        lo1, hi1 = self.vehicle.propulsion.throttle_bounds(1)
-        t_min_1, _ = compute_engine_thrust_3d(lo1, p_pa, self.vehicle)
-        t_max_1, _ = compute_engine_thrust_3d(hi1, p_pa, self.vehicle)
+        n_stage_b = (
+            max(1, self.fdir.select_1eng_mask()[1])
+            if (self.vehicle.use_v60_core_physics and self.fdir is not None)
+            else 1
+        )
+        _, hi3 = self.vehicle.propulsion.throttle_bounds(n_stage_a)
+        thr_3 = self.vehicle.propulsion.quantize_throttle(
+            min(hi3, 3.75 * G0 * m / max(full_t, 1.0)), n_stage_a
+        )
+        t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle, active_engines=n_stage_a)
+        lo1, hi1 = self.vehicle.propulsion.throttle_bounds(n_stage_b)
+        t_min_1, _ = compute_engine_thrust_3d(lo1, p_pa, self.vehicle, active_engines=n_stage_b)
+        t_max_1, _ = compute_engine_thrust_3d(hi1, p_pa, self.vehicle, active_engines=n_stage_b)
 
         m_b = max(self.vehicle.booster_dry_mass_kg, m - 700.0)
         m_light = max(self.vehicle.booster_dry_mass_kg, m_b - 0.011 * self.vehicle.launch_mass_kg)
@@ -1633,9 +2193,9 @@ class RtlsController3D:
             )
             g_3_cap = g_3_base + 0.45 * wd
             thr_3 = self.vehicle.propulsion.quantize_throttle(
-                min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), 3
+                min(thr_3_cap, g_3_cap * G0 * m / max(full_t, 1.0)), n_stage_a
             )
-            t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle)
+            t_3, f_3 = compute_engine_thrust_3d(thr_3, p_pa, self.vehicle, active_engines=n_stage_a)
             a_lo_fast = a_lo_safe
             a_hi_fast = min(
                 a_max_1 - 1.55,
@@ -1686,11 +2246,24 @@ class RtlsController3D:
 
         dt = 0.05
         h_stage_a = 0.0
+        z_sim_a = max(0.0, est.pos_enu_m[2] - dist)
         while v > v_sw:
-            drag = 0.5 * rho * v * v * cda
-            a_dec = max(2.0, (t_3 + 0.7 * drag) / m - g_loc)
+            rho_s = rho
+            t_3_s = t_3
+            cda_s = cda
+            if self.gnc_v2.use_v65_smooth_gnc:
+                _, p_s, rho_s = self.forecast_atmo.at(min(max(z_sim_a, 0.0), 5_000.0))
+                t_3_s, _ = compute_engine_thrust_3d(
+                    thr_3, p_s, self.vehicle, active_engines=n_stage_a
+                )
+                if z_sim_a < 50.0:
+                    cda_s += drag_eff * 1.45 * _smoothstep((50.0 - z_sim_a) / 20.0)
+            drag = 0.5 * rho_s * v * v * cda_s
+            a_dec = max(2.0, (t_3_s + 0.7 * drag) / m - g_loc)
             step_t = min(dt, (v - v_sw) / a_dec)
-            h_stage_a += v * step_t - 0.5 * a_dec * step_t * step_t
+            dz_a = v * step_t - 0.5 * a_dec * step_t * step_t
+            h_stage_a += dz_a
+            z_sim_a = max(0.0, z_sim_a - dz_a)
             v -= a_dec * step_t
             m = max(self.vehicle.booster_dry_mass_kg, m - f_3 * step_t)
 
@@ -1722,38 +2295,70 @@ class RtlsController3D:
         shutdown_delay = (
             self.sensor_config.observation_delay_steps + self.sensor_config.action_delay_steps + 1
         ) * s.control_dt_s + 0.05
+        prop_est_kg = est.main_propellant_kg
+        flow_for_res = full_flow
         gauge_margin_kg = 85.0 if self.gnc_v2.use_strapdown_mekf else 0.0
-        shutdown_res = full_flow * shutdown_delay + 20.0 + gauge_margin_kg
+        if self.vehicle.use_v60_core_physics:
+            _, live_flow_now = compute_engine_thrust_3d(
+                max(0.0, min(1.0, est.engine_throttle)), p_pa, self.vehicle
+            )
+            if self._prop_filt_kg is None:
+                self._prop_filt_kg = est.main_propellant_kg
+            else:
+                m_pred = max(0.0, self._prop_filt_kg - live_flow_now * s.control_dt_s)
+                alpha_p = 1.0 - exp(-s.control_dt_s / 0.25)
+                self._prop_filt_kg = m_pred + alpha_p * (est.main_propellant_kg - m_pred)
+            prop_est_kg = self._prop_filt_kg
+            flow_for_res = max(0.30 * full_flow, live_flow_now)
+            gauge_margin_kg = 35.0 if self.gnc_v2.use_strapdown_mekf else 0.0
+        shutdown_res = flow_for_res * shutdown_delay + 20.0 + gauge_margin_kg
         fdir_eo_ascent = self.fdir is not None and any(self.fdir.engine_failed)
         is_abort_ascent = (
             self.fdir is not None and self.fdir.mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
         )
         base_sep_min_prop = ag.separation_min_main_propellant_kg
+        v_earth_e_now = (
+            OMEGA_EARTH
+            * (EARTH_RADIUS_M + max(0.0, float(est.pos_enu_m[2])))
+            * cos(radians(self.forecast_atmo_settings.latitude_deg))
+        )
+        v_eci_now = sqrt(
+            (est.vel_enu_m_s[0] + v_earth_e_now) ** 2
+            + est.vel_enu_m_s[1] ** 2
+            + est.vel_enu_m_s[2] ** 2
+        )
+        v_eci_ref = 1_635.0 + OMEGA_EARTH * (EARTH_RADIUS_M + 50_000.0) * cos(radians(37.0))
+        eo_vel_reached = (
+            (v_eci_now >= v_eci_ref)
+            if self.vehicle.use_v60_core_physics
+            else (float(np.linalg.norm(est.vel_enu_m_s)) >= 1_635.0)
+        )
         if is_abort_ascent:
             sep_min_prop_target = 3_500.0
-            v_inert_now = float(np.linalg.norm(est.vel_enu_m_s))
             if (
-                est.main_propellant_kg <= sep_min_prop_target + shutdown_res
-                or (v_inert_now >= 1_635.0 and est.pos_enu_m[2] >= 48_000.0)
+                prop_est_kg <= sep_min_prop_target + shutdown_res
+                or (eo_vel_reached and est.pos_enu_m[2] >= 48_000.0)
                 or est.pos_enu_m[2] >= ag.separation_altitude_m + 18_000.0
             ):
                 self.cutoff_pending = True
         elif fdir_eo_ascent:
             sep_min_prop_target = 9_500.0
-            v_inert_now = float(np.linalg.norm(est.vel_enu_m_s))
             if (
-                est.main_propellant_kg <= sep_min_prop_target + shutdown_res
-                or (
-                    est.main_propellant_kg <= base_sep_min_prop + shutdown_res
-                    and v_inert_now >= 1_635.0
-                )
+                prop_est_kg <= sep_min_prop_target + shutdown_res
+                or (prop_est_kg <= base_sep_min_prop + shutdown_res and eo_vel_reached)
                 or est.pos_enu_m[2] >= ag.separation_altitude_m + 0.75 * ag.separation_tolerance_m
             ):
                 self.cutoff_pending = True
         else:
             sep_min_prop_target = base_sep_min_prop
+            if self.gnc_v2.use_v70_ground_vortex_ff and base_sep_min_prop > 10_000.0:
+                east_frac = sin(radians(self.gnc_v2.launch_azimuth_deg))
+                if east_frac > 0.50 and (not self.gnc_v2.use_asds_landing):
+                    sep_min_prop_target = base_sep_min_prop + 200.0 * max(
+                        0.0, min(1.0, (east_frac - 0.50) / 0.50)
+                    )
             if (
-                est.main_propellant_kg <= base_sep_min_prop + shutdown_res
+                prop_est_kg <= sep_min_prop_target + shutdown_res
                 or est.pos_enu_m[2] >= ag.separation_altitude_m + 0.75 * ag.separation_tolerance_m
             ):
                 self.cutoff_pending = True
@@ -1802,7 +2407,24 @@ class RtlsController3D:
         w4_dr = wx_4k * u_dr_x + wy_4k * u_dr_y if has_custom_az else wx_4k
         w1_cr = wx_1k * u_cr_x + wy_1k * u_cr_y if has_custom_az else wy_1k
         w4_cr = wx_4k * u_cr_x + wy_4k * u_cr_y if has_custom_az else wy_4k
-        kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr)))
+        is_polar_kick = (
+            self.vehicle.use_v50_full_thermo_tvc
+            and self.gnc_v2.use_v70_ground_vortex_ff
+            and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+        )
+        if is_polar_kick:
+            wx_10k, wy_10k, _ = self.forecast_wind.at(10_000.0, 0.0)
+            w10_dr = wx_10k * u_dr_x + wy_10k * u_dr_y if has_custom_az else wx_10k
+            dolilu_lead_deg = 0.22 * max(0.0, w10_dr - 10.0)
+            kick_deg = max(
+                6.2,
+                min(
+                    11.0,
+                    s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_lead_deg,
+                ),
+            )
+        else:
+            kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr)))
         kick_y_deg = max(-3.0, min(3.0, 0.16 * (0.65 * w1_cr + 0.35 * w4_cr)))
         t_asc = (
             max(0.0, est.time_s - self._liftoff_time_s)
@@ -1827,12 +2449,20 @@ class RtlsController3D:
             gt_blend = _smoothstep((t_asc - t_kick_end) / 4.0)
             pitch_x = (1.0 - gt_blend) * radians(kick_deg) + gt_blend * flow_inert_x
             pitch_y = (1.0 - gt_blend) * radians(kick_y_deg) + gt_blend * flow_inert_y
+            is_polar_gt = (
+                self.vehicle.use_v50_full_thermo_tvc
+                and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+            )
             gt_alt_start = (
                 3_200.0
                 if (self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active)
-                else 10_000.0
+                else (
+                    5_500.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 10_000.0
+                )
             )
             if est.pos_enu_m[2] > gt_alt_start:
+                base_px_gt = pitch_x
+                base_py_gt = pitch_y
                 rem = max(0.0, est.main_propellant_kg - ag.separation_min_main_propellant_kg)
                 tot_burn = max(
                     self.vehicle.propellant.main_propellant_kg
@@ -1841,21 +2471,35 @@ class RtlsController3D:
                 )
                 frac = max(0.0, min(1.0, 1.0 - rem / tot_burn))
                 target_gt_deg = (
-                    42.0
-                    if (
-                        self.vehicle.use_v50_full_thermo_tvc
-                        and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
-                    )
+                    (72.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
+                    if is_polar_gt
                     else 38.5
                 )
                 target_gt = radians(target_gt_deg) * frac
                 asds_b2 = self.gnc_v2.use_block2_margin_hardening and self._asds_mode_active
-                trim_lim = (
-                    radians(2.3 + 22.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                trim_span_deg = (
+                    22.7
                     if asds_b2
-                    else radians(2.3 + 14.7 * _smoothstep((13_500.0 - q_pa) / 8_500.0))
+                    else (38.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
                 )
-                gt_gain = 2.60 if (asds_b2 and q_pa < 9_500.0) else 1.60
+                trim_q_top = (
+                    16_500.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 13_500.0
+                )
+                trim_q_span = (
+                    10_000.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 8_500.0
+                )
+                trim_lim = radians(
+                    2.3 + trim_span_deg * _smoothstep((trim_q_top - q_pa) / trim_q_span)
+                )
+                gt_gain = (
+                    2.60
+                    if (asds_b2 and q_pa < 9_500.0)
+                    else (
+                        2.80
+                        if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 9_500.0)
+                        else 1.60
+                    )
+                )
                 pitch_x = flow_inert_x + max(
                     -trim_lim, min(trim_lim, gt_gain * (target_gt - flow_inert_x))
                 )
@@ -1925,6 +2569,10 @@ class RtlsController3D:
                     pitch_y = flow_inert_y + max(
                         -trim_lim, min(trim_lim, 1.60 * (0.0 - flow_inert_y))
                     )
+                if self.gnc_v2.use_v65_smooth_gnc:
+                    w_gt_alt = _smoothstep((est.pos_enu_m[2] - gt_alt_start) / 1_500.0)
+                    pitch_x = (1.0 - w_gt_alt) * base_px_gt + w_gt_alt * pitch_x
+                    pitch_y = (1.0 - w_gt_alt) * base_py_gt + w_gt_alt * pitch_y
 
         # Protect 3D Max-Q structural q * total_alpha bound with circular norm clamp
         if q_pa > 100.0:
@@ -1935,7 +2583,9 @@ class RtlsController3D:
                 else 0.0
             )
             ang_budget = (
-                16.0 - 14.3 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+                16.0
+                - (14.6 if self.gnc_v2.use_v70_ground_vortex_ff else 14.3)
+                * _smoothstep((q_pa - 2_500.0) / 5_500.0)
                 if (self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active))
                 else 16.0 - 13.5 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
             )
@@ -2069,11 +2719,61 @@ class RtlsController3D:
                 )
                 flow_x_eff += lr_dr
                 flow_y_eff += lr_cr
+            if (
+                self.gnc_v2.use_v65_smooth_gnc
+                and t_asc >= t_kick_end
+                and q_pa > 4_000.0
+                and est.pos_enu_m[2] <= 22_000.0
+            ):
+                a_lat_dr_raw = (
+                    est.accel_bias_world_m_s2[0] * u_dr_x + est.accel_bias_world_m_s2[1] * u_dr_y
+                    if has_custom_az
+                    else est.accel_bias_world_m_s2[0]
+                )
+                a_lat_cr_raw = (
+                    est.accel_bias_world_m_s2[0] * u_cr_x + est.accel_bias_world_m_s2[1] * u_cr_y
+                    if has_custom_az
+                    else est.accel_bias_world_m_s2[1]
+                )
+                a_lp = 1.0 - exp(-s.control_dt_s / 0.30)
+                self._asc_a_lat_lpf_xy[0] += a_lp * (a_lat_dr_raw - self._asc_a_lat_lpf_xy[0])
+                self._asc_a_lat_lpf_xy[1] += a_lp * (a_lat_cr_raw - self._asc_a_lat_lpf_xy[1])
+                w_lr_jet = (
+                    _smoothstep((q_pa - 4_000.0) / 2_500.0)
+                    * _smoothstep((est.pos_enu_m[2] - 4_200.0) / 1_800.0)
+                    * (1.0 - _smoothstep((est.pos_enu_m[2] - 19_000.0) / 3_000.0))
+                )
+                if w_lr_jet > 1e-6:
+                    s_ref_a = pi * (self.vehicle.geometry.body_radius_m**2)
+                    a_per_rad = max(
+                        3.0,
+                        q_pa
+                        * s_ref_a
+                        * self.vehicle.aerodynamics.slender_lift_slope
+                        / max(mass, 1.0),
+                    )
+                    for idx_al, a_val in enumerate(self._asc_a_lat_lpf_xy):
+                        mag_al = max(0.0, abs(a_val) - 0.15)
+                        sgn_al = 1.0 if a_val >= 0.0 else -1.0
+                        d_trim = max(
+                            -radians(3.0),
+                            min(radians(3.0), -sgn_al * (0.65 * mag_al / a_per_rad) * w_lr_jet),
+                        )
+                        if idx_al == 0:
+                            flow_x_eff += d_trim
+                        else:
+                            flow_y_eff += d_trim
             qa_boost = 0.25 + 0.08 * w_fts_emg_b
             qa_knee = 4_000.0 + 2_600.0 * w_fts_emg_b
+            w_qa_alt = (
+                _smoothstep((est.pos_enu_m[2] - 10_000.0) / 4_000.0)
+                if self.gnc_v2.use_v65_smooth_gnc
+                else (1.0 if est.pos_enu_m[2] > 12_000.0 else 0.0)
+            )
             q_alpha_frac = (
-                0.55 + qa_boost * (1.0 - _smoothstep((q_pa - qa_knee) / (q_fts_hi - qa_knee)))
-                if (self.gnc_v2.use_block2_margin_hardening and est.pos_enu_m[2] > 12_000.0)
+                0.55
+                + w_qa_alt * qa_boost * (1.0 - _smoothstep((q_pa - qa_knee) / (q_fts_hi - qa_knee)))
+                if self.gnc_v2.use_block2_margin_hardening
                 else 0.55
             )
             allow = radians(
@@ -2103,19 +2803,19 @@ class RtlsController3D:
                 pitch_x = dep * flow_x_eff + dx_a * sc_a
                 pitch_y = dep * flow_y_eff + dy_a * sc_a
 
-        time_to_res = (est.main_propellant_kg - sep_min_prop_target - shutdown_res) / max(
-            full_flow, 1.0
-        )
-        if (
-            self.sep_align_started_s is None
-            and est.vel_enu_m_s[2] > 100.0
-            and time_to_res <= s.separation_alignment_preview_s
+        time_to_res = (prop_est_kg - sep_min_prop_target - shutdown_res) / max(flow_for_res, 1.0)
+        if self.sep_align_started_s is None and (
+            (est.vel_enu_m_s[2] > 100.0 and time_to_res <= s.separation_alignment_preview_s)
+            or (self.vehicle.use_v60_core_physics and self.cutoff_pending)
         ):
             self.sep_align_started_s = est.time_s
         if self.sep_align_started_s is not None:
-            blend = _smoothstep(
-                (est.time_s - self.sep_align_started_s) / s.separation_alignment_blend_s
+            blend_dur = (
+                min(1.0, s.separation_alignment_blend_s)
+                if (self.vehicle.use_v60_core_physics and self.cutoff_pending)
+                else s.separation_alignment_blend_s
             )
+            blend = _smoothstep((est.time_s - self.sep_align_started_s) / blend_dur)
             pitch_x += blend * (flow_x - pitch_x)
             pitch_y += blend * (flow_y - pitch_y)
 
@@ -2123,11 +2823,31 @@ class RtlsController3D:
             px_enu = pitch_x * u_dr_x + pitch_y * u_cr_x
             py_enu = pitch_x * u_dr_y + pitch_y * u_cr_y
             pitch_x, pitch_y = px_enu, py_enu
+        if self.gnc_v2.use_v65_smooth_gnc and (not est.on_pad):
+            if not self._has_asc_pitch_filt:
+                self._asc_pitch_filt_xy = [pitch_x, pitch_y]
+                self._has_asc_pitch_filt = True
+            else:
+                a_pf = 1.0 - exp(-s.control_dt_s / 0.35)
+                dpx = a_pf * (pitch_x - self._asc_pitch_filt_xy[0])
+                dpy = a_pf * (pitch_y - self._asc_pitch_filt_xy[1])
+                max_dp = radians(4.5) * s.control_dt_s
+                dp_n = hypot(dpx, dpy)
+                if dp_n > max_dp and dp_n > 1e-12:
+                    dpx *= max_dp / dp_n
+                    dpy *= max_dp / dp_n
+                self._asc_pitch_filt_xy[0] += dpx
+                self._asc_pitch_filt_xy[1] += dpy
+                pitch_x = self._asc_pitch_filt_xy[0]
+                pitch_y = self._asc_pitch_filt_xy[1]
 
+        t_k_asc, _, _ = self.forecast_atmo.at(est.pos_enu_m[2])
+        mach_asc = speed / sqrt(1.4 * R_AIR * max(t_k_asc, 150.0)) if speed > 1.0 else 0.0
         ascent_mask_7: tuple[bool, bool, bool, bool, bool, bool, bool] | None = None
         if self.cutoff_pending:
-            pitch_x = flow_x * u_dr_x + flow_y * u_cr_x if has_custom_az else flow_x
-            pitch_y = flow_x * u_dr_y + flow_y * u_cr_y if has_custom_az else flow_y
+            if not self.vehicle.use_v60_core_physics:
+                pitch_x = flow_x * u_dr_x + flow_y * u_cr_x if has_custom_az else flow_x
+                pitch_y = flow_x * u_dr_y + flow_y * u_cr_y if has_custom_az else flow_y
             throttle = 0.0
             active_engines = 0
             if self.fdir is not None:
@@ -2136,7 +2856,15 @@ class RtlsController3D:
             min_m = mass - 0.01 * self.vehicle.launch_mass_kg
             g_cap_asc = 3.95 if self.vehicle.use_v50_full_thermo_tvc else 3.55
             thrust = min(full_t, g_cap_asc * G0 * min_m / 1.03)
-            if q_pa > 0.55 * self.vehicle.safety.max_q_pa and speed > 10.0:
+            w_q_gate = (
+                _smoothstep(
+                    (q_pa - 0.40 * self.vehicle.safety.max_q_pa)
+                    / max(0.15 * self.vehicle.safety.max_q_pa, 1.0)
+                )
+                if self.gnc_v2.use_v65_smooth_gnc
+                else (1.0 if q_pa > 0.55 * self.vehicle.safety.max_q_pa else 0.0)
+            )
+            if w_q_gate > 1e-6 and speed > 10.0:
                 _, _, rho_hi = self.forecast_atmo.at(est.pos_enu_m[2] + 20.0)
                 grad = (log(max(rho_hi, 1e-30)) - log(max(rho, 1e-30))) / 20.0
                 if self.vehicle.use_v50_full_thermo_tvc:
@@ -2147,11 +2875,26 @@ class RtlsController3D:
                     b_ax_z = quat_to_rotmat(est.quat_wxyz)[:, 2]
                     cos_a_est = max(-1.0, min(1.0, float(b_ax_z @ v_air) / max(speed, 1e-6)))
                     qa_est_kpa_deg = (q_pa * 1e-3) * degrees(acos(cos_a_est))
-                    w_qa_lr = _smoothstep((q_pa - 27_500.0) / 2_000.0) * max(
+                    w_qa_lr_raw = _smoothstep((q_pa - 27_500.0) / 2_000.0) * max(
                         _smoothstep((qa_est_kpa_deg - 95.0) / 25.0),
                         _smoothstep((tb_xy_asc - 30_000.0) / 12_000.0),
                     )
-                    q_frac_asc = 0.84 - 0.14 * w_qa_lr
+                    w_qa_use = w_qa_lr_raw
+                    w_mach_bucket = 0.0
+                    if self.gnc_v2.use_v65_smooth_gnc:
+                        a_wq = 1.0 - exp(-s.control_dt_s / 0.25)
+                        self._w_qa_lr_filt += a_wq * (w_qa_lr_raw - self._w_qa_lr_filt)
+                        w_qa_use = self._w_qa_lr_filt
+                        polar_bkt_sc = (
+                            0.0 if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0 else 1.0
+                        )
+                        w_mach_bucket = (
+                            polar_bkt_sc
+                            * _smoothstep((mach_asc - 0.78) / 0.14)
+                            * (1.0 - _smoothstep((mach_asc - 1.24) / 0.16))
+                            * _smoothstep((q_pa - 14_000.0) / 6_000.0)
+                        )
+                    q_frac_asc = 0.84 - 0.14 * w_qa_use - 0.09 * w_mach_bucket
                 else:
                     q_frac_asc = 0.77
                 rob_q = q_frac_asc * self.vehicle.safety.max_q_pa / 1.10
@@ -2169,7 +2912,8 @@ class RtlsController3D:
                 proj = float(d_vec @ v_air) / speed
                 if proj > 0.05:
                     min_asc_thr = 1e-3 * full_t if self.vehicle.use_v50_full_thermo_tvc else 0.0
-                    thrust = min(thrust, max(min_asc_thr, mass * (des - free_v) / proj))
+                    thrust_q_cap = min(thrust, max(min_asc_thr, mass * (des - free_v) / proj))
+                    thrust = (1.0 - w_q_gate) * thrust + w_q_gate * thrust_q_cap
             if self.fdir is not None:
                 ascent_mask_7 = self.fdir.healthy_ascent_mask()
                 active_engines = sum(1 for v in ascent_mask_7 if v)
@@ -2178,18 +2922,98 @@ class RtlsController3D:
             throttle = self.vehicle.propulsion.quantize_throttle(
                 thrust / max(full_t, 1.0), active_engines
             )
+            if self.gnc_v2.use_v65_smooth_gnc:
+                if (not self.gnc_v2.use_hold_down_sequencer) and t_asc < 0.45:
+                    lo_asc = self.vehicle.propulsion.throttle_bounds(active_engines)[0]
+                    w_lo_r = 0.35 + 0.65 * _smoothstep(t_asc / 0.45)
+                    throttle = self.vehicle.propulsion.quantize_throttle(
+                        max(lo_asc, throttle * w_lo_r), active_engines
+                    )
+                if (
+                    (not fdir_eo_ascent)
+                    and (not is_abort_ascent)
+                    and active_engines == 7
+                    and est.pos_enu_m[2] > 28_000.0
+                    and est.vel_enu_m_s[2] > 100.0
+                ):
+                    prop_above_meco = prop_est_kg - sep_min_prop_target - shutdown_res
+                    t_rem_full = prop_above_meco / max(full_flow, 1.0)
+                    is_polar_meco = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+                    t_meco_s1 = 0.75 if is_polar_meco else 1.50
+                    t_meco_s2 = 0.35 if is_polar_meco else 0.65
+                    if t_rem_full <= t_meco_s2:
+                        self._asc_soft_meco_stage = max(self._asc_soft_meco_stage, 2)
+                    elif t_rem_full <= t_meco_s1:
+                        self._asc_soft_meco_stage = max(self._asc_soft_meco_stage, 1)
+                    if self._asc_soft_meco_stage == 1:
+                        ascent_mask_7 = (True, True, False, True, True, False, True)
+                        active_engines = 5
+                        frac_s1 = max(
+                            0.0,
+                            min(1.0, (t_rem_full - t_meco_s2) / max(t_meco_s1 - t_meco_s2, 1e-3)),
+                        )
+                        thr_s1 = 0.56 + 0.154 * _smoothstep(frac_s1)
+                        throttle = self.vehicle.propulsion.quantize_throttle(
+                            min(throttle, thr_s1), 5
+                        )
+                    elif self._asc_soft_meco_stage == 2:
+                        ascent_mask_7 = (True, True, False, False, True, False, False)
+                        active_engines = 3
+                        frac_s2 = max(0.0, min(1.0, t_rem_full / t_meco_s2))
+                        lo3_m = self.vehicle.propulsion.throttle_bounds(3)[0]
+                        thr_s2 = lo3_m + (0.428 - lo3_m) * _smoothstep(frac_s2)
+                        throttle = self.vehicle.propulsion.quantize_throttle(
+                            min(throttle, thr_s2), 3
+                        )
+                if self._asc_soft_meco_stage == 0 and t_asc >= 0.45 and self._has_prev_asc_thr:
+                    max_dthr = 0.25 * s.control_dt_s
+                    thr_clamped = max(
+                        self._prev_asc_thr - max_dthr, min(self._prev_asc_thr + max_dthr, throttle)
+                    )
+                    throttle = self.vehicle.propulsion.quantize_throttle(
+                        thr_clamped, active_engines
+                    )
+                self._prev_asc_thr = throttle
+                self._has_prev_asc_thr = True
 
         dir_des = np.array(
             [sin(pitch_x), sin(pitch_y) * cos(pitch_x), cos(pitch_x) * cos(pitch_y)],
             dtype=np.float64,
         )
-        q_des = pointing_dir_to_quat_wxyz(dir_des)
+        q_des = (
+            pointing_dir_to_quat_az_wxyz(dir_des, self.gnc_v2.launch_azimuth_deg)
+            if self.vehicle.use_v60_core_physics
+            else pointing_dir_to_quat_wxyz(dir_des)
+        )
+        asc_rate_lim = 8.0
+        asc_acc_lim = 2.5
+        if self.gnc_v2.use_v65_smooth_gnc and (not est.on_pad):
+            dm_asc = (mach_asc - 1.05) / 0.25
+            w_tq = max(
+                _smoothstep((q_pa - 16_000.0) / 10_000.0),
+                exp(-(dm_asc * dm_asc)) * _smoothstep((q_pa - 8_000.0) / 6_000.0),
+            )
+            b_z_dot = max(
+                -1.0,
+                min(
+                    1.0,
+                    float(r_wb[0, 2] * v_air[0] + r_wb[1, 2] * v_air[1] + r_wb[2, 2] * v_air[2])
+                    / max(speed, 1.0),
+                ),
+            )
+            aoa_deg = degrees(acos(b_z_dot))
+            w_emg_aoa = _smoothstep((aoa_deg - 4.0) / 2.5)
+            asc_rate_lim = 8.0 - 2.2 * w_tq * (1.0 - w_emg_aoa)
+            asc_acc_lim = 2.5 - 0.65 * w_tq * (1.0 - w_emg_aoa)
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
             throttle,
-            rate_limit_deg_s=8.0,
-            accel_limit_deg_s2=2.5,
+            rate_limit_deg_s=asc_rate_lim,
+            accel_limit_deg_s2=asc_acc_lim,
+            accel_guard_deg_s2=(
+                asc_acc_lim if (self.gnc_v2.use_v70_ground_vortex_ff and (not est.on_pad)) else 3.5
+            ),
             allow_fin=False,
             use_xy_torque_bias=(self.gnc_v2.use_structural_filter and (not est.on_pad)),
             engine_mask_7=ascent_mask_7,
@@ -2243,10 +3067,32 @@ class RtlsController3D:
                         om_d_w[2]
                         + w_anchor * (self._last_deck_om_w[2] - deck_at_meas.omega_world_rad_s[2]),
                     )
+                    if self.gnc_v2.use_v70_ground_vortex_ff and dt_om_age < 1.5:
+                        w_apv = exp(-dt_om_age / 0.85)
+                        p_d = (
+                            p_d[0]
+                            + w_apv * (self._last_deck_pos_enu[0] - deck_at_meas.pos_enu_m[0]),
+                            p_d[1]
+                            + w_apv * (self._last_deck_pos_enu[1] - deck_at_meas.pos_enu_m[1]),
+                            p_d[2]
+                            + w_apv * (self._last_deck_pos_enu[2] - deck_at_meas.pos_enu_m[2]),
+                        )
+                        v_d = (
+                            v_d[0]
+                            + w_apv * (self._last_deck_vel_enu[0] - deck_at_meas.vel_enu_m_s[0]),
+                            v_d[1]
+                            + w_apv * (self._last_deck_vel_enu[1] - deck_at_meas.vel_enu_m_s[1]),
+                            v_d[2]
+                            + w_apv * (self._last_deck_vel_enu[2] - deck_at_meas.vel_enu_m_s[2]),
+                        )
             w_dvel = (
-                _smoothstep((45.0 - h_vref) / 22.0)
-                if self.gnc_v2.use_block2_margin_hardening
-                else _smoothstep((35.0 - h_vref) / 20.0)
+                _smoothstep((65.0 - h_vref) / 28.0)
+                if self.gnc_v2.use_v70_ground_vortex_ff
+                else (
+                    _smoothstep((45.0 - h_vref) / 22.0)
+                    if self.gnc_v2.use_block2_margin_hardening
+                    else _smoothstep((35.0 - h_vref) / 20.0)
+                )
             )
             p_rel_xy = (est.pos_enu_m[0] - p_d[0], est.pos_enu_m[1] - p_d[1])
             v_rel_xy = (
@@ -2271,6 +3117,53 @@ class RtlsController3D:
                 if self._vb_v_hist_cnt < 8:
                     self._vb_v_hist_cnt += 1
 
+        # B09: Tier-3 Autonomous Terminal Wave-Off Divert (gear fail, extreme deck tilt, 0-eng)
+        if self.gnc_v2.use_v65_autonomy_fdir and (not self.wave_off_divert):
+            gear_stuck = False
+            if (
+                (not self.gnc_v2.use_chopstick_catch)
+                and (self._gear_deploy_start_s is not None)
+                and 8.0 < h_vref < 250.0
+            ):
+                el_gd = est.time_s - self._gear_deploy_start_s
+                gd_fast_t = 0.55 if self.gnc_v2.use_v70_ground_vortex_ff else 0.80
+                gear_stuck = (el_gd >= gd_fast_t and est.gear_extension < 0.15) or (
+                    el_gd >= self.vehicle.landing_gear.deployment_time_s + 0.50
+                    and est.gear_extension < 0.80
+                )
+            deck_unsafe = False
+            if self._asds_mode_active and 15.0 < h_vref < 240.0:
+                dtilt_wo = degrees(acos(max(-1.0, min(1.0, float(n_d[2])))))
+                if dtilt_wo > 5.2:
+                    self._wave_off_deck_tilt_s += s.control_dt_s
+                else:
+                    self._wave_off_deck_tilt_s = max(
+                        0.0, self._wave_off_deck_tilt_s - 2.0 * s.control_dt_s
+                    )
+                deck_unsafe = self._wave_off_deck_tilt_s >= 1.20
+            no_eng_wo = False
+            compound_wo = False
+            if self.fdir is not None:
+                no_eng_wo = (self.fdir.select_1eng_mask()[1] == 0) and 5.0 < h_vref < 300.0
+                eo_wo = any(self.fdir.engine_failed)
+                fj_wo = any(self.fdir.fin_jammed)
+                compound_wo = (
+                    eo_wo
+                    and fj_wo
+                    and 10.0 < h_vref < 45.0
+                    and degrees(tilt_angle_rad(est.quat_wxyz)) > 18.0
+                )
+            if gear_stuck or deck_unsafe or no_eng_wo or compound_wo:
+                self.wave_off_divert = True
+                self.wave_off_time_s = float(est.time_s)
+                self.in_vertical_body = False
+                self._mpc_terminal_latched = True
+                self._wave_off_target_xy = (
+                    (float(p_d[0]) + 75.0, float(p_d[1]) + 45.0)
+                    if self._asds_mode_active
+                    else (70.0, 0.0)
+                )
+
         # Smooth causal horizontal/vertical acceleration bias compensation
         blend_b = _smoothstep((950.0 - h) / 250.0)
         b_vec = np.asarray(est.accel_bias_world_m_s2, dtype=np.float64)
@@ -2282,11 +3175,22 @@ class RtlsController3D:
         self._land_bxy_smooth += a_bxy * (b_xy - self._land_bxy_smooth)
         self._land_bz_smooth += (1.0 - exp(-s.control_dt_s / 0.50)) * (b_z - self._land_bz_smooth)
 
+        n_stage_b = (
+            max(1, self.fdir.select_1eng_mask()[1])
+            if (self.vehicle.use_v60_core_physics and self.fdir is not None)
+            else 1
+        )
         t_min_1, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(1)[0], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(n_stage_b)[0],
+            p_pa,
+            self.vehicle,
+            active_engines=n_stage_b,
         )
         t_max_1, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(1)[1], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(n_stage_b)[1],
+            p_pa,
+            self.vehicle,
+            active_engines=n_stage_b,
         )
         m_light = max(self.vehicle.booster_dry_mass_kg, mass - 0.01 * self.vehicle.launch_mass_kg)
         a_min_1_chk = max(1.35 if self._asds_mode_active else 0.5, t_min_1 / mass - g_loc)
@@ -2528,12 +3432,18 @@ class RtlsController3D:
         else:
             active_engines = 1 if self.landing_single_engine else 3
         t_min, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(active_engines)[0], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(active_engines)[0],
+            p_pa,
+            self.vehicle,
+            active_engines=active_engines,
         )
         t_max, _ = compute_engine_thrust_3d(
-            self.vehicle.propulsion.throttle_bounds(active_engines)[1], p_pa, self.vehicle
+            self.vehicle.propulsion.throttle_bounds(active_engines)[1],
+            p_pa,
+            self.vehicle,
+            active_engines=active_engines,
         )
-        full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
+        full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle, active_engines=7)
 
         r_wb = quat_to_rotmat(est.quat_wxyz)
         bf_w, btau_b_now, _, _, _, _, _ = compute_body_aero_3d(
@@ -2578,6 +3488,7 @@ class RtlsController3D:
         a_avg_b = a_lo + 0.5 * (a_hi - a_lo) * min(h_vref / h_shape, 1.0)
         vertical_body = False
         in_hover_capture = False
+        asds_vh_hold = False
         vb_dir_xy = np.zeros(2, dtype=np.float64)
         mpc_ref: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None = None
 
@@ -2719,16 +3630,24 @@ class RtlsController3D:
                 else 0.35
             )
             h_hc_min_gate = (
-                8.0
-                if ((not self._asds_mode_active) and self.vehicle.use_v50_full_thermo_tvc)
-                else 12.0
+                5.5
+                if (
+                    self.gnc_v2.use_v70_ground_vortex_ff
+                    and (self._hc_rescue_latched or hypot(p_rel_xy[0], p_rel_xy[1]) > 1.75)
+                )
+                else (
+                    8.0
+                    if ((not self._asds_mode_active) and self.vehicle.use_v50_full_thermo_tvc)
+                    else 12.0
+                )
             )
+            hc_prop_min_kg = 1_350.0 if self.gnc_v2.use_v70_ground_vortex_ff else 1_850.0
             if (
                 self.gnc_v2.use_block2_margin_hardening
                 and (not is_abort)
                 and (not self.in_vertical_body)
                 and (t_min_eff_ratio < 0.935)
-                and (est.main_propellant_kg > 1_850.0)
+                and (est.main_propellant_kg > hc_prop_min_kg)
                 and (float(est.vel_enu_m_s[2]) < vz_hc_lim)
                 and (h_hc_min_gate < h_vref < 100.0)
             ):
@@ -2739,8 +3658,37 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.5 * v_rel_xy[1],
                 )
                 tilt_h_deg = degrees(tilt_angle_rad(est.quat_wxyz))
+                tilt_h_eff_deg = tilt_h_deg
+                if self.gnc_v2.use_v70_ground_vortex_ff:
+                    a_t_hc = max(g_loc, 5.0)
+                    wt_hc_lim = radians(3.5)
+                    wt_hc_x = max(
+                        -wt_hc_lim,
+                        min(
+                            wt_hc_lim,
+                            -(
+                                float(aero_f[0]) / mass
+                                + float(self._land_bxy_smooth[0])
+                                + float(a_cor[0])
+                            )
+                            / a_t_hc,
+                        ),
+                    )
+                    wt_hc_y = max(
+                        -wt_hc_lim,
+                        min(
+                            wt_hc_lim,
+                            -(
+                                float(aero_f[1]) / mass
+                                + float(self._land_bxy_smooth[1])
+                                + float(a_cor[1])
+                            )
+                            / a_t_hc,
+                        ),
+                    )
+                    tilt_h_eff_deg = degrees(hypot(tilt_x - wt_hc_x, tilt_y - wt_hc_y))
                 align_err_h = max(r_xy_h, r_stop_h, 3.0 * v_xy_h)
-                w_fuel_h = _smoothstep((est.main_propellant_kg - 1_850.0) / 350.0) * (
+                w_fuel_h = _smoothstep((est.main_propellant_kg - hc_prop_min_kg) / 350.0) * (
                     1.0 - _smoothstep((t_min_eff_ratio - 0.895) / 0.040)
                 )
                 if self.vehicle.use_v43_hoverslam_sep:
@@ -2760,17 +3708,28 @@ class RtlsController3D:
                         )
                     )
                     tl_hc_thr = (3.20 - 1.40 * wd) if self._asds_mode_active else (4.20 - 2.40 * wd)
-                    h_lo_hc = (
-                        12.0 - 3.5 * _smoothstep((r_xy_h - 1.75) / 0.65)
-                        if ((not self._asds_mode_active) and self.vehicle.use_v50_full_thermo_tvc)
-                        else 12.0
+                    low_resc_hc = self.gnc_v2.use_v70_ground_vortex_ff and (
+                        self._hc_rescue_latched or r_xy_h > 1.75
                     )
-                    w_alt_h = _smoothstep((h_vref - h_lo_hc) / 6.0) * (
+                    h_lo_hc = (
+                        5.5
+                        if low_resc_hc
+                        else (
+                            12.0 - 3.5 * _smoothstep((r_xy_h - 1.75) / 0.65)
+                            if (
+                                (not self._asds_mode_active)
+                                and self.vehicle.use_v50_full_thermo_tvc
+                            )
+                            else 12.0
+                        )
+                    )
+                    h_lo_span = 2.5 if low_resc_hc else 6.0
+                    w_alt_h = _smoothstep((h_vref - h_lo_hc) / h_lo_span) * (
                         1.0 - _smoothstep((h_vref - h_hc_top) / h_hc_span)
                     )
                     w_err_h = max(
                         _smoothstep((align_err_h - err_hc_thr) / 1.45),
-                        _smoothstep((tilt_h_deg - tl_hc_thr) / 1.8),
+                        _smoothstep((tilt_h_eff_deg - tl_hc_thr) / 1.8),
                     )
                 else:
                     w_alt_h = _smoothstep((h_vref - 12.0) / 6.0) * (
@@ -2778,18 +3737,19 @@ class RtlsController3D:
                     )
                     w_err_h = max(
                         _smoothstep((align_err_h - 0.85) / 1.45),
-                        _smoothstep((tilt_h_deg - 1.8) / 1.8),
+                        _smoothstep((tilt_h_eff_deg - 1.8) / 1.8),
                     )
                 w_hold = w_fuel_h * w_alt_h * w_err_h
                 if w_hold > 1e-4:
                     v_down_floor = 0.75 * _smoothstep((t_min_eff_ratio - 0.880) / 0.045)
+                    climb_lim_hc = -2.0 if self.gnc_v2.use_v70_ground_vortex_ff else -0.8
                     if (
                         self.vehicle.use_v43_hoverslam_sep
                         and (self.vehicle.use_v50_full_thermo_tvc or (not self._asds_mode_active))
                         and h_vref < 23.0
                     ):
                         v_hold_legacy = max(
-                            -0.8 + v_down_floor,
+                            climb_lim_hc + v_down_floor,
                             min(v_stage_b_cap, 0.28 * (h_vref - 23.0)),
                         )
                     else:
@@ -2803,9 +3763,13 @@ class RtlsController3D:
                             w_crisp
                             * (1.0 - _smoothstep((r_cap_h - 1.60) / 0.50))
                             * (1.0 - _smoothstep((v_xy_h - 0.88) / 0.40))
-                            * (1.0 - _smoothstep((tilt_h_deg - 1.8) / 1.1))
+                            * (1.0 - _smoothstep((tilt_h_eff_deg - 1.8) / 1.1))
                         )
-                        v_hc_lo = 3.5 if self._asds_mode_active else 3.8
+                        v_hc_lo = (
+                            (2.75 if self.vehicle.use_v60_core_physics else 3.5)
+                            if self._asds_mode_active
+                            else 3.8
+                        )
                         v_hc_hi = 5.8 if self._asds_mode_active else 7.8
                         v_hc_base = (1.0 - w_crisp_hc) * v_hc_lo + w_crisp_hc * v_hc_hi
                         v_hc_slp = (1.0 - w_crisp_hc) * 0.14 + w_crisp_hc * 0.22
@@ -2813,30 +3777,61 @@ class RtlsController3D:
                             v_ref_b,
                             max(v_down_floor, v_hc_base + v_hc_slp * max(0.0, h_vref - 18.0)),
                         )
-                        h_latch_top = 43.0 if self._asds_mode_active else 35.0
-                        r_latch_c = 3.4 if self._asds_mode_active else 4.3
+                        h_latch_top = (
+                            (52.0 if self.gnc_v2.use_v70_ground_vortex_ff else 43.0)
+                            if self._asds_mode_active
+                            else 35.0
+                        )
+                        r_latch_c = (
+                            (4.6 if self.vehicle.use_v60_core_physics else 3.4)
+                            if self._asds_mode_active
+                            else 4.3
+                        )
                         tl_latch_c = 4.4 if self._asds_mode_active else 4.7
                         benign_pass_asds = (
                             self._asds_mode_active
                             and h_vref > 30.0
-                            and r_xy_h < 1.3
-                            and tilt_h_deg < 3.0
+                            and tilt_h_eff_deg < 3.0
+                            and (
+                                r_xy_h < 1.3
+                                or (self.vehicle.use_v60_core_physics and r_stop_h < 2.6)
+                            )
                         )
                         if (
                             w_hold > 0.20
                             and h_vref <= h_latch_top
                             and (not benign_pass_asds)
-                            and (r_cap_h > r_latch_c or tilt_h_deg > tl_latch_c)
+                            and (r_cap_h > r_latch_c or tilt_h_eff_deg > tl_latch_c)
                         ):
                             self._hc_rescue_latched = True
-                        h_low_c = 22.5 if self._asds_mode_active else 21.0
-                        err_low_c = 1.75 if self._asds_mode_active else 1.80
-                        w_r_h = _smoothstep((r_cap_h - 4.2) / 2.2)
+                        h_low_c = (
+                            15.5
+                            if self.vehicle.use_v60_core_physics
+                            else (22.5 if self._asds_mode_active else 21.0)
+                        )
+                        err_low_c = (
+                            (2.80 if self.vehicle.use_v60_core_physics else 1.75)
+                            if self._asds_mode_active
+                            else (2.40 if self.vehicle.use_v60_core_physics else 1.80)
+                        )
+                        r_wr_c = (
+                            4.8
+                            if (self._asds_mode_active and self.vehicle.use_v60_core_physics)
+                            else 4.2
+                        )
+                        w_r_h = _smoothstep((r_cap_h - r_wr_c) / 2.2)
                         w_low_h = _smoothstep((h_low_c - h_vref) / 4.0) * _smoothstep(
                             (align_err_h - err_low_c) / 1.5
                         )
-                        w_tl_h = _smoothstep((tilt_h_deg - 4.6) / 2.0)
+                        w_tl_h = _smoothstep((tilt_h_eff_deg - 4.6) / 2.0)
                         w_rescue = 1.0 if self._hc_rescue_latched else max(w_r_h, w_low_h, w_tl_h)
+                        if self.gnc_v2.use_v70_ground_vortex_ff and self._hc_rescue_latched:
+                            w_hc_settled = (
+                                (1.0 - _smoothstep((r_cap_h - 1.15) / 0.45))
+                                * (1.0 - _smoothstep((v_xy_h - 0.35) / 0.25))
+                                * (1.0 - _smoothstep((tilt_h_eff_deg - 1.4) / 0.8))
+                            )
+                            w_rescue = 1.0 - w_hc_settled
                         v_hold_down = (1.0 - w_rescue) * v_hold_cont + w_rescue * v_hold_legacy
                         if self._hc_rescue_latched or w_rescue > 0.60:
                             self._lb_v_mono_cap = 1e9
@@ -2851,9 +3846,14 @@ class RtlsController3D:
                     else:
                         v_hold_down = v_hold_legacy
                     vz_hold_des = -v_hold_down
+                    k_az_hold = (
+                        1.75
+                        if (self.gnc_v2.use_v70_ground_vortex_ff and self._hc_rescue_latched)
+                        else 1.25
+                    )
                     az_hold = max(
                         -2.5,
-                        min(a_max_1_net, 1.25 * (vz_hold_des - float(est.vel_enu_m_s[2]))),
+                        min(a_max_1_net, k_az_hold * (vz_hold_des - float(est.vel_enu_m_s[2]))),
                     )
                     az_net = (1.0 - w_hold) * az_net + w_hold * az_hold
                     in_hover_capture = w_hold > 0.20 and h_vref <= 65.0
@@ -2965,9 +3965,13 @@ class RtlsController3D:
                         self._mpc_terminal_latched = True
                     mpc_min_h = 22.0
                 mpc_replan_dt = (
-                    (0.20 if h_vref > 120.0 else 0.50)
-                    if self.vehicle.use_v50_full_thermo_tvc
-                    else self.online_mpc.cfg.replan_period_s
+                    0.20
+                    if self.gnc_v2.use_native_cpp_mpc
+                    else (
+                        (0.20 if h_vref > 120.0 else 0.50)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else self.online_mpc.cfg.replan_period_s
+                    )
                 )
                 if (
                     h_vref > mpc_min_h
@@ -3019,9 +4023,19 @@ class RtlsController3D:
                             / (max(-est.vel_enu_m_s[2], 0.5) + max(v_tgt_mpc, 0.2))
                         )
                         t_vb_est = 2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td)
-                        sync_sc = _smoothstep((h_vref - 65.0) / 110.0)
+                        sync_sc = (
+                            _smoothstep((h_vref - 45.0) / 95.0)
+                            * (1.0 - 0.35 * _smoothstep((h_vref - 360.0) / 120.0))
+                            if self.gnc_v2.use_v65_smooth_gnc
+                            else _smoothstep((h_vref - 65.0) / 110.0)
+                        )
+                        offsets_w = (
+                            (-2.0, -1.0, 0.0, 1.0, 2.0)
+                            if self.gnc_v2.use_v65_smooth_gnc
+                            else (-1.5, -0.75, 0.0, 0.75, 1.5)
+                        )
                         probes = []
-                        for dt_off in (-1.5, -0.75, 0.0, 0.75, 1.5):
+                        for dt_off in offsets_w:
                             tf_c = max(1.2, t_kin_m + sync_sc * dt_off)
                             pr_c = self.wave_predictor.predict(est.time_s + tf_c + t_vb_est)
                             probes.append((tf_c, pr_c.pos_enu_m, pr_c.vel_enu_m_s, pr_c.normal_enu))
@@ -3123,27 +4137,70 @@ class RtlsController3D:
                     r_vb_v5 = 0.85 if self._asds_mode_active else 0.95
                     rs_vb_v5 = 1.05 if self._asds_mode_active else 1.15
                     h_fb_v5 = 32.0 if self._asds_mode_active else 28.0
+                    tilt_vb_chk = tilt_now_deg
+                    if self.gnc_v2.use_v70_ground_vortex_ff and tilt_now_deg < (
+                        3.8 if self._asds_mode_active else 3.5
+                    ):
+                        a_t_vb = max(g_loc, 5.0)
+                        wt_vb_lim = radians(3.5)
+                        wt_vb_x = max(
+                            -wt_vb_lim,
+                            min(
+                                wt_vb_lim,
+                                -(
+                                    float(aero_f[0]) / mass
+                                    + float(self._land_bxy_smooth[0])
+                                    + float(a_cor[0])
+                                )
+                                / a_t_vb,
+                            ),
+                        )
+                        wt_vb_y = max(
+                            -wt_vb_lim,
+                            min(
+                                wt_vb_lim,
+                                -(
+                                    float(aero_f[1]) / mass
+                                    + float(self._land_bxy_smooth[1])
+                                    + float(a_cor[1])
+                                )
+                                / a_t_vb,
+                            ),
+                        )
+                        tilt_vb_chk = min(
+                            tilt_now_deg, degrees(hypot(tilt_x - wt_vb_x, tilt_y - wt_vb_y))
+                        )
+                    h_vb_floor = (
+                        6.0
+                        if (
+                            self.gnc_v2.use_v70_ground_vortex_ff
+                            and in_hover_capture
+                            and (self._hc_rescue_latched or r_xy_now > 1.75)
+                            and est.main_propellant_kg > hc_prop_min_kg
+                        )
+                        else (
+                            8.2
+                            if (
+                                (
+                                    (not self._asds_mode_active)
+                                    or self.gnc_v2.use_v70_ground_vortex_ff
+                                )
+                                and in_hover_capture
+                                and r_xy_now > 1.75
+                            )
+                            else 11.5
+                        )
+                    )
                     vb_trigger = (
                         (
                             (not in_hover_capture)
                             and h_vref <= h_vb_v5
-                            and tilt_now_deg < tl_vb_v5
+                            and tilt_vb_chk < tl_vb_v5
                             and v_xy_mag_now < v_vb_v5
                             and r_xy_now < r_vb_v5
                             and r_stop_now < rs_vb_v5
                         )
-                        or (
-                            h_vref
-                            <= (
-                                8.2
-                                if (
-                                    (not self._asds_mode_active)
-                                    and in_hover_capture
-                                    and r_xy_now > 1.75
-                                )
-                                else 11.5
-                            )
-                        )
+                        or (h_vref <= h_vb_floor)
                         or (
                             (not in_hover_capture)
                             and h_vref <= h_fb_v5
@@ -3351,11 +4408,23 @@ class RtlsController3D:
                         else _smoothstep((v_vb_nrm - 0.18) / 0.25)
                     )
                     k_v_brk_deg = (
-                        (3.20 + 2.05 * w_v_hi) if self._asds_mode_active else (2.25 + 1.75 * w_v_hi)
+                        (
+                            (4.20 + 2.50 * w_v_hi)
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (3.20 + 2.05 * w_v_hi)
+                        )
+                        if self._asds_mode_active
+                        else (2.25 + 1.75 * w_v_hi)
                     )
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = (
-                        (1.95 + 1.15 * w_v_hi) if self._asds_mode_active else (1.45 + 1.00 * w_v_hi)
+                        (
+                            (2.45 + 1.35 * w_v_hi)
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (1.95 + 1.15 * w_v_hi)
+                        )
+                        if self._asds_mode_active
+                        else (1.45 + 1.00 * w_v_hi)
                     )
                     vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
@@ -3542,7 +4611,14 @@ class RtlsController3D:
                     # Keep gentle wind-trim in ocean abort so surface wind cannot push vh > 0.8 m/s
                     vb_dir_xy = self._vb_wind_trim_xy * wt_taper
                 k_vb = (
-                    (3.7 + 0.9 * _smoothstep((h_vref - 1.5) / 4.0))
+                    (
+                        (
+                            4.7
+                            if (self.gnc_v2.use_v70_ground_vortex_ff and self._asds_mode_active)
+                            else 3.7
+                        )
+                        + 0.9 * _smoothstep((h_vref - 1.5) / 4.0)
+                    )
                     if self.gnc_v2.use_block2_margin_hardening
                     else (3.2 + 0.8 * _smoothstep((h_vref - 1.5) / 4.0))
                 )
@@ -3565,6 +4641,44 @@ class RtlsController3D:
                 a_nrm = float(np.linalg.norm(a_xy_cmd))
                 if a_nrm > 3.5:
                     a_xy_cmd *= 3.5 / a_nrm
+                if (
+                    self._asds_mode_active
+                    and self.gnc_v2.use_v70_ground_vortex_ff
+                    and (not is_abort)
+                    and h_vref > 0.30
+                    and h_vref < 8.0
+                    and est.main_propellant_kg > 1_500.0
+                    and (self._vb_started_s is not None)
+                    and (est.time_s - self._vb_started_s) < 12.0
+                ):
+                    v_rel_vb_h = hypot(float(v_xy[0]), float(v_xy[1]))
+                    t_min_eff_vb = (t_min_1 + mass * max(0.0, float(self._land_bz_smooth))) / max(
+                        mass * g_loc, 1.0
+                    )
+                    w_t_ok = 1.0 - _smoothstep((t_min_eff_vb - 0.90) / 0.04)
+                    w_vh_part = (
+                        (
+                            _smoothstep((v_rel_vb_h - 0.32) / 0.14)
+                            * _smoothstep((h_vref - 0.30) / 0.65)
+                            * (1.0 - _smoothstep((r_xy - 1.05) / 0.35))
+                        )
+                        if (r_xy < 1.35 and h_vref < 5.0)
+                        else 0.0
+                    )
+                    w_pos_part = (
+                        (_smoothstep((r_xy - 1.65) / 0.45) * _smoothstep((h_vref - 0.80) / 0.80))
+                        if (
+                            est.main_propellant_kg > 1_800.0
+                            and (est.time_s - self._vb_started_s) < 8.0
+                        )
+                        else 0.0
+                    )
+                    w_vh_hold = max(w_vh_part, w_pos_part) * w_t_ok
+                    if w_vh_hold > 1e-4:
+                        vz_tgt_h = -0.35 if w_pos_part > w_vh_part else -0.18
+                        az_vh_hold = max(-1.0, min(2.5, 2.0 * (vz_tgt_h - vz_eff)))
+                        az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold
+                        asds_vh_hold = w_vh_hold > 0.20
                 max_tilt = radians(s.landing_divert_max_tilt_deg)
             else:
                 t_kin = 2.0 * h_vref / max(vz_down + v_td, 1.0)
@@ -3665,6 +4779,56 @@ class RtlsController3D:
                 if a_nrm > max_lat and a_nrm > 1e-9:
                     a_xy_cmd *= max_lat / a_nrm
 
+        # B09: Active terminal wave-off lateral/vertical escape away from pad/tower or ASDS hull
+        if self.wave_off_divert:
+            vertical_body = False
+            self.in_vertical_body = False
+            mpc_ref = None
+            dp_wo_x = self._wave_off_target_xy[0] - est.pos_enu_m[0]
+            dp_wo_y = self._wave_off_target_xy[1] - est.pos_enu_m[1]
+            d_wo = hypot(dp_wo_x, dp_wo_y)
+            v_wo_mag = (
+                min(17.0, 0.55 * d_wo)
+                if self.gnc_v2.use_v70_ground_vortex_ff
+                else min(14.0, 0.45 * d_wo)
+            )
+            if d_wo > 1e-3:
+                v_wo_dx = dp_wo_x * (v_wo_mag / d_wo)
+                v_wo_dy = dp_wo_y * (v_wo_mag / d_wo)
+            else:
+                v_wo_dx = 0.0
+                v_wo_dy = 0.0
+            a_xy_cmd = np.array(
+                [0.85 * (v_wo_dx - est.vel_enu_m_s[0]), 0.85 * (v_wo_dy - est.vel_enu_m_s[1])],
+                dtype=np.float64,
+            )
+            max_tilt = radians(18.0)
+            max_lat_wo = a_t_sm * sin(max_tilt)
+            a_wo_nrm = float(np.linalg.norm(a_xy_cmd))
+            if a_wo_nrm > max_lat_wo and a_wo_nrm > 1e-9:
+                a_xy_cmd *= max_lat_wo / a_wo_nrm
+            r_clear = (
+                max(abs(est.pos_enu_m[0] - p_d[0]) - 45.0, abs(est.pos_enu_m[1] - p_d[1]) - 26.0)
+                if self._asds_mode_active
+                else (hypot(est.pos_enu_m[0], est.pos_enu_m[1]) - 25.0)
+            )
+            r_clr_thr = 22.0 if self.gnc_v2.use_v70_ground_vortex_ff else 15.0
+            vz_des_wo = (
+                (
+                    (3.4 if self.gnc_v2.use_v70_ground_vortex_ff else 2.2)
+                    if h_vref < 32.0
+                    else (
+                        (0.5 if self.gnc_v2.use_v70_ground_vortex_ff else 0.2)
+                        if h_vref < 45.0
+                        else -1.0
+                    )
+                )
+                if (r_clear < r_clr_thr and est.main_propellant_kg > 700.0)
+                else -max(1.5, min(5.0, 0.22 * h_vref))
+            )
+            k_wo_z = 1.85 if self.gnc_v2.use_v70_ground_vortex_ff else 1.45
+            az_net = max(-3.0, min(a_max_1_net, k_wo_z * (vz_des_wo - est.vel_enu_m_s[2])))
+
         # Assemble required 3D thrust vector (2 Hz GFOLD MPC upstream of v1 gimbal-trim decoupler)
         if mpc_ref is not None and (not vertical_body):
             p_ref, v_ref, a_ref = mpc_ref
@@ -3692,6 +4856,22 @@ class RtlsController3D:
             )
             u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1
             fz_req = max(t_min * 0.9, mass * u_z)
+            if (
+                self.gnc_v2.use_v65_smooth_gnc
+                and self.gnc_v2.use_ground_effect_feedforward
+                and self.landing_single_engine
+                and h < 18.0
+            ):
+                h_noz_est = h + (
+                    self.vehicle.geometry.nozzle_station_m
+                    - self.vehicle.landing_gear.foot_station_m
+                )
+                ge_ff = ground_effect_nominal_lift_n(
+                    nozzle_height_m=h_noz_est,
+                    thrust_n=max(t_min, fz_req),
+                    c_ge_nom=self.gnc_v2.ground_effect_nominal_coeff,
+                )
+                fz_req = max(t_min * 0.9, fz_req - ge_ff)
             r_stop_mpc = hypot(
                 p_rel_xy[0] + 2.0 * v_rel_xy[0],
                 p_rel_xy[1] + 2.0 * v_rel_xy[1],
@@ -3733,7 +4913,12 @@ class RtlsController3D:
                 max_tilt = min(radians(18.5), max_tilt + theta_wind_trim)
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
-            if self.landing_single_engine and (not in_hover_capture) and vz_down <= 0.78 * v_td:
+            if (
+                self.landing_single_engine
+                and (not in_hover_capture)
+                and (not asds_vh_hold)
+                and vz_down <= 0.78 * v_td
+            ):
                 fz_req = t_min
             else:
                 prop_z = az_net + g_loc - b_z - float(a_cor[2])
@@ -3760,6 +4945,7 @@ class RtlsController3D:
             self.landing_single_engine
             and (self.gnc_v2.rl_mode != "none" or self.gnc_v2.cbf_enabled)
             and (not is_abort)
+            and (not self.wave_off_divert)
         ):
             fdir_fault_now = (
                 self._fdir_status is not None and self._fdir_status.fdir_state != "nominal"
@@ -3864,6 +5050,10 @@ class RtlsController3D:
                         has_prev_u=self._has_cbf_prev_u,
                         prev_u_enu=self._cbf_prev_u_enu,
                         prev_theta_dot_rad_s=self._cbf_prev_theta_dot,
+                        use_v60_cbf_hardening=self.vehicle.use_v60_core_physics,
+                        has_body_attitude=self.vehicle.use_v60_core_physics,
+                        body_tilt_xy_rad=(tilt_x, tilt_y),
+                        body_tilt_rate_xy_rad_s=(rate_tx, rate_ty),
                     )
                 )
                 cbf_ms = (perf_counter() - tc0) * 1_000.0
@@ -3895,6 +5085,43 @@ class RtlsController3D:
             f_xy_req = np.array([mass * u_final[0], mass * u_final[1]], dtype=np.float64)
             fz_req = mass * u_final[2]
 
+        if self.gnc_v2.use_v65_smooth_gnc:
+            cur_land_mode = (
+                1
+                if (not self.landing_single_engine)
+                else (
+                    5
+                    if vertical_body
+                    else (4 if in_hover_capture else (2 if mpc_ref is not None else 3))
+                )
+            )
+            u_cur = (float(f_xy_req[0]) / mass, float(f_xy_req[1]) / mass, float(fz_req) / mass)
+            if (
+                self._prev_land_mode_id != 0
+                and cur_land_mode != self._prev_land_mode_id
+                and self._has_prev_land_u
+            ):
+                self._land_mode_blend_start_s = est.time_s
+                self._land_mode_blend_u0 = self._prev_land_u_enu
+            el_mb = est.time_s - self._land_mode_blend_start_s
+            if 0.0 <= el_mb < 0.35 and self._has_prev_land_u:
+                w_mb = _smoothstep(el_mb / 0.35)
+                ow_mb = 1.0 - w_mb
+                u_cur = (
+                    ow_mb * self._land_mode_blend_u0[0] + w_mb * u_cur[0],
+                    ow_mb * self._land_mode_blend_u0[1] + w_mb * u_cur[1],
+                    ow_mb * self._land_mode_blend_u0[2] + w_mb * u_cur[2],
+                )
+                f_xy_req = np.array([mass * u_cur[0], mass * u_cur[1]], dtype=np.float64)
+                fz_req = max(t_min * 0.9, mass * u_cur[2])
+            self._prev_land_u_enu = (
+                float(f_xy_req[0]) / mass,
+                float(f_xy_req[1]) / mass,
+                float(fz_req) / mass,
+            )
+            self._has_prev_land_u = True
+            self._prev_land_mode_id = cur_land_mode
+
         thrust_tilt_body_xy: tuple[float, float] | None = None
         if vertical_body:
             lever = max(cg - self.vehicle.geometry.nozzle_station_m, 1.0)
@@ -3912,7 +5139,11 @@ class RtlsController3D:
             if self._asds_mode_active and self.gnc_v2.use_block2_margin_hardening:
                 om_err_deg = degrees(hypot(float(om_w[0] - om_d_w[0]), float(om_w[1] - om_d_w[1])))
                 v_rel_vb = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
-                w_vh_keep = _smoothstep((v_rel_vb - 0.22) / 0.16)
+                w_vh_keep = (
+                    _smoothstep((v_rel_vb - 0.12) / 0.12)
+                    if self.gnc_v2.use_v70_ground_vortex_ff
+                    else _smoothstep((v_rel_vb - 0.22) / 0.16)
+                )
                 om_lat_start = 0.12 if self.vehicle.use_v43_hoverslam_sep else 0.20
                 om_lat_span = 0.22 if self.vehicle.use_v43_hoverslam_sep else 0.25
                 om_lat_cut = 0.65 if self.vehicle.use_v43_hoverslam_sep else 0.50
@@ -3999,9 +5230,34 @@ class RtlsController3D:
             )
 
         f_mag = sqrt(float(f_xy_req[0]) ** 2 + float(f_xy_req[1]) ** 2 + fz_req * fz_req)
-        throttle = self.vehicle.propulsion.quantize_throttle(
-            f_mag / max(full_t, 1.0), active_engines
-        )
+        if self.vehicle.use_v60_core_physics and active_engines > 0 and f_mag > 0.0:
+            lo_i, hi_i = self.vehicle.propulsion.throttle_bounds(active_engines)
+            t_lo_i, _ = compute_engine_thrust_3d(
+                lo_i, p_pa, self.vehicle, active_engines=active_engines
+            )
+            t_hi_i, _ = compute_engine_thrust_3d(
+                hi_i, p_pa, self.vehicle, active_engines=active_engines
+            )
+            if f_mag <= t_lo_i:
+                throttle = lo_i
+            elif f_mag >= t_hi_i:
+                throttle = hi_i
+            else:
+                a_i, b_i = lo_i, hi_i
+                for _ in range(20):
+                    mid_i = 0.5 * (a_i + b_i)
+                    t_mid_i, _ = compute_engine_thrust_3d(
+                        mid_i, p_pa, self.vehicle, active_engines=active_engines
+                    )
+                    if t_mid_i < f_mag:
+                        a_i = mid_i
+                    else:
+                        b_i = mid_i
+                throttle = 0.5 * (a_i + b_i)
+        else:
+            throttle = self.vehicle.propulsion.quantize_throttle(
+                f_mag / max(full_t, 1.0), active_engines
+            )
         if (
             self.vehicle.use_v43_hoverslam_sep
             and self.landing_single_engine
@@ -4042,16 +5298,18 @@ class RtlsController3D:
         any_eo_lb = self.fdir is not None and any(self.fdir.engine_failed)
         if (
             self.vehicle.use_v50_full_thermo_tvc
-            and (not self._asds_mode_active)
+            and ((not self._asds_mode_active) or self.gnc_v2.use_v70_ground_vortex_ff)
             and (not self.landing_single_engine)
             and (not vertical_body)
             and (not meco3)
             and (not any_eo_lb)
             and active_engines == 3
             and el_lb < 0.45
-            and est.engine_throttle < 0.185
+            and est.engine_throttle < (0.220 if self.gnc_v2.use_v70_ground_vortex_ff else 0.185)
         ):
-            kick_thr = min(0.32, (3.90 * mass * 9.80665) / max(full_t, 1.0))
+            kick_g_lb = 4.10 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90
+            kick_cap = 0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.32
+            kick_thr = min(kick_cap, (kick_g_lb * mass * 9.80665) / max(full_t, 1.0))
             throttle = max(
                 throttle, self.vehicle.propulsion.quantize_throttle(kick_thr, active_engines)
             )
@@ -4120,8 +5378,6 @@ class RtlsController3D:
             land_acc_lim = vb_acc
         elif self.gnc_v2.use_structural_filter:
             ign_acc_ramp = _smoothstep((el_lb - 0.42) / 0.55)
-            # Soft-guard the initial 0.42 s 3-engine atmospheric ignition side-load pulse, then
-            # restore full 2.80 deg/s^2 divert agility so MPC tracks large blackout/flex diverts.
             land_acc_lim = 0.85 + 1.95 * ign_acc_ramp * _smoothstep(
                 (est.engine_throttle - lit_thr) / 0.030
             )
@@ -4149,12 +5405,22 @@ class RtlsController3D:
                 + float(est.vel_enu_m_s[2]) ** 2
             )
             q_lb_ig = 0.5 * rho_ig * v2_ig
-            if q_lb_ig > 7_500.0:
-                q_ig_w = _smoothstep((q_lb_ig - 7_500.0) / 1_500.0)
-                t_ig_w = 1.0 - _smoothstep((el_lb - 0.18) / 0.27)
-                ig_q_cap = 0.55 + (1.0 - q_ig_w * t_ig_w) * 2.25
+            q_ig_thr = 6_500.0 if self.gnc_v2.use_v70_ground_vortex_ff else 7_500.0
+            if q_lb_ig > q_ig_thr:
+                q_ig_w = _smoothstep((q_lb_ig - q_ig_thr) / 1_500.0)
+                t_ig_w = (
+                    (1.0 - _smoothstep((el_lb - 0.30) / 0.20))
+                    if self.gnc_v2.use_v70_ground_vortex_ff
+                    else (1.0 - _smoothstep((el_lb - 0.18) / 0.27))
+                )
+                ig_q_base = 0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55
+                ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base)
                 land_acc_lim = min(land_acc_lim, ig_q_cap)
-                rtls_hiq_ign = (el_lb < 0.35) and (q_lb_ig > 8_000.0)
+                rtls_hiq_ign = (
+                    ((el_lb < 0.45) and (q_lb_ig > 6_800.0))
+                    if self.gnc_v2.use_v70_ground_vortex_ff
+                    else ((el_lb < 0.35) and (q_lb_ig > 8_000.0))
+                )
         if (
             self.vehicle.use_v43_hoverslam_sep
             and in_hover_capture
@@ -4205,7 +5471,11 @@ class RtlsController3D:
                 )
             )
         )
-        block2_1eng_fin_trim = self.landing_single_engine and (not vertical_body)
+        block2_1eng_fin_trim = (
+            self.landing_single_engine
+            and (not vertical_body)
+            and ((not self.gnc_v2.use_v65_smooth_gnc) or h_vref > 650.0)
+        )
         ign_roll_guard = (
             self.gnc_v2.use_block2_margin_hardening
             and (not self.landing_single_engine)
@@ -4223,6 +5493,22 @@ class RtlsController3D:
                 )
                 vb_roll_lim = max(vb_roll_lim, 3.0 * roll_emer_vb)
             vb_roll_rate_lim = min(s.roll_rate_limit_deg_s, vb_roll_lim)
+        rcs_db_raw_lb = (
+            5_000.0
+            if (pre_ign or (self.gnc_v2.use_block2_margin_hardening and block2_fin_handoff))
+            else 0.0
+        )
+        if self.gnc_v2.use_v65_smooth_gnc:
+            if rcs_db_raw_lb > self._land_rcs_db_filt:
+                self._land_rcs_db_filt = rcs_db_raw_lb
+            else:
+                a_db = 1.0 - exp(-s.control_dt_s / 0.14)
+                self._land_rcs_db_filt += a_db * (rcs_db_raw_lb - self._land_rcs_db_filt)
+                if self._land_rcs_db_filt < 25.0:
+                    self._land_rcs_db_filt = 0.0
+            rcs_db_eff_lb = self._land_rcs_db_filt
+        else:
+            rcs_db_eff_lb = rcs_db_raw_lb
         gim, rcs, fins = self._attitude_allocate_3d(
             est,
             q_des,
@@ -4241,11 +5527,7 @@ class RtlsController3D:
             ),
             thrust_tilt_cmd_body_xy=thrust_tilt_body_xy,
             high_q_guard=(pre_ign or rtls_hiq_ign),
-            rcs_deadband_nm=(
-                5_000.0
-                if (pre_ign or (self.gnc_v2.use_block2_margin_hardening and block2_fin_handoff))
-                else 0.0
-            ),
+            rcs_deadband_nm=rcs_db_eff_lb,
             accel_guard_deg_s2=land_acc_lim,
             use_xy_torque_bias=(
                 (self.gnc_v2.use_block2_margin_hardening or (not pre_ign))
@@ -4254,6 +5536,10 @@ class RtlsController3D:
             engine_mask_7=land_mask_7,
             target_omega_body_rad_s=om_ff_b,
             ign_roll_guard=ign_roll_guard,
+            force_passive_fins=(
+                self.gnc_v2.use_v70_ground_vortex_ff
+                and (vertical_body or (self.landing_single_engine and h_vref < 35.0))
+            ),
             vb_gimbal_max_step_deg=(
                 (0.18 + 0.82 * _smoothstep((h_vref - 0.9) / 2.1))
                 if (
@@ -4315,7 +5601,11 @@ class RtlsController3D:
             t_need_gear = self.vehicle.landing_gear.deployment_time_s + (
                 2.3 if self._asds_mode_active else 1.9
             )
-            h_floor_gear = 46.0 if self._asds_mode_active else 36.0
+            h_floor_gear = (
+                (56.0 if self._asds_mode_active else 52.0)
+                if self.gnc_v2.use_v70_ground_vortex_ff
+                else (46.0 if self._asds_mode_active else 36.0)
+            )
             if (h <= h_floor_gear) or (h <= 150.0 and t_go_gear <= t_need_gear):
                 self._gear_deploy_latched = True
             deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and self._gear_deploy_latched
@@ -4323,6 +5613,8 @@ class RtlsController3D:
             deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and (
                 h <= s.gear_deploy_height_m
             )
+        if deploy_gear_cmd and self._gear_deploy_start_s is None:
+            self._gear_deploy_start_s = float(est.time_s)
         return ActuatorCommand3D(
             throttle_cmd=throttle,
             active_engines=active_engines,
@@ -4346,20 +5638,70 @@ class RtlsController3D:
         self._last_step_mpc_solved = False
         self._last_step_mpc_solve_ms = 0.0
         self._last_step_mpc_traj_enu = None
+        self._last_diff_thr_7 = None
+        self._inner_state = None
         # Cleanly reset MEKF linear bias across stage-separation COM shift
         if self._was_upper_attached and not telemetry.upper_attached:
-            self.estimator.reset_for_separation(
-                np.asarray(telemetry.pos_enu_m, dtype=np.float64),
-                np.asarray(telemetry.vel_enu_m_s, dtype=np.float64),
-                time_s=telemetry.time_s,
-            )
+            if self.vehicle.use_v60_core_physics:
+                # L15.1: Never teleport MEKF to raw packet pos during GPS blackout/drop
+                # or between 5 Hz GPS updates (when gps_pos_enu_m/gps_vel_enu_m_s are None).
+                if (
+                    telemetry.gps_valid
+                    and (not telemetry.packet_dropped)
+                    and telemetry.gps_pos_enu_m is not None
+                    and telemetry.gps_vel_enu_m_s is not None
+                ):
+                    self.estimator.reset_for_separation(
+                        np.asarray(telemetry.gps_pos_enu_m, dtype=np.float64),
+                        np.asarray(telemetry.gps_vel_enu_m_s, dtype=np.float64),
+                        time_s=telemetry.time_s,
+                    )
+                else:
+                    self.estimator.reset_for_separation(
+                        self.estimator.p.copy(),
+                        self.estimator.v.copy(),
+                        time_s=telemetry.time_s,
+                    )
+            else:
+                self.estimator.reset_for_separation(
+                    np.asarray(telemetry.pos_enu_m, dtype=np.float64),
+                    np.asarray(telemetry.vel_enu_m_s, dtype=np.float64),
+                    time_s=telemetry.time_s,
+                )
             self._was_upper_attached = False
             if self.gnc_v2.use_asds_landing and (not self._asds_mode_selected):
                 self._asds_mode_selected = True
                 if self.gnc_v2.asds_auto_select:
-                    self._asds_mode_active = (
-                        telemetry.main_propellant_kg < self.gnc_v2.asds_rtls_min_prop_kg
-                    )
+                    if self.gnc_v2.use_v65_autonomy_fdir:
+                        eo_sep = self.fdir is not None and any(self.fdir.engine_failed)
+                        min_rtls_p = self.gnc_v2.asds_rtls_min_prop_kg + (
+                            1_200.0 if eo_sep else 0.0
+                        )
+                        v_h_sep = hypot(float(self.estimator.v[0]), float(self.estimator.v[1]))
+                        r_h_sep = hypot(float(self.estimator.p[0]), float(self.estimator.p[1]))
+                        m_sep = (
+                            self.vehicle.booster_dry_mass_kg
+                            + max(float(telemetry.main_propellant_kg), 0.0)
+                            + max(float(telemetry.rcs_propellant_kg), 0.0)
+                        )
+                        ve_vac = (self.vehicle.propulsion.sea_level_isp_s + 22.0) * G0
+                        dv_bb_req = v_h_sep + r_h_sep / 240.0
+                        m_bb_est = m_sep * (1.0 - exp(-dv_bb_req / max(ve_vac, 100.0)))
+                        m_post_bb = float(telemetry.main_propellant_kg) - m_bb_est
+                        if telemetry.main_propellant_kg < min_rtls_p or m_post_bb < 5_200.0:
+                            self._asds_mode_active = True
+                            self.rtls_to_asds_divert = True
+                            if (
+                                self.fdir is not None
+                                and self.fdir.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                            ):
+                                self.fdir.mission_mode = "ASDS"
+                        else:
+                            self._asds_mode_active = False
+                    else:
+                        self._asds_mode_active = (
+                            telemetry.main_propellant_kg < self.gnc_v2.asds_rtls_min_prop_kg
+                        )
                 else:
                     self._asds_mode_active = True
 
@@ -4385,6 +5727,16 @@ class RtlsController3D:
                 float(telemetry.deck_omega_world_rad_s[1]),
                 float(telemetry.deck_omega_world_rad_s[2]),
             )
+            self._last_deck_pos_enu = (
+                float(telemetry.deck_pos_enu_m[0]),
+                float(telemetry.deck_pos_enu_m[1]),
+                float(telemetry.deck_pos_enu_m[2]),
+            )
+            self._last_deck_vel_enu = (
+                float(telemetry.deck_vel_enu_m_s[0]),
+                float(telemetry.deck_vel_enu_m_s[1]),
+                float(telemetry.deck_vel_enu_m_s[2]),
+            )
 
         # M3 Strictly Causal FDIR update (Engine-Out & Grid-Fin Jam)
         if self.fdir is not None:
@@ -4400,7 +5752,17 @@ class RtlsController3D:
                 accel_dist_world_m_s2=est.accel_bias_world_m_s2,
                 torque_bias_body_nm=est.torque_bias_body_nm,
                 mass_kg=mass_f,
+                est_omega_body_rad_s=est.omega_body_rad_s,
             )
+            if (
+                self.vehicle.use_v60_core_physics
+                and self.gnc_v2.use_asds_landing
+                and self.fdir.mission_mode == "ASDS"
+            ):
+                self._asds_mode_active = True
+                self._asds_mode_selected = True
+                if self.gnc_v2.use_v65_autonomy_fdir and self.gnc_v2.asds_auto_select:
+                    self.rtls_to_asds_divert = True
             eo_cnt = sum(1 for f in self.fdir.engine_failed if f)
             if eo_cnt > self._prev_eo_count:
                 # Reset stale pre-isolation asymmetric disturbance torque bias & Matched-DOB SOS
@@ -4409,7 +5771,37 @@ class RtlsController3D:
                 est = replace(est, torque_bias_body_nm=(0.0, 0.0, est.torque_bias_body_nm[2]))
                 self._prev_eo_count = eo_cnt
             fj_cnt = sum(1 for f in self.fdir.fin_jammed if f)
-            if fj_cnt > self._prev_fj_count or (
+            if self.vehicle.use_v60_core_physics:
+                if fj_cnt > self._prev_fj_count:
+                    # L10.2: Reset roll DOB once without freezing pitch/yaw DOB!
+                    self.estimator.reset_torque_bias_on_reconfig(
+                        upper_attached=est.upper_attached, reset_roll=True
+                    )
+                    est = replace(
+                        est,
+                        torque_bias_body_nm=(
+                            est.torque_bias_body_nm[0],
+                            est.torque_bias_body_nm[1],
+                            0.0,
+                        ),
+                    )
+                    self._prev_fj_count = fj_cnt
+                elif (
+                    fj_cnt > 0
+                    and self.fdir.fin_jam_detected_time_s is not None
+                    and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 0.75
+                ):
+                    damp_r = exp(-self.settings.control_dt_s / 0.15)
+                    self.estimator.damp_roll_torque_bias(damp_r)
+                    est = replace(
+                        est,
+                        torque_bias_body_nm=(
+                            est.torque_bias_body_nm[0],
+                            est.torque_bias_body_nm[1],
+                            est.torque_bias_body_nm[2] * damp_r,
+                        ),
+                    )
+            elif fj_cnt > self._prev_fj_count or (
                 fj_cnt > 0
                 and self.fdir.fin_jam_detected_time_s is not None
                 and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 0.75
@@ -4430,6 +5822,17 @@ class RtlsController3D:
                 self._prev_fj_count = fj_cnt
 
         def _finish(cmd_out: ActuatorCommand3D) -> ActuatorCommand3D:
+            if (
+                self.gnc_v2.use_v65_allocator
+                and self._last_diff_thr_7 is not None
+                and cmd_out.engine_throttles_7 is None
+                and cmd_out.throttle_cmd > 1e-3
+            ):
+                cmd_out = replace(cmd_out, engine_throttles_7=self._last_diff_thr_7)
+            self.last_diag.extra["sensor_health_mask"] = int(self.estimator.sensor_health_mask)
+            self.last_diag.extra["rtls_to_asds_divert"] = bool(self.rtls_to_asds_divert)
+            self.last_diag.extra["wave_off_divert"] = bool(self.wave_off_divert)
+            self.last_diag.extra["wave_off_time_s"] = self.wave_off_time_s
             self.estimator.record_command(est.time_s, cmd_out)
             if self.fdir is not None:
                 self.fdir.record_command(cmd_out)
@@ -4599,7 +6002,11 @@ class RtlsController3D:
                         )
                     else:
                         hd_cmd = ActuatorCommand3D(
-                            throttle_cmd=1.0,
+                            throttle_cmd=(
+                                0.35 + 0.65 * _smoothstep(est.time_s / 0.40)
+                                if self.gnc_v2.use_v65_smooth_gnc
+                                else 1.0
+                            ),
                             active_engines=7,
                             phase="ascent",
                             engine_mask_7=(True, True, True, True, True, True, True),
@@ -4657,7 +6064,12 @@ class RtlsController3D:
             else:
                 if self.flip_started_s is None:
                     sep_el = est.time_s - (self._sep_detected_time_s or est.time_s)
-                    hold_for_sep_clear = self.vehicle.use_v43_hoverslam_sep and (sep_el < 1.0)
+                    in_sep_calm = self.vehicle.use_v60_core_physics and (sep_el < 0.50)
+                    hold_for_sep_clear = (
+                        (sep_el < 1.25)
+                        if self.vehicle.use_v60_core_physics
+                        else (self.vehicle.use_v43_hoverslam_sep and (sep_el < 1.0))
+                    )
                     eff_flip_max_q = (
                         800.0 if self.vehicle.use_v43_hoverslam_sep else s.flip_max_q_pa
                     )
@@ -4666,8 +6078,37 @@ class RtlsController3D:
                         d_hold = (
                             v_air if est.vel_enu_m_s[2] > 0.0 else self._retro_dir(v_air, 260.0)
                         )
-                        q_des = pointing_dir_to_quat_wxyz(d_hold)
-                        gim, rcs, fins = self._attitude_allocate_3d(est, q_des, 0.0)
+                        q_des = (
+                            np.asarray(est.quat_wxyz, dtype=np.float64)
+                            if in_sep_calm
+                            else (
+                                pointing_dir_to_quat_az_wxyz(d_hold, self.gnc_v2.launch_azimuth_deg)
+                                if self.vehicle.use_v60_core_physics
+                                else pointing_dir_to_quat_wxyz(d_hold)
+                            )
+                        )
+                        if in_sep_calm:
+                            gim, rcs, fins = self._attitude_allocate_3d(
+                                est,
+                                q_des,
+                                0.0,
+                                accel_limit_deg_s2=1.0,
+                                accel_guard_deg_s2=1.2,
+                                high_q_guard=False,
+                                roll_rate_damp_only=True,
+                            )
+                        elif self.vehicle.use_v60_core_physics and hold_for_sep_clear:
+                            gim, rcs, fins = self._attitude_allocate_3d(
+                                est,
+                                q_des,
+                                0.0,
+                                accel_limit_deg_s2=1.5,
+                                accel_guard_deg_s2=1.8,
+                                high_q_guard=False,
+                                roll_rate_damp_only=True,
+                            )
+                        else:
+                            gim, rcs, fins = self._attitude_allocate_3d(est, q_des, 0.0)
                         cmd = ActuatorCommand3D(
                             gimbal_rad=gim,
                             rcs_torque_nm=rcs,
@@ -4684,7 +6125,7 @@ class RtlsController3D:
                         self.phase = "coast"
 
                 if self.phase == "flip":
-                    use_mer_flip = (
+                    use_mer_flip = (not self.vehicle.use_v60_core_physics) and (
                         self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                     )
                     b_xy_sq = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
@@ -4697,11 +6138,21 @@ class RtlsController3D:
                         [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), b_z],
                         dtype=np.float64,
                     )
-                    q_target = pointing_dir_to_quat_wxyz(flip_dir)
-                    q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_target)
-                    err_ang_deg = degrees(
-                        2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
+                    q_target = (
+                        pointing_dir_to_quat_az_wxyz(flip_dir, self.gnc_v2.launch_azimuth_deg)
+                        if self.vehicle.use_v60_core_physics
+                        else pointing_dir_to_quat_wxyz(flip_dir)
                     )
+                    if self.vehicle.use_v60_core_physics:
+                        zb_fl = quat_to_rotmat(est.quat_wxyz)[:, 2]
+                        fn_fl = max(float(np.linalg.norm(flip_dir)), 1e-12)
+                        c_fl = max(-1.0, min(1.0, float(zb_fl @ flip_dir) / fn_fl))
+                        err_ang_deg = degrees(acos(c_fl))
+                    else:
+                        q_err = quat_multiply_wxyz(quat_conjugate_wxyz(est.quat_wxyz), q_target)
+                        err_ang_deg = degrees(
+                            2.0 * atan2(float(np.linalg.norm(q_err[1:4])), abs(float(q_err[0])))
+                        )
                     om_mag_deg = degrees(float(np.linalg.norm(est.omega_body_rad_s)))
                     flip_el = est.time_s - (self.flip_started_s or est.time_s)
                     if (err_ang_deg < 2.0 and om_mag_deg < 1.0) or (
@@ -4716,26 +6167,39 @@ class RtlsController3D:
                                     float(self.boost_dir_xy[0]) ** 2
                                     + float(self.boost_dir_xy[1]) ** 2
                                 )
-                                b_z2 = sqrt(max(0.0, 1.0 - b_sq2)) if b_sq2 < 0.999999 else 0.0
-                                q_chk = pointing_dir_to_quat_wxyz(
-                                    np.array(
-                                        [
-                                            float(self.boost_dir_xy[0]),
-                                            float(self.boost_dir_xy[1]),
-                                            b_z2,
-                                        ],
-                                        dtype=np.float64,
+                                b_z2 = (
+                                    sqrt(max(0.0, 1.0 - b_sq2))
+                                    if (
+                                        (not self.vehicle.use_v60_core_physics) and b_sq2 < 0.999999
                                     )
+                                    else 0.0
                                 )
-                                qe_chk = quat_multiply_wxyz(
-                                    quat_conjugate_wxyz(est.quat_wxyz), q_chk
+                                fd2 = np.array(
+                                    [
+                                        float(self.boost_dir_xy[0]),
+                                        float(self.boost_dir_xy[1]),
+                                        b_z2,
+                                    ],
+                                    dtype=np.float64,
                                 )
-                                chk_deg = degrees(
-                                    2.0
-                                    * atan2(
-                                        float(np.linalg.norm(qe_chk[1:4])), abs(float(qe_chk[0]))
+                                if self.vehicle.use_v60_core_physics:
+                                    zb_chk = quat_to_rotmat(est.quat_wxyz)[:, 2]
+                                    fn2 = max(float(np.linalg.norm(fd2)), 1e-12)
+                                    chk_deg = degrees(
+                                        acos(max(-1.0, min(1.0, float(zb_chk @ fd2) / fn2)))
                                     )
-                                )
+                                else:
+                                    q_chk = pointing_dir_to_quat_wxyz(fd2)
+                                    qe_chk = quat_multiply_wxyz(
+                                        quat_conjugate_wxyz(est.quat_wxyz), q_chk
+                                    )
+                                    chk_deg = degrees(
+                                        2.0
+                                        * atan2(
+                                            float(np.linalg.norm(qe_chk[1:4])),
+                                            abs(float(qe_chk[0])),
+                                        )
+                                    )
                                 if chk_deg < 2.5 or flip_el > 22.0:
                                     self.phase = "boostback"
                                     self.boost_started_s = est.time_s
@@ -4775,7 +6239,11 @@ class RtlsController3D:
                             if use_mer_flip
                             else flip_dir
                         )
-                        q_des = pointing_dir_to_quat_wxyz(cmd_dir)
+                        q_des = (
+                            pointing_dir_to_quat_az_wxyz(cmd_dir, self.gnc_v2.launch_azimuth_deg)
+                            if self.vehicle.use_v60_core_physics
+                            else pointing_dir_to_quat_wxyz(cmd_dir)
+                        )
                         flip_rlim = s.flip_rate_limit_deg_s
                         flip_roll_rlim: float | None = None
                         flip_om_ff = (0.0, 0.0, 0.0)
@@ -4794,9 +6262,20 @@ class RtlsController3D:
                             0.0,
                             rate_limit_deg_s=flip_rlim,
                             roll_rate_limit_deg_s=flip_roll_rlim,
-                            accel_limit_deg_s2=s.flip_accel_limit_deg_s2,
+                            accel_limit_deg_s2=(
+                                2.40
+                                if (
+                                    self.gnc_v2.use_v70_ground_vortex_ff
+                                    and (not self._asds_mode_active)
+                                )
+                                else s.flip_accel_limit_deg_s2
+                            ),
                             high_q_guard=False,
                             target_omega_body_rad_s=flip_om_ff,
+                            roll_rate_damp_only=self.vehicle.use_v60_core_physics,
+                            roll_accel_limit_deg_s2=(
+                                0.65 if self.gnc_v2.use_v70_ground_vortex_ff else None
+                            ),
                         )
                         cmd = ActuatorCommand3D(
                             gimbal_rad=gim,
@@ -4823,7 +6302,21 @@ class RtlsController3D:
                 if est.time_s >= self.boost_end_s - 1e-8:
                     self.phase = "coast"
                 else:
-                    use_mer_bb = (
+                    if self.gnc_v2.use_v65_smooth_gnc and self._has_boost_dir_target:
+                        bn0 = max(float(np.linalg.norm(self.boost_dir_xy)), 1e-9)
+                        bt0 = max(float(np.linalg.norm(self._boost_dir_target_xy)), 1e-9)
+                        bu = self.boost_dir_xy / bn0
+                        bt = self._boost_dir_target_xy / bt0
+                        dot_s = max(-1.0, min(1.0, float(bu[0] * bt[0] + bu[1] * bt[1])))
+                        cross_s = float(bu[0] * bt[1] - bu[1] * bt[0])
+                        max_step = radians(18.0) * s.control_dt_s
+                        da_s = max(-max_step, min(max_step, atan2(cross_s, dot_s)))
+                        cs, ss = cos(da_s), sin(da_s)
+                        nx = cs * float(bu[0]) - ss * float(bu[1])
+                        ny = ss * float(bu[0]) + cs * float(bu[1])
+                        nn = max(hypot(nx, ny), 1e-9)
+                        self.boost_dir_xy = np.array([nx / nn, ny / nn], dtype=np.float64)
+                    use_mer_bb = (not self.vehicle.use_v60_core_physics) and (
                         self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                     )
                     b_sq_bb = float(self.boost_dir_xy[0]) ** 2 + float(self.boost_dir_xy[1]) ** 2
@@ -4832,11 +6325,14 @@ class RtlsController3D:
                         if (use_mer_bb and b_sq_bb < 0.999999)
                         else 0.0
                     )
-                    q_des = pointing_dir_to_quat_wxyz(
-                        np.array(
-                            [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), b_z_bb],
-                            dtype=np.float64,
-                        )
+                    bb_dir = np.array(
+                        [float(self.boost_dir_xy[0]), float(self.boost_dir_xy[1]), b_z_bb],
+                        dtype=np.float64,
+                    )
+                    q_des = (
+                        pointing_dir_to_quat_az_wxyz(bb_dir, self.gnc_v2.launch_azimuth_deg)
+                        if self.vehicle.use_v60_core_physics
+                        else pointing_dir_to_quat_wxyz(bb_dir)
                     )
                     _, p_pa, _ = self.forecast_atmo.at(est.pos_enu_m[2])
                     full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
@@ -4875,7 +6371,13 @@ class RtlsController3D:
                             else 2.0
                         )
                         ramp = _smoothstep((bb_el - 0.15) / bb_ramp_dur)
-                        bb_req = lo3 + ramp * max(0.0, s.boostback_throttle_total - lo3)
+                        t_rem_bb = self.boost_end_s - est.time_s
+                        bb_tail_w = (
+                            _smoothstep(max(0.0, min(1.0, t_rem_bb / 0.60)))
+                            if (self.gnc_v2.use_v65_smooth_gnc and t_rem_bb < 0.60)
+                            else 1.0
+                        )
+                        bb_req = lo3 + ramp * bb_tail_w * max(0.0, s.boostback_throttle_total - lo3)
                         throttle = self.vehicle.propulsion.quantize_throttle(
                             min(bb_req, max_bb_t / max(full_t, 1.0)), bb_eng
                         )
@@ -4914,6 +6416,7 @@ class RtlsController3D:
                             if use_mer_bb
                             else (0.0, 0.0, 0.0)
                         ),
+                        roll_rate_damp_only=self.vehicle.use_v60_core_physics,
                     )
                     cmd = ActuatorCommand3D(
                         throttle_cmd=throttle,
@@ -4936,6 +6439,12 @@ class RtlsController3D:
 
         # Phase 4: Ballistic Coast & Grid-Fin Deployment
         if self.phase == "coast":
+            if (
+                self.gnc_v2.use_v65_smooth_gnc
+                and est.vel_enu_m_s[2] < 0.0
+                and est.pos_enu_m[2] < 80_000.0
+            ):
+                self._step_fsw_tps_observer(est, q_pa)
             deploy_fins = est.vel_enu_m_s[2] < 0.0 and est.pos_enu_m[2] <= s.fin_deploy_altitude_m
             if (
                 est.vel_enu_m_s[2] < 0.0
@@ -4958,12 +6467,27 @@ class RtlsController3D:
                         self.cached_unpowered_q_pa = pq
                         self.cached_unpowered_qdot_w_m2 = pqd
                         self.last_peak_q_time_s = est.time_s
+                    any_eo_eb_trig = (
+                        self.gnc_v2.use_v65_smooth_gnc
+                        and self.fdir is not None
+                        and any(self.fdir.engine_failed)
+                    )
+                    q_trig_eff = (
+                        0.85 * s.entry_q_trigger_pa
+                        if (self.gnc_v2.use_v65_smooth_gnc and any_eo_eb_trig)
+                        else s.entry_q_trigger_pa
+                    )
+                    tps_early_trig = self.gnc_v2.use_v65_smooth_gnc and (
+                        self._fsw_base_tps_k > 920.0 or self._fsw_fin_tps_k > 1_050.0
+                    )
                     if (
-                        self.cached_unpowered_q_pa > s.entry_q_trigger_pa
+                        self.cached_unpowered_q_pa > q_trig_eff
                         or self.cached_unpowered_qdot_w_m2 > s.entry_heat_trigger_w_m2
+                        or tps_early_trig
                     ):
                         self.phase = "entry_burn"
                         self.entry_burn_started_s = est.time_s
+                        self._eb_tailoff_active = False
                         if (
                             self.gnc_v2.use_ullage_sequencer
                             and self._fsw_zero_g_coast_s > 1.5
@@ -4977,7 +6501,7 @@ class RtlsController3D:
                     self.glide_started_s = est.time_s
 
             if self.phase == "coast":
-                use_mer_coast = (
+                use_mer_coast = (not self.vehicle.use_v60_core_physics) and (
                     self._asds_mode_active or abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 )
                 coast_target = self._retro_dir(self._air_vel(est), 260.0)
@@ -4986,12 +6510,33 @@ class RtlsController3D:
                     if use_mer_coast
                     else coast_target
                 )
-                q_des = pointing_dir_to_quat_wxyz(coast_dir)
+                q_des = (
+                    pointing_dir_to_quat_az_wxyz(coast_dir, self.gnc_v2.launch_azimuth_deg)
+                    if self.vehicle.use_v60_core_physics
+                    else pointing_dir_to_quat_wxyz(coast_dir)
+                )
                 coast_rlim: float | None = None
                 coast_alim: float | None = None
                 coast_aguard = 3.5
                 coast_roll_rlim: float | None = None
                 coast_om_ff = (0.0, 0.0, 0.0)
+                coast_roll_damp = False
+                coast_roll_alim: float | None = None
+                if self.vehicle.use_v60_core_physics:
+                    in_vac_coast = (q_pa < 150.0) and (
+                        (est.vel_enu_m_s[2] > -20.0)
+                        if self.gnc_v2.use_v65_smooth_gnc
+                        else (est.pos_enu_m[2] > 105_000.0 or est.vel_enu_m_s[2] > -80.0)
+                    )
+                    coast_roll_damp = in_vac_coast
+                    if not in_vac_coast:
+                        coast_roll_rlim = 7.5 if self.gnc_v2.use_v70_ground_vortex_ff else 5.0
+                    if self.gnc_v2.use_v65_smooth_gnc:
+                        coast_aguard = min(coast_aguard, 3.5)
+                    if self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 250.0:
+                        coast_alim = 1.50
+                        coast_aguard = min(coast_aguard, 2.05)
+                        coast_roll_alim = 0.85
                 if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
@@ -5014,6 +6559,8 @@ class RtlsController3D:
                     rcs_deadband_nm=150.0 if q_pa < 100.0 else 0.0,
                     accel_guard_deg_s2=coast_aguard,
                     target_omega_body_rad_s=coast_om_ff,
+                    roll_rate_damp_only=coast_roll_damp,
+                    roll_accel_limit_deg_s2=coast_roll_alim,
                 )
                 cmd = ActuatorCommand3D(
                     gimbal_rad=gim,
@@ -5034,6 +6581,8 @@ class RtlsController3D:
 
         # Phase 5: Entry Burn (Restart #2)
         if self.phase == "entry_burn":
+            if self.gnc_v2.use_v65_smooth_gnc:
+                self._step_fsw_tps_observer(est, q_pa)
             if (
                 self.cached_unpowered_q_pa is None
                 or est.time_s >= self.last_peak_q_time_s + 0.20 - 1e-9
@@ -5063,12 +6612,34 @@ class RtlsController3D:
                     else s.entry_q_cutoff_pa
                 )
             )
-            if (pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2) or est.pos_enu_m[
-                2
-            ] <= 11_000.0:
+            eb_cut_cond = (
+                pq <= eff_entry_q_cutoff and pqd <= s.entry_heat_cutoff_w_m2
+            ) or est.pos_enu_m[2] <= 11_000.0
+            eb_finish_now = False
+            if self.gnc_v2.use_v65_smooth_gnc:
+                if eb_cut_cond and (not self._eb_tailoff_active):
+                    self._eb_tailoff_active = True
+                    self._eb_tailoff_start_s = est.time_s
+                    self._eb_tailoff_thr0 = est.engine_throttle
+                if self._eb_tailoff_active and (
+                    (est.time_s - self._eb_tailoff_start_s) >= 0.50 - 1e-9
+                    or est.pos_enu_m[2] <= 10_000.0
+                ):
+                    eb_finish_now = True
+            else:
+                eb_finish_now = eb_cut_cond
+            if eb_finish_now:
                 self.entry_burn_done = True
                 self.phase = "aero_glide"
                 self.glide_started_s = est.time_s
+                if self.gnc_v2.use_v65_smooth_gnc:
+                    self._glide_alpha_xy_deg[0] = max(
+                        -6.0, min(6.0, float(self._eb_steer_xy_deg[0]))
+                    )
+                    self._glide_alpha_xy_deg[1] = max(
+                        -6.0, min(6.0, float(self._eb_steer_xy_deg[1]))
+                    )
+                    self._eb_tailoff_active = False
             else:
                 v_air = self._air_vel(est)
                 d_ret = self._retro_dir(v_air, 20.0)
@@ -5104,7 +6675,15 @@ class RtlsController3D:
 
                 eb_el = est.time_s - (self.entry_burn_started_s or est.time_s)
                 eb_ramp = _smoothstep(eb_el / 0.85)
-                eb_lim = 9.0 if q_pa < 14_000.0 else (6.0 if q_pa < 24_000.0 else 3.5)
+                eb_lim = (
+                    (
+                        9.0
+                        - 3.0 * _smoothstep((q_pa - 10_000.0) / 6_000.0)
+                        - 2.5 * _smoothstep((q_pa - 20_000.0) / 6_000.0)
+                    )
+                    if self.gnc_v2.use_v65_smooth_gnc
+                    else (9.0 if q_pa < 14_000.0 else (6.0 if q_pa < 24_000.0 else 3.5))
+                )
                 non_east_eb = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
@@ -5134,13 +6713,34 @@ class RtlsController3D:
                     eb_lim_v2 = (
                         min(
                             eb_lim,
-                            9.0
-                            - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0)
-                            - 4.8 * _smoothstep((q_pa - 19_000.0) / 5_000.0),
+                            (
+                                9.0
+                                - 3.0 * _smoothstep((q_pa - 8_000.0) / 5_000.0)
+                                - 4.5 * _smoothstep((q_pa - 13_000.0) / 6_000.0)
+                            )
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else (
+                                9.0
+                                - 3.0 * _smoothstep((q_pa - 8_000.0) / 6_000.0)
+                                - 4.8 * _smoothstep((q_pa - 19_000.0) / 5_000.0)
+                            ),
                         )
                         if self._asds_mode_active
-                        else min(eb_lim, 6.0)
+                        else min(
+                            eb_lim,
+                            (6.0 - 4.8 * _smoothstep((q_pa - 6_000.0) / 7_000.0))
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else 6.0,
+                        )
                     )
+                    if (
+                        self.gnc_v2.use_v70_ground_vortex_ff
+                        and (not self._asds_mode_active)
+                        and est.gps_blackout
+                    ):
+                        eb_lim_v2 = min(
+                            eb_lim_v2, 3.0 - 1.8 * _smoothstep((q_pa - 4_000.0) / 4_000.0)
+                        )
                     q_taper = (
                         _smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5_500.0)
                         if self._asds_mode_active
@@ -5167,7 +6767,11 @@ class RtlsController3D:
                         0.0,
                     ]
                 )
-                q_des = pointing_dir_to_quat_wxyz(d_des)
+                q_des = (
+                    pointing_dir_to_quat_az_wxyz(d_des, self.gnc_v2.launch_azimuth_deg)
+                    if self.vehicle.use_v60_core_physics
+                    else pointing_dir_to_quat_wxyz(d_des)
+                )
 
                 _, p_pa, _ = self.forecast_atmo.at(est.pos_enu_m[2])
                 full_t, _ = compute_engine_thrust_3d(1.0, p_pa, self.vehicle)
@@ -5212,9 +6816,14 @@ class RtlsController3D:
                     self._ullage_remaining_s = max(0.0, self._ullage_remaining_s - s.control_dt_s)
                 else:
                     lo_eb = self.vehicle.propulsion.throttle_bounds(eb_eng)[0]
-                    throttle = self.vehicle.propulsion.quantize_throttle(
-                        lo_eb + eb_ramp * max(0.0, raw_thr - lo_eb), eb_eng
-                    )
+                    thr_eb_req = lo_eb + eb_ramp * max(0.0, raw_thr - lo_eb)
+                    if self.gnc_v2.use_v65_smooth_gnc and self._eb_tailoff_active:
+                        w_tail_eb = _smoothstep(
+                            max(0.0, min(1.0, (est.time_s - self._eb_tailoff_start_s) / 0.50))
+                        )
+                        t0_eb = max(lo_eb, min(thr_eb_req, self._eb_tailoff_thr0))
+                        thr_eb_req = t0_eb + (lo_eb - t0_eb) * w_tail_eb
+                    throttle = self.vehicle.propulsion.quantize_throttle(thr_eb_req, eb_eng)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
@@ -5223,7 +6832,15 @@ class RtlsController3D:
                     accel_limit_deg_s2=1.6,
                     allow_fin=True,
                     accel_guard_deg_s2=(
-                        (1.80 if (self._asds_mode_active and eb_el < 1.5) else 2.2)
+                        (
+                            1.80
+                            if (self._asds_mode_active and eb_el < 1.5)
+                            else (
+                                (2.2 - 0.65 * _smoothstep((q_pa - 16_000.0) / 9_000.0))
+                                if self.gnc_v2.use_v70_ground_vortex_ff
+                                else 2.2
+                            )
+                        )
                         if self.gnc_v2.use_structural_filter
                         else 3.5
                     ),
@@ -5270,8 +6887,32 @@ class RtlsController3D:
                         dt=0.20,
                         use_nav_bias=True,
                     )
+                    if self.gnc_v2.use_v65_smooth_gnc:
+                        dt_gi = est.time_s - self.last_iip_time_s
+                        if self._has_glide_iip_prev and 0.05 <= dt_gi <= 1.5:
+                            rvx_g = max(
+                                -120.0, min(120.0, (xi - self._glide_iip_prev_xy[0]) / dt_gi)
+                            )
+                            rvy_g = max(
+                                -120.0, min(120.0, (yi - self._glide_iip_prev_xy[1]) / dt_gi)
+                            )
+                            a_gv = 1.0 - exp(-dt_gi / 0.35)
+                            self._glide_iip_vel_xy[0] += a_gv * (rvx_g - self._glide_iip_vel_xy[0])
+                            self._glide_iip_vel_xy[1] += a_gv * (rvy_g - self._glide_iip_vel_xy[1])
+                        else:
+                            self._glide_iip_vel_xy = [0.0, 0.0]
+                        self._glide_iip_prev_xy = [xi, yi]
+                        self._has_glide_iip_prev = True
                     self.cached_iip_xy_m = (xi, yi)
                     self.last_iip_time_s = est.time_s
+                if self.gnc_v2.use_v65_smooth_gnc and self._has_glide_iip_prev:
+                    dt_ex = max(0.0, min(s.glide_iip_period_s, est.time_s - self.last_iip_time_s))
+                    iip_eff_xy = (
+                        self.cached_iip_xy_m[0] + 0.65 * self._glide_iip_vel_xy[0] * dt_ex,
+                        self.cached_iip_xy_m[1] + 0.65 * self._glide_iip_vel_xy[1] * dt_ex,
+                    )
+                else:
+                    iip_eff_xy = self.cached_iip_xy_m
 
                 v_air = self._air_vel(est)
                 d_ret = self._retro_dir(v_air, 20.0)
@@ -5419,7 +7060,11 @@ class RtlsController3D:
                             q_cap = max(0.0, q_cap * (1.0 - 0.96 * w_trans_gl))
                             if h < 5_500.0 and q_pa < 9_500.0:
                                 q_cap = max(q_cap, min(hi_z_cap, 4.6))
-                        if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0:
+                        if abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0 or (
+                            self.gnc_v2.use_v70_ground_vortex_ff
+                            and (not has_fj_gl)
+                            and (not est.gps_blackout)
+                        ):
                             iip_err_gl = hypot(self.cached_iip_xy_m[0], self.cached_iip_xy_m[1])
                             divert_boost = (
                                 2.8
@@ -5471,7 +7116,12 @@ class RtlsController3D:
                     if self._asds_mode_active
                     else np.zeros(2, dtype=np.float64)
                 )
-                if est.pos_enu_m[2] < 14_000.0:
+                w_wl_gl = (
+                    1.0 - _smoothstep((est.pos_enu_m[2] - 12_000.0) / 4_000.0)
+                    if self.gnc_v2.use_v65_smooth_gnc
+                    else (1.0 if est.pos_enu_m[2] < 14_000.0 else 0.0)
+                )
+                if w_wl_gl > 1e-6:
                     dense_w = max(0.0, min(1.3, (self.cached_drag_scale - 0.85) / 0.15))
                     w_gnd = self.forecast_wind.at(150.0, est.time_s)
                     w_mid = self.forecast_wind.at(2_000.0, est.time_s)
@@ -5487,7 +7137,7 @@ class RtlsController3D:
                         if sign_ok:
                             w_low = 0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i]
                             w_lead_k = -3.6 if self.vehicle.use_v43_hoverslam_sep else -4.5
-                            glide_target_xy[ax_i] += max(
+                            glide_target_xy[ax_i] += w_wl_gl * max(
                                 -55.0, min(55.0, w_lead_k * w_low * dense_w)
                             )
 
@@ -5497,15 +7147,28 @@ class RtlsController3D:
                 gl_ramp = _smoothstep(
                     (est.time_s - (self.glide_started_s or est.time_s)) / gl_ramp_dur
                 )
-                iip_vec = np.array(self.cached_iip_xy_m, dtype=np.float64) - glide_target_xy
+                iip_vec = np.array(iip_eff_xy, dtype=np.float64) - glide_target_xy
                 raw_a_xy = (
                     np.zeros(2, dtype=np.float64)
                     if m_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
                     else k_gl * iip_vec * gl_ramp
                 )
                 a_nrm = float(np.linalg.norm(raw_a_xy))
-                if a_nrm > max_a and a_nrm > 1e-9:
-                    raw_a_xy *= max_a / a_nrm
+                max_a_eff = (
+                    min(max_a, 10.0)
+                    if (
+                        self.vehicle.use_v60_core_physics
+                        and self._fdir_status is not None
+                        and self._fdir_status.fdir_state == "MULTI_FAULT"
+                    )
+                    else max_a
+                )
+                nav_degraded_gl = bool(self.gnc_v2.use_v70_ground_vortex_ff and est.gps_blackout)
+                if nav_degraded_gl:
+                    deg_cap_gl = 4.2 - 1.8 * _smoothstep((q_pa - 5_000.0) / 5_000.0)
+                    max_a_eff = min(max_a_eff, deg_cap_gl)
+                if a_nrm > max_a_eff and a_nrm > 1e-9:
+                    raw_a_xy *= max_a_eff / a_nrm
                 # M3 Fin-Jam AoA Corridor Shift (CDR §3.4): keep jammed fin well inside
                 # hinge limit while capping high-q body AoA (<= 4.5 deg at q >= 16 kPa -> 9.5 deg
                 # at low q) so the single healthy fin on the jammed axis NEVER hits +/-20 deg stop!
@@ -5548,8 +7211,31 @@ class RtlsController3D:
                 # Construct 3D target pointing vector by tilting retrograde axis in ENU X/Y
                 a_x_r = radians(float(self._glide_alpha_xy_deg[0]))
                 a_y_r = radians(float(self._glide_alpha_xy_deg[1]))
-                d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
-                q_des = pointing_dir_to_quat_wxyz(d_des)
+                if self.gnc_v2.use_v65_smooth_gnc:
+                    a_mag_s2 = hypot(a_x_r, a_y_r)
+                    if a_mag_s2 > 1e-9:
+                        ex_t = np.array(
+                            [
+                                1.0 - float(d_ret[0]) * float(d_ret[0]),
+                                -float(d_ret[1]) * float(d_ret[0]),
+                                -float(d_ret[2]) * float(d_ret[0]),
+                            ],
+                            dtype=np.float64,
+                        )
+                        ex_t /= max(float(np.linalg.norm(ex_t)), 1e-9)
+                        ey_t = np.cross(d_ret, ex_t)
+                        ey_t /= max(float(np.linalg.norm(ey_t)), 1e-9)
+                        u_tan = (a_x_r * ex_t + a_y_r * ey_t) / a_mag_s2
+                        d_des = cos(a_mag_s2) * d_ret + sin(a_mag_s2) * u_tan
+                    else:
+                        d_des = d_ret.copy()
+                else:
+                    d_des = d_ret + np.array([a_x_r, a_y_r, 0.0], dtype=np.float64)
+                q_des = (
+                    pointing_dir_to_quat_az_wxyz(d_des, self.gnc_v2.launch_azimuth_deg)
+                    if self.vehicle.use_v60_core_physics
+                    else pointing_dir_to_quat_wxyz(d_des)
+                )
 
                 deploy_fins_gl = (
                     True
@@ -5705,6 +7391,16 @@ class RtlsController3D:
                     )
                     gl_acc_lim = max(0.38, gl_acc_lim - q_shave_a)
                     gl_acc_guard = max(0.62, gl_acc_guard - q_shave_a)
+                if (
+                    self.gnc_v2.use_v65_smooth_gnc
+                    and (not has_fj_gl)
+                    and est.engine_throttle > 0.005
+                ):
+                    gl_acc_lim = min(gl_acc_lim, 0.90)
+                    gl_acc_guard = min(gl_acc_guard, 1.10)
+                if nav_degraded_gl and (not has_fj_gl):
+                    gl_acc_lim = min(gl_acc_lim, 1.25)
+                    gl_acc_guard = min(gl_acc_guard, 1.75)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,

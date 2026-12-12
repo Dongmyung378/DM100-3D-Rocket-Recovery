@@ -59,6 +59,12 @@ struct Allocation3DInputCpp {
     bool has_fin_jam_elapsed{false};
     double fin_jam_elapsed_s{0.0};
     double vb_gimbal_max_step_deg{1.6};
+    // v6.5.0 L9.3 unified 3x4 Fin Box QP, PWM-aware RCS modulator & outer diff-throttling
+    bool use_v65_allocator{false};
+    bool has_engine_mask_7{false};
+    std::array<bool, 7> engine_mask_7{false, false, false, false, false, false, false};
+    double base_throttle_total{0.0};
+    double single_engine_full_thrust_n{0.0};
 };
 
 struct Allocation3DOutputCpp {
@@ -66,6 +72,9 @@ struct Allocation3DOutputCpp {
     Vec3 rcs_torque_body_nm{0.0, 0.0, 0.0};
     Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
     Vec3 allocated_torque_body_nm{0.0, 0.0, 0.0};
+    bool has_engine_throttles_7{false};
+    std::array<double, 7> engine_throttles_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    Vec3 diff_throttle_torque_nm{0.0, 0.0, 0.0};
 };
 
 class PriorityControlAllocator3DCpp {
@@ -73,11 +82,15 @@ public:
     abi::VehicleConfigCpp vehicle{};
     double gim_lim_{0.0};
     double fin_lim_{0.0};
+    mutable Vec3 rcs_sd_err_nm_{0.0, 0.0, 0.0};
+    mutable std::array<bool, 3> rcs_hi_bank_{false, false, false};
 
     void init(const abi::VehicleConfigCpp& v) noexcept {
         vehicle = v;
         gim_lim_ = deg2rad(v.gimbal_limit_deg);
         fin_lim_ = deg2rad(v.fin_deflection_limit_deg);
+        rcs_sd_err_nm_ = {0.0, 0.0, 0.0};
+        rcs_hi_bank_ = {false, false, false};
     }
 
     [[nodiscard]] std::pair<double, double> per_fin_bounds(
@@ -366,7 +379,105 @@ public:
                 eff_pitch = 2.0 * az * f_gain;
                 eff_roll = 4.0 * rc * f_gain;
             }
-            if (inp.allow_fin_allocation) {
+            if (inp.use_v65_allocator) {
+                // L9.3: Unified always-ON zero-heap 3x4 Fin Box QP with 10x roll priority,
+                // hinge/thermal stiffness weighting, and rate-slew protection (zero roll kick!)
+                const std::array<std::pair<double, double>, 4> base_b4{{
+                    {lo_y, hi_y}, {lo_y, hi_y}, {lo_x, hi_x}, {lo_x, hi_x},
+                }};
+                const Vec4 feather_4 = inp.has_fin_ref
+                                           ? Vec4{clamp_val(ay_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ay_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ax_ret, -fin_lim_, fin_lim_),
+                                                  clamp_val(ax_ret, -fin_lim_, fin_lim_)}
+                                           : Vec4{ay_ret, ay_ret, ax_ret, ax_ret};
+                const Vec4 u_ref = inp.has_fin_ref ? inp.fin_ref_deflection_rad : feather_4;
+                const Vec3 t_ref = inp.has_fin_ref ? inp.fin_ref_torque_body_nm
+                                                   : (tau0 + mul_bfin(u_ref));
+                const Vec3 rhs_tau = req_guarded - t_ref;
+                const Vec3 inv_i{
+                    1.0 / std::max(i_vec[0], 1.0),
+                    1.0 / std::max(i_vec[1], 1.0),
+                    1.0 / std::max(i_vec[2], 1.0),
+                };
+                const Vec3 w_vec = inp.allow_fin_allocation
+                                       ? Vec3{inv_i[0], inv_i[1], 10.0 * inv_i[2]}
+                                       : Vec3{0.05 * inv_i[0], 0.05 * inv_i[1], 10.0 * inv_i[2]};
+                const double q_therm_w =
+                    1.0 + 0.50 * clamp_val(inp.dynamic_pressure_pa / 25'000.0, 0.0, 1.5);
+                const double reg_scale = (inp.allow_fin_allocation ? 2e-5 : 1e-3) * q_therm_w;
+
+                const double slew_step =
+                    2.5 * deg2rad(vehicle.fin_deflection_rate_deg_s) * inp.control_dt_s;
+                double wb[3][4]{};
+                double max_wb = 0.0;
+                double u_lo[4]{}, u_hi[4]{}, u_feath[4]{};
+                for (int j = 0; j < 4; ++j) {
+                    double lj = base_b4[static_cast<std::size_t>(j)].first;
+                    double hj = base_b4[static_cast<std::size_t>(j)].second;
+                    if (inp.allow_fin_allocation && inp.has_nominal_fin_deflection) {
+                        const double cur_j = inp.nominal_fin_deflection_rad[static_cast<std::size_t>(j)];
+                        const double sl_lo = cur_j - slew_step;
+                        const double sl_hi = cur_j + slew_step;
+                        if (sl_lo <= hj && sl_hi >= lj) {
+                            lj = std::max(lj, sl_lo);
+                            hj = std::min(hj, sl_hi);
+                        }
+                    } else if (!inp.allow_fin_allocation) {
+                        const double f4 = feather_4[static_cast<std::size_t>(j)];
+                        const double cap_r = deg2rad(4.0);
+                        lj = std::max(lj, f4 - cap_r);
+                        hj = std::min(hj, f4 + cap_r);
+                        if (inp.has_fin_ref && inp.has_nominal_fin_deflection) {
+                            const double cur_j =
+                                inp.nominal_fin_deflection_rad[static_cast<std::size_t>(j)];
+                            const double sl_lo = cur_j - slew_step;
+                            const double sl_hi = cur_j + slew_step;
+                            if (sl_lo <= hj && sl_hi >= lj) {
+                                lj = std::max(lj, sl_lo);
+                                hj = std::min(hj, sl_hi);
+                            }
+                        }
+                        if (lj > hj) {
+                            const double m_j = clamp_val(f4, base_b4[static_cast<std::size_t>(j)].first,
+                                                         base_b4[static_cast<std::size_t>(j)].second);
+                            lj = m_j;
+                            hj = m_j;
+                        }
+                    }
+                    u_lo[j] = lj - u_ref[static_cast<std::size_t>(j)];
+                    u_hi[j] = hj - u_ref[static_cast<std::size_t>(j)];
+                    u_feath[j] = feather_4[static_cast<std::size_t>(j)] - u_ref[static_cast<std::size_t>(j)];
+                    for (int r = 0; r < 3; ++r) {
+                        const double val = b_fin[static_cast<std::size_t>(r * 4 + j)] * w_vec[static_cast<std::size_t>(r)];
+                        wb[r][j] = val;
+                        max_wb = std::max(max_wb, std::abs(val));
+                    }
+                }
+                const double reg_w = reg_scale * std::max(max_wb * max_wb, 1e-12);
+                double h_mat[16]{};
+                double g_vec[4]{};
+                const Vec3 w_rhs{w_vec[0] * rhs_tau[0], w_vec[1] * rhs_tau[1], w_vec[2] * rhs_tau[2]};
+                for (int r = 0; r < 4; ++r) {
+                    double gv = reg_w * u_feath[r];
+                    for (int ax = 0; ax < 3; ++ax) gv += wb[ax][r] * w_rhs[static_cast<std::size_t>(ax)];
+                    g_vec[r] = gv;
+                    for (int c = 0; c < 4; ++c) {
+                        double hv = (r == c) ? reg_w : 0.0;
+                        for (int ax = 0; ax < 3; ++ax) hv += wb[ax][r] * wb[ax][c];
+                        h_mat[r * 4 + c] = hv;
+                    }
+                }
+                double u_sol4[4]{};
+                solve_small_box_qp_stack(h_mat, g_vec, u_lo, u_hi, 4, u_sol4);
+                fin_cmd = {
+                    u_ref[0] + u_sol4[0],
+                    u_ref[1] + u_sol4[1],
+                    u_ref[2] + u_sol4[2],
+                    u_ref[3] + u_sol4[3],
+                };
+                fin_tau = t_ref + mul_bfin(fin_cmd - u_ref);
+            } else if (inp.allow_fin_allocation) {
                 double d_roll = (std::abs(eff_roll) > 1e-6)
                                     ? ((req_guarded[2] - tau0[2]) / eff_roll)
                                     : 0.0;
@@ -393,7 +504,9 @@ public:
                     clamp_val(ax_ret + d_roll, lo_x, hi_x),
                 };
             }
-            fin_tau = tau0 + mul_bfin(fin_cmd);
+            if (!inp.use_v65_allocator) {
+                fin_tau = tau0 + mul_bfin(fin_cmd);
+            }
             fin_tau_for_rcs = fin_tau;
             if (inp.allow_fin_allocation && inp.has_nominal_fin_deflection) {
                 const double f_rate = deg2rad(vehicle.fin_deflection_rate_deg_s);
@@ -405,13 +518,110 @@ public:
                     const double u_c = inp.nominal_fin_deflection_rad[j];
                     u_mid[j] = u_c + clamp_val((fin_cmd[j] - u_c) * alpha_mid, -max_step_mid, max_step_mid);
                 }
-                fin_tau_for_rcs[2] =
-                    tau0[2] + b_fin[8] * u_mid[0] + b_fin[9] * u_mid[1] +
-                    b_fin[10] * u_mid[2] + b_fin[11] * u_mid[3];
+                if (inp.use_v65_allocator && inp.has_fin_ref) {
+                    const Vec4 du_mid = u_mid - inp.fin_ref_deflection_rad;
+                    fin_tau_for_rcs[2] =
+                        inp.fin_ref_torque_body_nm[2] + b_fin[8] * du_mid[0] + b_fin[9] * du_mid[1] +
+                        b_fin[10] * du_mid[2] + b_fin[11] * du_mid[3];
+                } else {
+                    fin_tau_for_rcs[2] =
+                        tau0[2] + b_fin[8] * u_mid[0] + b_fin[9] * u_mid[1] +
+                        b_fin[10] * u_mid[2] + b_fin[11] * u_mid[3];
+                }
             }
         }
 
-        const Vec3 res_after_fin = req_guarded - fin_tau;
+        Vec3 res_after_fin = req_guarded - fin_tau;
+
+        // --- Stage 1.5 (L9.3): Active Outer-Engine Differential Throttling ---
+        bool has_diff_thr_7 = false;
+        std::array<double, 7> diff_thr_7{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        Vec3 diff_tau{0.0, 0.0, 0.0};
+        if (inp.use_v65_allocator && inp.has_engine_mask_7 && (!inp.has_thrust_tilt_cmd) &&
+            inp.base_throttle_total > 1e-3 && inp.single_engine_full_thrust_n > 1.0) {
+            int n_on = 0;
+            double x_mean = 0.0, y_mean = 0.0;
+            for (std::size_t i = 0; i < 7; ++i) {
+                if (inp.engine_mask_7[i]) {
+                    ++n_on;
+                    x_mean += abi::kEngineNozzleXyM[i][0];
+                    y_mean += abi::kEngineNozzleXyM[i][1];
+                }
+            }
+            if (n_on >= 3) {
+                x_mean /= static_cast<double>(n_on);
+                y_mean /= static_cast<double>(n_on);
+                const double eta_min = vehicle.single_engine_min_throttle;
+                const double eta0 = clamp_val(
+                    inp.base_throttle_total * (7.0 / static_cast<double>(n_on)), eta_min, 1.0
+                );
+                const double max_d_eta =
+                    std::min({0.12, std::max(0.0, eta0 - eta_min), std::max(0.0, 1.0 - eta0)});
+                const double f1 = inp.single_engine_full_thrust_n;
+                // Compute 2x2 centered Gram matrix: tau_x = sum (y_i - ym)*f1*d_i, tau_y = -sum (x_i - xm)*f1*d_i
+                double g00 = 0.0, g01 = 0.0, g11 = 0.0;
+                for (std::size_t i = 0; i < 7; ++i) {
+                    if (!inp.engine_mask_7[i]) continue;
+                    const double cx = abi::kEngineNozzleXyM[i][0] - x_mean;
+                    const double cy = abi::kEngineNozzleXyM[i][1] - y_mean;
+                    const double bx = cy * f1;
+                    const double by = -cx * f1;
+                    g00 += bx * bx;
+                    g01 += bx * by;
+                    g11 += by * by;
+                }
+                const double det_g = g00 * g11 - g01 * g01;
+                if (max_d_eta > 1e-4 && det_g > 1e-6) {
+                    // Allocate 20% nominal torque relief + 100% of torque exceeding 75% TVC authority
+                    const double tvc_cap = t_lev * std::sin(gim_lim_);
+                    const double r_xy_nrm = std::hypot(res_after_fin[0], res_after_fin[1]);
+                    double share = 0.20;
+                    if (tvc_cap > 1.0 && r_xy_nrm > 0.75 * tvc_cap) {
+                        const double excess = (r_xy_nrm - 0.75 * tvc_cap) / std::max(r_xy_nrm, 1.0);
+                        share = std::min(1.0, share + excess);
+                    }
+                    const double tx_des = share * res_after_fin[0];
+                    const double ty_des = share * res_after_fin[1];
+                    const double inv_dg = 1.0 / det_g;
+                    const double lam0 = (g11 * tx_des - g01 * ty_des) * inv_dg;
+                    const double lam1 = (-g01 * tx_des + g00 * ty_des) * inv_dg;
+
+                    std::array<double, 7> d_eta{};
+                    double max_abs_d = 0.0;
+                    for (std::size_t i = 0; i < 7; ++i) {
+                        if (!inp.engine_mask_7[i]) continue;
+                        const double cx = abi::kEngineNozzleXyM[i][0] - x_mean;
+                        const double cy = abi::kEngineNozzleXyM[i][1] - y_mean;
+                        const double di = f1 * (cy * lam0 - cx * lam1);
+                        d_eta[i] = di;
+                        if (std::abs(di) > max_abs_d) max_abs_d = std::abs(di);
+                    }
+                    const double sc_d =
+                        (max_abs_d > max_d_eta && max_abs_d > 1e-12) ? (max_d_eta / max_abs_d) : 1.0;
+                    double mean_d = 0.0;
+                    for (std::size_t i = 0; i < 7; ++i) {
+                        if (!inp.engine_mask_7[i]) continue;
+                        d_eta[i] *= sc_d;
+                        mean_d += d_eta[i];
+                    }
+                    mean_d /= static_cast<double>(n_on);
+                    for (std::size_t i = 0; i < 7; ++i) {
+                        if (!inp.engine_mask_7[i]) {
+                            diff_thr_7[i] = 0.0;
+                            continue;
+                        }
+                        d_eta[i] -= mean_d;
+                        const double eta_i = clamp_val(eta0 + d_eta[i], eta_min, 1.0);
+                        diff_thr_7[i] = eta_i;
+                        const double act_d = eta_i - eta0;
+                        diff_tau[0] += abi::kEngineNozzleXyM[i][1] * f1 * act_d;
+                        diff_tau[1] += -abi::kEngineNozzleXyM[i][0] * f1 * act_d;
+                    }
+                    has_diff_thr_7 = true;
+                    res_after_fin = res_after_fin - diff_tau;
+                }
+            }
+        }
 
         // --- Stage 2: 2-Axis Conical TVC Gimbal ---
         double gim_y = 0.0, gim_x = 0.0;
@@ -499,7 +709,7 @@ public:
                                  (inp.sizing_thrust_n <= 1.0 && t_cur > 1.0) ||
                                  (inp.sizing_thrust_n > 1.0 && t_cur < 0.85 * inp.sizing_thrust_n);
             const Vec3 eff_tvc = use_mid ? tvc_tau_mid : tvc_tau;
-            const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc);
+            const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + diff_tau + eff_tvc);
             const double eff_rcs_xy =
                 vehicle.use_v50_full_thermo_tvc
                     ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
@@ -530,18 +740,74 @@ public:
                     }
                 }
                 const double g_tau_i = i_vec[ax_i] * guard_rad_s2;
-                const double sup = fin_tau_for_rcs[ax_i] + eff_tvc[ax_i];
-                const double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
-                const double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
+                const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
+                double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
+                double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
+                if (inp.use_v65_allocator && ax_i == 2 && (!has_jam)) {
+                    // Prevent roll RCS lag-relief from stacking on top of incoming end-of-step fin torque
+                    const double sup_end = fin_tau[2] + diff_tau[2] + eff_tvc[2];
+                    lo = std::max(lo, -g_tau_i - bg[2] - sup_end);
+                    hi = std::min(hi, g_tau_i - bg[2] - sup_end);
+                }
                 rcs_cmd[ax_i] = (lo > hi)
                                     ? clamp_val(-bg[ax_i] - sup, -lims[ax_i], lims[ax_i])
                                     : clamp_val(val, lo, hi);
             }
 
+            if (inp.use_v65_allocator) {
+                // L9.3: PWM-aware dual-bank hysteresis + Sigma-Delta sub-MIB modulator
+                // Aligned to plant low-bank thresholds (12 kN-m XY / 2.4 kN-m v6.0 or 1.5 kN-m legacy roll)
+                const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
+                const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
+                const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double vac_bg_lim = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
+                const bool low_bank_roll_ok =
+                    ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
+                    (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
+                    (!has_jam) && std::abs(bg[2]) < vac_bg_lim;
+                for (int ax_i = 0; ax_i < 3; ++ax_i) {
+                    const auto ai = static_cast<std::size_t>(ax_i);
+                    const double b_lo = (ax_i < 2) ? 12'000.0 : roll_lo;
+                    const double h_up = (ax_i < 2) ? 12'800.0 : roll_up;
+                    const double h_dn = (ax_i < 2) ? 10'800.0 : roll_dn;
+                    const double mib = (ax_i < 2) ? 600.0 : 120.0;
+                    double u_r = rcs_cmd[ai];
+                    const double au_r = std::abs(u_r);
+                    if (rcs_hi_bank_[ai]) {
+                        if (au_r < h_dn) rcs_hi_bank_[ai] = false;
+                    } else {
+                        if (au_r > h_up) {
+                            rcs_hi_bank_[ai] = true;
+                        } else if (au_r > b_lo) {
+                            u_r = (u_r >= 0.0) ? b_lo : -b_lo;
+                        }
+                    }
+                    if (std::abs(u_r) < mib && !(has_jam && active_fin_slew)) {
+                        const double acc =
+                            clamp_val(rcs_sd_err_nm_[ai] + u_r, -1.5 * mib, 1.5 * mib);
+                        if (std::abs(acc) >= mib) {
+                            const double pulse = (acc >= 0.0) ? mib : -mib;
+                            u_r = pulse;
+                            rcs_sd_err_nm_[ai] = acc - pulse;
+                        } else {
+                            u_r = 0.0;
+                            rcs_sd_err_nm_[ai] = 0.92 * acc;
+                        }
+                    } else {
+                        rcs_sd_err_nm_[ai] *= 0.50;
+                    }
+                    if (ax_i == 2 && low_bank_roll_ok) {
+                        u_r = clamp_val(u_r, -vac_roll_cap, vac_roll_cap);
+                    }
+                    rcs_cmd[ai] = clamp_val(u_r, -lims[ai], lims[ai]);
+                }
+            }
+
             const Vec3 tot_acc{
-                (bg[0] + fin_tau_for_rcs[0] + eff_tvc[0] + rcs_cmd[0]) / i_vec[0],
-                (bg[1] + fin_tau_for_rcs[1] + eff_tvc[1] + rcs_cmd[1]) / i_vec[1],
-                (bg[2] + fin_tau_for_rcs[2] + eff_tvc[2] + rcs_cmd[2]) / i_vec[2],
+                (bg[0] + fin_tau_for_rcs[0] + diff_tau[0] + eff_tvc[0] + rcs_cmd[0]) / i_vec[0],
+                (bg[1] + fin_tau_for_rcs[1] + diff_tau[1] + eff_tvc[1] + rcs_cmd[1]) / i_vec[1],
+                (bg[2] + fin_tau_for_rcs[2] + diff_tau[2] + eff_tvc[2] + rcs_cmd[2]) / i_vec[2],
             };
             const double tot_acc_norm = norm3(tot_acc);
             if (tot_acc_norm > guard_rad_s2 && tot_acc_norm > 1e-12) {
@@ -549,20 +815,30 @@ public:
                 const int max_ax = (has_jam && std::abs(tot_acc[2]) <= guard_rad_s2) ? 2 : 3;
                 for (int ax_i = 0; ax_i < max_ax; ++ax_i) {
                     const double des_tot_i = tot_acc[ax_i] * sc_a * i_vec[ax_i];
-                    const double rcs_s = des_tot_i - (bg[ax_i] + fin_tau_for_rcs[ax_i] + eff_tvc[ax_i]);
+                    const double rcs_s =
+                        des_tot_i - (bg[ax_i] + fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i]);
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
+            if (inp.use_v65_allocator &&
+                ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
+                (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
+                (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {
+                rcs_cmd[2] = clamp_val(rcs_cmd[2], -vac_roll_cap_end, vac_roll_cap_end);
+            }
         }
 
-        const Vec3 alloc_tau = fin_tau + tvc_tau + rcs_cmd;
-        return {{gim_y, gim_x}, rcs_cmd, fin_cmd, alloc_tau};
+        const Vec3 alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd;
+        return {{gim_y, gim_x}, rcs_cmd, fin_cmd, alloc_tau, has_diff_thr_7, diff_thr_7, diff_tau};
     }
 
 private:
     static void solve_small_box_qp_stack(
         const double* H, const double* g, const double* lo, const double* hi, int m, double* out
     ) noexcept {
+        if (m <= 0 || m > 4) return;
         auto eval_obj = [&](const double* u) noexcept -> double {
             double quad = 0.0;
             double lin = 0.0;
@@ -575,7 +851,7 @@ private:
             return 0.5 * quad - lin;
         };
 
-        double u_unc[3]{};
+        double u_unc[4]{};
         if (gnc::solve_small_sys(H, g, m, u_unc)) {
             bool ok = true;
             for (int i = 0; i < m; ++i) {
@@ -590,7 +866,7 @@ private:
             }
         }
 
-        double best_u[3]{};
+        double best_u[4]{};
         for (int i = 0; i < m; ++i) best_u[i] = clamp_val(0.0, lo[i], hi[i]);
         double best_obj = eval_obj(best_u);
 
@@ -599,9 +875,9 @@ private:
 
         for (int code = 0; code < n_states; ++code) {
             int c = code;
-            double u_cand[3]{};
-            int free_i[3]{};
-            int fixed_i[3]{};
+            double u_cand[4]{};
+            int free_i[4]{};
+            int fixed_i[4]{};
             int nf = 0, nx = 0;
             for (int k = 0; k < m; ++k) {
                 const int st = c % 3;
@@ -617,8 +893,8 @@ private:
                 }
             }
             if (nf > 0) {
-                double h_ff[9]{};
-                double rhs[3]{};
+                double h_ff[16]{};
+                double rhs[4]{};
                 for (int r = 0; r < nf; ++r) {
                     const int ri = free_i[r];
                     double val = g[ri];
@@ -630,7 +906,7 @@ private:
                         h_ff[r * nf + col] = H[ri * m + free_i[col]];
                     }
                 }
-                double u_ff[3]{};
+                double u_ff[4]{};
                 if (!gnc::solve_small_sys(h_ff, rhs, nf, u_ff)) continue;
                 bool feas = true;
                 for (int r = 0; r < nf; ++r) {

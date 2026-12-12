@@ -17,11 +17,15 @@
 #include "dm100/abi/wire_types.hpp"
 #include "dm100/asds_wave.hpp"
 #include "dm100/atmosphere_wind.hpp"
+#include "dm100/flex_3d.hpp"
+#include "dm100/physics/barge_cummins_6dof.hpp"
 #include "dm100/fsw/fsw_allocator.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/rt_host_os.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+#include "dm100/gnc/gfold_mpc_admm.hpp"
 #include "dm100/plant/episode_runner.hpp"
 #include "dm100/plant/mujoco_c_bridge.hpp"
 #include "dm100/plant/plant_physics_v2.hpp"
@@ -153,6 +157,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.upper_plume_impingement_enabled = nb::cast<bool>(up.attr("stage2_plume_impingement_enabled"));
     v.use_v43_hoverslam_sep = nb::cast<bool>(v_obj.attr("use_v43_hoverslam_sep"));
     v.use_v50_full_thermo_tvc = nb::cast<bool>(v_obj.attr("use_v50_full_thermo_tvc"));
+    v.use_v60_core_physics = nb::cast<bool>(v_obj.attr("use_v60_core_physics"));
 
     nb::object eng = v_obj.attr("propulsion");
     v.total_engines = nb::cast<int>(eng.attr("engine_count"));
@@ -220,6 +225,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.ascent_separation_tolerance_m = nb::cast<double>(ag.attr("separation_tolerance_m"));
     v.ascent_separation_min_main_propellant_kg =
         nb::cast<double>(ag.attr("separation_min_main_propellant_kg"));
+    v.ascent_separation_min_speed_m_s = nb::cast<double>(ag.attr("separation_min_speed_m_s"));
 
     if (!dtg_override.is_none()) {
         v.dual_tank_geom = extract_dual_tank_geom(dtg_override);
@@ -282,29 +288,39 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_chopstick_catch = nb::cast<bool>(gv2_obj.attr("use_chopstick_catch"));
     g.chopstick_rail_height_m = nb::cast<double>(gv2_obj.attr("chopstick_rail_height_m"));
     g.chopstick_pin_station_m = nb::cast<double>(gv2_obj.attr("chopstick_pin_station_m"));
+    g.use_native_cpp_mpc = nb::cast<bool>(gv2_obj.attr("use_native_cpp_mpc"));
+    g.use_3rate_avionics = nb::cast<bool>(gv2_obj.attr("use_3rate_avionics"));
+    g.use_v65_allocator = nb::cast<bool>(gv2_obj.attr("use_v65_allocator"));
+    g.use_v65_numerical_hardening = nb::cast<bool>(gv2_obj.attr("use_v65_numerical_hardening"));
+    g.use_v65_thermo_prop = nb::cast<bool>(gv2_obj.attr("use_v65_thermo_prop"));
+    g.use_v65_smooth_gnc = nb::cast<bool>(gv2_obj.attr("use_v65_smooth_gnc"));
+    g.use_v65_autonomy_fdir = nb::cast<bool>(gv2_obj.attr("use_v65_autonomy_fdir"));
+    g.use_v70_ground_vortex_ff = nb::cast<bool>(gv2_obj.attr("use_v70_ground_vortex_ff"));
     return g;
 }
 
-fsw::MlpPolicyWeightsCpp extract_mlp_weights(nb::handle w_obj) {
-    fsw::MlpPolicyWeightsCpp w{};
-    auto read_flat = [](nb::handle arr_h) {
+std::unique_ptr<fsw::MlpPolicyWeightsCpp> extract_mlp_weights(nb::handle w_obj) {
+    auto w = std::make_unique<fsw::MlpPolicyWeightsCpp>();
+    auto copy_flat = [](nb::handle arr_h, double* dst, std::size_t cap) -> std::size_t {
         auto arr = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
             nb::module_::import_("numpy").attr("ascontiguousarray")(arr_h, nb::arg("dtype") = "float64")
         );
-        return std::vector<double>(arr.data(), arr.data() + arr.size());
+        const std::size_t n = std::min(static_cast<std::size_t>(arr.size()), cap);
+        std::copy_n(arr.data(), n, dst);
+        return n;
     };
-    w.obs_dim = nb::cast<std::size_t>(w_obj.attr("obs_dim"));
-    w.hidden1 = nb::cast<std::size_t>(w_obj.attr("hidden1"));
-    w.hidden2 = nb::cast<std::size_t>(w_obj.attr("hidden2"));
-    w.act_dim = nb::cast<std::size_t>(w_obj.attr("act_dim"));
-    w.obs_mean = read_flat(w_obj.attr("obs_mean"));
-    w.obs_std = read_flat(w_obj.attr("obs_std"));
-    w.w1 = read_flat(w_obj.attr("w1"));
-    w.b1 = read_flat(w_obj.attr("b1"));
-    w.w2 = read_flat(w_obj.attr("w2"));
-    w.b2 = read_flat(w_obj.attr("b2"));
-    w.w3 = read_flat(w_obj.attr("w3"));
-    w.b3 = read_flat(w_obj.attr("b3"));
+    w->obs_dim = nb::cast<std::size_t>(w_obj.attr("obs_dim"));
+    w->hidden1 = nb::cast<std::size_t>(w_obj.attr("hidden1"));
+    w->hidden2 = nb::cast<std::size_t>(w_obj.attr("hidden2"));
+    w->act_dim = nb::cast<std::size_t>(w_obj.attr("act_dim"));
+    copy_flat(w_obj.attr("obs_mean"), w->obs_mean.data(), w->obs_mean.size());
+    copy_flat(w_obj.attr("obs_std"), w->obs_std.data(), w->obs_std.size());
+    copy_flat(w_obj.attr("w1"), w->w1.data(), w->w1.size());
+    copy_flat(w_obj.attr("b1"), w->b1.data(), w->b1.size());
+    copy_flat(w_obj.attr("w2"), w->w2.data(), w->w2.size());
+    copy_flat(w_obj.attr("b2"), w->b2.data(), w->b2.size());
+    copy_flat(w_obj.attr("w3"), w->w3.data(), w->w3.size());
+    copy_flat(w_obj.attr("b3"), w->b3.data(), w->b3.size());
     return w;
 }
 
@@ -390,12 +406,13 @@ void bind_body_bridge_from_python(
     br.upper_vis_gid = nb::cast<int>(body_obj.attr("upper_vis_gid"));
 
     nb::object hull_set = body_obj.attr("hull_gids");
-    int hi = 0;
+    std::vector<int> hull_sorted;
     for (nb::handle item : hull_set) {
-        if (hi == 0) br.hull_gid_0 = nb::cast<int>(item);
-        else if (hi == 1) br.hull_gid_1 = nb::cast<int>(item);
-        ++hi;
+        hull_sorted.push_back(nb::cast<int>(item));
     }
+    std::sort(hull_sorted.begin(), hull_sorted.end());
+    if (hull_sorted.size() > 0) br.hull_gid_0 = hull_sorted[0];
+    if (hull_sorted.size() > 1) br.hull_gid_1 = hull_sorted[1];
     auto read_i4 = [](nb::handle obj) {
         nb::sequence seq = nb::cast<nb::sequence>(obj);
         return std::array<int, 4>{
@@ -627,13 +644,18 @@ public:
     void on_separation(
         double sep_time_s, const Vec3& up_pos, const Vec3& up_vel
     ) override {
+        nb::object pv2 = plant_.attr("physics_v2");
         nb::object orb = phys_mod_.attr("evaluate_upper_stage_orbit_3d")(
             nb::arg("pos_sep_enu_m") = std::make_tuple(up_pos[0], up_pos[1], up_pos[2]),
             nb::arg("vel_sep_enu_m_s") = std::make_tuple(up_vel[0], up_vel[1], up_vel[2]),
             nb::arg("latitude_deg") = plant_.attr("scenario").attr("atmosphere").attr("latitude_deg"),
             nb::arg("settings") = plant_.attr("vehicle").attr("upper_stage"),
             nb::arg("replay_hz") = plant_.attr("config").attr("replay_hz"),
-            nb::arg("use_wgs84_j2") = plant_.attr("physics_v2").attr("earth_wgs84_j2")
+            nb::arg("use_wgs84_j2") = pv2.attr("earth_wgs84_j2"),
+            nb::arg("launch_longitude_deg") = pv2.attr("launch_longitude_deg"),
+            nb::arg("epoch_gmst_rad") = pv2.attr("epoch_gmst_rad"),
+            nb::arg("f107_sfu") = pv2.attr("f107_sfu"),
+            nb::arg("ap_index") = pv2.attr("ap_index")
         );
         plant_.attr("separation_time_s") = sep_time_s;
         plant_.attr("upper_orbit_result") = orb;
@@ -698,10 +720,14 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         zi_bst = read_mat2(csi_obj.attr("_zi_unit_booster"));
     }
 
-    PythonMpcSolverAdapter mpc_adapter(ctrl_obj);
+    std::unique_ptr<PythonMpcSolverAdapter> mpc_adapter_ptr{};
+    if (!gnc_v2.use_native_cpp_mpc) {
+        mpc_adapter_ptr = std::make_unique<PythonMpcSolverAdapter>(ctrl_obj);
+    }
     nb::object fsw_fa = ctrl_obj.attr("forecast_atmo_settings");
 
-    fsw::RtlsController3DCpp cpp_ctrl{};
+    auto cpp_ctrl_ptr = std::make_unique<fsw::RtlsController3DCpp>();
+    auto& cpp_ctrl = *cpp_ctrl_ptr;
     cpp_ctrl.init(
         veh,
         fsw_atmo,
@@ -716,15 +742,17 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         sos_bst,
         zi_asc,
         zi_bst,
-        &mpc_adapter
+        mpc_adapter_ptr.get()
     );
     nb::object rl_w_obj = ctrl_obj.attr("_rl_weights");
     if (!rl_w_obj.is_none()) {
-        cpp_ctrl.load_rl_policy(extract_mlp_weights(rl_w_obj));
+        auto rl_w_ptr = extract_mlp_weights(rl_w_obj);
+        cpp_ctrl.load_rl_policy(*rl_w_ptr);
     }
 
     // 2. Setup C++20 Plant episode runner (dm100_plant)
-    plant::EpisodeRunnerCpp runner{};
+    auto runner_ptr = std::make_unique<plant::EpisodeRunnerCpp>();
+    auto& runner = *runner_ptr;
     runner.vehicle = veh;
     bind_body_bridge_from_python(runner.body, plant_obj.attr("body"), pv2.attr("dual_tank_geometry"));
     runner.plant_atmo =
@@ -803,6 +831,22 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.chopstick_pin_station_m = nb::cast<double>(pv2.attr("chopstick_pin_station_m"));
     runner.flags.chopstick_capture_radius_m =
         nb::cast<double>(pv2.attr("chopstick_capture_radius_m"));
+    runner.flags.use_3rate_avionics = gnc_v2.use_3rate_avionics;
+    runner.flags.use_v65_numerical_hardening = gnc_v2.use_v65_numerical_hardening;
+    runner.flags.use_v65_thermo_prop = gnc_v2.use_v65_thermo_prop;
+    runner.flags.gear_deploy_fail = nb::cast<bool>(pv2.attr("gear_deploy_fail"));
+    runner.flags.use_v70_global_env = nb::cast<bool>(pv2.attr("use_v70_global_env"));
+    runner.flags.launch_longitude_deg = nb::cast<double>(pv2.attr("launch_longitude_deg"));
+    runner.flags.epoch_gmst_rad = nb::cast<double>(pv2.attr("epoch_gmst_rad"));
+    runner.flags.f107_sfu = nb::cast<double>(pv2.attr("f107_sfu"));
+    runner.flags.ap_index = nb::cast<double>(pv2.attr("ap_index"));
+    runner.flags.use_philox_rng = nb::cast<bool>(pv2.attr("use_philox_rng"));
+    runner.flags.use_v70_ocean_physics = nb::cast<bool>(pv2.attr("use_v70_ocean_physics"));
+    runner.flags.asds_ocean_current_xy_m_s = read_vec_v22<2>(pv2.attr("asds_ocean_current_xy_m_s"));
+    runner.flags.asds_dp_thruster_fault_index =
+        nb::cast<int>(pv2.attr("asds_dp_thruster_fault_index"));
+    runner.flags.pogo_accumulator_enabled = nb::cast<bool>(pv2.attr("pogo_accumulator_enabled"));
+    runner.flags.leg_deploy_scale_4 = read_vec_v22<4>(pv2.attr("leg_deploy_scale_4"));
     if (runner.flags.asds_enabled) {
         runner.has_asds = true;
         asds::AsdsWaveConfigCpp wc{};
@@ -823,6 +867,20 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         wc.directional_spread_deg = nb::cast<double>(pv2.attr("asds_directional_spread_deg"));
         wc.dp_drift_amp_m = nb::cast<double>(pv2.attr("asds_dp_drift_amp_m"));
         wc.dp_drift_period_s = nb::cast<double>(pv2.attr("asds_dp_drift_period_s"));
+        if (runner.vehicle.use_v60_core_physics) {
+            wc.freeboard_z_m = wc.deck_mean_z_m;
+            wc.use_dynamic_yaw = true;
+        }
+        if (runner.flags.use_v70_ocean_physics) {
+            wc.use_v70_ocean_v2 = true;
+            wc.swell_hs_m = nb::cast<double>(pv2.attr("asds_swell_hs_m"));
+            wc.swell_tp_s = nb::cast<double>(pv2.attr("asds_swell_tp_s"));
+            wc.swell_heading_deg = nb::cast<double>(pv2.attr("asds_swell_heading_deg"));
+            wc.water_depth_m = nb::cast<double>(pv2.attr("asds_water_depth_m"));
+            wc.use_stokes_2nd_order = nb::cast<bool>(pv2.attr("asds_use_stokes_2nd_order"));
+        }
+        runner.flags.asds_deck_friction_mu =
+            nb::cast<double>(plant_obj.attr("body").attr("asds_deck_friction_mu"));
         runner.asds_wave.init(wc);
         runner.asds_datalink.init(
             static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed"))),
@@ -973,6 +1031,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::cast<double>(dsl.attr("min_pendulum_length_m"));
     runner.dual_slosh_params.max_pendulum_length_m =
         nb::cast<double>(dsl.attr("max_pendulum_length_m"));
+    runner.dual_slosh_params.dome_depth_m =
+        runner.vehicle.use_v60_core_physics ? dtg.common_bulkhead_dome_depth_m : 0.0;
 
     nb::object srp_s = plant_obj.attr("srp_settings");
     runner.srp_settings.mach_low = nb::cast<double>(srp_s.attr("mach_low"));
@@ -1010,23 +1070,43 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flex_settings.booster_zeta2 = nb::cast<double>(flex_s.attr("booster_zeta2"));
     if (runner.flags.flex_body) {
         nb::object flex_mod = nb::module_::import_("dm100_3d.physics.flex_3d");
-        auto pmat = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(
-            flex_mod.attr("_SEP_PROJ_33_TO_24")
-        );
+        nb::object pmat_obj =
+            runner.vehicle.use_v60_core_physics
+                ? flex_mod.attr("get_stage_sep_projection")(
+                      runner.vehicle.body_length_m + runner.vehicle.upper_length_m,
+                      runner.vehicle.body_length_m
+                  )
+                : flex_mod.attr("_SEP_PROJ_33_TO_24");
+        auto pmat = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(pmat_obj);
         const double* pp = pmat.data();
         runner.flex_settings.sep_proj_33_to_24 = {pp[0], pp[1], pp[2], pp[3]};
     }
 
-    // Bind chunked NumPy PCG64 RNG streams
+    // Bind RNG streams (L15.5 pure C++20 Philox4x64-10 when use_philox_rng=True; else chunked NumPy PCG64)
+    const bool use_philox = runner.flags.use_philox_rng;
+    const auto plant_seed_u64 =
+        static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("seed")));
+    const auto sensor_seed_u64 =
+        static_cast<std::uint64_t>(nb::cast<std::int64_t>(scfg.attr("sensor_seed")));
     const bool v1_mixed = (!runner.flags.sensors_v2) && (runner.plant_sensor_cfg.dropout_rate > 0.0);
-    ChunkedNumpyRng sensor_rng_stream(plant_obj.attr("sensor_rng"), v1_mixed);
-    runner.sensor_rng = &sensor_rng_stream;
+    std::unique_ptr<plant::IRngStream> sensor_rng_stream;
+    if (use_philox) {
+        sensor_rng_stream = std::make_unique<plant::PhiloxRngStream>(sensor_seed_u64, 1ULL);
+    } else {
+        sensor_rng_stream =
+            std::make_unique<ChunkedNumpyRng>(plant_obj.attr("sensor_rng"), v1_mixed);
+    }
+    runner.sensor_rng = sensor_rng_stream.get();
 
-    std::unique_ptr<ChunkedNumpyRng> dryden_rng_stream;
+    std::unique_ptr<plant::IRngStream> dryden_rng_stream;
     nb::object dry_obj = plant_obj.attr("dryden_turbulence");
     if (!dry_obj.is_none()) {
         runner.has_dryden = true;
-        dryden_rng_stream = std::make_unique<ChunkedNumpyRng>(dry_obj.attr("_rng"), false);
+        if (use_philox) {
+            dryden_rng_stream = std::make_unique<plant::PhiloxRngStream>(plant_seed_u64, 2ULL);
+        } else {
+            dryden_rng_stream = std::make_unique<ChunkedNumpyRng>(dry_obj.attr("_rng"), false);
+        }
         nb::object ds = dry_obj.attr("settings");
         plant::DrydenSettingsCpp dsc{};
         dsc.sigma_m_s = nb::cast<double>(ds.attr("sigma_m_s"));
@@ -1039,14 +1119,21 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         dsc.jet_shear_azimuth_deg = nb::cast<double>(ds.attr("jet_shear_azimuth_deg"));
         dsc.jet_shear_alt_m = nb::cast<double>(ds.attr("jet_shear_alt_m"));
         dsc.jet_shear_thickness_m = nb::cast<double>(ds.attr("jet_shear_thickness_m"));
+        dsc.use_wind_frame_v70 =
+            runner.flags.use_v70_global_env || nb::cast<bool>(ds.attr("use_wind_frame_v70"));
+        dsc.ref_span_m = nb::cast<double>(ds.attr("ref_span_m"));
         runner.dryden.init(dsc, dryden_rng_stream.get());
     }
 
-    std::unique_ptr<ChunkedNumpyRng> srp_rng_stream;
+    std::unique_ptr<plant::IRngStream> srp_rng_stream;
     nb::object srp_buf_obj = plant_obj.attr("srp_buffet_filter");
     if (!srp_buf_obj.is_none()) {
         runner.has_srp_buffet = true;
-        srp_rng_stream = std::make_unique<ChunkedNumpyRng>(srp_buf_obj.attr("_rng"), false);
+        if (use_philox) {
+            srp_rng_stream = std::make_unique<plant::PhiloxRngStream>(plant_seed_u64, 3ULL);
+        } else {
+            srp_rng_stream = std::make_unique<ChunkedNumpyRng>(srp_buf_obj.attr("_rng"), false);
+        }
         runner.srp_buffet.init(
             srp_rng_stream.get(),
             runner.srp_settings.buffet_f_low_hz,
@@ -1096,11 +1183,15 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         runner.fault_model.init(veh, fsc, az7);
     }
 
-    std::unique_ptr<ChunkedNumpyRng> sv2_rng_stream;
+    std::unique_ptr<plant::IRngStream> sv2_rng_stream;
     nb::object sv2_obj = plant_obj.attr("sensors_v2");
     if (!sv2_obj.is_none()) {
         runner.has_sensors_v2 = true;
-        sv2_rng_stream = std::make_unique<ChunkedNumpyRng>(sv2_obj.attr("_rng"), false);
+        if (use_philox) {
+            sv2_rng_stream = std::make_unique<plant::PhiloxRngStream>(sensor_seed_u64, 4ULL);
+        } else {
+            sv2_rng_stream = std::make_unique<ChunkedNumpyRng>(sv2_obj.attr("_rng"), false);
+        }
         nb::object ss = sv2_obj.attr("settings");
         plant::SensorV2SettingsCpp svs{};
         svs.imu_rate_hz = nb::cast<double>(ss.attr("imu_rate_hz"));
@@ -1244,6 +1335,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("peak_dual_slosh_force_n") = r.peak_dual_slosh_force_n;
     plant_obj.attr("max_flex_tip_deflection_m") = r.max_flex_tip_deflection_m;
     plant_obj.attr("max_bending_moment_nm") = r.max_bending_moment_nm;
+    plant_obj.attr("min_buckling_ms") = r.min_buckling_ms;
+    plant_obj.attr("peak_mode_accel_bending_nm") = r.peak_mode_accel_bending_nm;
     plant_obj.attr("gps_blackout_total_s") = r.gps_blackout_total_s;
     plant_obj.attr("fault_transient_peak_accel_deg_s2") = r.fault_transient_peak_accel_deg_s2;
     plant_obj.attr("asds_touchdown_deck_tilt_deg") = r.asds_touchdown_deck_tilt_deg;
@@ -1287,6 +1380,30 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("peak_plasma_freq_ghz") = r.peak_plasma_freq_ghz;
     plant_obj.attr("peak_s2_plume_heat_w_m2") = r.peak_s2_plume_heat_w_m2;
     plant_obj.attr("min_ground_rho_ratio") = r.min_ground_rho_ratio;
+    plant_obj.attr("peak_p_lox_bar") = r.peak_p_lox_bar;
+    plant_obj.attr("min_p_lox_bar") = r.min_p_lox_bar;
+    plant_obj.attr("peak_p_ch4_bar") = r.peak_p_ch4_bar;
+    plant_obj.attr("min_p_ch4_bar") = r.min_p_ch4_bar;
+    plant_obj.attr("final_p_lox_bar") = r.final_p_lox_bar;
+    plant_obj.attr("final_p_ch4_bar") = r.final_p_ch4_bar;
+    plant_obj.attr("min_npsha_m") = r.min_npsha_m;
+    plant_obj.attr("cavitation_events") = r.cavitation_events;
+    plant_obj.attr("total_vented_kg") = r.total_vented_kg;
+    plant_obj.attr("passivation_completed") = r.passivation_completed;
+    plant_obj.attr("peak_ali_inner_wall_k") = r.peak_ali_inner_wall_k;
+    plant_obj.attr("cork_pyrolysis_absorbed_mj_m2") = r.cork_pyrolysis_absorbed_mj_m2;
+    plant_obj.attr("peak_s2_sidewall_heat_w_m2") = r.peak_s2_sidewall_heat_w_m2;
+    plant_obj.attr("peak_ground_vortex_n") = r.peak_ground_vortex_n;
+    plant_obj.attr("max_radial_scrub_m") = r.max_radial_scrub_m;
+    plant_obj.attr("max_strut_binding_ratio") = r.max_strut_binding_ratio;
+    plant_obj.attr("flight_fatigue_damage_d") = r.flight_fatigue_damage_d;
+    plant_obj.attr("peak_torsion_deg") = r.peak_torsion_deg;
+    plant_obj.attr("barge_dp_drift_m") = r.barge_dp_drift_m;
+    plant_obj.attr("barge_dp_power_kw") = r.barge_dp_power_kw;
+    plant_obj.attr("barge_peak_impact_heave_dip_m") = r.barge_peak_impact_heave_dip_m;
+    plant_obj.attr("barge_peak_impact_heel_deg") = r.barge_peak_impact_heel_deg;
+    plant_obj.attr("peak_slosh_mode2_freq_hz") = r.peak_slosh_mode2_freq_hz;
+    plant_obj.attr("srp_spm_active") = r.srp_spm_active;
     {
         nb::object body_py = plant_obj.attr("body");
         nb::list crush_l;
@@ -1490,7 +1607,11 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
                 nb::arg("tps_temp_k") =
                     rf.has_tps_temp ? nb::cast(rf.tps_temp_k) : nb::none(),
                 nb::arg("octagrabber_engaged") =
-                    rf.has_octagrabber ? nb::cast(rf.octagrabber_engaged) : nb::none()
+                    rf.has_octagrabber ? nb::cast(rf.octagrabber_engaged) : nb::none(),
+                nb::arg("foot_agl_m") =
+                    rf.has_b18_telemetry ? nb::cast(rf.foot_agl_m) : nb::none(),
+                nb::arg("adc_aoa_valid") =
+                    rf.has_b18_telemetry ? nb::cast(rf.adc_aoa_valid) : nb::none()
             ));
         }
         plant_obj.attr("replay_frames") = frames;
@@ -1498,7 +1619,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
 
     // Sync FSW diagnostics channel & FDIR metrics back to `ctrl_obj`
     nb::object iface_mod = nb::module_::import_("dm100_3d.interfaces");
-    const bool mpc_used = gnc_v2.use_online_mpc && r.fsw_diag.mpc_valid_solves > 0;
+    const bool mpc_used =
+        (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) && r.fsw_diag.mpc_valid_solves > 0;
     const char* socp_st_str =
         mpc_used ? "mpc_optimal"
                  : (r.socp_has_solution ? (r.socp_status_code == 1 ? "optimal" : "infeasible")
@@ -1510,6 +1632,20 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::arg("socp_solver_status") = socp_st_str,
         nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
     );
+    ctrl_obj.attr("_inner_loop_ticks") = r.fsw_diag.inner_loop_ticks;
+    ctrl_obj.attr("rtls_to_asds_divert") = r.fsw_diag.rtls_to_asds_divert;
+    ctrl_obj.attr("wave_off_divert") = r.fsw_diag.wave_off_divert;
+    ctrl_obj.attr("wave_off_time_s") =
+        r.fsw_diag.has_wave_off_time ? nb::cast(r.fsw_diag.wave_off_time_s) : nb::none();
+    if (gnc_v2.use_native_cpp_mpc) {
+        nb::object mpc_obj = ctrl_obj.attr("online_mpc");
+        if (!mpc_obj.is_none()) {
+            mpc_obj.attr("total_solves") = r.fsw_diag.mpc_solves;
+            mpc_obj.attr("total_valid_solves") = r.fsw_diag.mpc_valid_solves;
+            mpc_obj.attr("max_iterations") = r.fsw_diag.mpc_max_iter;
+            mpc_obj.attr("max_solve_ms") = r.fsw_diag.socp_solve_ms;
+        }
+    }
     if (gnc_v2.rl_mode != abi::RlModeId::None || gnc_v2.cbf_enabled) {
         nb::dict ai_m;
         ai_m["rl_mode"] =
@@ -1550,11 +1686,17 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     est_obj.attr("sensor_fdir_gyro_fault") = r.sensor_fdir_gyro_fault;
     est_obj.attr("sensor_fdir_pyro_isolated") = r.sensor_fdir_pyro_isolated;
     est_obj.attr("sensor_fdir_plume_mitigated") = r.sensor_fdir_plume_mitigated;
+    est_obj.attr("sensor_health_mask") = r.sensor_health_mask;
+    est_obj.attr("sensor_fdir_cusum_gyro") = r.sensor_fdir_cusum_gyro;
+    est_obj.attr("sensor_fdir_gyro_2ch") = r.sensor_fdir_gyro_2ch;
+    est_obj.attr("sensor_fdir_accel_anomaly") = r.sensor_fdir_accel_anomaly;
+    est_obj.attr("sensor_fdir_radar_clamp_isolated") = r.sensor_fdir_radar_clamp_isolated;
 }
 
 }  // namespace
 
 void register_v22_bindings(nb::module_& m) {
+    fsw::rt_os::install_host_steady_clock();
     m.def("fsw_abi_version", &fsw::fsw_abi_version);
     m.def("mujoco_bridge_version", []() {
         nb::module_::import_("mujoco");
@@ -1683,7 +1825,15 @@ void register_v22_bindings(nb::module_& m) {
                double rao_scale,
                double directional_spread_deg,
                double dp_drift_amp_m,
-               double dp_drift_period_s) {
+               double dp_drift_period_s,
+               double freeboard_z_m,
+               bool use_dynamic_yaw,
+               bool use_v70_ocean_v2,
+               double swell_hs_m,
+               double swell_tp_s,
+               double swell_heading_deg,
+               double water_depth_m,
+               bool use_stokes_2nd_order) {
                 new (self) asds::AsdsWaveModelCpp();
                 asds::AsdsWaveConfigCpp c{};
                 c.enabled = enabled;
@@ -1703,6 +1853,14 @@ void register_v22_bindings(nb::module_& m) {
                 c.directional_spread_deg = directional_spread_deg;
                 c.dp_drift_amp_m = dp_drift_amp_m;
                 c.dp_drift_period_s = dp_drift_period_s;
+                c.freeboard_z_m = freeboard_z_m;
+                c.use_dynamic_yaw = use_dynamic_yaw;
+                c.use_v70_ocean_v2 = use_v70_ocean_v2;
+                c.swell_hs_m = swell_hs_m;
+                c.swell_tp_s = swell_tp_s;
+                c.swell_heading_deg = swell_heading_deg;
+                c.water_depth_m = water_depth_m;
+                c.use_stokes_2nd_order = use_stokes_2nd_order;
                 self->init(c);
             },
             nb::arg("enabled"),
@@ -1721,8 +1879,17 @@ void register_v22_bindings(nb::module_& m) {
             nb::arg("rao_scale"),
             nb::arg("directional_spread_deg") = 0.0,
             nb::arg("dp_drift_amp_m") = 0.0,
-            nb::arg("dp_drift_period_s") = 65.0
+            nb::arg("dp_drift_period_s") = 65.0,
+            nb::arg("freeboard_z_m") = 0.0,
+            nb::arg("use_dynamic_yaw") = false,
+            nb::arg("use_v70_ocean_v2") = false,
+            nb::arg("swell_hs_m") = 0.0,
+            nb::arg("swell_tp_s") = 14.0,
+            nb::arg("swell_heading_deg") = -55.0,
+            nb::arg("water_depth_m") = 250.0,
+            nb::arg("use_stokes_2nd_order") = false
         )
+        .def_ro("n_comp", &asds::AsdsWaveModelCpp::n_comp_)
         .def("wave_elevation_at", &asds::AsdsWaveModelCpp::wave_elevation_at)
         .def("evaluate_tuple", [](const asds::AsdsWaveModelCpp& self, double t_s) {
             const auto d = self.evaluate(t_s);
@@ -1739,6 +1906,17 @@ void register_v22_bindings(nb::module_& m) {
                 d.pitch_rad,
                 d.yaw_rad,
                 d.heave_m,
+                d.tilt_deg
+            );
+        })
+        .def("evaluate_at_offset_tuple", [](const asds::AsdsWaveModelCpp& self, double t_s, double dx, double dy) {
+            const auto d = self.evaluate_at_offset(t_s, dx, dy);
+            return std::make_tuple(
+                d.pos_enu_m,
+                d.vel_enu_m_s,
+                d.heave_m,
+                d.roll_rad,
+                d.pitch_rad,
                 d.tilt_deg
             );
         });
@@ -1804,7 +1982,8 @@ void register_v22_bindings(nb::module_& m) {
     nb::class_<fsw::MlpPolicyCpp>(m, "MlpPolicyCpp")
         .def(nb::init<>())
         .def("load_from_weights", [](fsw::MlpPolicyCpp& self, nb::handle w_obj) {
-            self.load(extract_mlp_weights(w_obj));
+            auto w_ptr = extract_mlp_weights(w_obj);
+            self.load(*w_ptr);
         })
         .def("loaded", &fsw::MlpPolicyCpp::loaded)
         .def("forward_tuple", [](const fsw::MlpPolicyCpp& self, nb::handle obs_h) {
@@ -1877,6 +2056,73 @@ void register_v22_bindings(nb::module_& m) {
         }
     );
 
+    m.def(
+        "cbf_filter_3d_v60_cpp",
+        [](nb::handle u_des,
+           nb::handle u_nom,
+           nb::handle p_rel_xy,
+           double h_rel_m,
+           nb::handle v_rel_xy,
+           double vz_rel_m_s,
+           nb::handle a_aero_enu,
+           nb::handle deck_normal_enu,
+           double gravity_m_s2,
+           double a_min_m_s2,
+           double a_max_m_s2,
+           double max_tilt_rad,
+           double v_td_target_m_s,
+           double pad_safe_radius_m,
+           double dt_s,
+           bool asds_mode,
+           bool has_prev_u,
+           nb::handle prev_u_enu,
+           nb::handle prev_theta_dot_rad_s,
+           bool use_v60_cbf_hardening,
+           bool has_body_attitude,
+           nb::handle body_tilt_xy_rad,
+           nb::handle body_tilt_rate_xy_rad_s) {
+            fsw::CbfFilterInputCpp in{};
+            in.u_des_enu = read_vec_v22<3>(u_des);
+            in.u_nominal_enu = read_vec_v22<3>(u_nom);
+            in.p_rel_xy = read_vec_v22<2>(p_rel_xy);
+            in.h_rel_m = h_rel_m;
+            in.v_rel_xy = read_vec_v22<2>(v_rel_xy);
+            in.vz_rel_m_s = vz_rel_m_s;
+            in.a_aero_enu = read_vec_v22<3>(a_aero_enu);
+            in.deck_normal_enu = read_vec_v22<3>(deck_normal_enu);
+            in.gravity_m_s2 = gravity_m_s2;
+            in.a_min_m_s2 = a_min_m_s2;
+            in.a_max_m_s2 = a_max_m_s2;
+            in.max_tilt_rad = max_tilt_rad;
+            in.v_td_target_m_s = v_td_target_m_s;
+            in.pad_safe_radius_m = pad_safe_radius_m;
+            in.dt_s = dt_s;
+            in.asds_mode = asds_mode;
+            in.has_prev_u = has_prev_u;
+            in.prev_u_enu = read_vec_v22<3>(prev_u_enu);
+            in.prev_theta_dot_rad_s = read_vec_v22<2>(prev_theta_dot_rad_s);
+            in.use_v60_cbf_hardening = use_v60_cbf_hardening;
+            in.has_body_attitude = has_body_attitude;
+            in.body_tilt_xy_rad = read_vec_v22<2>(body_tilt_xy_rad);
+            in.body_tilt_rate_xy_rad_s = read_vec_v22<2>(body_tilt_rate_xy_rad_s);
+            const auto out = fsw::CbfSafetyFilter3DCpp::filter(in);
+            return std::make_tuple(
+                out.u_safe_enu,
+                out.intervened,
+                out.fallback_used,
+                out.vert_barrier_active,
+                out.lat_barrier_active,
+                out.cone_barrier_active,
+                out.rot_barrier_active,
+                out.correction_norm_m_s2,
+                out.h_vert_m,
+                out.h_lat_m,
+                out.next_theta_dot_rad_s,
+                out.dykstra_iters
+            );
+        }
+    );
+
     // v3.2.0 Pure C++20 Real-World Launch, Propulsion, Aero-Thermal & FTS Kernels
     m.def(
         "compute_transonic_cp_shift_m_cpp",
@@ -1926,7 +2172,9 @@ void register_v22_bindings(nb::module_& m) {
     nb::class_<v32::PogoOscillatorCpp>(m, "PogoOscillatorCpp")
         .def(nb::init<>())
         .def("reset", &v32::PogoOscillatorCpp::reset,
-             nb::arg("freq_hz") = 17.5, nb::arg("damping_zeta") = 0.065, nb::arg("coupling_gain") = 0.025)
+             nb::arg("freq_hz") = 17.5, nb::arg("damping_zeta") = 0.065, nb::arg("coupling_gain") = 0.025,
+             nb::arg("rubin_v70") = false, nb::arg("acc_enabled") = true)
+        .def_ro("last_struct_freq_hz", &v32::PogoOscillatorCpp::last_struct_freq_hz)
         .def("step_tuple", [](v32::PogoOscillatorCpp& self, double dt_s, double thrust_n, double mass_kg, double throttle, double time_s) {
             const auto o = self.step(dt_s, thrust_n, mass_kg, throttle, time_s);
             return std::make_tuple(o.delta_thrust_n, o.accel_axial_m_s2, o.pogo_g, self.peak_pogo_g);
@@ -2102,5 +2350,464 @@ void register_v22_bindings(nb::module_& m) {
         },
         nb::arg("scenario"),
         nb::arg("record_trace") = false
+    );
+
+    // v6.5.0 B13/L9.1 Native Pure C++20 Zero-Heap 5 Hz FOH ADMM GFOLD MPC direct binding
+    nb::class_<gnc::GfoldMpcAdmmCpp>(m, "GfoldMpcAdmmCpp")
+        .def(nb::init<>())
+        .def(
+            "reset",
+            [](gnc::GfoldMpcAdmmCpp& self,
+               double max_tilt_deg,
+               double glide_slope_max_deg,
+               double rho_u,
+               double w_du,
+               int admm_iters_pass0,
+               int admm_iters_pass1,
+               bool moving_deck_enabled) {
+                gnc::GfoldAdmmConfigCpp cfg{};
+                cfg.max_tilt_deg = max_tilt_deg;
+                cfg.glide_slope_max_deg = glide_slope_max_deg;
+                cfg.rho_u = rho_u;
+                cfg.w_du = w_du;
+                cfg.admm_iters_pass0 = admm_iters_pass0;
+                cfg.admm_iters_pass1 = admm_iters_pass1;
+                cfg.moving_deck_enabled = moving_deck_enabled;
+                self.reset(cfg);
+            },
+            nb::arg("max_tilt_deg") = 11.5,
+            nb::arg("glide_slope_max_deg") = 65.0,
+            nb::arg("rho_u") = 1.8,
+            nb::arg("w_du") = 0.08,
+            nb::arg("admm_iters_pass0") = 55,
+            nb::arg("admm_iters_pass1") = 30,
+            nb::arg("moving_deck_enabled") = false
+        )
+        .def(
+            "solve_tuple",
+            [](gnc::GfoldMpcAdmmCpp& self,
+               double time_s,
+               nb::handle pos0,
+               nb::handle vel0,
+               double mass0_kg,
+               double dry_mass_kg,
+               double t_min_n,
+               double t_max_n,
+               double isp_eff_s,
+               double gravity_m_s2,
+               double v_touchdown_m_s,
+               nb::handle a_aero_now,
+               double ground_effect_coeff,
+               double z_target_m,
+               nb::object deck_probes_obj,
+               double wave_sync_weight) {
+                abi::MpcRequestCpp req{};
+                req.time_s = time_s;
+                req.pos0_enu_m = read_vec_v22<3>(pos0);
+                req.vel0_enu_m_s = read_vec_v22<3>(vel0);
+                req.mass0_kg = mass0_kg;
+                req.dry_mass_kg = dry_mass_kg;
+                req.t_min_n = t_min_n;
+                req.t_max_n = t_max_n;
+                req.isp_eff_s = isp_eff_s;
+                req.gravity_m_s2 = gravity_m_s2;
+                req.v_touchdown_m_s = v_touchdown_m_s;
+                req.a_aero_now_enu_m_s2 = read_vec_v22<3>(a_aero_now);
+                req.ground_effect_coeff = ground_effect_coeff;
+                req.z_target_m = z_target_m;
+                req.wave_sync_weight = wave_sync_weight;
+                if (!deck_probes_obj.is_none()) {
+                    nb::sequence seq = nb::cast<nb::sequence>(deck_probes_obj);
+                    const int np = std::min<int>(static_cast<int>(nb::len(seq)), 5);
+                    req.moving_deck = (np > 0);
+                    req.n_deck_probes = np;
+                    for (int i = 0; i < np; ++i) {
+                        nb::sequence pr = nb::cast<nb::sequence>(seq[i]);
+                        const auto ui = static_cast<std::size_t>(i);
+                        req.probe_tfs_s[ui] = nb::cast<double>(pr[0]);
+                        req.probe_deck_pos_enu[ui] = read_vec_v22<3>(pr[1]);
+                        req.probe_deck_vel_enu[ui] = read_vec_v22<3>(pr[2]);
+                        req.probe_deck_normal_enu[ui] = read_vec_v22<3>(pr[3]);
+                    }
+                }
+                const auto sol = self.solve_online_mpc(req);
+                nb::list pos_l, vel_l, acc_l;
+                if (sol.feasible) {
+                    for (int k = 0; k <= sol.n_steps; ++k) {
+                        const auto uk = static_cast<std::size_t>(k);
+                        pos_l.append(std::make_tuple(
+                            sol.pos_enu_m[uk][0], sol.pos_enu_m[uk][1], sol.pos_enu_m[uk][2]
+                        ));
+                        vel_l.append(std::make_tuple(
+                            sol.vel_enu_m_s[uk][0], sol.vel_enu_m_s[uk][1], sol.vel_enu_m_s[uk][2]
+                        ));
+                        acc_l.append(std::make_tuple(
+                            sol.accel_enu_m_s2[uk][0],
+                            sol.accel_enu_m_s2[uk][1],
+                            sol.accel_enu_m_s2[uk][2]
+                        ));
+                    }
+                }
+                return std::make_tuple(
+                    sol.feasible,
+                    sol.solve_ms,
+                    sol.iterations,
+                    sol.plan_start_s,
+                    sol.flight_time_s,
+                    sol.dt_s,
+                    sol.n_steps,
+                    sol.is_foh,
+                    pos_l,
+                    vel_l,
+                    acc_l
+                );
+            },
+            nb::arg("time_s"),
+            nb::arg("pos0_enu_m"),
+            nb::arg("vel0_enu_m_s"),
+            nb::arg("mass0_kg"),
+            nb::arg("dry_mass_kg"),
+            nb::arg("t_min_n"),
+            nb::arg("t_max_n"),
+            nb::arg("isp_eff_s"),
+            nb::arg("gravity_m_s2"),
+            nb::arg("v_touchdown_m_s"),
+            nb::arg("a_aero_now_enu_m_s2") = std::make_tuple(0.0, 0.0, 0.0),
+            nb::arg("ground_effect_coeff") = 0.0,
+            nb::arg("z_target_m") = 10.6,
+            nb::arg("deck_probes") = nb::none(),
+            nb::arg("wave_sync_weight") = 12.0
+        );
+
+    // v7.0.0 Batch 7.0-B Standalone Physics & Ocean Kernels
+    m.def("asds_solve_dispersion_k", &asds::solve_dispersion_k, nb::arg("omega"), nb::arg("depth_m"));
+    m.def("asds_tma_depth_factor", &asds::tma_depth_factor, nb::arg("omega"), nb::arg("depth_m"));
+    m.def(
+        "compute_stribeck_deck_friction_cpp",
+        &asds::compute_stribeck_deck_friction,
+        nb::arg("slip_speed_m_s"),
+        nb::arg("mu_static") = 0.40,
+        nb::arg("mu_kinetic") = 0.24,
+        nb::arg("v_stribeck_m_s") = 0.18,
+        nb::arg("plume_dry_factor") = 0.0
+    );
+
+    nb::class_<asds::BargeCummins6DofCpp>(m, "BargeCummins6DofCpp")
+        .def(nb::init<>())
+        .def(
+            "init_from_wave",
+            [](asds::BargeCummins6DofCpp& self,
+               const asds::AsdsWaveModelCpp& wave,
+               nb::handle ocean_current_xy,
+               int thruster_fault_index,
+               bool dp_enabled) {
+                asds::BargeCumminsConfigCpp c{};
+                c.enabled = true;
+                c.length_m = 2.0 * wave.cfg.deck_half_x_m;
+                c.beam_m = 2.0 * wave.cfg.deck_half_y_m;
+                c.freeboard_z_m = (wave.cfg.freeboard_z_m > 0.5) ? wave.cfg.freeboard_z_m : 4.0;
+                c.ocean_current_xy_m_s = read_vec_v22<2>(ocean_current_xy);
+                c.thruster_fault_index = thruster_fault_index;
+                c.dp_enabled = dp_enabled;
+                self.init(c, wave);
+            },
+            nb::arg("wave"),
+            nb::arg("ocean_current_xy") = std::make_tuple(0.45, -0.20),
+            nb::arg("thruster_fault_index") = -1,
+            nb::arg("dp_enabled") = true
+        )
+        .def(
+            "step_tuple",
+            [](asds::BargeCummins6DofCpp& self,
+               double t_s,
+               double dt_s,
+               const asds::AsdsWaveModelCpp& wave,
+               nb::handle ext_force_w,
+               nb::handle ext_torque_w,
+               nb::handle wind_enu) {
+                const auto d = self.step(
+                    t_s,
+                    dt_s,
+                    wave,
+                    read_vec_v22<3>(ext_force_w),
+                    read_vec_v22<3>(ext_torque_w),
+                    read_vec_v22<3>(wind_enu)
+                );
+                return std::make_tuple(
+                    d.pos_enu_m,
+                    d.vel_enu_m_s,
+                    d.heave_m,
+                    d.roll_rad,
+                    d.pitch_rad,
+                    d.yaw_rad,
+                    d.tilt_deg
+                );
+            },
+            nb::arg("t_s"),
+            nb::arg("dt_s"),
+            nb::arg("wave"),
+            nb::arg("ext_force_world_n") = std::make_tuple(0.0, 0.0, 0.0),
+            nb::arg("ext_torque_world_nm") = std::make_tuple(0.0, 0.0, 0.0),
+            nb::arg("wind_enu_m_s") = std::make_tuple(0.0, 0.0, 0.0)
+        )
+        .def("diag_dict", [](const asds::BargeCummins6DofCpp& self) {
+            nb::dict d;
+            d["dp_drift_m"] = self.diag.dp_drift_m;
+            d["dp_power_kw"] = self.diag.dp_power_kw;
+            d["dp_saturated"] = self.diag.dp_saturated;
+            d["thruster_force_n"] = self.diag.thruster_force_n;
+            d["peak_impact_heave_dip_m"] = self.diag.peak_impact_heave_dip_m;
+            d["peak_impact_heel_deg"] = self.diag.peak_impact_heel_deg;
+            d["newman_wave_drift_n"] = self.diag.newman_wave_drift_n;
+            return d;
+        });
+
+    m.def(
+        "compute_ground_vortex_3d_cpp",
+        [](double h_noz_m,
+           double thrust_n,
+           nb::handle vel_air_enu,
+           nb::handle rot_wb,
+           double cg_m,
+           double z_noz,
+           double time_s,
+           bool upper_attached) {
+            const auto o = sys::compute_ground_vortex_3d(
+                h_noz_m,
+                thrust_n,
+                read_vec_v22<3>(vel_air_enu),
+                read_vec_v22<9>(rot_wb),
+                cg_m,
+                z_noz,
+                time_s,
+                upper_attached
+            );
+            return std::make_tuple(
+                o.force_world_n, o.torque_body_nm, o.heat_flux_surge_w_m2, o.vortex_intensity
+            );
+        },
+        nb::arg("h_noz_m"),
+        nb::arg("thrust_n"),
+        nb::arg("vel_air_enu"),
+        nb::arg("rot_wb"),
+        nb::arg("cg_station_m"),
+        nb::arg("nozzle_station_m"),
+        nb::arg("time_s"),
+        nb::arg("upper_attached") = false
+    );
+    m.def(
+        "ground_vortex_nominal_comp_enu_cpp",
+        [](double nozzle_height_m, double thrust_n, nb::handle vel_air_est) {
+            return fsw::ground_vortex_nominal_comp_enu(
+                nozzle_height_m, thrust_n, read_vec_v22<3>(vel_air_est)
+            );
+        }
+    );
+    m.def("miles_discrete_baffle_factor_cpp", &slosh::miles_discrete_baffle_factor, nb::arg("liquid_depth_m"));
+    m.def(
+        "step_slosh_mode2_v70_cpp",
+        [](double dt_s,
+           double main_prop_kg,
+           double cg_m,
+           nb::handle a_b,
+           double omega_z,
+           const slosh::DualSloshParams& p,
+           int n_steps) {
+            slosh::SloshMode2StateCpp st{};
+            slosh::SloshMode2OutCpp last{};
+            for (int k = 0; k < std::max(1, n_steps); ++k) {
+                last = slosh::step_slosh_mode2_v70(
+                    st, dt_s, main_prop_kg, cg_m, read_vec_v22<3>(a_b), omega_z, p
+                );
+            }
+            return std::make_tuple(
+                last.torque_body_nm, last.lateral_force_xy_n, last.mode2_freq_hz
+            );
+        },
+        nb::arg("dt_s"),
+        nb::arg("main_propellant_kg"),
+        nb::arg("cg_station_m"),
+        nb::arg("a_b"),
+        nb::arg("omega_z_rad_s"),
+        nb::arg("params"),
+        nb::arg("n_steps") = 1
+    );
+    m.def(
+        "compute_aframe_leg_kinematics_and_binding_cpp",
+        [](nb::handle leg_stroke_4,
+           double max_leg_force_n,
+           double horiz_speed_m_s,
+           double deck_mu,
+           double incl_deg,
+           double strut_len_m) {
+            const auto o = flex::compute_aframe_leg_kinematics_and_binding(
+                read_vec_v22<4>(leg_stroke_4),
+                max_leg_force_n,
+                horiz_speed_m_s,
+                deck_mu,
+                incl_deg,
+                strut_len_m
+            );
+            return std::make_tuple(
+                o.max_radial_scrub_m, o.max_strut_lateral_moment_nm, o.max_binding_ratio
+            );
+        },
+        nb::arg("leg_stroke_m"),
+        nb::arg("max_leg_force_n"),
+        nb::arg("horiz_contact_speed_m_s"),
+        nb::arg("deck_friction_mu") = 0.35,
+        nb::arg("aframe_inclination_deg") = 28.0,
+        nb::arg("leg_strut_length_m") = 5.4
+    );
+    nb::class_<flex::MinerFatigueTrackerCpp>(m, "MinerFatigueTrackerCpp")
+        .def(nb::init<>())
+        .def("reset", &flex::MinerFatigueTrackerCpp::reset)
+        .def("step", &flex::MinerFatigueTrackerCpp::step)
+        .def("total_flight_damage_d", &flex::MinerFatigueTrackerCpp::total_flight_damage_d)
+        .def_ro("hcf_damage", &flex::MinerFatigueTrackerCpp::hcf_damage_)
+        .def_ro("lcf_thermal_damage", &flex::MinerFatigueTrackerCpp::lcf_thermal_damage_)
+        .def_ro("peak_stress_mpa", &flex::MinerFatigueTrackerCpp::peak_stress_mpa_)
+        .def_ro("peak_torsion_deg", &flex::MinerFatigueTrackerCpp::peak_torsion_deg_);
+    m.def(
+        "compute_4leg_aero_v70_cpp",
+        [](nb::handle vel_air,
+           nb::handle rot_wb,
+           double rho,
+           double gear_ext,
+           double cg_m,
+           bool upper_attached,
+           nb::handle scale_4,
+           double engine_throttle) {
+            const auto o = v32::compute_leg_deploy_aero_3d(
+                read_vec_v22<3>(vel_air),
+                read_vec_v22<9>(rot_wb),
+                rho,
+                gear_ext,
+                cg_m,
+                upper_attached,
+                true,
+                read_vec_v22<4>(scale_4),
+                engine_throttle
+            );
+            return std::make_tuple(o.force_world_n, o.torque_body_nm, o.drag_mag_n);
+        }
+    );
+    nb::class_<v32::MultiZoneTpsModelCpp>(m, "MultiZoneTpsModelCpp")
+        .def(nb::init<>())
+        .def("reset", &v32::MultiZoneTpsModelCpp::reset, nb::arg("t_init_k") = 288.15)
+        .def(
+            "step_v70_tuple",
+            [](v32::MultiZoneTpsModelCpp& self,
+               double dt_s,
+               double heat_flux_w_m2,
+               double t_amb_k,
+               double p_amb_pa,
+               double q_dyn_pa,
+               double mach,
+               double throttle_total,
+               bool upper_attached,
+               double fin_extension,
+               double h_noz_m,
+               double s2_plume_heat_w_m2,
+               double alpha_deg,
+               double fin_defl_max_rad,
+               int active_engines,
+               bool use_v70_2node,
+               double crosswind_speed_m_s,
+               bool wet_asds_evap,
+               double s2_sidewall_heat_w_m2,
+               double ground_vortex_heat_w_m2) {
+                const auto o = self.step(
+                    dt_s,
+                    heat_flux_w_m2,
+                    t_amb_k,
+                    p_amb_pa,
+                    q_dyn_pa,
+                    mach,
+                    throttle_total,
+                    upper_attached,
+                    fin_extension,
+                    h_noz_m,
+                    s2_plume_heat_w_m2,
+                    alpha_deg,
+                    fin_defl_max_rad,
+                    active_engines,
+                    use_v70_2node,
+                    crosswind_speed_m_s,
+                    wet_asds_evap,
+                    s2_sidewall_heat_w_m2,
+                    ground_vortex_heat_w_m2
+                );
+                return std::make_tuple(
+                    o.temp_k,
+                    self.temp_base_back_k,
+                    self.temp_tank_wall_k,
+                    self.temp_tank_inner_k,
+                    self.peak_ali_inner_wall_k,
+                    self.cork_pyrolysis_absorbed_mj_m2
+                );
+            },
+            nb::arg("dt_s"),
+            nb::arg("heat_flux_w_m2"),
+            nb::arg("t_amb_k"),
+            nb::arg("p_amb_pa"),
+            nb::arg("q_dyn_pa"),
+            nb::arg("mach"),
+            nb::arg("throttle_total"),
+            nb::arg("upper_attached"),
+            nb::arg("fin_extension") = 0.0,
+            nb::arg("h_noz_m") = 100.0,
+            nb::arg("s2_plume_heat_w_m2") = 0.0,
+            nb::arg("alpha_deg") = 0.0,
+            nb::arg("fin_defl_max_rad") = 0.0,
+            nb::arg("active_engines") = 7,
+            nb::arg("use_v70_2node") = true,
+            nb::arg("crosswind_speed_m_s") = 0.0,
+            nb::arg("wet_asds_evap") = false,
+            nb::arg("s2_sidewall_heat_w_m2") = 0.0,
+            nb::arg("ground_vortex_heat_w_m2") = 0.0
+        );
+    m.def(
+        "eval_srp_asym_v70_cpp",
+        [](double mach,
+           double vz_b,
+           double thrust_n,
+           double q_pa,
+           double r_body,
+           double dt_s,
+           nb::handle v_air_xy_b,
+           int active_engines,
+           bool spm_init) {
+            plant::SrpSettingsCpp s{};
+            s.buffet_enabled = false;
+            s.use_v70_asym_srp = true;
+            plant::SrpBuffetFilterCpp bf{};
+            bf.lpm_spm_state_ = spm_init;
+            const auto o = plant::compute_srp_effects_cpp(
+                mach,
+                vz_b,
+                thrust_n,
+                q_pa,
+                r_body,
+                dt_s,
+                false,
+                s,
+                &bf,
+                read_vec_v22<2>(v_air_xy_b),
+                active_engines
+            );
+            return std::make_tuple(
+                o.thrust_coeff_ct, o.drag_multiplier, o.buffet_torque_body_nm, o.spm_mode
+            );
+        },
+        nb::arg("mach"),
+        nb::arg("vz_b_m_s"),
+        nb::arg("thrust_n"),
+        nb::arg("q_pa"),
+        nb::arg("body_radius_m") = 1.55,
+        nb::arg("dt_s") = 0.01,
+        nb::arg("v_air_xy_b") = std::make_tuple(0.0, 0.0),
+        nb::arg("active_engines") = 3,
+        nb::arg("spm_init") = false
     );
 }

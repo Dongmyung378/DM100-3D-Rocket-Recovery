@@ -24,7 +24,9 @@ public:
     double restart_ign_delay_s{0.20};
     double chamber_p_tau_s{0.030};
     double rtls_min_prop_reserve_kg{9000.0};
+    double asds_min_prop_reserve_kg{6500.0};
     bool allow_powered_fin_jam_fdir{false};
+    bool asds_fallback_available{false};
 
     // Fixed-capacity ring buffer for delayed command FIFO (max delay << 32)
     static constexpr std::size_t kFifoCap = 32;
@@ -48,6 +50,15 @@ public:
     std::array<double, 7> last_chamber_p_7_{};
     std::array<double, 7> eng_ign_timer_{};
     std::array<int, 7> eng_low_count_{};
+    std::array<int, 7> eng_pc_fault_count_{};
+    std::array<bool, 7> engine_pc_sensor_fault{};
+    std::array<int, 4> fin_res_fault_count_{0, 0, 0, 0};
+    std::array<bool, 4> fin_resolver_fault{false, false, false, false};
+    Vec2 gimbal_hat_{0.0, 0.0};
+    Vec2 prev_gimbal_meas_{0.0, 0.0};
+    int gimbal_jam_count_{0};
+    bool gimbal_jammed{false};
+    Vec2 gimbal_jam_rad{0.0, 0.0};
     bool engine_lit_before_{false};
     bool was_any_active_{false};
     double restart_wait_s_{0.0};
@@ -91,7 +102,8 @@ public:
         double restart_ign_delay = 0.20,
         double chamber_p_tau = 0.030,
         double rtls_min_prop_reserve = 9000.0,
-        bool powered_fin_jam_fdir = false
+        bool powered_fin_jam_fdir = false,
+        bool asds_fallback = false
     ) noexcept {
         *this = CausalFdir3DCpp{};
         vehicle = v;
@@ -103,6 +115,7 @@ public:
         chamber_p_tau_s = chamber_p_tau;
         rtls_min_prop_reserve_kg = rtls_min_prop_reserve;
         allow_powered_fin_jam_fdir = powered_fin_jam_fdir;
+        asds_fallback_available = asds_fallback;
     }
 
     void record_command(const abi::ActuatorCommand3DCpp& cmd) noexcept {
@@ -129,7 +142,8 @@ public:
         const Vec3& pos_enu_m,
         const Vec3& accel_dist_world_m_s2,
         const Vec3& torque_bias_body_nm,
-        double mass_kg
+        double mass_kg,
+        const Vec3* est_omega_body_rad_s = nullptr
     ) noexcept {
         if (!has_last_meas_t_) {
             has_last_meas_t_ = true;
@@ -137,6 +151,8 @@ public:
             fin_hat_ = pkt.fin_deflection_rad;
             prev_fin_hat_ = fin_hat_;
             prev2_fin_hat_ = fin_hat_;
+            gimbal_hat_ = pkt.gimbal_rad;
+            prev_gimbal_meas_ = pkt.gimbal_rad;
             return status();
         }
 
@@ -203,52 +219,83 @@ public:
                 p_hat_[i] += (eng_thr_hat_[i] - p_hat_[i]) * a_sen;
             }
 
-            // --- 2. Engine-Out Detection (0 FP, O(1) 7-element median) ---
+            // --- 2. Engine-Out Detection (0 FP, O(1) 7-element median + L10.1 ign/IMU check) ---
             if (pkt.has_chamber_p_7) {
                 const auto& p_meas = pkt.engine_chamber_pressure_ratio_7;
                 double active_p[7]{};
                 int n_act = 0;
+                double ign_p[7]{};
+                int n_act_ign = 0;
                 for (int i = 0; i < 7; ++i) {
                     last_chamber_p_7_[i] = std::max(0.0, p_meas[i]);
                     if (active_now[i] && eng_ign_timer_[i] >= 0.45 && p_hat_[i] >= 0.25) {
                         active_p[n_act++] = p_meas[i];
                     }
+                    if (vehicle.use_v60_core_physics && active_now[i] &&
+                        eng_ign_timer_[i] >= 0.22 && p_hat_[i] >= 0.20) {
+                        ign_p[n_act_ign++] = p_meas[i];
+                    }
                 }
-                double med_active = 0.0;
-                if (n_act >= 3) {
-                    // Insertion sort for tiny n_act <= 7 (faster than std::sort & zero GCC -O3 warning)
-                    for (int a = 1; a < n_act; ++a) {
-                        const double key = active_p[a];
+                auto median_small = [](double* arr, int n) noexcept -> double {
+                    for (int a = 1; a < n; ++a) {
+                        const double key = arr[a];
                         int b = a - 1;
-                        while (b >= 0 && active_p[b] > key) {
-                            active_p[b + 1] = active_p[b];
+                        for (int it = 0; it < 7 && b >= 0 && arr[b] > key; ++it) {
+                            arr[b + 1] = arr[b];
                             --b;
                         }
-                        active_p[b + 1] = key;
+                        arr[b + 1] = key;
                     }
-                    if ((n_act & 1) == 1) {
-                        med_active = active_p[n_act / 2];
-                    } else {
-                        med_active = 0.5 * (active_p[n_act / 2 - 1] + active_p[n_act / 2]);
-                    }
-                }
+                    return ((n & 1) == 1) ? arr[n / 2] : 0.5 * (arr[n / 2 - 1] + arr[n / 2]);
+                };
+                const double med_active = (n_act >= 3) ? median_small(active_p, n_act) : 0.0;
+                const double med_ign = (n_act_ign >= 3) ? median_small(ign_p, n_act_ign) : 0.0;
                 const double a_dist_mag = norm3(accel_dist_world_m_s2);
                 const double tb_xy_mag = std::hypot(torque_bias_body_nm[0], torque_bias_body_nm[1]);
                 const bool corroborated = (a_dist_mag > 0.30) || (tb_xy_mag > 8000.0);
 
                 for (int i = 0; i < 7; ++i) {
                     if (engine_failed[i]) continue;
-                    if (active_now[i] && eng_ign_timer_[i] >= 0.45 && p_hat_[i] >= 0.25) {
+                    const bool in_steady =
+                        active_now[i] && eng_ign_timer_[i] >= 0.45 && p_hat_[i] >= 0.25;
+                    const bool in_early_ign =
+                        vehicle.use_v60_core_physics && (!in_steady) && active_now[i] &&
+                        eng_ign_timer_[i] >= 0.22 && p_hat_[i] >= 0.20 && n_act_ign >= 3 &&
+                        med_ign >= 0.22;
+                    if (in_steady || in_early_ign) {
                         const double ratio_hat = p_meas[i] / std::max(p_hat_[i], 1e-6);
                         const double ratio_med =
-                            (med_active >= 0.25) ? (p_meas[i] / std::max(med_active, 1e-6)) : 1.0;
+                            in_steady
+                                ? ((med_active >= 0.25) ? (p_meas[i] / std::max(med_active, 1e-6))
+                                                        : 1.0)
+                                : (p_meas[i] / std::max(med_ign, 1e-6));
                         const bool low_p =
-                            (ratio_hat < 0.65) || (n_act >= 3 && ratio_med < 0.72);
+                            in_steady
+                                ? ((ratio_hat < 0.65) || (n_act >= 3 && ratio_med < 0.72))
+                                : (ratio_med < 0.45);
                         const bool deep_flameout =
-                            (ratio_hat < 0.52) || (n_act >= 3 && ratio_med < 0.70);
-                        const int req_count = (n_act >= 3 && ratio_med < 0.68) ? 2 : 3;
-                        if (low_p && (corroborated || deep_flameout)) {
+                            in_steady
+                                ? ((ratio_hat < 0.52) || (n_act >= 3 && ratio_med < 0.70))
+                                : (ratio_med < 0.35);
+                        const int req_count =
+                            (in_early_ign || (n_act >= 3 && ratio_med < 0.68)) ? 2 : 3;
+                        bool imu_corrob_i = corroborated;
+                        if (vehicle.use_v60_core_physics && i >= 1 && tb_xy_mag > 8000.0 &&
+                            a_dist_mag <= 0.30) {
+                            // L10.1: Nozzle lever-arm torque direction alignment for outer engine
+                            const double nx_i = abi::kEngineNozzleXyM[i][0];
+                            const double ny_i = abi::kEngineNozzleXyM[i][1];
+                            const double proj =
+                                (-ny_i * torque_bias_body_nm[0]) + (nx_i * torque_bias_body_nm[1]);
+                            imu_corrob_i = (proj > 0.0);
+                        }
+                        const bool trigger_eo =
+                            vehicle.use_v60_core_physics
+                                ? (low_p && imu_corrob_i)
+                                : (low_p && (corroborated || deep_flameout));
+                        if (trigger_eo) {
                             eng_low_count_[i] += 1;
+                            eng_pc_fault_count_[i] = 0;
                             if (eng_low_count_[i] >= req_count) {
                                 engine_failed[i] = true;
                                 if (!has_eo_time) {
@@ -257,13 +304,61 @@ public:
                                 }
                                 evaluate_ascent_abort(pkt, vel_enu_m_s, pos_enu_m, mass_kg);
                             }
+                        } else if (vehicle.use_v60_core_physics && in_steady && deep_flameout &&
+                                   a_dist_mag < 0.15 && tb_xy_mag < 3000.0) {
+                            // L10.1: Single Pc sensor dropout with zero physical thrust/torque loss
+                            eng_low_count_[i] = 0;
+                            eng_pc_fault_count_[i] += 1;
+                            if (eng_pc_fault_count_[i] >= 6) {
+                                engine_pc_sensor_fault[i] = true;
+                            }
                         } else {
                             eng_low_count_[i] = 0;
+                            eng_pc_fault_count_[i] = 0;
                         }
                     } else {
                         eng_low_count_[i] = 0;
+                        eng_pc_fault_count_[i] = 0;
                     }
                 }
+            }
+
+            // --- 2b. L10.1: TVC Gimbal Jam FDIR ---
+            if (vehicle.use_v60_core_physics) {
+                const double g_lim = deg2rad(vehicle.gimbal_limit_deg);
+                const double g_tau = std::max(vehicle.gimbal_tau_s, 0.02);
+                const double g_rate = deg2rad(25.0);
+                const double a_g = 1.0 - std::exp(-dt / g_tau);
+                for (int k = 0; k < 2; ++k) {
+                    const double dg = cmd->gimbal_rad[k] - gimbal_hat_[k];
+                    const double step_g = clamp_val(dg * a_g, -g_rate * dt, g_rate * dt);
+                    gimbal_hat_[k] = clamp_val(gimbal_hat_[k] + step_g, -g_lim, g_lim);
+                }
+                if (pkt.engine_throttle >= 0.05 && pkt.active_engines > 0) {
+                    const double g_err = std::hypot(
+                        pkt.gimbal_rad[0] - gimbal_hat_[0], pkt.gimbal_rad[1] - gimbal_hat_[1]
+                    );
+                    const double g_cmd_err = std::hypot(
+                        cmd->gimbal_rad[0] - pkt.gimbal_rad[0],
+                        cmd->gimbal_rad[1] - pkt.gimbal_rad[1]
+                    );
+                    const double g_move = std::hypot(
+                        pkt.gimbal_rad[0] - prev_gimbal_meas_[0],
+                        pkt.gimbal_rad[1] - prev_gimbal_meas_[1]
+                    );
+                    if (g_err > deg2rad(2.0) && g_cmd_err > deg2rad(2.0) && g_move < deg2rad(0.08)) {
+                        gimbal_jam_count_ += 1;
+                        if (gimbal_jam_count_ >= 5) {
+                            gimbal_jammed = true;
+                            gimbal_jam_rad = pkt.gimbal_rad;
+                        }
+                    } else {
+                        gimbal_jam_count_ = 0;
+                    }
+                } else {
+                    gimbal_jam_count_ = 0;
+                }
+                prev_gimbal_meas_ = pkt.gimbal_rad;
             }
 
             if (pkt.upper_attached && any_engine_failed() &&
@@ -291,7 +386,10 @@ public:
                 fin_hat_[j] = v_f;
             }
 
-            const double om_z_now = pkt.omega_body_rad_s[2];
+            const double om_z_now =
+                (vehicle.use_v60_core_physics && est_omega_body_rad_s != nullptr)
+                    ? (*est_omega_body_rad_s)[2]
+                    : pkt.omega_body_rad_s[2];
             const double om_z_acc_deg_s2 =
                 has_prev_omega_z_
                     ? (om_z_now - prev_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3))
@@ -382,7 +480,20 @@ public:
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
                         err_req = 3;
                     }
-                    if (err_min > thresh || fast_corrob) {
+                    const bool pure_resolver_fault =
+                        vehicle.use_v60_core_physics && (q_pa > 3000.0) &&
+                        (err_min > deg2rad(4.0)) && (norm3(torque_bias_body_nm) < 1500.0) &&
+                        (roll_kick_deg_s2 < 1.5);
+                    if (pure_resolver_fault) {
+                        // L10.2: Large steady resolver discrepancy at high-q with zero aero torque
+                        // residual -> resolver transducer fault, not a mechanical fin jam!
+                        fin_res_fault_count_[j] += 1;
+                        fin_err_count_[j] = 0;
+                        if (fin_res_fault_count_[j] >= 8) {
+                            fin_resolver_fault[j] = true;
+                        }
+                    } else if (err_min > thresh || fast_corrob) {
+                        fin_res_fault_count_[j] = 0;
                         fin_err_count_[j] += 1;
                         if (fin_err_count_[j] >= err_req || fast_corrob) {
                             fin_jammed[j] = true;
@@ -404,6 +515,7 @@ public:
                         }
                     } else {
                         fin_err_count_[j] = 0;
+                        fin_res_fault_count_[j] = 0;
                     }
                 }
             } else {
@@ -714,7 +826,15 @@ private:
 
         // Model 2 (EXP)
         const double b_exp = 1.0 - a_exp;
-        const double qs_deg = (ticks > 55) ? 0.006 : ((mu0 > 0.60) ? 0.125 : 0.05);
+        double qs_deg = 0.05;
+        if (vehicle.use_v60_core_physics) {
+            const double wt_u = clamp_val((static_cast<double>(ticks) - 45.0) / 20.0, 0.0, 1.0);
+            const double w_st = wt_u * wt_u * (3.0 - 2.0 * wt_u);
+            const double qs_base = (mu0 > 0.60) ? 0.125 : 0.05;
+            qs_deg = (1.0 - w_st) * qs_base + w_st * 0.006;
+        } else {
+            qs_deg = (ticks > 55) ? 0.006 : ((mu0 > 0.60) ? 0.125 : 0.05);
+        }
         const double qs2 = deg2rad(qs_deg) * deg2rad(qs_deg);
         const double x2p_0 = a_exp * xm2_0 + b_exp * xm2_1;
         const double x2p_1 = xm2_1;
@@ -766,7 +886,7 @@ private:
         fin_jam_vel_rad_s_[j] = v_est_signed;
 
         const double v_est_abs = std::abs(v_est_signed);
-        if (ticks > 55 && v_est_abs < deg2rad(1.5)) {
+        if (!vehicle.use_v60_core_physics && ticks > 55 && v_est_abs < deg2rad(1.5)) {
             return nx2_0;
         }
         const double vc_u = clamp_val((v_est_abs - deg2rad(0.8)) / deg2rad(2.5), 0.0, 1.0);
@@ -776,7 +896,17 @@ private:
         const double pred1 = clamp_val(nx1_0 + nx1_1 * eff_lead, -f_lim, f_lim);
         const double a_lead = std::exp(-eff_lead * inv_tau);
         const double pred2 = clamp_val(a_lead * nx2_0 + (1.0 - a_lead) * nx2_1, -f_lim, f_lim);
-        return nm0 * pred1 + nm1 * pred2;
+        const double blend_pred = nm0 * pred1 + nm1 * pred2;
+        if (vehicle.use_v60_core_physics) {
+            // L10.2: Smooth C1 settle transition over ticks 45..65 (zero 1.12 s step jump)
+            const double wt_u = clamp_val((static_cast<double>(ticks) - 45.0) / 20.0, 0.0, 1.0);
+            const double w_st = wt_u * wt_u * (3.0 - 2.0 * wt_u);
+            const double wv_u = clamp_val((v_est_abs - deg2rad(0.8)) / deg2rad(1.4), 0.0, 1.0);
+            const double w_sv = 1.0 - wv_u * wv_u * (3.0 - 2.0 * wv_u);
+            const double w_fr = w_st * w_sv;
+            return (1.0 - w_fr) * blend_pred + w_fr * nx2_0;
+        }
+        return blend_pred;
     }
 
     void evaluate_ascent_abort(
@@ -789,16 +919,34 @@ private:
         const double v_now = norm3(vel_enu_m_s);
         const double dv_need = std::max(0.0, 1700.0 - v_now);
         const double alt_km = std::max(0.0, pos_enu_m[2] / 1000.0);
-        const double dv_loss_6eng = 1220.0 * std::max(0.0, 1.0 - alt_km / 48.0);
+        const int n_healthy = std::max(1, 7 - engine_failed_count());
+        const double loss_scale =
+            vehicle.use_v60_core_physics ? (6.0 / static_cast<double>(n_healthy)) : 1.0;
+        const double dv_loss_6eng = 1220.0 * loss_scale * std::max(0.0, 1.0 - alt_km / 48.0);
         const double dv_eff = dv_need + dv_loss_6eng;
-        const double isp_eff = 325.0 + 30.0 * std::min(1.0, alt_km / 30.0);
+        const double isp_sl = vehicle.use_v60_core_physics ? vehicle.sea_level_isp_s : 325.0;
+        const double isp_eff = isp_sl + 30.0 * std::min(1.0, alt_km / 30.0);
         const double m_burn_est = mass_kg * (1.0 - std::exp(-dv_eff / std::max(isp_eff * kG0, 1.0)));
         const double m_rem_pred = pkt.main_propellant_kg - m_burn_est;
-        if (m_rem_pred < rtls_min_prop_reserve_kg) {
+        if (vehicle.use_v60_core_physics && n_healthy <= 4) {
             mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
             if (!has_abort_time) {
                 has_abort_time = true;
                 abort_triggered_time_s = pkt.time_s;
+            }
+            return;
+        }
+        if (m_rem_pred < rtls_min_prop_reserve_kg) {
+            if (vehicle.use_v60_core_physics && asds_fallback_available &&
+                m_rem_pred >= asds_min_prop_reserve_kg) {
+                // L10.4: Preserve booster via downrange ASDS instead of ocean ditching
+                mission_mode = abi::MissionModeId::Asds;
+            } else {
+                mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
+                if (!has_abort_time) {
+                    has_abort_time = true;
+                    abort_triggered_time_s = pkt.time_s;
+                }
             }
         }
     }

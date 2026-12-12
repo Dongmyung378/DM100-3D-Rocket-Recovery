@@ -67,6 +67,7 @@ class CausalFdir3D:
         chamber_p_tau_s: float = 0.030,
         rtls_min_prop_reserve_kg: float = 9_000.0,
         allow_powered_fin_jam_fdir: bool = False,
+        asds_fallback_available: bool = False,
     ) -> None:
         self.vehicle = vehicle
         self.dt_s = float(control_dt_s)
@@ -74,7 +75,9 @@ class CausalFdir3D:
         self.restart_ign_delay_s = float(restart_ignition_delay_s)
         self.chamber_p_tau_s = float(chamber_p_tau_s)
         self.rtls_min_prop_reserve_kg = float(rtls_min_prop_reserve_kg)
+        self.asds_min_prop_reserve_kg = 6_500.0
         self.allow_powered_fin_jam_fdir = bool(allow_powered_fin_jam_fdir)
+        self.asds_fallback_available = bool(asds_fallback_available)
 
         # Delayed command FIFO so expected engine/fin models align with measurement_time_s
         self._cmd_fifo: deque[ActuatorCommand3D] = deque(maxlen=max(8, self.total_delay_steps + 4))
@@ -93,6 +96,15 @@ class CausalFdir3D:
         self._last_chamber_p_7 = np.zeros(7, dtype=np.float64)
         self._eng_ign_timer = np.zeros(7, dtype=np.float64)
         self._eng_low_count = [0] * 7
+        self._eng_pc_fault_count = [0] * 7
+        self.engine_pc_sensor_fault: list[bool] = [False] * 7
+        self._fin_res_fault_count = [0, 0, 0, 0]
+        self.fin_resolver_fault: list[bool] = [False, False, False, False]
+        self._gimbal_hat: list[float] = [0.0, 0.0]
+        self._prev_gimbal_meas: list[float] = [0.0, 0.0]
+        self._gimbal_jam_count: int = 0
+        self.gimbal_jammed: bool = False
+        self.gimbal_jam_rad: tuple[float, float] = (0.0, 0.0)
         self._engine_lit_before: bool = False
         self._was_any_active: bool = False
         self._restart_wait_s: float = 0.0
@@ -242,7 +254,13 @@ class CausalFdir3D:
 
         # Model 2 (EXP): F2 = [[a_exp, 1 - a_exp], [0, 1]] with Huber-IRLS & settled freeze
         b_exp = 1.0 - a_exp
-        qs_deg = 0.006 if ticks > 55 else (0.125 if mu0 > 0.60 else 0.05)
+        if self.vehicle.use_v60_core_physics:
+            wt_u = max(0.0, min(1.0, (float(ticks) - 45.0) / 20.0))
+            w_st = wt_u * wt_u * (3.0 - 2.0 * wt_u)
+            qs_base = 0.125 if mu0 > 0.60 else 0.05
+            qs_deg = (1.0 - w_st) * qs_base + w_st * 0.006
+        else:
+            qs_deg = 0.006 if ticks > 55 else (0.125 if mu0 > 0.60 else 0.05)
         qs2 = radians(qs_deg) ** 2
         x2p_0 = a_exp * xm2_0 + b_exp * xm2_1
         x2p_1 = xm2_1
@@ -296,7 +314,7 @@ class CausalFdir3D:
 
         # Smooth zero-lead taper once settled onto mechanical stop (eliminates post-stop jitter!)
         v_est_abs = abs(v_est_signed)
-        if ticks > 55 and v_est_abs < radians(1.5):
+        if (not self.vehicle.use_v60_core_physics) and ticks > 55 and v_est_abs < radians(1.5):
             return nx2_0
         vc_u = max(0.0, min(1.0, (v_est_abs - radians(0.8)) / radians(2.5)))
         v_conf = vc_u * vc_u * (3.0 - 2.0 * vc_u)
@@ -305,7 +323,16 @@ class CausalFdir3D:
         pred1 = max(-f_lim, min(f_lim, nx1_0 + nx1_1 * eff_lead))
         a_lead = exp(-eff_lead * inv_tau)
         pred2 = max(-f_lim, min(f_lim, a_lead * nx2_0 + (1.0 - a_lead) * nx2_1))
-        return nm0 * pred1 + nm1 * pred2
+        blend_pred = nm0 * pred1 + nm1 * pred2
+        if self.vehicle.use_v60_core_physics:
+            # L10.2: Smooth C1 settle transition over ticks 45..65 (zero 1.12 s step jump)
+            wt_u = max(0.0, min(1.0, (float(ticks) - 45.0) / 20.0))
+            w_st = wt_u * wt_u * (3.0 - 2.0 * wt_u)
+            wv_u = max(0.0, min(1.0, (v_est_abs - radians(0.8)) / radians(1.4)))
+            w_sv = 1.0 - wv_u * wv_u * (3.0 - 2.0 * wv_u)
+            w_fr = w_st * w_sv
+            return (1.0 - w_fr) * blend_pred + w_fr * nx2_0
+        return blend_pred
 
     def update(
         self,
@@ -317,6 +344,7 @@ class CausalFdir3D:
         accel_dist_world_m_s2: tuple[float, float, float],
         torque_bias_body_nm: tuple[float, float, float],
         mass_kg: float,
+        est_omega_body_rad_s: tuple[float, float, float] | None = None,
     ) -> FdirStatus3D:
         """Update Engine-Out & Fin-Jam detectors from strictly causal telemetry."""
         if self._last_meas_t is None:
@@ -324,6 +352,8 @@ class CausalFdir3D:
             self._fin_hat[:] = np.asarray(pkt.fin_deflection_rad, dtype=np.float64)
             self._prev_fin_hat[:] = self._fin_hat
             self._prev2_fin_hat[:] = self._fin_hat
+            self._gimbal_hat = [float(pkt.gimbal_rad[0]), float(pkt.gimbal_rad[1])]
+            self._prev_gimbal_meas = [float(pkt.gimbal_rad[0]), float(pkt.gimbal_rad[1])]
             return self.status()
 
         # Hardwired onboard sensors (IMU gyro, fin resolver, chamber pressure) remain live at
@@ -388,17 +418,24 @@ class CausalFdir3D:
                 self._eng_thr_hat[i] += (cmd_per[i] - self._eng_thr_hat[i]) * a_eng
                 self._p_hat[i] += (self._eng_thr_hat[i] - self._p_hat[i]) * a_sen
 
-            # --- 2. Engine-Out Detection (CDR C4: zero false positives!) ---
+            # --- 2. Engine-Out Detection (CDR C4 + L10.1 early ignition / IMU check) ---
             if pkt.engine_chamber_pressure_ratio_7 is not None:
                 p_meas = pkt.engine_chamber_pressure_ratio_7
+                active_p: list[float] = []
+                ign_p: list[float] = []
                 for i in range(7):
                     self._last_chamber_p_7[i] = max(0.0, float(p_meas[i]))
-                active_p = [
-                    float(p_meas[i])
-                    for i in range(7)
-                    if active_now[i] and self._eng_ign_timer[i] >= 0.45 and self._p_hat[i] >= 0.25
-                ]
+                    if active_now[i] and self._eng_ign_timer[i] >= 0.45 and self._p_hat[i] >= 0.25:
+                        active_p.append(float(p_meas[i]))
+                    if (
+                        self.vehicle.use_v60_core_physics
+                        and active_now[i]
+                        and self._eng_ign_timer[i] >= 0.22
+                        and self._p_hat[i] >= 0.20
+                    ):
+                        ign_p.append(float(p_meas[i]))
                 med_active = float(np.median(active_p)) if len(active_p) >= 3 else 0.0
+                med_ign = float(np.median(ign_p)) if len(ign_p) >= 3 else 0.0
                 a_dist_mag = float(np.linalg.norm(accel_dist_world_m_s2))
                 tb_xy_mag = float(np.hypot(torque_bias_body_nm[0], torque_bias_body_nm[1]))
                 corroborated = (a_dist_mag > 0.30) or (tb_xy_mag > 8_000.0)
@@ -406,20 +443,57 @@ class CausalFdir3D:
                 for i in range(7):
                     if self.engine_failed[i]:
                         continue
-                    if active_now[i] and self._eng_ign_timer[i] >= 0.45 and self._p_hat[i] >= 0.25:
+                    in_steady = (
+                        active_now[i] and self._eng_ign_timer[i] >= 0.45 and self._p_hat[i] >= 0.25
+                    )
+                    in_early_ign = (
+                        self.vehicle.use_v60_core_physics
+                        and (not in_steady)
+                        and active_now[i]
+                        and self._eng_ign_timer[i] >= 0.22
+                        and self._p_hat[i] >= 0.20
+                        and len(ign_p) >= 3
+                        and med_ign >= 0.22
+                    )
+                    if in_steady or in_early_ign:
                         ratio_hat = float(p_meas[i]) / max(float(self._p_hat[i]), 1e-6)
-                        ratio_med = (
-                            float(p_meas[i]) / max(med_active, 1e-6) if med_active >= 0.25 else 1.0
+                        if in_steady:
+                            ratio_med = (
+                                float(p_meas[i]) / max(med_active, 1e-6)
+                                if med_active >= 0.25
+                                else 1.0
+                            )
+                            low_p = (ratio_hat < 0.65) or (len(active_p) >= 3 and ratio_med < 0.72)
+                            deep_flameout = (ratio_hat < 0.52) or (
+                                len(active_p) >= 3 and ratio_med < 0.70
+                            )
+                        else:
+                            ratio_med = float(p_meas[i]) / max(med_ign, 1e-6)
+                            low_p = ratio_med < 0.45
+                            deep_flameout = ratio_med < 0.35
+                        req_count = (
+                            2 if (in_early_ign or (len(active_p) >= 3 and ratio_med < 0.68)) else 3
                         )
-                        # Common-mode median ratio (< 0.72, >18-sigma below 1.0) isolates EO in
-                        # ~0.15 s (well inside the 0.35 s fault transient window!) with 0 FP.
-                        low_p = (ratio_hat < 0.65) or (len(active_p) >= 3 and ratio_med < 0.72)
-                        deep_flameout = (ratio_hat < 0.52) or (
-                            len(active_p) >= 3 and ratio_med < 0.70
+                        imu_corrob_i = corroborated
+                        if (
+                            self.vehicle.use_v60_core_physics
+                            and i >= 1
+                            and tb_xy_mag > 8_000.0
+                            and a_dist_mag <= 0.30
+                        ):
+                            nx_i, ny_i = ENGINE_NOZZLE_XY_M[i]
+                            proj = -ny_i * float(torque_bias_body_nm[0]) + nx_i * float(
+                                torque_bias_body_nm[1]
+                            )
+                            imu_corrob_i = proj > 0.0
+                        trigger_eo = (
+                            (low_p and imu_corrob_i)
+                            if self.vehicle.use_v60_core_physics
+                            else (low_p and (corroborated or deep_flameout))
                         )
-                        req_count = 2 if (len(active_p) >= 3 and ratio_med < 0.68) else 3
-                        if low_p and (corroborated or deep_flameout):
+                        if trigger_eo:
                             self._eng_low_count[i] += 1
+                            self._eng_pc_fault_count[i] = 0
                             if self._eng_low_count[i] >= req_count:
                                 self.engine_failed[i] = True
                                 if self.engine_out_detected_time_s is None:
@@ -430,10 +504,60 @@ class CausalFdir3D:
                                     pos_enu_m=pos_enu_m,
                                     mass_kg=mass_kg,
                                 )
+                        elif (
+                            self.vehicle.use_v60_core_physics
+                            and in_steady
+                            and deep_flameout
+                            and a_dist_mag < 0.15
+                            and tb_xy_mag < 3_000.0
+                        ):
+                            self._eng_low_count[i] = 0
+                            self._eng_pc_fault_count[i] += 1
+                            if self._eng_pc_fault_count[i] >= 6:
+                                self.engine_pc_sensor_fault[i] = True
                         else:
                             self._eng_low_count[i] = 0
+                            self._eng_pc_fault_count[i] = 0
                     else:
                         self._eng_low_count[i] = 0
+                        self._eng_pc_fault_count[i] = 0
+
+            # --- 2b. L10.1: TVC Gimbal Jam FDIR ---
+            if self.vehicle.use_v60_core_physics:
+                g_lim = radians(self.vehicle.propulsion.gimbal_limit_deg)
+                g_tau = max(self.vehicle.propulsion.gimbal_tau_s, 0.02)
+                g_rate = radians(25.0)
+                a_g = 1.0 - exp(-dt / g_tau)
+                for k in range(2):
+                    dg = float(cmd.gimbal_rad[k]) - self._gimbal_hat[k]
+                    step_g = max(-g_rate * dt, min(g_rate * dt, dg * a_g))
+                    self._gimbal_hat[k] = max(-g_lim, min(g_lim, self._gimbal_hat[k] + step_g))
+                if pkt.engine_throttle >= 0.05 and pkt.active_engines > 0:
+                    g_err = hypot(
+                        float(pkt.gimbal_rad[0]) - self._gimbal_hat[0],
+                        float(pkt.gimbal_rad[1]) - self._gimbal_hat[1],
+                    )
+                    g_cmd_err = hypot(
+                        float(cmd.gimbal_rad[0]) - float(pkt.gimbal_rad[0]),
+                        float(cmd.gimbal_rad[1]) - float(pkt.gimbal_rad[1]),
+                    )
+                    g_move = hypot(
+                        float(pkt.gimbal_rad[0]) - self._prev_gimbal_meas[0],
+                        float(pkt.gimbal_rad[1]) - self._prev_gimbal_meas[1],
+                    )
+                    if g_err > radians(2.0) and g_cmd_err > radians(2.0) and g_move < radians(0.08):
+                        self._gimbal_jam_count += 1
+                        if self._gimbal_jam_count >= 5:
+                            self.gimbal_jammed = True
+                            self.gimbal_jam_rad = (
+                                float(pkt.gimbal_rad[0]),
+                                float(pkt.gimbal_rad[1]),
+                            )
+                    else:
+                        self._gimbal_jam_count = 0
+                else:
+                    self._gimbal_jam_count = 0
+                self._prev_gimbal_meas = [float(pkt.gimbal_rad[0]), float(pkt.gimbal_rad[1])]
 
             # Also re-check causal RTLS propellant feasibility while ascending with EO
             if pkt.upper_attached and any(self.engine_failed) and self.mission_mode == "RTLS":
@@ -464,7 +588,11 @@ class CausalFdir3D:
                     v_f = max(-f_lim, min(f_lim, v_f + step_f))
                 self._fin_hat[j] = v_f
 
-            om_z_now = float(pkt.omega_body_rad_s[2])
+            om_z_now = (
+                float(est_omega_body_rad_s[2])
+                if (self.vehicle.use_v60_core_physics and est_omega_body_rad_s is not None)
+                else float(pkt.omega_body_rad_s[2])
+            )
             om_z_acc_deg_s2 = (
                 (om_z_now - self._prev_omega_z) * (57.29577951308232 / max(dt, 1e-3))
                 if self._prev_omega_z is not None
@@ -554,7 +682,20 @@ class CausalFdir3D:
                             or self._fin_steady_count[j] >= 2
                         )
                         err_req = 3
-                    if err_min > thresh or fast_corrob:
+                    pure_resolver_fault = (
+                        self.vehicle.use_v60_core_physics
+                        and (q_pa > 3_000.0)
+                        and (err_min > radians(4.0))
+                        and (float(np.linalg.norm(torque_bias_body_nm)) < 1_500.0)
+                        and (roll_kick_deg_s2 < 1.5)
+                    )
+                    if pure_resolver_fault:
+                        self._fin_res_fault_count[j] += 1
+                        self._fin_err_count[j] = 0
+                        if self._fin_res_fault_count[j] >= 8:
+                            self.fin_resolver_fault[j] = True
+                    elif err_min > thresh or fast_corrob:
+                        self._fin_res_fault_count[j] = 0
                         self._fin_err_count[j] += 1
                         if self._fin_err_count[j] >= err_req or fast_corrob:
                             self.fin_jammed[j] = True
@@ -573,6 +714,7 @@ class CausalFdir3D:
                                 self.fin_jam_detected_time_s = pkt.time_s
                     else:
                         self._fin_err_count[j] = 0
+                        self._fin_res_fault_count[j] = 0
             else:
                 for j in range(4):
                     m_cur = float(pkt.fin_deflection_rad[j])
@@ -602,15 +744,34 @@ class CausalFdir3D:
         # Triggers DOWNRANGE_SPLASHDOWN_ABORT for early EO (<~55 s), preserves RTLS for late EO.
         dv_need = max(0.0, 1_700.0 - v_now)
         alt_km = max(0.0, float(pos_enu_m[2]) / 1_000.0)
-        dv_loss_6eng = 1_220.0 * max(0.0, 1.0 - alt_km / 48.0)
+        n_healthy = max(1, 7 - sum(1 for f in self.engine_failed if f))
+        loss_scale = (6.0 / float(n_healthy)) if self.vehicle.use_v60_core_physics else 1.0
+        dv_loss_6eng = 1_220.0 * loss_scale * max(0.0, 1.0 - alt_km / 48.0)
         dv_eff = dv_need + dv_loss_6eng
-        isp_eff = 325.0 + 30.0 * min(1.0, alt_km / 30.0)
+        isp_sl = (
+            float(self.vehicle.propulsion.sea_level_isp_s)
+            if self.vehicle.use_v60_core_physics
+            else 325.0
+        )
+        isp_eff = isp_sl + 30.0 * min(1.0, alt_km / 30.0)
         m_burn_est = mass_kg * (1.0 - exp(-dv_eff / max(isp_eff * G0, 1.0)))
         m_rem_pred = pkt.main_propellant_kg - m_burn_est
-        if m_rem_pred < self.rtls_min_prop_reserve_kg:
+        if self.vehicle.use_v60_core_physics and n_healthy <= 4:
             self.mission_mode = "DOWNRANGE_SPLASHDOWN_ABORT"
             if self.abort_triggered_time_s is None:
                 self.abort_triggered_time_s = pkt.time_s
+            return
+        if m_rem_pred < self.rtls_min_prop_reserve_kg:
+            if (
+                self.vehicle.use_v60_core_physics
+                and self.asds_fallback_available
+                and m_rem_pred >= self.asds_min_prop_reserve_kg
+            ):
+                self.mission_mode = "ASDS"
+            else:
+                self.mission_mode = "DOWNRANGE_SPLASHDOWN_ABORT"
+                if self.abort_triggered_time_s is None:
+                    self.abort_triggered_time_s = pkt.time_s
 
     def healthy_ascent_mask(self) -> tuple[bool, bool, bool, bool, bool, bool, bool]:
         """Return 7-engine mask with any isolated failed engines disabled."""

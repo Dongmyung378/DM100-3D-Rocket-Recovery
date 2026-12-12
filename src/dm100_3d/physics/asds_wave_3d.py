@@ -81,6 +81,9 @@ class AsdsWaveConfig3D:
     directional_spread_deg: float = 0.0
     dp_drift_amp_m: float = 0.0
     dp_drift_period_s: float = 65.0
+    # v6.0.0 L13.2: 4.0 m freeboard lever-arm kinematics & dynamic yaw rotation
+    freeboard_z_m: float = 0.0
+    use_dynamic_yaw: bool = False
 
     @classmethod
     def from_sea_state(
@@ -98,6 +101,8 @@ class AsdsWaveConfig3D:
         directional_spread_deg: float = 0.0,
         dp_drift_amp_m: float = 0.0,
         dp_drift_period_s: float = 65.0,
+        freeboard_z_m: float = 0.0,
+        use_dynamic_yaw: bool = False,
     ) -> AsdsWaveConfig3D:
         hs_def, tp_def = SEA_STATE_PRESETS.get(int(sea_state), (1.25, 8.0))
         return cls(
@@ -114,6 +119,8 @@ class AsdsWaveConfig3D:
             directional_spread_deg=float(directional_spread_deg),
             dp_drift_amp_m=float(dp_drift_amp_m),
             dp_drift_period_s=float(dp_drift_period_s),
+            freeboard_z_m=float(freeboard_z_m),
+            use_dynamic_yaw=bool(use_dynamic_yaw),
         )
 
 
@@ -165,6 +172,8 @@ class AsdsWaveModel3D:
                 float(config.directional_spread_deg),
                 float(config.dp_drift_amp_m),
                 float(config.dp_drift_period_s),
+                float(config.freeboard_z_m),
+                bool(config.use_dynamic_yaw),
             )
 
         b_rad = radians(config.barge_heading_deg)
@@ -447,15 +456,36 @@ class AsdsWaveModel3D:
                 psi_d -= a * w * s
                 psi_dd -= a * w2 * c
 
-        cb, sb = self._cos_barge, self._sin_barge
-        ex = self.cfg.anchor_xy_m[0] + cb * sx - sb * sy
-        ey = self.cfg.anchor_xy_m[1] + sb * sx + cb * sy
-        ez = self.cfg.deck_mean_z_m + sz
-        vx = cb * sx_d - sb * sy_d
-        vy = sb * sx_d + cb * sy_d
+        yaw_tot = radians(self.cfg.barge_heading_deg) + psi
+        cy, syaw = cos(yaw_tot), sin(yaw_tot)
+        cp, sp = cos(th), sin(th)
+        cr, sr = cos(phi), sin(phi)
+
+        if self.cfg.use_dynamic_yaw:
+            cyaw_d = -syaw * psi_d
+            syaw_d = cy * psi_d
+            cyaw_dd = -cy * (psi_d * psi_d) - syaw * psi_dd
+            syaw_dd = -syaw * (psi_d * psi_d) + cy * psi_dd
+            ex = self.cfg.anchor_xy_m[0] + cy * sx - syaw * sy
+            ey = self.cfg.anchor_xy_m[1] + syaw * sx + cy * sy
+            vx = (cyaw_d * sx + cy * sx_d) - (syaw_d * sy + syaw * sy_d)
+            vy = (syaw_d * sx + syaw * sx_d) + (cyaw_d * sy + cy * sy_d)
+            ax = (cyaw_dd * sx + 2.0 * cyaw_d * sx_d + cy * sx_dd) - (
+                syaw_dd * sy + 2.0 * syaw_d * sy_d + syaw * sy_dd
+            )
+            ay = (syaw_dd * sx + 2.0 * syaw_d * sx_d + syaw * sx_dd) + (
+                cyaw_dd * sy + 2.0 * cyaw_d * sy_d + cy * sy_dd
+            )
+        else:
+            cb, sb = self._cos_barge, self._sin_barge
+            ex = self.cfg.anchor_xy_m[0] + cb * sx - sb * sy
+            ey = self.cfg.anchor_xy_m[1] + sb * sx + cb * sy
+            vx = cb * sx_d - sb * sy_d
+            vy = sb * sx_d + cb * sy_d
+            ax = cb * sx_dd - sb * sy_dd
+            ay = sb * sx_dd + cb * sy_dd
+        ez = (self.cfg.deck_mean_z_m - self.cfg.freeboard_z_m) + sz
         vz = sz_d
-        ax = cb * sx_dd - sb * sy_dd
-        ay = sb * sx_dd + cb * sy_dd
         az = sz_dd
 
         if self._dp_amp_x > 0.0:
@@ -469,11 +499,6 @@ class AsdsWaveModel3D:
             ey += self._dp_amp_y * cy_dp
             vy -= self._dp_amp_y * self._dp_w_y * sy_dp
             ay -= self._dp_amp_y * self._dp_w_y * self._dp_w_y * cy_dp
-
-        yaw_tot = radians(self.cfg.barge_heading_deg) + psi
-        cy, syaw = cos(yaw_tot), sin(yaw_tot)
-        cp, sp = cos(th), sin(th)
-        cr, sr = cos(phi), sin(phi)
 
         rot_wb = np.array(
             [
@@ -514,6 +539,26 @@ class AsdsWaveModel3D:
             psi_dd - cp * th_d * phi_d - sp * phi_dd,
         )
         n_enu = (float(rot_wb[0, 2]), float(rot_wb[1, 2]), float(rot_wb[2, 2]))
+        if self.cfg.freeboard_z_m != 0.0:
+            z_fb = self.cfg.freeboard_z_m
+            rfx, rfy, rfz = z_fb * n_enu[0], z_fb * n_enu[1], z_fb * n_enu[2]
+            ox, oy, oz = om_w
+            alx, aly, alz = al_w
+            vfx = oy * rfz - oz * rfy
+            vfy = oz * rfx - ox * rfz
+            vfz = ox * rfy - oy * rfx
+            afx = (aly * rfz - alz * rfy) + (oy * vfz - oz * vfy)
+            afy = (alz * rfx - alx * rfz) + (oz * vfx - ox * vfz)
+            afz = (alx * rfy - aly * rfx) + (ox * vfy - oy * vfx)
+            ex += rfx
+            ey += rfy
+            ez += rfz
+            vx += vfx
+            vy += vfy
+            vz += vfz
+            ax += afx
+            ay += afy
+            az += afz
         tilt_deg = degrees(acos(max(-1.0, min(1.0, n_enu[2]))))
 
         return DeckState3D(

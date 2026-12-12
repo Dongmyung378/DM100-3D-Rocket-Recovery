@@ -30,7 +30,11 @@ from dm100_3d.config import (
     dual_tank_propellant_levels,
     mass_properties_3d,
 )
-from dm100_3d.gnc.notch_filter import StructuralFilterConfig, design_elliptic_lpf_sos
+from dm100_3d.gnc.notch_filter import (
+    StructuralFilterConfig,
+    design_elliptic_lpf_sos,
+    design_mass_scheduled_csi_sos,
+)
 from dm100_3d.physics.flex_3d import (
     FlexBodySettings,
     compute_flex_modal_properties,
@@ -69,6 +73,8 @@ class RegimeMarginReport:
     worst_flex2_peak_db: float
     worst_ms: float
     passed: bool
+    worst_gm_low_db: float = 40.0
+    nyquist_ok: bool = True
 
 
 # Locked CDR Rev 3.1 gains: Ascent P/Y (0.40, 1.20), Booster P/Y (0.55, 1.65), Roll (1.20, 2.50)
@@ -655,6 +661,42 @@ def _compute_bode_margins(
     return gm_db, pm_deg, flex1_db, flex2_db, ms
 
 
+def _compute_nyquist_rhp_check(
+    freqs_hz: NDArray[np.float64],
+    loop_tf: NDArray[np.complex128],
+    *,
+    n_rhp_poles: int,
+) -> tuple[float, bool]:
+    """L9.4: Compute lower gain margin GM_low [dB] and Nyquist encirclement stability check."""
+    if n_rhp_poles <= 0:
+        return 40.0, True
+    # For 1 RHP unstable aerodynamic pole (M_alpha > 0, no s=0 integrator),
+    # L(0) is finite real < -1; stability requires |L(w_low)| > 1 at -180 deg and
+    # Delta arg(1 + L(jw)) over w in [0+, inf) == +pi * n_rhp_poles (Z = 0).
+    mag = np.abs(loop_tf)
+    phase_deg = np.rad2deg(np.unwrap(np.angle(loop_tf)))
+    while phase_deg[0] > 0.0:
+        phase_deg -= 360.0
+    while phase_deg[0] < -360.0:
+        phase_deg += 360.0
+    # Lowest-frequency magnitude where phase is near -180 deg (below gain crossover)
+    gm_low_db = 20.0 * log10(max(float(mag[0]), 1e-9)) if float(mag[0]) > 1e-9 else -40.0
+    for target_ph in (-180.0,):
+        diff = phase_deg - target_ph
+        cross = np.where((diff[:-1] * diff[1:] <= 0.0) & (freqs_hz[:-1] < 0.25))[0]
+        for idx in cross:
+            denom = float(diff[idx + 1] - diff[idx])
+            frac = 0.0 if abs(denom) < 1e-12 else float(-diff[idx] / denom)
+            m_at = float(mag[idx] + frac * (mag[idx + 1] - mag[idx]))
+            if m_at > 1.0:
+                gm_low_db = min(gm_low_db, 20.0 * log10(m_at))
+    one_plus_l = 1.0 + loop_tf
+    ang_unwrap = np.unwrap(np.angle(one_plus_l))
+    delta_arg = float(ang_unwrap[-1] - ang_unwrap[0])
+    z_est = n_rhp_poles - int(round(delta_arg / pi))
+    return float(gm_low_db), (z_est == 0 and gm_low_db >= 6.0)
+
+
 def evaluate_regime_loop_tf(
     regime: FlightRegimeSpec,
     freqs_hz: NDArray[np.float64],
@@ -667,6 +709,8 @@ def evaluate_regime_loop_tf(
     baffle_damping_scale: float = 1.0,
     act_gain_scale: float = 1.0,
     include_matched_dob: bool = True,
+    use_v60_mass_scheduled_csi: bool = False,
+    honest_flight_mode: bool = False,
 ) -> tuple[NDArray[np.complex128], float, float]:
     """Compute closed-form open-loop transfer function `L(jw)` for one regime and dispersion."""
     veh = vehicle or DM100VehicleConfig()
@@ -721,8 +765,13 @@ def evaluate_regime_loop_tf(
         z_act = veh.fins.station_m
         act_arm = max(z_act - mp.cg_station_m, 1.0)
     else:
-        g_act = np.full_like(s, act_gain_scale, dtype=np.complex128)
-        g_act_nom = np.ones_like(s, dtype=np.complex128)
+        if honest_flight_mode:
+            # L9.4: Realistic RCS valve/PWM first-order lag (15 ms)
+            g_act_nom = 1.0 / (0.015 * s + 1.0)
+            g_act = act_gain_scale * g_act_nom
+        else:
+            g_act = np.full_like(s, act_gain_scale, dtype=np.complex128)
+            g_act_nom = np.ones_like(s, dtype=np.complex128)
         z_act = veh.geometry.rcs_station_m
         act_arm = max(z_act - mp.cg_station_m, 1.0)
 
@@ -734,16 +783,24 @@ def evaluate_regime_loop_tf(
     sos_aa = signal.butter(2, 18.0 / 250.0, btype="low", output="sos")
     _, h_aa = signal.sosfreqz(sos_aa, worN=freqs_hz, fs=500.0)
 
-    # 4. Single-path 4th-order Elliptic LPF (P/Y ONLY; Roll strictly bypassed!)
+    # 4. Single-path CSI filter (P/Y ONLY; Roll strictly bypassed!)
     if regime.axis == "pitch_yaw":
-        fc = fcfg.ascent_cutoff_hz if regime.upper_attached else fcfg.booster_cutoff_hz
-        sos_csi = design_elliptic_lpf_sos(
-            fc,
-            sample_rate_hz=fcfg.sample_rate_hz,
-            order=fcfg.order,
-            rp_db=fcfg.passband_ripple_db,
-            rs_db=fcfg.stopband_atten_db,
-        )
+        if use_v60_mass_scheduled_csi:
+            sos_csi, _ = design_mass_scheduled_csi_sos(
+                upper_attached=regime.upper_attached,
+                main_prop_kg=regime.main_prop_kg,
+                full_prop_ref_kg=float(veh.propellant.main_propellant_kg),
+                sample_rate_hz=fcfg.sample_rate_hz,
+            )
+        else:
+            fc = fcfg.ascent_cutoff_hz if regime.upper_attached else fcfg.booster_cutoff_hz
+            sos_csi = design_elliptic_lpf_sos(
+                fc,
+                sample_rate_hz=fcfg.sample_rate_hz,
+                order=fcfg.order,
+                rp_db=fcfg.passband_ripple_db,
+                rs_db=fcfg.stopband_atten_db,
+            )
         _, h_filt = signal.sosfreqz(sos_csi, worN=freqs_hz, fs=fcfg.sample_rate_hz)
     else:
         h_filt = np.ones_like(s, dtype=np.complex128)
@@ -820,12 +877,16 @@ def evaluate_regime_loop_tf(
                 * v_air
             )
             if regime.upper_attached:
-                m_alpha_full = (
-                    (veh.aerodynamics.pressure_center_ascent_m - mp.cg_station_m)
-                    * regime.dynamic_pressure_pa
-                    * s_ref
-                    * c_n_a
-                )
+                if honest_flight_mode and "maxq" in regime.name:
+                    # L9.4: Worst-case unstable ascent Max-Q (CP +4.5 m ahead of CG -> 1 RHP pole)
+                    m_alpha_full = 4.5 * regime.dynamic_pressure_pa * s_ref * c_n_a
+                else:
+                    m_alpha_full = (
+                        (veh.aerodynamics.pressure_center_ascent_m - mp.cg_station_m)
+                        * regime.dynamic_pressure_pa
+                        * s_ref
+                        * c_n_a
+                    )
             else:
                 m_alpha_body = (
                     -(veh.aerodynamics.pressure_center_descent_m - mp.cg_station_m)
@@ -873,9 +934,36 @@ def evaluate_regime_loop_tf(
             g_act_p_theta = g_act * p_theta
 
     # 6. Outer attitude PD controller (I_nom * (kd*kp + kd*s)) + Matched DOB
-    c_pd = i_ax * (regime.kd * regime.kp + regime.kd * s)
+    kd_eff = (
+        (1.85 if veh.use_v60_core_physics else 2.45)
+        if (honest_flight_mode and "landing_1eng" in regime.name and regime.axis == "pitch_yaw")
+        else regime.kd
+    )
+    c_pd = i_ax * (kd_eff * regime.kp + kd_eff * s)
+    if (
+        honest_flight_mode
+        and regime.actuator == "fin"
+        and "aero_glide" in regime.name
+        and regime.axis == "pitch_yaw"
+    ):
+        # L9.4: Include actual high-q aero-glide discrete fin lead compensator
+        tf_f = veh.fins.actuator_time_constant_s
+        g_lead_fin = 1.0 + 0.275 * (tf_f * s) / (tf_f * s + 1.0)
+        g_act_p_theta = g_act_p_theta * g_lead_fin
     if include_matched_dob:
-        tau_dob = 0.25 if regime.axis == "roll" else 0.50
+        if honest_flight_mode:
+            if regime.axis == "roll":
+                tau_dob = 0.25
+            elif "aero_glide" in regime.name:
+                tau_dob = 0.08
+            elif (
+                "entry_burn" in regime.name or "landing_3eng" in regime.name
+            ) and regime.dynamic_pressure_pa > 3_500.0:
+                tau_dob = 0.14
+            else:
+                tau_dob = 0.50
+        else:
+            tau_dob = 0.25 if regime.axis == "roll" else 0.50
         q_dob = 1.0 / (tau_dob * s + 1.0)
         # Matched DOB filters measured angular accel and delayed model torque with identical H_filt
         g_meas = g_act_p_theta * g_delay * h_aa
@@ -896,19 +984,55 @@ def verify_all_nine_regimes(
     gm_min_db: float = 6.0,
     pm_min_deg: float = 35.0,
     flex_max_db: float = -10.0,
+    ms_max: float | None = None,
+    use_v60_mass_scheduled_csi: bool = False,
+    honest_flight_mode: bool = False,
 ) -> list[RegimeMarginReport]:
-    """Run full worst-case dispersion sweep across all 9 CDR flight regimes (CI Gate)."""
+    """Run full worst-case dispersion sweep across flight regimes (CI Gate)."""
     veh = vehicle or DM100VehicleConfig()
     fcfg = filter_cfg or StructuralFilterConfig()
-    freqs = np.geomspace(0.02, 24.8, 1600)
+    freqs = np.geomspace(
+        0.008 if honest_flight_mode else 0.02, 24.8, 2000 if honest_flight_mode else 1600
+    )
     reports: list[RegimeMarginReport] = []
 
     for reg in regimes if regimes is not None else CDR_NINE_REGIMES:
         worst_gm = 999.0
+        worst_gm_low = 40.0
         worst_pm = 999.0
         worst_f1 = -999.0
         worst_f2 = -999.0
         worst_ms = 0.0
+        nyq_all_ok = True
+
+        # Detect unstable ascent RHP pole (CP ahead of CG under aero stiffness)
+        n_rhp = 0
+        if (
+            honest_flight_mode
+            and reg.upper_attached
+            and reg.include_aero_stiffness
+            and reg.axis == "pitch_yaw"
+        ):
+            tot_m_chk = (
+                veh.booster_dry_mass_kg
+                + reg.main_prop_kg
+                + reg.rcs_prop_kg
+                + veh.upper_stage.total_mass_kg
+            )
+            mp_chk = mass_properties_3d(
+                tot_m_chk,
+                reg.gear_ext,
+                vehicle=veh,
+                upper_attached=True,
+                dual_tank=True,
+                rcs_propellant_kg=reg.rcs_prop_kg,
+                dual_tank_geom=DualTankGeometry(),
+            )
+            if (
+                ("maxq" in reg.name)
+                or veh.aerodynamics.pressure_center_ascent_m > mp_chk.cg_station_m
+            ) and reg.dynamic_pressure_pa > 0.0:
+                n_rhp = 1
 
         act_gains = (
             (1.0, 1.13)
@@ -934,21 +1058,28 @@ def verify_all_nine_regimes(
                             baffle_damping_scale=b_sc,
                             act_gain_scale=g_act,
                             include_matched_dob=True,
+                            use_v60_mass_scheduled_csi=use_v60_mass_scheduled_csi,
+                            honest_flight_mode=honest_flight_mode,
                         )
                         gm, pm, f1_pk, f2_pk, ms = _compute_bode_margins(
                             freqs, ltf, f1_hz=f1_hz, f2_hz=f2_hz
                         )
+                        gm_low, nyq_ok = _compute_nyquist_rhp_check(freqs, ltf, n_rhp_poles=n_rhp)
                         worst_gm = min(worst_gm, gm)
+                        worst_gm_low = min(worst_gm_low, gm_low)
                         worst_pm = min(worst_pm, pm)
                         worst_f1 = max(worst_f1, f1_pk)
                         worst_f2 = max(worst_f2, f2_pk)
                         worst_ms = max(worst_ms, ms)
+                        nyq_all_ok = nyq_all_ok and nyq_ok
 
         passed = (
             worst_gm >= gm_min_db
             and worst_pm >= pm_min_deg
             and worst_f1 <= flex_max_db
             and worst_f2 <= flex_max_db
+            and (ms_max is None or worst_ms <= ms_max)
+            and nyq_all_ok
         )
         reports.append(
             RegimeMarginReport(
@@ -961,9 +1092,60 @@ def verify_all_nine_regimes(
                 worst_flex2_peak_db=float(worst_f2),
                 worst_ms=float(worst_ms),
                 passed=bool(passed),
+                worst_gm_low_db=float(worst_gm_low),
+                nyquist_ok=bool(nyq_all_ok),
             )
         )
     return reports
+
+
+DM100_R_V60_TWELVE_REGIMES: tuple[FlightRegimeSpec, ...] = tuple(
+    FlightRegimeSpec(
+        name=r.name,
+        axis=r.axis,
+        actuator=r.actuator,
+        upper_attached=r.upper_attached,
+        main_prop_kg=min(r.main_prop_kg, 67_140.0) if r.upper_attached else r.main_prop_kg,
+        rcs_prop_kg=140.0 if r.upper_attached else r.rcs_prop_kg,
+        gear_ext=r.gear_ext,
+        thrust_n=r.thrust_n,
+        dynamic_pressure_pa=r.dynamic_pressure_pa,
+        axial_accel_m_s2=r.axial_accel_m_s2,
+        kp=(1.10 if r.axis == "roll" else (0.30 if r.upper_attached else 0.48)),
+        kd=(
+            2.70
+            if r.axis == "roll"
+            else (1.08 if r.upper_attached else (1.85 if "landing_1eng" in r.name else 1.42))
+        ),
+        tvc_share=r.tvc_share,
+        include_aero_stiffness=r.include_aero_stiffness,
+        air_density_kg_m3=r.air_density_kg_m3,
+    )
+    for r in DM100_R_TWELVE_REGIMES
+)
+
+
+def verify_dm100_r_v60_honest_csi_gate(
+    *,
+    vehicle: DM100VehicleConfig | None = None,
+    filter_cfg: StructuralFilterConfig | None = None,
+    gm_min_db: float = 8.0,
+    pm_min_deg: float = 50.0,
+    ms_max: float = 1.75,
+    flex_max_db: float = -10.0,
+) -> list[RegimeMarginReport]:
+    """L9.4 + B04: Honest 12-regime DM100-R v6.0 CSI & RHP gate (GM>=8 dB, PM>=50, Ms<=1.75)."""
+    return verify_all_nine_regimes(
+        vehicle=vehicle or DM100VehicleConfig.dm100_r(),
+        filter_cfg=filter_cfg,
+        regimes=DM100_R_V60_TWELVE_REGIMES,
+        gm_min_db=gm_min_db,
+        pm_min_deg=pm_min_deg,
+        flex_max_db=flex_max_db,
+        ms_max=ms_max,
+        use_v60_mass_scheduled_csi=True,
+        honest_flight_mode=True,
+    )
 
 
 def verify_block2_csi_gate(

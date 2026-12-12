@@ -30,10 +30,13 @@ jobs:
           pip install -e ".[dev]"
           python -c "import mujoco, dm100_3d._dm100_cpp as c; from dm100_3d.sil_bridge import locate_native_fsw_daemon; print('C++ std:', c.__cpp_standard__, 'FSW ABI:', c.fsw_abi_version(), 'MuJoCo bridge:', c.mujoco_bridge_version(), 'Daemon:', locate_native_fsw_daemon())"
 
-      - name: Lint with ruff (incl. UE5 Python scripts)
+      - name: Lint with ruff, type-check with mypy, and verify RTM/Checksums
         run: |
           ruff check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
           ruff format --check src tests scripts ue5/scripts ue5/DM100Cinematics/Content/Python
+          mypy
+          python scripts/generate_rtm.py --require-full-coverage
+          python scripts/generate_checksums.py --verify
 
       - name: Run fast 6DOF unit, SIL & equivalence tests (C++20 full engine)
         env:
@@ -60,10 +63,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install clang-tidy and cmake
+      - name: Install clang-tidy, clang/llvm-cov, and cmake
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-tidy cmake ninja-build
+          sudo apt-get install -y --no-install-recommends clang clang-tidy llvm cmake ninja-build
 
       - name: Build standalone C++20 dm100_fsw + dm100_fsw_daemon + CTest (ZERO Python/MuJoCo)
         run: |
@@ -71,6 +74,26 @@ jobs:
           cmake --build build_fsw
           ctest --test-dir build_fsw --output-on-failure
           test -x build_fsw/dm100_fsw_daemon
+
+      - name: Link-time nm zero-malloc gate on libdm100_fsw.a (L20.2)
+        run: |
+          if nm -u build_fsw/libdm100_fsw.a | grep -E '\b(malloc|calloc|realloc|free)\b'; then
+            echo "ERROR: Forbidden heap symbol found in libdm100_fsw.a!"
+            exit 1
+          fi
+          echo "PASS: Zero heap allocation symbols in libdm100_fsw.a"
+
+      - name: Measure dm100_fsw structural coverage with clang llvm-cov (L20.2)
+        run: |
+          clang++ -std=c++20 -O1 -g -fprofile-instr-generate -fcoverage-mapping \
+            -ffp-contract=off -Wall -Wextra -Werror \
+            -Icpp/include \
+            cpp/src/fsw_lib.cpp cpp/tests/fsw_sanitizer_test.cpp \
+            -o /tmp/fsw_cov_test -lm
+          LLVM_PROFILE_FILE=/tmp/fsw_cov.profraw /tmp/fsw_cov_test
+          llvm-profdata merge -sparse /tmp/fsw_cov.profraw -o /tmp/fsw_cov.profdata
+          llvm-cov report /tmp/fsw_cov_test -instr-profile=/tmp/fsw_cov.profdata \
+            --ignore-filename-regex='fsw_sanitizer_test\.cpp'
 
       - name: Compile & run standalone dm100_fsw under ASan + UBSan (-Wall -Wextra -Werror)
         run: |

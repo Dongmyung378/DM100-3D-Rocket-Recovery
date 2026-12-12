@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
@@ -60,6 +61,14 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.chopstick_block2()
     if preset == "dm100_r":
         return DM100VehicleConfig.dm100_r()
+    if preset == "dm100_r_asds":
+        return DM100VehicleConfig.dm100_r_asds()
+    if preset == "dm100_r_v53":
+        return DM100VehicleConfig.dm100_r_v53()
+    if preset == "dm100_r_v70":
+        return DM100VehicleConfig.dm100_r_v70()
+    if preset == "dm100_r_asds_v70":
+        return DM100VehicleConfig.dm100_r_asds_v70()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -82,6 +91,16 @@ def _resolve_physics_v2(preset: str) -> PhysicsV2Config:
         return PhysicsV2Config.full_v32()
     if preset == "chopstick_v40":
         return PhysicsV2Config.chopstick_v40()
+    if preset == "dm100r_asds_wet_v60":
+        return PhysicsV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v65":
+        return PhysicsV2Config.full_v32()
+    if preset == "dm100r_asds_wet_v65":
+        return PhysicsV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v70":
+        return PhysicsV2Config.dm100r_v70()
+    if preset == "dm100r_asds_wet_v70":
+        return PhysicsV2Config.dm100r_asds_wet_v70()
     raise ValueError(f"Unknown physics v2 preset: {preset!r}")
 
 
@@ -104,6 +123,16 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.full_v32()
     if preset == "chopstick_v40":
         return GncV2Config.chopstick_v40()
+    if preset == "dm100r_asds_wet_v60":
+        return GncV2Config.dm100r_asds_wet_v60()
+    if preset == "dm100r_v65":
+        return GncV2Config.dm100r_v65()
+    if preset == "dm100r_asds_wet_v65":
+        return GncV2Config.dm100r_asds_wet_v65()
+    if preset == "dm100r_v70":
+        return GncV2Config.dm100r_v70()
+    if preset == "dm100r_asds_wet_v70":
+        return GncV2Config.dm100r_asds_wet_v70()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -164,18 +193,61 @@ def _run_one(
                         else phys_v2.tps_thermal_enabled
                     ),
                 )
-            elif phys_preset == "full_v32":
+            elif phys_preset in ("full_v32", "dm100r_v65"):
+                if phys_v2.asds_enabled:
+                    phys_v2 = replace(
+                        phys_v2,
+                        use_crush_core_gear=True,
+                        use_hydraulic_lockout=True,
+                        tps_thermal_enabled=True,
+                    )
+                else:
+                    phys_v2 = replace(
+                        phys_v2,
+                        use_crush_core_gear=True,
+                        use_hydraulic_lockout=True,
+                        hold_down_enabled=True,
+                        tower_clearance_enabled=True,
+                        ullage_enabled=True,
+                        pogo_enabled=True,
+                        transonic_cp_jump_enabled=True,
+                        tps_thermal_enabled=True,
+                        fts_corridor_enabled=True,
+                    )
+            elif phys_preset in ("dm100r_asds_wet_v60", "dm100r_asds_wet_v65"):
                 phys_v2 = replace(
                     phys_v2,
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
-                    hold_down_enabled=True,
-                    tower_clearance_enabled=True,
-                    ullage_enabled=True,
-                    pogo_enabled=True,
-                    transonic_cp_jump_enabled=True,
                     tps_thermal_enabled=True,
-                    fts_corridor_enabled=True,
+                )
+            elif phys_preset == "dm100r_v70":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    hold_down_enabled=not phys_v2.asds_enabled,
+                    tower_clearance_enabled=not phys_v2.asds_enabled,
+                    ullage_enabled=not phys_v2.asds_enabled,
+                    pogo_enabled=not phys_v2.asds_enabled,
+                    transonic_cp_jump_enabled=not phys_v2.asds_enabled,
+                    tps_thermal_enabled=True,
+                    fts_corridor_enabled=not phys_v2.asds_enabled,
+                    use_v70_global_env=True,
+                    use_philox_rng=True,
+                    use_v70_ocean_physics=True,
+                )
+            elif phys_preset == "dm100r_asds_wet_v70":
+                phys_v2 = replace(
+                    phys_v2,
+                    use_crush_core_gear=True,
+                    use_hydraulic_lockout=True,
+                    tps_thermal_enabled=True,
+                    use_v70_global_env=True,
+                    use_philox_rng=True,
+                    use_v70_ocean_physics=True,
+                    asds_swell_hs_m=0.45,
+                    asds_use_stokes_2nd_order=True,
                 )
             elif phys_preset == "chopstick_v40":
                 phys_v2 = replace(
@@ -204,6 +276,62 @@ def _run_one(
                     use_hold_down_sequencer=True,
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
+                )
+            elif gnc_preset in ("dm100r_v65", "dm100r_v70"):
+                v70_ff = gnc_preset == "dm100r_v70"
+                if gnc_v2.use_asds_landing:
+                    gnc_v2 = replace(
+                        gnc_v2,
+                        use_block2_margin_hardening=True,
+                        use_native_cpp_mpc=True,
+                        use_3rate_avionics=True,
+                        use_v65_allocator=True,
+                        use_v65_numerical_hardening=True,
+                        use_v65_thermo_prop=True,
+                        use_v65_smooth_gnc=True,
+                        use_v65_autonomy_fdir=True,
+                        use_v70_ground_vortex_ff=v70_ff,
+                    )
+                else:
+                    gnc_v2 = replace(
+                        gnc_v2,
+                        use_block2_margin_hardening=True,
+                        use_hold_down_sequencer=True,
+                        use_ullage_sequencer=True,
+                        use_sensor_fdir=True,
+                        use_native_cpp_mpc=True,
+                        use_3rate_avionics=True,
+                        use_v65_allocator=True,
+                        use_v65_numerical_hardening=True,
+                        use_v65_thermo_prop=True,
+                        use_v65_smooth_gnc=True,
+                        use_v65_autonomy_fdir=True,
+                        use_v70_ground_vortex_ff=v70_ff,
+                    )
+            elif gnc_preset == "dm100r_asds_wet_v70":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_native_cpp_mpc=True,
+                    use_3rate_avionics=True,
+                    use_v65_allocator=True,
+                    use_v65_numerical_hardening=True,
+                    use_v65_thermo_prop=True,
+                    use_v65_smooth_gnc=True,
+                    use_v65_autonomy_fdir=True,
+                    use_v70_ground_vortex_ff=True,
+                )
+            elif gnc_preset == "dm100r_asds_wet_v65":
+                gnc_v2 = replace(
+                    gnc_v2,
+                    use_block2_margin_hardening=True,
+                    use_native_cpp_mpc=True,
+                    use_3rate_avionics=True,
+                    use_v65_allocator=True,
+                    use_v65_numerical_hardening=True,
+                    use_v65_thermo_prop=True,
+                    use_v65_smooth_gnc=True,
+                    use_v65_autonomy_fdir=True,
                 )
             elif gnc_preset == "chopstick_v40":
                 gnc_v2 = replace(
@@ -275,17 +403,114 @@ def _run_one(
         }
 
 
-def load_checkpoint(path: Path) -> dict[str, dict[str, Any]]:
+def _resolve_repo_ref() -> str:
+    repo_ref_env = os.environ.get("DM100_REPO_REF", "").strip()
+    if repo_ref_env:
+        return repo_ref_env
+    try:
+        import subprocess
+
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parents[1],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return sha
+    except Exception:
+        return ""
+
+
+def load_checkpoint(
+    path: Path,
+    *,
+    expected_meta: dict[str, Any] | None = None,
+    repair_corrupt_tail: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Load JSONL checkpoint with L16.4 header metadata validation & corrupt-tail recovery."""
     done: dict[str, dict[str, Any]] = {}
     if not path.exists():
         return done
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    raw_lines = path.read_text(encoding="utf-8").splitlines()
+    valid_lines: list[str] = []
+    truncated_tail = False
+    for idx, raw in enumerate(raw_lines):
+        line = raw.strip()
         if not line:
             continue
-        item = json.loads(line)
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            if repair_corrupt_tail and idx == len(raw_lines) - 1:
+                truncated_tail = True
+                break
+            raise
+        if not isinstance(item, dict):
+            raise ValueError(f"Invalid checkpoint entry on line {idx + 1} of {path}")
+        if item.get("_checkpoint_header"):
+            if expected_meta is not None:
+                for key in (
+                    "repo_ref",
+                    "suite",
+                    "shard",
+                    "physics_v2_preset",
+                    "gnc_v2_preset",
+                    "vehicle_preset",
+                    "fsw_abi_version",
+                ):
+                    exp_v = expected_meta.get(key)
+                    got_v = item.get(key)
+                    if exp_v not in (None, "") and got_v not in (None, "") and exp_v != got_v:
+                        raise ValueError(
+                            f"Checkpoint metadata mismatch for '{key}' in {path}: "
+                            f"expected {exp_v!r}, got {got_v!r}"
+                        )
+            valid_lines.append(line)
+            continue
         done[str(item["scenario"])] = item
+        valid_lines.append(line)
+    if truncated_tail:
+        path.write_text(
+            ("\n".join(valid_lines) + "\n") if valid_lines else "",
+            encoding="utf-8",
+        )
     return done
+
+
+def write_checkpoint_header(path: Path, meta: dict[str, Any]) -> None:
+    """Write L16.4 metadata header on line 1 when initializing a fresh JSONL checkpoint."""
+    if path.exists() and path.stat().st_size > 0:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdr = {"_checkpoint_header": True, **meta}
+    path.write_text(json.dumps(hdr, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
+def check_regression_against_baseline(
+    report: dict[str, Any], baseline: dict[str, Any], *, max_rel_degradation: float = 0.10
+) -> list[str]:
+    """Return list of regression violations comparing report vs a golden baseline JSON."""
+    violations: list[str] = []
+    if float(report.get("pass_rate", 0.0)) < float(baseline.get("pass_rate", 1.0)) - 1e-9:
+        violations.append(
+            f"pass_rate dropped: {report.get('pass_rate'):.4f} < {baseline.get('pass_rate'):.4f}"
+        )
+    for key in (
+        "max_position_error_m",
+        "max_tilt_deg",
+        "max_roll_deg",
+        "max_angular_acceleration_deg_s2",
+    ):
+        b_val = baseline.get(key)
+        r_val = report.get(key)
+        if b_val is not None and r_val is not None:
+            bf = float(b_val)
+            rf = float(r_val)
+            if bf > 1e-9 and rf > bf * (1.0 + max_rel_degradation):
+                violations.append(
+                    f"{key} regressed by {(rf / bf - 1.0) * 100.0:.1f}% ({bf:.4g} -> {rf:.4g})"
+                )
+    return violations
 
 
 def summarize_results(
@@ -313,6 +538,10 @@ def summarize_results(
         ]
         return max(vals) if vals else None
 
+    def _min_field(key: str) -> float | None:
+        vals = [float(r[key]) for r in results if r.get(key) is not None]
+        return min(vals) if vals else None
+
     cpp_mod = get_cpp_backend()
     abi_ver = int(cpp_mod.fsw_abi_version()) if cpp_mod is not None else 420
     return {
@@ -328,6 +557,7 @@ def summarize_results(
         "total_cases": total,
         "passed_cases": passed,
         "pass_rate": (passed / total) if total > 0 else 0.0,
+        "min_safety_margin": _min_field("min_safety_margin"),
         "failed_cases": failed_cases,
         "max_position_error_m": _max_field("position_error_m", exclude_aborts=True),
         "max_vertical_foot_speed_m_s": _max_field("vertical_foot_speed_m_s"),
@@ -389,8 +619,17 @@ def main() -> None:
     parser.add_argument(
         "--vehicle-preset",
         default="legacy",
-        choices=["legacy", "block2", "chopstick_block2", "dm100_r"],
-        help="Vehicle hardware preset ('legacy', 'block2', 'chopstick_block2', or 'dm100_r')",
+        choices=[
+            "legacy",
+            "block2",
+            "chopstick_block2",
+            "dm100_r",
+            "dm100_r_asds",
+            "dm100_r_v53",
+            "dm100_r_v70",
+            "dm100_r_asds_v70",
+        ],
+        help="Vehicle preset: legacy, block2, chopstick_block2, dm100_r, dm100_r_asds, dm100_r_v53",
     )
     parser.add_argument(
         "--physics-v2-preset",
@@ -405,6 +644,11 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
         help="PhysicsV2Config preset",
     )
@@ -421,6 +665,11 @@ def main() -> None:
             "asds_wet",
             "full_v32",
             "chopstick_v40",
+            "dm100r_asds_wet_v60",
+            "dm100r_v65",
+            "dm100r_asds_wet_v65",
+            "dm100r_v70",
+            "dm100r_asds_wet_v70",
         ],
         help="GncV2Config preset",
     )
@@ -452,6 +701,17 @@ def main() -> None:
         default=900.0,
         help="Per-case future timeout [s] to guard cloud shard hangs",
     )
+    parser.add_argument(
+        "--fail-on-failure",
+        action="store_true",
+        help="Exit with non-zero code (1) if any scenario fails requirements (L16.4)",
+    )
+    parser.add_argument(
+        "--regression-baseline",
+        type=Path,
+        default=None,
+        help="Optional baseline report JSON; exits with code 2 on >10%% metric regression (L16.4)",
+    )
     args = parser.parse_args()
 
     all_cases = get_validation_suite(args.suite)
@@ -467,7 +727,23 @@ def main() -> None:
         legacy_shard_seed=args.legacy_shard_seed,
     )
     shard_cases = [c for _, c in shard_indexed]
-    completed = load_checkpoint(args.resume) if args.resume is not None else {}
+    cpp_mod_hdr = get_cpp_backend()
+    abi_ver_hdr = int(cpp_mod_hdr.fsw_abi_version()) if cpp_mod_hdr is not None else 420
+    repo_ref_now = _resolve_repo_ref()
+    ckpt_meta: dict[str, Any] = {
+        "repo_ref": repo_ref_now,
+        "suite": args.suite,
+        "shard": args.shard,
+        "physics_v2_preset": args.physics_v2_preset,
+        "gnc_v2_preset": args.gnc_v2_preset,
+        "vehicle_preset": args.vehicle_preset,
+        "fsw_abi_version": abi_ver_hdr,
+    }
+    completed = (
+        load_checkpoint(args.resume, expected_meta=ckpt_meta) if args.resume is not None else {}
+    )
+    if args.resume is not None:
+        write_checkpoint_header(args.resume, ckpt_meta)
     pending = [(seed_idx, c) for seed_idx, c in shard_indexed if c.name not in completed]
 
     replay_allowlist = (
@@ -558,23 +834,8 @@ def main() -> None:
     )
     report["wall_time_total_s"] = perf_counter() - t0
     report["vehicle_preset"] = args.vehicle_preset
-    repo_ref_env = os.environ.get("DM100_REPO_REF", "").strip()
-    if repo_ref_env:
-        report["repo_ref"] = repo_ref_env
-    else:
-        try:
-            import subprocess
-
-            sha = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"],
-                cwd=Path(__file__).resolve().parents[1],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-            if sha:
-                report["repo_ref"] = sha
-        except Exception:
-            pass
+    if repo_ref_now:
+        report["repo_ref"] = repo_ref_now
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(
@@ -582,6 +843,14 @@ def main() -> None:
         f"({100.0 * report['pass_rate']:.1f}%) -> {args.out_json}",
         flush=True,
     )
+    if args.regression_baseline is not None:
+        base_data = json.loads(args.regression_baseline.read_text(encoding="utf-8"))
+        regs = check_regression_against_baseline(report, base_data)
+        if regs:
+            print(f"[DM100-3D] REGRESSION DETECTED: {regs}", file=sys.stderr, flush=True)
+            raise SystemExit(2)
+    if args.fail_on_failure and int(report["passed_cases"]) < int(report["total_cases"]):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

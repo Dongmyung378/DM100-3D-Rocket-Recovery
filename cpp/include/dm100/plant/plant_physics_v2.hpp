@@ -19,18 +19,37 @@
 
 #include "dm100/abi/wire_types.hpp"
 #include "dm100/coords.hpp"
+#include "dm100/deterministic_rng.hpp"
 #include "dm100/earth_wgs84.hpp"
+#include "dm100/forces_3d.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/srp_ge_feed.hpp"
 
 namespace dm100::plant {
 
-/// Abstract bit-exact RNG stream backed by chunked NumPy PCG64 draws.
+/// Abstract bit-exact RNG stream backed by chunked NumPy PCG64 or Philox4x64 draws.
 class IRngStream {
 public:
     virtual ~IRngStream() = default;
     [[nodiscard]] virtual double next_normal() = 0;
     [[nodiscard]] virtual double next_uniform() = 0;
+};
+
+/// L15.5: Zero-heap cross-platform deterministic Philox4x64-10 IRngStream implementation.
+class PhiloxRngStream final : public IRngStream {
+public:
+    explicit PhiloxRngStream(std::uint64_t seed = 0ULL, std::uint64_t stream_id = 0ULL) noexcept
+        : rng_(seed, stream_id) {}
+
+    void reset(std::uint64_t seed, std::uint64_t stream_id = 0ULL) noexcept {
+        rng_.reset(seed, stream_id);
+    }
+
+    [[nodiscard]] double next_normal() noexcept override { return rng_.next_normal(); }
+    [[nodiscard]] double next_uniform() noexcept override { return rng_.next_uniform(); }
+
+private:
+    dm100::rng::Philox4x64Rng rng_{};
 };
 
 // ---------------------------------------------------------------------------
@@ -47,6 +66,9 @@ struct DrydenSettingsCpp {
     double jet_shear_azimuth_deg{0.0};
     double jet_shear_alt_m{10'500.0};
     double jet_shear_thickness_m{1'800.0};
+    // L12.4: Wind-frame exact matrix-exponential MIL-HDBK-1797 Dryden + rotational gusts
+    bool use_wind_frame_v70{false};
+    double ref_span_m{3.8};
 };
 
 class DrydenTurbulence3DCpp {
@@ -57,6 +79,17 @@ public:
     Vec2 v_{0.0, 0.0};
     Vec2 w_{0.0, 0.0};
     Vec3 last_gust_{0.0, 0.0, 0.0};
+    // L12.4: Rotational gust states (p_g, q_g, r_g) [rad/s] in wind frame
+    double pg_state_{0.0};
+    double qg_state_{0.0};
+    double rg_state_{0.0};
+    double prev_vg_{0.0};
+    double prev_wg_{0.0};
+    Vec3 last_rot_gust_rad_s_{0.0, 0.0, 0.0};
+    // v8.1: Parallel-transport orthonormal wind frame (zero branch-cut basis jumps)
+    bool has_wind_frame_{false};
+    Vec3 wf_eu_{0.0, 0.0, 1.0};
+    Vec3 wf_ev_{0.0, 1.0, 0.0};
 
     void init(const DrydenSettingsCpp& s, IRngStream* r) noexcept {
         settings = s;
@@ -65,6 +98,15 @@ public:
         v_ = {0.0, 0.0};
         w_ = {0.0, 0.0};
         last_gust_ = {0.0, 0.0, 0.0};
+        pg_state_ = 0.0;
+        qg_state_ = 0.0;
+        rg_state_ = 0.0;
+        prev_vg_ = 0.0;
+        prev_wg_ = 0.0;
+        last_rot_gust_rad_s_ = {0.0, 0.0, 0.0};
+        has_wind_frame_ = false;
+        wf_eu_ = {0.0, 0.0, 1.0};
+        wf_ev_ = {0.0, 1.0, 0.0};
     }
 
     [[nodiscard]] Vec3 jet_shear_wind_enu(double altitude_m) const noexcept {
@@ -78,10 +120,45 @@ public:
         return {val * std::cos(az), val * std::sin(az), 0.0};
     }
 
-    [[nodiscard]] Vec3 step(double altitude_m, double airspeed_m_s, double dt_s) {
+    /// L12.4: Exact normalized 2x2 Van Loan matrix-exponential MIL-HDBK-1797 Dryden update.
+    /// Stationary variance is strictly sigma^2 invariant to dt for every dt > 0.
+    static double step_exact_2nd_dryden(
+        Vec2& st, double omega_dt, double sig, double n0, double n1
+    ) noexcept {
+        const double a = std::max(omega_dt, 1e-9);
+        const double e = std::exp(-a);
+        const double e2 = e * e;
+        const double a2 = a * a;
+        const double phi00 = e * (1.0 + a);
+        const double phi01 = e * a;
+        const double phi10 = -e * a;
+        const double phi11 = e * (1.0 - a);
+
+        const double q00 = std::max(1e-15, 1.0 - e2 * (1.0 + 2.0 * a + 2.0 * a2));
+        const double q01 = 2.0 * a2 * e2;
+        const double q11 = std::max(1e-15, 1.0 - e2 * (1.0 - 2.0 * a + 2.0 * a2));
+
+        const double l00 = std::sqrt(q00);
+        const double l10 = q01 / l00;
+        const double l11 = std::sqrt(std::max(0.0, q11 - l10 * l10));
+
+        const double x0 = st[0], x1 = st[1];
+        st[0] = phi00 * x0 + phi01 * x1 + l00 * n0;
+        st[1] = phi10 * x0 + phi11 * x1 + l10 * n0 + l11 * n1;
+        constexpr double kHalfSqrt3 = 0.86602540378443864676;
+        return sig * (0.5 * st[0] + kHalfSqrt3 * st[1]);
+    }
+
+    [[nodiscard]] Vec3 step(
+        double altitude_m,
+        double airspeed_m_s,
+        double dt_s,
+        const Vec3* vel_rel_enu_m_s = nullptr
+    ) {
         const Vec3 jet = jet_shear_wind_enu(altitude_m);
         if (settings.sigma_m_s <= 1e-9 || altitude_m >= settings.taper_end_alt_m) {
             last_gust_ = jet;
+            last_rot_gust_rad_s_ = {0.0, 0.0, 0.0};
             return last_gust_;
         }
         const double dt = std::max(dt_s, 1e-4);
@@ -100,6 +177,95 @@ public:
                              std::max(settings.taper_end_alt_m - settings.taper_start_alt_m, 1.0));
         const double sig_h = settings.sigma_m_s * alt_env;
         const double sig_w = 0.7 * sig_h;
+
+        if (settings.use_wind_frame_v70) {
+            const double nu = rng->next_normal();
+            const double nv0 = rng->next_normal();
+            const double nv1 = rng->next_normal();
+            const double nw0 = rng->next_normal();
+            const double nw1 = rng->next_normal();
+            const double np0 = rng->next_normal();
+
+            // Exact 1st-order longitudinal Dryden (OU process)
+            const double tau_u = std::max(lu / v_eff, 0.05);
+            const double a_u = std::exp(-dt / tau_u);
+            u_ = a_u * u_ + sig_h * std::sqrt(std::max(0.0, 1.0 - a_u * a_u)) * nu;
+
+            // Exact dt-invariant 2nd-order MIL-HDBK-1797 Dryden with numerator zero
+            const double vg_raw = step_exact_2nd_dryden(v_, (v_eff / lv) * dt, sig_h, nv0, nv1);
+            const double wg_raw = step_exact_2nd_dryden(w_, (v_eff / lw) * dt, sig_w, nw0, nw1);
+
+            const double cap_h = settings.sigma_clip_mult * std::max(sig_h, 1e-6);
+            const double cap_w = settings.sigma_clip_mult * std::max(sig_w, 1e-6);
+            const double ug = clamp_val(u_, -cap_h, cap_h);
+            const double vg = clamp_val(vg_raw, -cap_h, cap_h);
+            const double wg = clamp_val(wg_raw, -cap_w, cap_w);
+
+            // Build continuous parallel-transport orthonormal wind frame (zero branch-cut jumps)
+            Vec3 e_u = has_wind_frame_ ? wf_eu_ : Vec3{0.0, 0.0, 1.0};
+            if (vel_rel_enu_m_s != nullptr) {
+                const double vn = norm3(*vel_rel_enu_m_s);
+                if (vn > 1.0) {
+                    e_u = (*vel_rel_enu_m_s) * (1.0 / vn);
+                }
+            }
+            Vec3 e_v{0.0, 1.0, 0.0};
+            if (!has_wind_frame_) {
+                const Vec3 ref_v = (std::abs(e_u[2]) < 0.90) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
+                const Vec3 v_tmp = cross3(ref_v, e_u);
+                const double vt_n = std::max(norm3(v_tmp), 1e-12);
+                e_v = v_tmp * (1.0 / vt_n);
+                has_wind_frame_ = true;
+            } else {
+                // Minimal Rodrigues rotation transporting wf_ev_ from wf_eu_ to e_u
+                const double c = clamp_val(v3_dot(wf_eu_, e_u), -1.0, 1.0);
+                const Vec3 ax = cross3(wf_eu_, e_u);
+                const double ax_n = norm3(ax);
+                Vec3 ev_rot = wf_ev_;
+                if (ax_n > 1e-12) {
+                    const Vec3 k = ax * (1.0 / ax_n);
+                    const double k_dot_v = v3_dot(k, wf_ev_);
+                    const Vec3 k_x_v = cross3(k, wf_ev_);
+                    ev_rot = wf_ev_ * c + k_x_v * ax_n + k * (k_dot_v * (1.0 - c));
+                }
+                const Vec3 ev_proj = ev_rot - e_u * v3_dot(ev_rot, e_u);
+                const double ev_n = norm3(ev_proj);
+                if (ev_n > 1e-9) {
+                    e_v = ev_proj * (1.0 / ev_n);
+                } else {
+                    const Vec3 ref_v =
+                        (std::abs(e_u[2]) < 0.90) ? Vec3{0.0, 0.0, 1.0} : Vec3{1.0, 0.0, 0.0};
+                    const Vec3 v_tmp = cross3(ref_v, e_u);
+                    e_v = v_tmp * (1.0 / std::max(norm3(v_tmp), 1e-12));
+                }
+            }
+            wf_eu_ = e_u;
+            wf_ev_ = e_v;
+            const Vec3 e_w = cross3(e_u, e_v);
+
+            last_gust_ = {
+                ug * e_u[0] + vg * e_v[0] + wg * e_w[0] + jet[0],
+                ug * e_u[1] + vg * e_v[1] + wg * e_w[1] + jet[1],
+                ug * e_u[2] + vg * e_v[2] + wg * e_w[2] + jet[2],
+            };
+
+            // MIL-HDBK-1797 rotational gusts (p_g, q_g, r_g) scaled by span b_ref
+            const double b_ref = std::max(settings.ref_span_m, 0.5);
+            const double tau_p = std::max(4.0 * b_ref / (kPi * v_eff), 0.02);
+            const double ap = std::exp(-dt / tau_p);
+            const double sig_p =
+                sig_w * std::sqrt(0.8 / lw) * std::pow((kPi * lw) / (4.0 * b_ref), 1.0 / 6.0);
+            pg_state_ = ap * pg_state_ + sig_p * std::sqrt(std::max(0.0, 1.0 - ap * ap)) * np0;
+            const double dw_dt = (wg - prev_wg_) / dt;
+            const double dv_dt = (vg - prev_vg_) / dt;
+            const double aq = std::exp(-dt / std::max(tau_p, 0.04));
+            qg_state_ = aq * qg_state_ + (1.0 - aq) * (-dw_dt / v_eff);
+            rg_state_ = aq * rg_state_ + (1.0 - aq) * (dv_dt / v_eff);
+            prev_vg_ = vg;
+            prev_wg_ = wg;
+            last_rot_gust_rad_s_ = {pg_state_, qg_state_, rg_state_};
+            return last_gust_;
+        }
 
         const double n0 = rng->next_normal();
         const double n1 = rng->next_normal();
@@ -151,6 +317,8 @@ struct SrpSettingsCpp {
     double cm_rms_peak{0.0055};
     double buffet_f_low_hz{1.0};
     double buffet_f_high_hz{6.0};
+    // L3.3: Asymmetric AoA / 3-vs-1 engine SRP trim moment & LPM/SPM bifurcation hysteresis
+    bool use_v70_asym_srp{false};
 };
 
 struct SrpEffectCpp {
@@ -160,6 +328,8 @@ struct SrpEffectCpp {
     double delta_z_cp_m{0.0};
     double cm_rms{0.0};
     Vec3 buffet_torque_body_nm{0.0, 0.0, 0.0};
+    // L3.3: LPM/SPM bifurcation mode (0 = LPM, 1 = SPM) & asymmetric AoA trim moment
+    bool spm_mode{false};
 };
 
 class SrpBuffetFilterCpp {
@@ -170,6 +340,7 @@ public:
     Vec2 lp_{0.0, 0.0};
     Vec2 hp_prev_in_{0.0, 0.0};
     Vec2 hp_out_{0.0, 0.0};
+    bool lpm_spm_state_{false};  // L3.3 hysteresis memory (false = LPM, true = SPM)
 
     void init(IRngStream* r, double f_low = 1.0, double f_high = 6.0) noexcept {
         rng = r;
@@ -178,6 +349,7 @@ public:
         lp_ = {0.0, 0.0};
         hp_prev_in_ = {0.0, 0.0};
         hp_out_ = {0.0, 0.0};
+        lpm_spm_state_ = false;
     }
 
     [[nodiscard]] Vec2 step(double dt_s) {
@@ -210,7 +382,9 @@ public:
     double dt_s,
     bool upper_attached,
     const SrpSettingsCpp& s,
-    SrpBuffetFilterCpp* buffet
+    SrpBuffetFilterCpp* buffet,
+    const Vec2& v_air_xy_b = {0.0, 0.0},
+    int active_engines = 3
 ) {
     const double w = sys::srp_gating_weight(
         mach, v_air_zb_m_s, thrust_n, upper_attached,
@@ -223,11 +397,31 @@ public:
     const double diam = 2.0 * body_radius_m;
     const double c_t = thrust_n / std::max(dynamic_pressure_pa * s_ref, 1.0);
     const double eta_base = s.eta_min + (s.eta_max - s.eta_min) * smoothstep((mach - 1.0) / 2.2);
-    const double eta_eff = clamp_val(eta_base * s.shield_scale, 0.0, 0.85);
-    const double drag_mult = std::max(0.15, 1.0 - w * eta_eff * (c_t / (c_t + s.ct_drag_knee)));
+    // L3.3: 3-engine outer ring shields wider base area than single center engine (~1.08x vs 0.88x)
+    const double eng_aniso =
+        s.use_v70_asym_srp ? ((active_engines >= 3) ? 1.08 : 0.88) : 1.0;
+    const double eta_eff = clamp_val(eta_base * s.shield_scale * eng_aniso, 0.0, 0.85);
+    double drag_mult = std::max(0.15, 1.0 - w * eta_eff * (c_t / (c_t + s.ct_drag_knee)));
     const double dz_cp = s.max_cp_shift_m * w * (c_t / (c_t + s.ct_cp_knee));
+
+    bool spm = false;
+    double lpm_buffet_mult = 1.0;
+    if (s.use_v70_asym_srp && buffet != nullptr) {
+        // L3.3: LPM <-> SPM hysteresis bifurcation (LPM->SPM at Ct > 2.8; SPM->LPM at Ct < 1.9)
+        if (!buffet->lpm_spm_state_ && c_t > 2.8) {
+            buffet->lpm_spm_state_ = true;
+        } else if (buffet->lpm_spm_state_ && c_t < 1.9) {
+            buffet->lpm_spm_state_ = false;
+        }
+        spm = buffet->lpm_spm_state_;
+        // Long Penetration Mode exhibits higher unsteady plume oscillation than blunt SPM bow shock
+        lpm_buffet_mult = spm ? 0.78 : 1.25;
+        if (spm) {
+            drag_mult = std::max(0.15, drag_mult * 0.96);
+        }
+    }
     const double ct_shape = (4.0 * c_t) / ((c_t + 2.0) * (c_t + 2.0));
-    const double cm_rms = s.cm_rms_peak * ct_shape;
+    const double cm_rms = s.cm_rms_peak * ct_shape * lpm_buffet_mult;
 
     Vec3 buffet_tau{0.0, 0.0, 0.0};
     if (s.buffet_enabled && buffet != nullptr && cm_rms > 1e-9) {
@@ -235,7 +429,22 @@ public:
         const double amp = w * (dynamic_pressure_pa * s_ref * diam) * cm_rms;
         buffet_tau = {amp * xi[0], amp * xi[1], 0.0};
     }
-    return {w, c_t, drag_mult, dz_cp, cm_rms, buffet_tau};
+    if (s.use_v70_asym_srp) {
+        // L3.3: Asymmetric AoA retro-plume bow-shock deflection trim moment
+        const double v_perp = std::hypot(v_air_xy_b[0], v_air_xy_b[1]);
+        const double v_tot = std::max(std::hypot(v_perp, v_air_zb_m_s), 1.0);
+        const double sin_a = clamp_val(v_perp / v_tot, 0.0, 0.55);
+        if (v_perp > 0.5) {
+            const double cm_asym = 0.032 * sin_a * w * (c_t / (c_t + 1.5)) * (spm ? 1.15 : 0.85);
+            const double tau_asym = (dynamic_pressure_pa * s_ref * diam) * cm_asym;
+            const double ux = v_air_xy_b[0] / v_perp;
+            const double uy = v_air_xy_b[1] / v_perp;
+            // Pitch/yaw trim opposing/deflecting asymmetric plume wake
+            buffet_tau[0] += -tau_asym * uy;
+            buffet_tau[1] += tau_asym * ux;
+        }
+    }
+    return {w, c_t, drag_mult, dz_cp, cm_rms, buffet_tau, spm};
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +516,8 @@ public:
 
     std::array<bool, 8> phase_seen_{};
     std::array<double, 8> phase_entry_time_{};
+    std::array<double, 7> pump_spool_7_{};
+    std::array<double, 7> manifold_tail_7_{};
     bool has_eo_triggered{false};
     double engine_out_triggered_time_s{0.0};
     bool has_fj_triggered{false};
@@ -325,6 +536,14 @@ public:
 
     [[nodiscard]] bool has_first_fault_time() const noexcept {
         return has_eo_triggered || has_fj_triggered;
+    }
+
+    [[nodiscard]] bool in_any_fault_window(double t_s, double window_s = 0.35) const noexcept {
+        const bool in_eo = has_eo_triggered && t_s >= engine_out_triggered_time_s &&
+                           t_s <= engine_out_triggered_time_s + window_s;
+        const bool in_fj = has_fj_triggered && t_s >= fin_jam_triggered_time_s &&
+                           t_s <= fin_jam_triggered_time_s + window_s;
+        return in_eo || in_fj;
     }
 
     [[nodiscard]] double first_fault_time_s() const noexcept {
@@ -386,7 +605,8 @@ public:
         double delivered_ratio,
         double main_prop_kg,
         bool touchdown_detected,
-        const Vec3& body_offset_body_m
+        const Vec3& body_offset_body_m,
+        bool use_v65_thermo_prop = false
     ) noexcept {
         record_phase(phase, time_s);
         const auto& s = settings;
@@ -434,6 +654,11 @@ public:
         const double tau_fail = std::max(s.engine_out_spindown_tau_s, 0.05);
         const double alpha_nom = 1.0 - std::exp(-dt_s / tau_nom);
         const double alpha_fail = 1.0 - std::exp(-dt_s / tau_fail);
+        // L1.3: 2-state asymmetric turbopump spool + 0.15 s manifold tailoff
+        const double alpha_up = 1.0 - std::exp(-dt_s / std::max(tau_nom, 0.045));
+        const double alpha_dn = 1.0 - std::exp(-dt_s / std::max(tau_nom * 1.65, 0.075));
+        const double alpha_ch = 1.0 - std::exp(-dt_s / 0.025);
+        const double decay_tail = std::exp(-dt_s / 0.15);
         double min_ign = s.engine_ign_delay_s_7[0];
         for (std::size_t i = 1; i < 7; ++i) min_ign = std::min(min_ign, s.engine_ign_delay_s_7[i]);
 
@@ -449,6 +674,9 @@ public:
                 has_ign_pulse_start_[i] = false;
                 eng_ign_batch_n_[i] = std::max(1, n_new_ign);
             } else if (!mask[i]) {
+                if (use_v65_thermo_prop && prev_mask_[i] && (!engine_failed[i])) {
+                    manifold_tail_7_[i] = std::max(manifold_tail_7_[i], 0.08 * engine_throttles[i]);
+                }
                 has_cmd_on_time_[i] = false;
                 has_ign_pulse_start_[i] = false;
                 eng_ign_batch_n_[i] = 1;
@@ -456,6 +684,8 @@ public:
 
             if (engine_failed[i]) {
                 engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_fail;
+                pump_spool_7_[i] = engine_throttles[i];
+                manifold_tail_7_[i] = 0.0;
                 if (engine_throttles[i] < 1e-5) engine_throttles[i] = 0.0;
             } else if (mask[i]) {
                 if (!has_cmd_on_time_[i] || time_s >= eng_cmd_on_time_[i] - 1e-9) {
@@ -463,17 +693,39 @@ public:
                         has_ign_pulse_start_[i] = true;
                         eng_ign_pulse_start_[i] = time_s;
                     }
-                    engine_throttles[i] += (cmd_per[i] - engine_throttles[i]) * alpha_nom;
+                    if (use_v65_thermo_prop) {
+                        const double a_sp =
+                            (cmd_per[i] >= pump_spool_7_[i]) ? alpha_up : alpha_dn;
+                        pump_spool_7_[i] += (cmd_per[i] - pump_spool_7_[i]) * a_sp;
+                        manifold_tail_7_[i] *= decay_tail;
+                        engine_throttles[i] += (pump_spool_7_[i] - engine_throttles[i]) * alpha_ch;
+                    } else {
+                        engine_throttles[i] += (cmd_per[i] - engine_throttles[i]) * alpha_nom;
+                    }
                 }
             } else {
-                engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_nom;
-                if (engine_throttles[i] < 1e-6) engine_throttles[i] = 0.0;
+                if (use_v65_thermo_prop) {
+                    pump_spool_7_[i] += (0.0 - pump_spool_7_[i]) * alpha_dn;
+                    manifold_tail_7_[i] *= decay_tail;
+                    const double target_i = std::max(pump_spool_7_[i], manifold_tail_7_[i]);
+                    engine_throttles[i] += (target_i - engine_throttles[i]) * alpha_ch;
+                    if (engine_throttles[i] < 1e-5 && pump_spool_7_[i] < 1e-5) {
+                        engine_throttles[i] = 0.0;
+                        pump_spool_7_[i] = 0.0;
+                        manifold_tail_7_[i] = 0.0;
+                    }
+                } else {
+                    engine_throttles[i] += (0.0 - engine_throttles[i]) * alpha_nom;
+                    if (engine_throttles[i] < 1e-6) engine_throttles[i] = 0.0;
+                }
             }
             prev_mask_[i] = mask[i];
         }
 
         if (main_prop_kg <= 0.0 || touchdown_detected) {
             engine_throttles = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            pump_spool_7_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            manifold_tail_7_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         }
 
         const double full_t_7 =
@@ -515,9 +767,26 @@ public:
         for (std::size_t i = 0; i < 7; ++i) {
             const double eff_i = engine_throttles[i] * s.engine_thrust_bias_7[i];
             eff_thr_sum += eff_i;
-            const double t_i = eff_i * t_one_full;
+            double t_i = 0.0;
+            double fl_i = 0.0;
+            if (vehicle.use_v60_core_physics) {
+                const auto eng_o = forces::compute_single_engine_thrust_v60(
+                    eff_i,
+                    ambient_pressure_pa,
+                    vehicle.sea_level_thrust_n,
+                    vehicle.nozzle_exit_area_m2,
+                    vehicle.sea_level_isp_s,
+                    thrust_scale,
+                    delivered_ratio
+                );
+                t_i = eng_o.thrust_n;
+                fl_i = eng_o.flow_kg_s;
+            } else {
+                t_i = eff_i * t_one_full;
+                fl_i = eff_i * flow_one_full;
+            }
             total_thrust += t_i;
-            total_flow += eff_i * flow_one_full;
+            total_flow += fl_i;
             ratios_7[i] = std::max(0.0, eff_i * delivered_ratio);
 
             const double nx_i = abi::kEngineNozzleXyM[i][0];
@@ -949,6 +1218,13 @@ public:
                         };
                         out.radar_range_rate_m_s = v3_dot(n_deck, dv) / (-denom);
                     }
+                } else {
+                    const Vec3 d_ray{-rot_wb[2], -rot_wb[5], -rot_wb[8]};
+                    const Vec3 n_surf = sloped_pad_enabled ? pad_normal_enu : Vec3{0.0, 0.0, 1.0};
+                    const double denom = v3_dot(n_surf, d_ray);
+                    if (denom < -1e-6) {
+                        out.radar_range_rate_m_s = v3_dot(n_surf, vel_com_enu_m_s) / (-denom);
+                    }
                 }
             }
         }
@@ -1005,6 +1281,9 @@ struct SeparationResultCpp {
     Vec3 upper_pos_enu_m{};
     Vec3 upper_vel_enu_m_s{};
     double linear_momentum_residual_kg_m_s{0.0};
+    // L11.6: Upper-stage post-separation angular rate & exact angular momentum audit
+    Vec3 upper_omega_body_rad_s{};
+    double angular_momentum_residual_nm_s{0.0};
 };
 
 [[nodiscard]] inline SeparationResultCpp separation_event_3d_cpp(
@@ -1021,7 +1300,8 @@ struct SeparationResultCpp {
     double application_station_m = 20.0,
     double lateral_offset_x_m = 0.002,
     double lateral_offset_y_m = 0.0,
-    double impulse_misalignment_deg = 0.0
+    double impulse_misalignment_deg = 0.0,
+    const Vec3& upper_inertia_diag = {120'000.0, 120'000.0, 28'000.0}
 ) noexcept {
     const Mat3 rot_wb = coords::quat_to_rotmat(quat_wxyz);
     const double m_tot = booster_mass_kg + upper_mass_kg;
@@ -1032,8 +1312,10 @@ struct SeparationResultCpp {
 
     const Vec3 p_b = p_stack + mat3_vec(rot_wb, r_b_rel);
     const Vec3 p_u = p_stack + mat3_vec(rot_wb, r_u_rel);
-    const Vec3 v_b_pre = v_stack + mat3_vec(rot_wb, cross3(om_b, r_b_rel));
-    const Vec3 v_u_pre = v_stack + mat3_vec(rot_wb, cross3(om_b, r_u_rel));
+    const Vec3 v_b_rel_pre_b = cross3(om_b, r_b_rel);
+    const Vec3 v_u_rel_pre_b = cross3(om_b, r_u_rel);
+    const Vec3 v_b_pre = v_stack + mat3_vec(rot_wb, v_b_rel_pre_b);
+    const Vec3 v_u_pre = v_stack + mat3_vec(rot_wb, v_u_rel_pre_b);
 
     const double m_red = (booster_mass_kg * upper_mass_kg) / m_tot;
     const double j_mag = m_red * rel_axial_speed_m_s;
@@ -1049,17 +1331,47 @@ struct SeparationResultCpp {
     const Vec3 r_app_b{
         lateral_offset_x_m, lateral_offset_y_m, application_station_m - booster_cg_station_m
     };
+    const Vec3 r_app_u{
+        lateral_offset_x_m, lateral_offset_y_m, application_station_m - upper_cg_station_m
+    };
     const Vec3 neg_j{-j_body_on_upper[0], -j_body_on_upper[1], -j_body_on_upper[2]};
     const Vec3 d_om_num = cross3(r_app_b, neg_j);
+    const Vec3 d_om_u_num = cross3(r_app_u, j_body_on_upper);
     const Vec3 om_b_post{
         om_b[0] + d_om_num[0] / booster_inertia_diag[0],
         om_b[1] + d_om_num[1] / booster_inertia_diag[1],
         om_b[2] + d_om_num[2] / booster_inertia_diag[2],
     };
+    const Vec3 om_u_post{
+        om_b[0] + d_om_u_num[0] / upper_inertia_diag[0],
+        om_b[1] + d_om_u_num[1] / upper_inertia_diag[1],
+        om_b[2] + d_om_u_num[2] / upper_inertia_diag[2],
+    };
     const Vec3 p_lin_pre = v_stack * m_tot;
     const Vec3 p_lin_post = v_b_post * booster_mass_kg + v_u_post * upper_mass_kg;
     const double lin_res = norm3(p_lin_post - p_lin_pre);
-    return {p_b, v_b_post, om_b_post, p_u, v_u_post, lin_res};
+
+    // L11.6: Exact stack COM-frame angular momentum conservation audit
+    const Vec3 v_b_rel_post_b = v_b_rel_pre_b - j_body_on_upper * (1.0 / booster_mass_kg);
+    const Vec3 v_u_rel_post_b = v_u_rel_pre_b + j_body_on_upper * (1.0 / upper_mass_kg);
+    const Vec3 l_pre{
+        (booster_inertia_diag[0] + upper_inertia_diag[0]) * om_b[0],
+        (booster_inertia_diag[1] + upper_inertia_diag[1]) * om_b[1],
+        (booster_inertia_diag[2] + upper_inertia_diag[2]) * om_b[2],
+    };
+    const Vec3 l_pre_tot =
+        l_pre + cross3(r_b_rel, v_b_rel_pre_b * booster_mass_kg) +
+        cross3(r_u_rel, v_u_rel_pre_b * upper_mass_kg);
+    const Vec3 l_spin_post{
+        booster_inertia_diag[0] * om_b_post[0] + upper_inertia_diag[0] * om_u_post[0],
+        booster_inertia_diag[1] * om_b_post[1] + upper_inertia_diag[1] * om_u_post[1],
+        booster_inertia_diag[2] * om_b_post[2] + upper_inertia_diag[2] * om_u_post[2],
+    };
+    const Vec3 l_post_tot =
+        l_spin_post + cross3(r_b_rel, v_b_rel_post_b * booster_mass_kg) +
+        cross3(r_u_rel, v_u_rel_post_b * upper_mass_kg);
+    const double ang_res = norm3(l_post_tot - l_pre_tot);
+    return {p_b, v_b_post, om_b_post, p_u, v_u_post, lin_res, om_u_post, ang_res};
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,6 +1389,8 @@ struct Stage2PlumeStateCpp {
     double peak_force_n{0.0};
     double last_heat_flux_w_m2{0.0};
     double peak_heat_flux_w_m2{0.0};
+    double last_sidewall_heat_w_m2{0.0};
+    double peak_sidewall_heat_w_m2{0.0};
 };
 
 struct Stage2PlumeOutCpp {
@@ -1113,10 +1427,12 @@ inline void init_stage2_plume_state_cpp(
     double fairing_jettison_alt_m,
     double latitude_deg,
     bool use_wgs84_j2,
-    bool use_v50_peg = false
+    bool use_v50_peg = false,
+    bool use_v70_sidewall = false
 ) noexcept {
     Stage2PlumeOutCpp out{};
     st.last_heat_flux_w_m2 = 0.0;
+    st.last_sidewall_heat_w_m2 = 0.0;
     if ((!st.active) || st.elapsed_s > ignition_coast_s + 12.0) {
         st.active = false;
         return out;
@@ -1236,6 +1552,35 @@ inline void init_stage2_plume_state_cpp(
                 st.last_heat_flux_w_m2 = q_s2;
                 if (q_s2 > st.peak_heat_flux_w_m2) {
                     st.peak_heat_flux_w_m2 = q_s2;
+                }
+            }
+            if (use_v70_sidewall) {
+                // L4.5: Cylindrical sidewall tank + stowed-fin projection (active at flip > 45..135 deg)
+                // plus Knudsen-bridged CH(Kn) heat-transfer coefficient & 3-point rim off-center moment.
+                const double sin_inc = std::sqrt(std::max(0.0, 1.0 - u_dot_zb * u_dot_zb));
+                if (sin_inc > 0.15) {
+                    const double v_jet = vacuum_isp_s * kG0;
+                    const double rho_pl = p_plume / std::max(v_jet * v_jet, 1e4);
+                    const double kn_pl = 1e-6 / std::max(rho_pl * (2.0 * body_radius_m), 1e-12);
+                    const double ch_kn = 0.085 + (0.42 - 0.085) * (kn_pl / (1.0 + kn_pl));
+                    const double q_side = ch_kn * p_plume * v_jet * sin_inc * 0.45;
+                    st.last_sidewall_heat_w_m2 = q_side;
+                    if (q_side > st.peak_sidewall_heat_w_m2) {
+                        st.peak_sidewall_heat_w_m2 = q_side;
+                    }
+                    // Off-center lateral sidewall pressure moment on forward tank/stowed fins
+                    const double a_side = 2.0 * body_radius_m * 6.0 * sin_inc;
+                    const double f_side = 0.18 * p_plume * a_side;
+                    const double tx = udx - u_dot_zb * zbx;
+                    const double ty = udy - u_dot_zb * zby;
+                    const double tz = udz - u_dot_zb * zbz;
+                    const double t_n = std::max(std::sqrt(tx * tx + ty * ty + tz * tz), 1e-6);
+                    const Vec3 fs_w{f_side * tx / t_n, f_side * ty / t_n, f_side * tz / t_n};
+                    const Vec3 fs_b = mat3_t_vec(booster_rot_wb, fs_w);
+                    const double z_side_arm = (body_length_m - 4.0) - booster_cg_station_m;
+                    out.force_world_n = out.force_world_n + fs_w;
+                    out.torque_body_nm[0] += -z_side_arm * fs_b[1];
+                    out.torque_body_nm[1] += z_side_arm * fs_b[0];
                 }
             }
         }

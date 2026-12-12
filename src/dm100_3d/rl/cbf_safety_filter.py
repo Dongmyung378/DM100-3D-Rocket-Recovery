@@ -14,6 +14,14 @@ def _clamp(x: float, lo: float, hi: float) -> float:
     return lo if x < lo else (hi if x > hi else x)
 
 
+def _smoothstep(u: float) -> float:
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    return u * u * (3.0 - 2.0 * u)
+
+
 def _v3_dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
@@ -57,6 +65,10 @@ class CbfFilterInput:
     prev_theta_dot_rad_s: tuple[float, float] = (0.0, 0.0)
     max_tilt_rate_rad_s: float = 0.17453292519943295
     max_tilt_accel_rad_s2: float = 0.06981317007977318
+    use_v60_cbf_hardening: bool = False
+    has_body_attitude: bool = False
+    body_tilt_xy_rad: tuple[float, float] = (0.0, 0.0)
+    body_tilt_rate_xy_rad_s: tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +180,18 @@ class CbfSafetyFilter3D:
         uz_min = a_min * cos_th
         uz_max = a_max
         vert_active = False
-        if v_down_ex > 0.25 and h_vert < 18.0:
+        if inp.use_v60_cbf_hardening:
+            if v_down_ex > 0.10 and h_vert < 26.0:
+                w_v = _smoothstep((26.0 - h_vert) / 10.0) * _smoothstep((v_down_ex - 0.10) / 0.25)
+                rhs = (-inp.vz_rel_m_s - 1.60 * h_vert) * a_dec_safe / max(v_down_ex, 0.35)
+                uz_cbf = inp.gravity_m_s2 - inp.a_aero_enu[2] + rhs
+                if h_vert >= 0.0 and inp.u_nominal_enu[2] >= uz_min:
+                    uz_cbf = min(uz_cbf, inp.u_nominal_enu[2])
+                uz_blend = (1.0 - w_v) * uz_min + w_v * uz_cbf
+                if uz_blend > uz_min:
+                    uz_min = min(uz_blend, a_max)
+                    vert_active = True
+        elif v_down_ex > 0.25 and h_vert < 18.0:
             rhs = (-inp.vz_rel_m_s - 1.60 * h_vert) * a_dec_safe / max(v_down_ex, 0.35)
             uz_cbf = inp.gravity_m_s2 - inp.a_aero_enu[2] + rhs
             if h_vert >= 0.0 and inp.u_nominal_enu[2] >= uz_min:
@@ -197,12 +220,16 @@ class CbfSafetyFilter3D:
         use_lat_hs = False
         n_r = (0.0, 0.0)
         b_r = 1e9
-        if r_stop > 0.75 * r_safe and r_stop > 0.5:
+        lat_start_frac = 0.55 if inp.use_v60_cbf_hardening else 0.75
+        if r_stop > lat_start_frac * r_safe and r_stop > 0.5:
             n_r = (p_stop[0] / r_stop, p_stop[1] / r_stop)
             vr_dot = n_r[0] * inp.v_rel_xy[0] + n_r[1] * inp.v_rel_xy[1]
             a_aero_r = n_r[0] * inp.a_aero_enu[0] + n_r[1] * inp.a_aero_enu[1]
             b_r = (gamma_xy * h_lat + tan_gs * inp.vz_rel_m_s - vr_dot) / tau_br - a_aero_r
             b_r = max(b_r, -a_max * sin(_clamp(inp.max_tilt_rad, 0.01, 0.65)))
+            if inp.use_v60_cbf_hardening:
+                w_lat = _smoothstep((r_stop - 0.55 * r_safe) / max(0.20 * r_safe, 0.5))
+                b_r += (1.0 - w_lat) * 20.0
             if h_lat >= 0.0:
                 nom_r = n_r[0] * inp.u_nominal_enu[0] + n_r[1] * inp.u_nominal_enu[1]
                 b_r = max(b_r, nom_r)
@@ -210,35 +237,64 @@ class CbfSafetyFilter3D:
 
         # 3. Rotational CBF trust box (always contains certified u_nominal)
         use_rot_box = False
-        th_lo = (-1.0, -1.0)
-        th_hi = (1.0, 1.0)
+        th_lo = [-1.0, -1.0]
+        th_hi = [1.0, 1.0]
         prev_th = (0.0, 0.0)
         dt = max(inp.dt_s, 1e-3)
+        nom_th = (
+            atan2(inp.u_nominal_enu[0], max(inp.u_nominal_enu[2], 1.0)),
+            atan2(inp.u_nominal_enu[1], max(inp.u_nominal_enu[2], 1.0)),
+        )
         if inp.has_prev_u and inp.prev_u_enu[2] > 1.0:
             prev_th = (
                 atan2(inp.prev_u_enu[0], inp.prev_u_enu[2]),
                 atan2(inp.prev_u_enu[1], inp.prev_u_enu[2]),
             )
-            nom_th = (
-                atan2(inp.u_nominal_enu[0], max(inp.u_nominal_enu[2], 1.0)),
-                atan2(inp.u_nominal_enu[1], max(inp.u_nominal_enu[2], 1.0)),
-            )
             w_lim = max(0.02, inp.max_tilt_rate_rad_s)
             a_lim = max(0.01, inp.max_tilt_accel_rad_s2)
-            lo_list = []
-            hi_list = []
             for k in range(2):
                 wd_lo = max(-w_lim, inp.prev_theta_dot_rad_s[k] - a_lim * dt)
                 wd_hi = min(w_lim, inp.prev_theta_dot_rad_s[k] + a_lim * dt)
-                lo_list.append(min(prev_th[k] + wd_lo * dt, nom_th[k]))
-                hi_list.append(max(prev_th[k] + wd_hi * dt, nom_th[k]))
-            th_lo = (lo_list[0], lo_list[1])
-            th_hi = (hi_list[0], hi_list[1])
+                th_lo[k] = min(prev_th[k] + wd_lo * dt, nom_th[k])
+                th_hi[k] = max(prev_th[k] + wd_hi * dt, nom_th[k])
+            use_rot_box = True
+        if inp.use_v60_cbf_hardening and inp.has_body_attitude:
+            th_lim = _clamp(inp.max_tilt_rad, 0.02, 0.65)
+            w_lim = max(0.02, inp.max_tilt_rate_rad_s)
+            a_lim = max(0.01, inp.max_tilt_accel_rad_s2)
+            for k in range(2):
+                th_b = inp.body_tilt_xy_rad[k]
+                om_b = inp.body_tilt_rate_xy_rad_s[k]
+                om_lo_hocbf = max(-w_lim, -2.0 * (th_lim + th_b))
+                om_hi_hocbf = min(w_lim, 2.0 * (th_lim - th_b))
+                om_lo_k = max(om_lo_hocbf, om_b - a_lim * dt)
+                om_hi_k = min(om_hi_hocbf, om_b + a_lim * dt)
+                lo_b = min(th_b + om_lo_k * dt, nom_th[k])
+                hi_b = max(th_b + om_hi_k * dt, nom_th[k])
+                if use_rot_box:
+                    th_lo[k] = min(max(th_lo[k], lo_b), nom_th[k])
+                    th_hi[k] = max(min(th_hi[k], hi_b), nom_th[k])
+                else:
+                    th_lo[k] = lo_b
+                    th_hi[k] = hi_b
             use_rot_box = True
 
-        # 4. Dykstra alternating projections
+        # L9.2: Inscribed convex minimum-thrust halfspace C5: u_hat . u >= a_min_hs
+        u_nom_nrm = _v3_norm(inp.u_nominal_enu)
+        u_hat_min = (
+            (
+                inp.u_nominal_enu[0] / u_nom_nrm,
+                inp.u_nominal_enu[1] / u_nom_nrm,
+                inp.u_nominal_enu[2] / u_nom_nrm,
+            )
+            if u_nom_nrm > 1e-6
+            else n_unit
+        )
+        a_min_hs = min(a_min, a_max - 1e-3)
+
+        # 4. Dykstra alternating projections (C0..C5)
         u = inp.u_des_enu
-        d0 = d1 = d2 = d3 = d4 = (0.0, 0.0, 0.0)
+        d0 = d1 = d2 = d3 = d4 = d5 = (0.0, 0.0, 0.0)
         uz_ref_rot = max(uz_min, min(uz_max, inp.u_nominal_enu[2]))
         ux_lo = (uz_ref_rot * tan(th_lo[0]), uz_ref_rot * tan(th_lo[1]))
         ux_hi = (uz_ref_rot * tan(th_hi[0]), uz_ref_rot * tan(th_hi[1]))
@@ -283,6 +339,20 @@ class CbfSafetyFilter3D:
                 )
                 d4 = _v3_sub(y4, p4)
                 u = p4
+            # C5: Inscribed minimum-thrust halfspace u_hat_min . u >= a_min_hs
+            if inp.use_v60_cbf_hardening:
+                y5 = _v3_add(u, d5)
+                viol5 = a_min_hs - _v3_dot(u_hat_min, y5)
+                if viol5 > 0.0:
+                    p5 = (
+                        y5[0] + viol5 * u_hat_min[0],
+                        y5[1] + viol5 * u_hat_min[1],
+                        y5[2] + viol5 * u_hat_min[2],
+                    )
+                else:
+                    p5 = y5
+                d5 = _v3_sub(y5, p5)
+                u = p5
             iters = it + 1
             if _v3_norm(_v3_sub(u, u_prev)) < cls.TOL:
                 break
@@ -297,9 +367,49 @@ class CbfSafetyFilter3D:
         cone_ok = (z_cone >= -1e-4) and (_v3_norm(perp_cone) <= z_cone * tan_th + 1e-2)
         ball_ok = _v3_norm(u) <= a_max + 1e-2
         slab_ok = (u[2] >= uz_min - 2e-2) and (u[2] <= uz_max + 2e-2)
+        lat_ok = (
+            (not inp.use_v60_cbf_hardening)
+            or (not use_lat_hs)
+            or ((n_r[0] * u[0] + n_r[1] * u[1]) <= b_r + 2e-2)
+        )
+        rot_ok = (
+            (not inp.use_v60_cbf_hardening)
+            or (not use_rot_box)
+            or (
+                u[0] >= ux_lo[0] - 2e-2
+                and u[0] <= ux_hi[0] + 2e-2
+                and u[1] >= ux_lo[1] - 2e-2
+                and u[1] <= ux_hi[1] + 2e-2
+            )
+        )
+        min_thr_ok = (not inp.use_v60_cbf_hardening) or (_v3_norm(u) >= a_min_hs - 2e-2)
 
-        fallback_used = not (fin_ok and cone_ok and ball_ok and slab_ok)
-        u_safe = inp.u_nominal_enu if fallback_used else u
+        fallback_used = not (
+            fin_ok and cone_ok and ball_ok and slab_ok and lat_ok and rot_ok and min_thr_ok
+        )
+        if fallback_used:
+            if (
+                inp.use_v60_cbf_hardening
+                and inp.has_prev_u
+                and _fin3(inp.prev_u_enu)
+                and inp.prev_u_enu[2] > 1.0
+                and inp.u_nominal_enu[2] > 1.0
+            ):
+                uz_fb = _clamp(inp.u_nominal_enu[2], uz_min, uz_max)
+                max_dth = max(0.02, inp.max_tilt_rate_rad_s) * dt
+                th_fb_x = prev_th[0] + _clamp(nom_th[0] - prev_th[0], -max_dth, max_dth)
+                th_fb_y = prev_th[1] + _clamp(nom_th[1] - prev_th[1], -max_dth, max_dth)
+                u_fb = (uz_fb * tan(th_fb_x), uz_fb * tan(th_fb_y), uz_fb)
+                u_fb = cls.project_soc_cone(u_fb, n_unit, tan_th)
+                nrm_fb = _v3_norm(u_fb)
+                if nrm_fb > a_max and nrm_fb > 1e-12:
+                    s_fb = a_max / nrm_fb
+                    u_fb = (u_fb[0] * s_fb, u_fb[1] * s_fb, u_fb[2] * s_fb)
+                u_safe = u_fb
+            else:
+                u_safe = inp.u_nominal_enu
+        else:
+            u_safe = u
         corr = _v3_norm(_v3_sub(u_safe, inp.u_des_enu))
         intervened = fallback_used or (corr > 1e-4)
         lat_active = use_lat_hs and (

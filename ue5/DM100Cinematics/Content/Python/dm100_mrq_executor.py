@@ -39,6 +39,7 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
         samples: int,
         engine_warmup: int,
         render_warmup: int,
+        tile_count: int = 1,
     ) -> object:
         job = self.pipeline_queue.allocate_new_job(unreal.MoviePipelineExecutorJob)
         job.job_name = f"DM100_{prefix}_{start_f}_{end_f}"
@@ -67,9 +68,16 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
         aa_set.engine_warm_up_count = engine_warmup
         aa_set.render_warm_up_count = render_warmup
 
+        if tile_count > 1 and hasattr(unreal, "MoviePipelineHighResSetting"):
+            hr_set = cfg.find_or_add_setting_by_class(unreal.MoviePipelineHighResSetting)
+            hr_set.tile_count = int(tile_count)
+            hr_set.overlap_ratio = 0.10
+            hr_set.override_sub_surface_scattering = True
+
         cvar_set = cfg.find_or_add_setting_by_class(unreal.MoviePipelineConsoleVariableSetting)
+        pool_mb = 1536.0 if (res_x >= 3840 or tile_count > 1) else 1024.0
         for k_cvar, v_cvar in (
-            ("r.Streaming.PoolSize", 1024.0),
+            ("r.Streaming.PoolSize", pool_mb),
             ("r.TranslucencyLightingVolumeDim", 32.0),
             ("r.MotionBlurQuality", 0.0),
             ("r.ToneMapper.Sharpen", 0.5),
@@ -113,6 +121,7 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
         samples = int(params.get("Samples", "4"))
         engine_warmup = int(params.get("EngineWarmUp", "60"))
         render_warmup = int(params.get("RenderWarmUp", "4"))
+        tile_count = int(params.get("TileCount", "2" if res_x >= 3840 else "1"))
         windows_json = params.get("WindowsJson", "")
 
         self.pipeline_queue = unreal.new_object(unreal.MoviePipelineQueue, outer=self)
@@ -144,6 +153,7 @@ class DM100RuntimeMRQExecutor(unreal.MoviePipelinePythonHostExecutor):
                         samples=samples,
                         engine_warmup=engine_warmup,
                         render_warmup=render_warmup,
+                        tile_count=tile_count,
                     )
                 )
         else:

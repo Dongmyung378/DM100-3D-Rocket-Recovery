@@ -173,6 +173,9 @@ class ReplayFrame3D:
     leg_plastic_crush_m: tuple[float, float, float, float] | None = None
     tps_temp_k: float | None = None
     octagrabber_engaged: bool | None = None
+    # Optional v6.0.0 B18 Air-Data Computer AoA gating & exact footpad AGL fields
+    foot_agl_m: float | None = None
+    adc_aoa_valid: bool | None = None
 
     def has_v2_fields(self) -> bool:
         """Return True if any dm100_replay_3d_v2 optional field is populated."""
@@ -188,6 +191,8 @@ class ReplayFrame3D:
             or self.leg_plastic_crush_m is not None
             or self.tps_temp_k is not None
             or self.octagrabber_engaged is not None
+            or self.foot_agl_m is not None
+            or self.adc_aoa_valid is not None
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -259,6 +264,10 @@ class ReplayFrame3D:
             payload["tps_temp_k"] = float(self.tps_temp_k)
         if self.octagrabber_engaged is not None:
             payload["octagrabber_engaged"] = bool(self.octagrabber_engaged)
+        if self.foot_agl_m is not None:
+            payload["foot_agl_m"] = float(self.foot_agl_m)
+        if self.adc_aoa_valid is not None:
+            payload["adc_aoa_valid"] = bool(self.adc_aoa_valid)
         return payload
 
     @classmethod
@@ -355,6 +364,10 @@ class ReplayFrame3D:
             tps_temp_k=float(raw["tps_temp_k"]) if raw.get("tps_temp_k") is not None else None,
             octagrabber_engaged=bool(raw["octagrabber_engaged"])
             if raw.get("octagrabber_engaged") is not None
+            else None,
+            foot_agl_m=float(raw["foot_agl_m"]) if raw.get("foot_agl_m") is not None else None,
+            adc_aoa_valid=bool(raw["adc_aoa_valid"])
+            if raw.get("adc_aoa_valid") is not None
             else None,
         )
 

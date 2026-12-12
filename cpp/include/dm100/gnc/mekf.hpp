@@ -131,41 +131,73 @@ struct MekfStrapdownPropOut {
     bool on_pad_upper,
     bool gps_valid,
     double gyro_noise_deg_s,
-    bool decouple_roll_accel = false
+    bool decouple_roll_accel = false,
+    bool use_v65_rk2 = false
 ) {
     const Vec3 om_corr = v3_sub(om_meas, b_g);
     const Mat3 r_wb = coords::quat_to_rotmat(q_in);
     const Vec3 a_b_corr = v3_sub(a_meas, b_a);
 
-    Vec3 a_w{0.0, 0.0, 0.0};
-    if (!on_pad_upper) {
+    auto eval_world_accel = [&](double z_eval, const Vec3& v_eval, const Mat3& r_eval) noexcept
+        -> Vec3 {
+        if (on_pad_upper) return {0.0, 0.0, 0.0};
         double g_loc = 0.0;
         Vec3 a_cor{};
         if (use_wgs84) {
-            g_loc = earth::wgs84_normal_gravity(lat_deg, p_in[2]);
+            g_loc = earth::wgs84_normal_gravity(lat_deg, z_eval);
             a_cor = earth::wgs84_coriolis_and_transport_enu(
-                p_in[2], v_in, lat_deg, coriolis_enabled, planar_coriolis_only
+                z_eval, v_eval, lat_deg, coriolis_enabled, planar_coriolis_only
             );
         } else {
-            g_loc = earth::fast_gravity(p_in[2]);
+            g_loc = earth::fast_gravity(z_eval);
             a_cor = forces::compute_coriolis_and_centrifugal_3d(
-                p_in[2], v_in, lat_deg, coriolis_enabled, planar_coriolis_only
+                z_eval, v_eval, lat_deg, coriolis_enabled, planar_coriolis_only
             );
         }
-        const Vec3 aw_spec = m3_mul_v3(r_wb, a_b_corr);
-        a_w = {aw_spec[0] + a_cor[0], aw_spec[1] + a_cor[1], aw_spec[2] + a_cor[2] - g_loc};
-    }
+        const Vec3 aw_spec = m3_mul_v3(r_eval, a_b_corr);
+        return {aw_spec[0] + a_cor[0], aw_spec[1] + a_cor[1], aw_spec[2] + a_cor[2] - g_loc};
+    };
 
-    const Vec3 p_out{
-        p_in[0] + v_in[0] * dt + 0.5 * a_w[0] * dt * dt,
-        p_in[1] + v_in[1] * dt + 0.5 * a_w[1] * dt * dt,
-        p_in[2] + v_in[2] * dt + 0.5 * a_w[2] * dt * dt,
-    };
-    const Vec3 v_out{
-        v_in[0] + a_w[0] * dt,
-        v_in[1] + a_w[1] * dt,
-        v_in[2] + a_w[2] * dt,
-    };
+    const Vec3 a_w = eval_world_accel(p_in[2], v_in, r_wb);
+    Vec3 p_out{};
+    Vec3 v_out{};
+    Mat3 r_wb_jac = r_wb;
+    if (use_v65_rk2 && (!on_pad_upper)) {
+        // L8.3: RK2 midpoint coning/sculling strapdown propagation
+        const double half = 0.5 * dt;
+        const Vec4 dq_half = coords::axis_angle_to_quat_wxyz(om_corr, v3_norm(om_corr) * half);
+        const Vec4 q_mid =
+            coords::normalize_quat_wxyz(coords::quat_multiply_wxyz(q_in, dq_half), true);
+        r_wb_jac = coords::quat_to_rotmat(q_mid);
+        const Vec3 v_mid{
+            v_in[0] + a_w[0] * half,
+            v_in[1] + a_w[1] * half,
+            v_in[2] + a_w[2] * half,
+        };
+        const double z_mid = p_in[2] + v_in[2] * half;
+        const Vec3 a_w_mid = eval_world_accel(z_mid, v_mid, r_wb_jac);
+        p_out = {
+            p_in[0] + v_mid[0] * dt,
+            p_in[1] + v_mid[1] * dt,
+            p_in[2] + v_mid[2] * dt,
+        };
+        v_out = {
+            v_in[0] + a_w_mid[0] * dt,
+            v_in[1] + a_w_mid[1] * dt,
+            v_in[2] + a_w_mid[2] * dt,
+        };
+    } else {
+        p_out = {
+            p_in[0] + v_in[0] * dt + 0.5 * a_w[0] * dt * dt,
+            p_in[1] + v_in[1] * dt + 0.5 * a_w[1] * dt * dt,
+            p_in[2] + v_in[2] * dt + 0.5 * a_w[2] * dt * dt,
+        };
+        v_out = {
+            v_in[0] + a_w[0] * dt,
+            v_in[1] + a_w[1] * dt,
+            v_in[2] + a_w[2] * dt,
+        };
+    }
     const Vec4 dq = coords::axis_angle_to_quat_wxyz(om_corr, v3_norm(om_corr) * dt);
     const Vec4 q_out = coords::normalize_quat_wxyz(coords::quat_multiply_wxyz(q_in, dq), true);
 
@@ -175,9 +207,19 @@ struct MekfStrapdownPropOut {
     F(2, 5) = dt;
     const double a_mag = v3_norm(a_b_corr);
     if (!on_pad_upper) {
+        if (use_v65_rk2 && coriolis_enabled) {
+            // Exact ENU Coriolis velocity Jacobian block d(-2 Omega x v)/dv
+            const double lat_r = lat_deg * kDegToRad;
+            const double om_y = kOmegaEarth * std::cos(lat_r);
+            const double om_z = planar_coriolis_only ? 0.0 : (kOmegaEarth * std::sin(lat_r));
+            F(3, 4) += 2.0 * om_z * dt;
+            F(3, 5) -= 2.0 * om_y * dt;
+            F(4, 3) -= 2.0 * om_z * dt;
+            F(5, 3) += 2.0 * om_y * dt;
+        }
         if (a_mag >= 1.5) {
             const Mat3 sk_a = skew3(a_b_corr);
-            const Mat3 r_sk = m3_mul(r_wb, sk_a);
+            const Mat3 r_sk = m3_mul(r_wb_jac, sk_a);
             // Decouple body-Z roll (col 2) from lateral flex/slosh accel in axisymmetric launch
             // vehicles so GPS velocity noise never injects spurious roll drift via P[3:6, 8].
             const std::size_t n_att_cols = decouple_roll_accel ? 2 : 3;
@@ -189,7 +231,7 @@ struct MekfStrapdownPropOut {
         }
         for (std::size_t r = 0; r < 3; ++r) {
             for (std::size_t c = 0; c < 3; ++c) {
-                F(3 + r, 9 + c) = -r_wb[r * 3 + c] * dt;
+                F(3 + r, 9 + c) = -r_wb_jac[r * 3 + c] * dt;
             }
         }
     }
@@ -259,6 +301,8 @@ struct MekfJosephOut {
     Vec3 b_a;
     Vec3 b_g;
     Mat15 P;
+    double nis{0.0};
+    bool rejected{false};
 };
 
 /// Exact Joseph-stabilized MEKF update for measurement dimension m in [1..9].
@@ -274,7 +318,9 @@ struct MekfJosephOut {
     const double* y,  // m
     int m,
     double gain_scale,
-    double ba_clip
+    double ba_clip,
+    bool mask_roll_schmidt = false,
+    double chi2_gate = 0.0
 ) {
     // PHt (15 x m) = P * H^T
     double PHt[15 * 9]{};
@@ -308,18 +354,40 @@ struct MekfJosephOut {
 
     double S_inv[9 * 9]{};
     if (!invert_small_mxm(S, m, S_inv)) {
-        return {p_in, v_in, q_in, b_a_in, b_g_in, P_in};
+        return {p_in, v_in, q_in, b_a_in, b_g_in, P_in, 0.0, true};
     }
 
-    // K (15 x m) = gain_scale * PHt * S_inv
+    // L8.3: Mahalanobis Normalized Innovation Squared (NIS = y^T S^-1 y) + chi^2 outlier gating
+    double nis = 0.0;
+    for (int i = 0; i < m; ++i) {
+        double tmp = 0.0;
+        for (int j = 0; j < m; ++j) {
+            tmp += S_inv[i * m + j] * y[j];
+        }
+        nis += y[i] * tmp;
+    }
+    double eff_gain = gain_scale;
+    if (chi2_gate > 0.0 && nis > chi2_gate) {
+        if (nis > 4.0 * chi2_gate) {
+            return {p_in, v_in, q_in, b_a_in, b_g_in, P_in, nis, true};
+        }
+        eff_gain *= std::sqrt(chi2_gate / std::max(nis, 1e-12));
+    }
+
+    // K (15 x m) = eff_gain * PHt * S_inv
     double K[15 * 9]{};
     for (int i = 0; i < 15; ++i) {
+        // L8.3: Strictly PSD Schmidt-Kalman roll axis gain mask (zero rows 8 & 14 of K inside
+        // Joseph form so P stays mathematically PSD without hard off-diagonal P zeroing!)
+        if (mask_roll_schmidt && (i == 8 || i == 14)) {
+            continue;
+        }
         for (int j = 0; j < m; ++j) {
             double s = 0.0;
             for (int k = 0; k < m; ++k) {
                 s += PHt[i * m + k] * S_inv[k * m + j];
             }
-            K[i * m + j] = gain_scale * s;
+            K[i * m + j] = eff_gain * s;
         }
     }
 
@@ -414,7 +482,7 @@ struct MekfJosephOut {
             P_out(i, j) = 0.5 * (P_tmp(i, j) + P_tmp(j, i));
         }
     }
-    return {p_out, v_out, q_out, b_a_out, b_g_out, P_out};
+    return {p_out, v_out, q_out, b_a_out, b_g_out, P_out, nis, false};
 }
 
 }  // namespace dm100::gnc

@@ -192,6 +192,18 @@ struct EstimatedState3DCpp {
     double radar_foot_height_m{0.0};
 };
 
+/// Unified causal Sensor FDIR health bitmask (`L10.3`).
+inline constexpr std::uint32_t kShGyroCh0Fault = 1u << 0;
+inline constexpr std::uint32_t kShGyroCh1Fault = 1u << 1;
+inline constexpr std::uint32_t kShGyroCh2Fault = 1u << 2;
+inline constexpr std::uint32_t kShGyroCusumDrift = 1u << 3;
+inline constexpr std::uint32_t kShGyro2ChLoss = 1u << 4;
+inline constexpr std::uint32_t kShAccelAnomaly = 1u << 5;
+inline constexpr std::uint32_t kShRadarFault = 1u << 6;
+inline constexpr std::uint32_t kShRadarClampIso = 1u << 7;
+inline constexpr std::uint32_t kShPyroShockIso = 1u << 8;
+inline constexpr std::uint32_t kShPlumeMultipath = 1u << 9;
+
 /// Pure POD FDIR status snapshot.
 struct FdirStatus3DCpp {
     FdirStateId fdir_state{FdirStateId::Nominal};
@@ -205,6 +217,7 @@ struct FdirStatus3DCpp {
     double fin_jam_detected_time_s{0.0};
     bool has_abort_time{false};
     double abort_triggered_time_s{0.0};
+    std::uint32_t sensor_health_mask{0u};
 };
 
 /// Online 2 Hz GFOLD MPC solve request (FSW -> external Clarabel or native solver).
@@ -241,6 +254,7 @@ struct MpcSolutionCpp {
     double flight_time_s{0.0};
     double dt_s{0.0};
     int n_steps{0};  // number of control intervals (pos/vel have n_steps + 1)
+    bool is_foh{false};  // v6.5.0 L9.1: true => accel_enu_m_s2 stores n_steps+1 FOH nodes
     std::array<Vec3, 17> pos_enu_m{};
     std::array<Vec3, 17> vel_enu_m_s{};
     std::array<Vec3, 16> accel_enu_m_s2{};
@@ -303,6 +317,15 @@ struct FswDiagnosticsCpp {
     double cbf_total_solve_ms{0.0};
     double cbf_max_solve_ms{0.0};
     double cbf_max_correction_m_s2{0.0};
+    // v6.5.0 3-Rate Avionics (B14) & Native C++20 ADMM MPC (B13) diagnostics
+    int inner_loop_ticks{0};
+    bool native_mpc_used{false};
+    // v6.5.0 Batch 6.5-C Autonomy (B08/B09) & Unified Sensor Health Bitmask (L10.3)
+    std::uint32_t sensor_health_mask{0u};
+    bool rtls_to_asds_divert{false};
+    bool wave_off_divert{false};
+    bool has_wave_off_time{false};
+    double wave_off_time_s{0.0};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.
@@ -362,6 +385,7 @@ struct VehicleConfigCpp {
     bool upper_plume_impingement_enabled{false};
     bool use_v43_hoverslam_sep{false};
     bool use_v50_full_thermo_tvc{false};
+    bool use_v60_core_physics{false};
 
     // Propulsion
     int total_engines{7};
@@ -426,6 +450,7 @@ struct VehicleConfigCpp {
     double ascent_separation_altitude_m{60000.0};
     double ascent_separation_tolerance_m{16000.0};
     double ascent_separation_min_main_propellant_kg{12300.0};
+    double ascent_separation_min_speed_m_s{1600.0};
 
     // Dual tank geometry
     DualTankGeomCpp dual_tank_geom{};
@@ -535,6 +560,18 @@ struct GncV2ConfigCpp {
     bool use_chopstick_catch{false};
     double chopstick_rail_height_m{32.0};
     double chopstick_pin_station_m{23.2};
+    // v6.5.0 Native C++20 5 Hz FOH ADMM MPC, 3-Rate Avionics, L9.3 Allocator & L15.4 Hardening
+    bool use_native_cpp_mpc{false};
+    bool use_3rate_avionics{false};
+    bool use_v65_allocator{false};
+    bool use_v65_numerical_hardening{false};
+    // v6.5.0 Batch 6.5-B Propulsion/Pressurization (L1.3/L2.1/B19/B20) & Ultra-Smooth GNC/MEKF
+    bool use_v65_thermo_prop{false};
+    bool use_v65_smooth_gnc{false};
+    // v6.5.0 Batch 6.5-C Autonomous Diverts (B08/B09) & Hardened Sensor FDIR (L10.3)
+    bool use_v65_autonomy_fdir{false};
+    // v7.0.0 Batch 7.0-B Strictly Causal Ground Vortex Feedforward (B15)
+    bool use_v70_ground_vortex_ff{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

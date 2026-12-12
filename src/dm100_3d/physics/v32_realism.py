@@ -368,9 +368,11 @@ class RcsPwmActuator3D:
         self,
         bank_max_xy_nm: float = 55_000.0,
         bank_max_z_nm: float = 12_000.0,
+        roll_low_bank_nm: float = 1_500.0,
     ) -> None:
         self.bank_max_xy_nm = max(1_000.0, bank_max_xy_nm)
         self.bank_max_z_nm = max(500.0, bank_max_z_nm)
+        self.roll_low_bank_nm = max(500.0, min(self.bank_max_z_nm, float(roll_low_bank_nm)))
         self.valve_nm = [0.0, 0.0, 0.0]
         self.peak_xy_nm = 0.0
         self.peak_z_nm = 0.0
@@ -702,8 +704,8 @@ class MultiZoneTpsModel3D:
 
     Zones:
       1. Base Heat Shield / Engine Skirt (+ SRP recirculation + Ground Thermal Recirculation)
-      2. Regenerative Nozzle Rim (+ active CH4 cooling + post-MECO conductive soakback)
-      3. Forged Ti-6Al-4V Grid-Fin Leading Edge (drives real fin_thermal_scale modulus softening)
+      2. Regenerative Nozzle Rim (Bartz chamber node + CH4 regen + center/outer + physical soakback)
+      3. Forged Ti-6Al-4V Grid-Fin Leading Edge (thin-LE Stanton + AoA/deflection exposure)
       4. Stage 1 Upper Interstage Rim (+ live Stage 2 vacuum plume convective & CO2/H2O radiation)
       5. Forward Tank Wall / Ascent Fairing Skin (feeds CryoTankThermo3D boil-off)
 
@@ -712,6 +714,10 @@ class MultiZoneTpsModel3D:
 
     temp_base_k: float = 288.15
     temp_nozzle_k: float = 288.15
+    temp_nozzle_center_k: float = 288.15
+    temp_nozzle_outer_k: float = 288.15
+    temp_chamber_center_k: float = 288.15
+    temp_chamber_outer_k: float = 288.15
     temp_fin_le_k: float = 288.15
     temp_interstage_k: float = 288.15
     temp_tank_wall_k: float = 288.15
@@ -721,12 +727,17 @@ class MultiZoneTpsModel3D:
     peak_interstage_k: float = 288.15
     peak_tank_wall_k: float = 288.15
     total_heat_load_j_m2: float = 0.0
+    last_regen_cool_w_m2: float = 0.0
     meco_soak_timer_s: float = 1e6
     engine_was_hot: bool = False
 
     def reset(self, t_init_k: float = 288.15) -> None:
         self.temp_base_k = t_init_k
         self.temp_nozzle_k = t_init_k
+        self.temp_nozzle_center_k = t_init_k
+        self.temp_nozzle_outer_k = t_init_k
+        self.temp_chamber_center_k = t_init_k
+        self.temp_chamber_outer_k = t_init_k
         self.temp_fin_le_k = t_init_k
         self.temp_interstage_k = t_init_k
         self.temp_tank_wall_k = t_init_k
@@ -736,6 +747,7 @@ class MultiZoneTpsModel3D:
         self.peak_interstage_k = t_init_k
         self.peak_tank_wall_k = t_init_k
         self.total_heat_load_j_m2 = 0.0
+        self.last_regen_cool_w_m2 = 0.0
         self.meco_soak_timer_s = 1e6
         self.engine_was_hot = False
 
@@ -752,19 +764,30 @@ class MultiZoneTpsModel3D:
         fin_extension: float,
         h_noz_m: float,
         s2_plume_heat_w_m2: float,
+        alpha_deg: float = 0.0,
+        fin_defl_max_rad: float = 0.0,
+        active_engines: int = 7,
     ) -> tuple[float, float, float]:
         """Advance all 5 thermal nodes and return `(temp_base_k, heat_load_mj_m2, fin_scale)`."""
         t_a = _clamp(t_amb_k, 180.0, 330.0)
         m = max(0.0, mach)
         q_dyn = max(0.0, q_pa)
         thr = _clamp(throttle_total, 0.0, 1.0)
+        alpha_abs = _clamp(abs(alpha_deg), 0.0, 45.0)
+        fin_defl = _clamp(abs(fin_defl_max_rad), 0.0, 0.60)
+        n_act = max(1, min(7, int(active_engines))) if thr > 0.02 else 0
+
         gamma_eff, _, _ = compute_real_gas_stagnation(m, t_a, p_amb_pa)
         # Real-gas turbulent adiabatic wall recovery temperature (Pr^(1/3) = 0.89)
         t_aw = _clamp(t_a * (1.0 + 0.445 * (gamma_eff - 1.0) * m * m), 180.0, 3_500.0)
         ta4 = t_a * t_a * t_a * t_a
-        h_conv = 0.11 * sqrt(q_dyn)
+        h_turb = 0.11 * sqrt(q_dyn)
 
-        q_aero = max(0.0, heat_flux_w_m2) * (1.0 + 1.5 * _smoothstep((m - 0.8) / 1.2))
+        # L4.1: Unified hot-wall Stanton/Eckert convective film coefficient (zero double-counting,
+        # strict 2nd-law compliance: q_aero_i = h_eff_i * (t_aw - t_i) vanishes at t_i == t_aw).
+        dt_aw_ref = max(t_aw - 288.15, 280.0)
+        h_stag = (max(0.0, heat_flux_w_m2) / dt_aw_ref) * _smoothstep((t_aw - t_a) / 120.0)
+
         q_plume_rad = 42_000.0 * thr
         q_srp_recirc = 0.0
         if (not upper_attached) and thr > 0.01 and m > 0.8 and q_dyn > 1.0:
@@ -780,78 +803,108 @@ class MultiZoneTpsModel3D:
             q_ge_recirc = 165_000.0 * min(1.0, thr / 0.14) * exp(-max(0.0, h_noz_m) / 4.2)
 
         # Zone 1: Engine Skirt / Base Heat Shield (C = 18,500 J/m^2K, eps = 0.85)
-        q_in_base = q_aero + q_plume_rad + q_srp_recirc + q_ge_recirc
-        self.total_heat_load_j_m2 += q_in_base * dt_s
+        phi_base = 1.0 + 1.5 * _smoothstep((m - 0.8) / 1.2)
         t1 = self.temp_base_k
+        q_aero_1 = (h_turb + phi_base * h_stag) * (t_aw - t1)
+        q_ext_1 = (q_plume_rad + q_srp_recirc + q_ge_recirc) * _clamp(
+            (3_350.0 - t1) / 3_060.0, 0.0, 1.0
+        )
+        self.total_heat_load_j_m2 += (max(0.0, q_aero_1) + q_ext_1) * dt_s
         q_rad1 = 0.85 * STEFAN_BOLTZMANN * (t1 * t1 * t1 * t1 - ta4)
-        q_conv1 = h_conv * (t1 - t_aw)
         self.temp_base_k = _clamp(
-            t1 + ((q_in_base - q_rad1 - q_conv1) / 18_500.0) * dt_s, 180.0, 3_500.0
+            t1 + ((q_aero_1 + q_ext_1 - q_rad1) / 18_500.0) * dt_s, 180.0, 3_500.0
         )
         if self.temp_base_k > self.peak_base_k:
             self.peak_base_k = self.temp_base_k
 
-        # Zone 2: Regenerative Nozzle Rim + Post-MECO Conductive Heat Soakback (C = 21,000)
-        if thr > 0.02:
+        # Zone 2 (L4.2): Coupled Bartz inner chamber wall + active CH4 regen channel +
+        # separate center vs outer-ring exterior nozzle nodes + energy-conserving soakback.
+        if n_act > 0:
             self.engine_was_hot = True
             self.meco_soak_timer_s = 0.0
         elif self.engine_was_hot:
             self.meco_soak_timer_s += dt_s
-        q_soak = (
-            38_000.0 * exp(-self.meco_soak_timer_s / 18.0)
-            if (self.engine_was_hot and thr <= 0.02)
-            else 0.0
+        per_eng_thr = _clamp(thr * 7.0 / float(n_act), 0.0, 1.0) if n_act > 0 else 0.0
+        th_center = per_eng_thr if n_act > 0 else 0.0
+        th_outer = per_eng_thr if n_act >= 2 else 0.0
+
+        def _step_nozzle_pair(
+            t_ch: float, t_ext: float, th_eng: float
+        ) -> tuple[float, float, float]:
+            h_bartz = 0.0
+            h_regen = 0.0
+            q_ext_cool = 0.0
+            if th_eng > 0.02:
+                p_pow = th_eng**0.80
+                h_bartz = (1_850_000.0 / 2_600.0) * p_pow
+                h_regen = 2_650.0 * p_pow
+                q_ext_cool = 45.0 * (th_eng**0.60) * max(0.0, t_ext - 220.0)
+            k_cond_ch = 90.0
+            a_ch = (h_bartz + h_regen + k_cond_ch) / 28_000.0
+            b_ch = (h_bartz * 3_350.0 + h_regen * 125.0 + k_cond_ch * t_ext) / 28_000.0
+            t_ch_next = _clamp((t_ch + dt_s * b_ch) / (1.0 + dt_s * a_ch), 180.0, 3_500.0)
+            q_regen_now = h_regen * max(0.0, t_ch_next - 125.0)
+            q_cond_ext = k_cond_ch * (t_ch_next - t_ext)
+
+            q_aero_n = (0.90 * h_turb + 1.18 * phi_base * h_stag) * (t_aw - t_ext)
+            q_ext_n = (0.65 * q_srp_recirc + 1.10 * q_ge_recirc) * _clamp(
+                (3_350.0 - t_ext) / 3_060.0, 0.0, 1.0
+            )
+            q_rad_n = 0.82 * STEFAN_BOLTZMANN * (t_ext * t_ext * t_ext * t_ext - ta4)
+            q_net_ext = q_aero_n + q_ext_n + q_cond_ext - q_rad_n - q_ext_cool
+            t_ext_next = _clamp(
+                t_ext + (q_net_ext / 21_000.0) * dt_s,
+                180.0,
+                3_500.0,
+            )
+            return (t_ch_next, t_ext_next, q_regen_now + q_ext_cool)
+
+        self.temp_chamber_center_k, self.temp_nozzle_center_k, q_reg_c = _step_nozzle_pair(
+            self.temp_chamber_center_k, self.temp_nozzle_center_k, th_center
         )
-        q_regen_cool = 95.0 * (self.temp_nozzle_k - 780.0) if thr > 0.02 else 0.0
-        q_in_noz = 1.18 * q_aero + 0.65 * q_srp_recirc + 1.10 * q_ge_recirc + q_soak
-        t2 = self.temp_nozzle_k
-        q_rad2 = 0.82 * STEFAN_BOLTZMANN * (t2 * t2 * t2 * t2 - ta4)
-        q_conv2 = 0.90 * h_conv * (t2 - t_aw)
-        self.temp_nozzle_k = _clamp(
-            t2 + ((q_in_noz - q_rad2 - q_conv2 - q_regen_cool) / 21_000.0) * dt_s,
-            180.0,
-            3_500.0,
+        self.temp_chamber_outer_k, self.temp_nozzle_outer_k, q_reg_o = _step_nozzle_pair(
+            self.temp_chamber_outer_k, self.temp_nozzle_outer_k, th_outer
         )
+        self.last_regen_cool_w_m2 = max(q_reg_c, q_reg_o)
+        self.temp_nozzle_k = max(self.temp_nozzle_center_k, self.temp_nozzle_outer_k)
         if self.temp_nozzle_k > self.peak_nozzle_k:
             self.peak_nozzle_k = self.temp_nozzle_k
 
-        # Zone 3: Forged Ti-6Al-4V Grid-Fin Leading Edge (C = 22,000, eps = 0.78)
+        # Zone 3: Forged Ti-6Al-4V Grid-Fin Leading Edge (thin-LE intensification + AoA/deflection)
         f_dep = _clamp(fin_extension, 0.0, 1.0) if (not upper_attached) else 0.0
-        q_in_fin = (
-            1.65 * max(0.0, heat_flux_w_m2) * (1.0 + 0.9 * _smoothstep((m - 0.8) / 1.4))
-        ) * f_dep
-        t3 = self.temp_fin_le_k
-        q_rad3 = 0.78 * STEFAN_BOLTZMANN * (t3 * t3 * t3 * t3 - ta4)
-        q_conv3 = (0.14 * sqrt(q_dyn) * (0.25 + 0.75 * f_dep)) * (t3 - t_aw)
-        self.temp_fin_le_k = _clamp(
-            t3 + ((q_in_fin - q_rad3 - q_conv3) / 22_000.0) * dt_s, 180.0, 3_500.0
+        phi_fin = (
+            f_dep
+            * (2.60 + 0.90 * _smoothstep((m - 0.8) / 1.4))
+            * (1.0 + 0.012 * min(alpha_abs, 30.0) + 0.35 * min(fin_defl, 0.45))
         )
+        h_turb_fin = 0.14 * sqrt(q_dyn) * (0.25 + 0.75 * f_dep)
+        t3 = self.temp_fin_le_k
+        q_aero_3 = (h_turb_fin + phi_fin * h_stag) * (t_aw - t3)
+        q_rad3 = 0.78 * STEFAN_BOLTZMANN * (t3 * t3 * t3 * t3 - ta4)
+        self.temp_fin_le_k = _clamp(t3 + ((q_aero_3 - q_rad3) / 22_000.0) * dt_s, 180.0, 3_500.0)
         if self.temp_fin_le_k > self.peak_fin_le_k:
             self.peak_fin_le_k = self.temp_fin_le_k
 
         # Zone 4: Stage 1 Upper Interstage Rim + Stage 2 Plume Heating (C = 14,000, eps = 0.85)
-        q_in_is = (
-            0.32 * max(0.0, heat_flux_w_m2)
-            if (not upper_attached)
-            else 0.25 * max(0.0, heat_flux_w_m2)
-        ) + max(0.0, s2_plume_heat_w_m2)
+        phi_is = (0.32 if (not upper_attached) else 0.25) * (1.0 + 0.010 * min(alpha_abs, 30.0))
         t4_n = self.temp_interstage_k
+        q_aero_4 = (0.65 * h_turb + phi_is * h_stag) * (t_aw - t4_n)
+        q_s2_in = max(0.0, s2_plume_heat_w_m2) * _clamp((3_350.0 - t4_n) / 3_060.0, 0.0, 1.0)
         q_rad4 = 0.85 * STEFAN_BOLTZMANN * (t4_n * t4_n * t4_n * t4_n - ta4)
-        q_conv4 = 0.65 * h_conv * (t4_n - t_aw)
         self.temp_interstage_k = _clamp(
-            t4_n + ((q_in_is - q_rad4 - q_conv4) / 14_000.0) * dt_s, 180.0, 3_500.0
+            t4_n + ((q_aero_4 + q_s2_in - q_rad4) / 14_000.0) * dt_s, 180.0, 3_500.0
         )
         if self.temp_interstage_k > self.peak_interstage_k:
             self.peak_interstage_k = self.temp_interstage_k
 
         # Zone 5: Forward Tank Wall / Ascent Fairing Skin (C = 16,000, eps = 0.80, cryo sink)
-        q_in_tw = (0.55 if upper_attached else 0.42) * max(0.0, heat_flux_w_m2)
+        phi_tw = (0.55 if upper_attached else 0.42) * (1.0 + 0.015 * min(alpha_abs, 30.0))
         t5 = self.temp_tank_wall_k
+        q_aero_5 = (0.80 * h_turb + phi_tw * h_stag) * (t_aw - t5)
         q_rad5 = 0.80 * STEFAN_BOLTZMANN * (t5 * t5 * t5 * t5 - ta4)
-        q_conv5 = 0.80 * h_conv * (t5 - t_aw)
-        q_cryo5 = 1.65 * (t5 - 102.0)
+        q_cryo5 = 1.65 * max(0.0, t5 - 102.0)
         self.temp_tank_wall_k = _clamp(
-            t5 + ((q_in_tw - q_rad5 - q_conv5 - q_cryo5) / 16_000.0) * dt_s, 180.0, 3_500.0
+            t5 + ((q_aero_5 - q_rad5 - q_cryo5) / 16_000.0) * dt_s, 180.0, 3_500.0
         )
         if self.temp_tank_wall_k > self.peak_tank_wall_k:
             self.peak_tank_wall_k = self.temp_tank_wall_k
@@ -860,3 +913,309 @@ class MultiZoneTpsModel3D:
         hot_frac_fin = _clamp((self.temp_fin_le_k - 600.0) / 850.0, 0.0, 1.0)
         fin_scale = 1.0 - 0.045 * hot_frac_fin
         return (self.temp_base_k, self.total_heat_load_j_m2 * 1e-6, fin_scale)
+
+
+class AutogenousPressSystem3D:
+    """L2.1 + B19 + B20: 2-tank LOX/CH4 autogenous pressurization & post-landing passivation.
+
+    Exact IEEE-754 float64 mirror of `dm100::v32::AutogenousPressSystemCpp`.
+    """
+
+    R_HE: float = 2_077.1
+    R_O2: float = 259.84
+    R_CH4: float = 518.28
+    P_TARGET_LOX_PA: float = 380_000.0
+    P_TARGET_CH4_PA: float = 375_000.0
+    P_MIN_COAST_PA: float = 345_000.0
+    P_RELIEF_CRACK_PA: float = 415_000.0
+    P_PASSIVATION_TARGET_PA: float = 150_000.0
+
+    def __init__(self) -> None:
+        self.p_lox_pa: float = 380_000.0
+        self.p_ch4_pa: float = 375_000.0
+        self.m_gox_kg: float = 12.0
+        self.m_he_lox_kg: float = 2.0
+        self.m_gch4_kg: float = 6.0
+        self.t_ull_lox_k: float = 235.0
+        self.t_ull_ch4_k: float = 245.0
+        self.t_liq_lox_k: float = 90.8
+        self.t_liq_ch4_k: float = 111.8
+        self.m_copv_he_kg: float = 38.0
+        self.total_vented_kg: float = 0.0
+        self.total_boiloff_conserved_kg: float = 0.0
+        self.peak_p_lox_bar: float = 3.80
+        self.min_p_lox_bar: float = 3.80
+        self.peak_p_ch4_bar: float = 3.75
+        self.min_p_ch4_bar: float = 3.75
+        self.passivation_completed: bool = False
+
+    def reset(
+        self,
+        m_lox_init_kg: float,
+        m_ch4_init_kg: float,
+        v_lox_tank_m3: float,
+        v_ch4_tank_m3: float,
+        rho_lox: float = 1_141.0,
+        rho_ch4: float = 422.0,
+    ) -> None:
+        self.t_ull_lox_k = 235.0
+        self.t_ull_ch4_k = 245.0
+        self.t_liq_lox_k = 90.8
+        self.t_liq_ch4_k = 111.8
+        self.p_lox_pa = self.P_TARGET_LOX_PA
+        self.p_ch4_pa = self.P_TARGET_CH4_PA
+        v_ul = max(1.2, float(v_lox_tank_m3) - float(m_lox_init_kg) / max(float(rho_lox), 100.0))
+        v_uc = max(1.2, float(v_ch4_tank_m3) - float(m_ch4_init_kg) / max(float(rho_ch4), 100.0))
+        self.m_gox_kg = (0.80 * self.p_lox_pa * v_ul) / (self.R_O2 * self.t_ull_lox_k)
+        self.m_he_lox_kg = (0.20 * self.p_lox_pa * v_ul) / (self.R_HE * self.t_ull_lox_k)
+        self.m_gch4_kg = (self.p_ch4_pa * v_uc) / (self.R_CH4 * self.t_ull_ch4_k)
+        self.m_copv_he_kg = 38.0
+        self.total_vented_kg = 0.0
+        self.total_boiloff_conserved_kg = 0.0
+        self.peak_p_lox_bar = self.p_lox_pa * 1e-5
+        self.min_p_lox_bar = self.p_lox_pa * 1e-5
+        self.peak_p_ch4_bar = self.p_ch4_pa * 1e-5
+        self.min_p_ch4_bar = self.p_ch4_pa * 1e-5
+        self.passivation_completed = False
+
+    def step(
+        self,
+        dt_s: float,
+        m_lox_kg: float,
+        m_ch4_kg: float,
+        v_lox_tank_m3: float,
+        v_ch4_tank_m3: float,
+        rho_lox: float,
+        rho_ch4: float,
+        tank_radius_m: float,
+        delivered_flow_kg_s: float,
+        tank_wall_temp_k: float,
+        slosh_lox_amp_m: float,
+        slosh_ch4_amp_m: float,
+        on_pad: bool,
+        touchdown_detected: bool,
+        t_since_touchdown_s: float,
+    ) -> tuple[float, float, float, float, float, float, float, bool]:
+        if on_pad:
+            return (
+                self.p_lox_pa,
+                self.p_ch4_pa,
+                self.t_liq_lox_k,
+                self.t_liq_ch4_k,
+                0.0,
+                0.0,
+                0.0,
+                False,
+            )
+        r_l = max(100.0, float(rho_lox))
+        r_c = max(100.0, float(rho_ch4))
+        v_ul = max(1.2, float(v_lox_tank_m3) - max(0.0, float(m_lox_kg)) / r_l)
+        v_uc = max(1.2, float(v_ch4_tank_m3) - max(0.0, float(m_ch4_kg)) / r_c)
+        r_tk = max(0.5, float(tank_radius_m))
+
+        a_cb = pi * r_tk * r_tk * 1.15
+        q_cb_w = 18.0 * a_cb * (self.t_liq_ch4_k - self.t_liq_lox_k)
+        if m_lox_kg > 20.0:
+            self.t_liq_lox_k = _clamp(
+                self.t_liq_lox_k + (q_cb_w * dt_s) / (max(m_lox_kg, 50.0) * 1_699.0),
+                86.0,
+                99.0,
+            )
+        if m_ch4_kg > 10.0:
+            self.t_liq_ch4_k = _clamp(
+                self.t_liq_ch4_k - (q_cb_w * dt_s) / (max(m_ch4_kg, 30.0) * 3_480.0),
+                104.0,
+                120.0,
+            )
+
+        f_l = _clamp(m_lox_kg / 54_000.0, 0.0, 1.0)
+        f_c = _clamp(m_ch4_kg / 15_200.0, 0.0, 1.0)
+        q_wl = 1.65 * (112.0 * f_l) * max(0.0, tank_wall_temp_k - self.t_liq_lox_k)
+        q_wc = 1.65 * (79.8 * f_c) * max(0.0, tank_wall_temp_k - self.t_liq_ch4_k)
+        dm_boil_l = min(m_lox_kg - 12.0, (q_wl / 213_000.0) * dt_s) if m_lox_kg > 12.0 else 0.0
+        dm_boil_c = min(m_ch4_kg - 6.0, (q_wc / 510_000.0) * dt_s) if m_ch4_kg > 6.0 else 0.0
+        self.total_boiloff_conserved_kg += dm_boil_l + dm_boil_c
+
+        sl_l_frac = _clamp(slosh_lox_amp_m / r_tk, 0.0, 1.0)
+        sl_c_frac = _clamp(slosh_ch4_amp_m / r_tk, 0.0, 1.0)
+        dm_cond_l = min(
+            0.25 * self.m_gox_kg,
+            0.045
+            * sl_l_frac
+            * self.m_gox_kg
+            * _clamp((self.t_ull_lox_k - self.t_liq_lox_k) / self.t_ull_lox_k, 0.0, 1.0)
+            * dt_s,
+        )
+        dm_cond_c = min(
+            0.25 * self.m_gch4_kg,
+            0.035
+            * sl_c_frac
+            * self.m_gch4_kg
+            * _clamp((self.t_ull_ch4_k - self.t_liq_ch4_k) / self.t_ull_ch4_k, 0.0, 1.0)
+            * dt_s,
+        )
+
+        self.m_gox_kg = max(0.05, self.m_gox_kg + dm_boil_l - dm_cond_l)
+        self.m_gch4_kg = max(0.05, self.m_gch4_kg + dm_boil_c - dm_cond_c)
+
+        dv_l = max(0.0, delivered_flow_kg_s * (3.6 / 4.6)) / r_l
+        dv_c = max(0.0, delivered_flow_kg_s * (1.0 / 4.6)) / r_c
+        t_eq_l = 0.30 * _clamp(tank_wall_temp_k, 180.0, 700.0) + 0.70 * self.t_liq_lox_k
+        t_eq_c = 0.30 * _clamp(tank_wall_temp_k, 180.0, 700.0) + 0.70 * self.t_liq_ch4_k
+        dt_ul = _clamp(
+            -((0.38 * self.t_ull_lox_k) / v_ul) * dv_l + (t_eq_l - self.t_ull_lox_k) / 40.0,
+            -28.0,
+            28.0,
+        )
+        dt_uc = _clamp(
+            -((0.30 * self.t_ull_ch4_k) / v_uc) * dv_c + (t_eq_c - self.t_ull_ch4_k) / 40.0,
+            -28.0,
+            28.0,
+        )
+        self.t_ull_lox_k = _clamp(self.t_ull_lox_k + dt_ul * dt_s, 175.0, 345.0)
+        self.t_ull_ch4_k = _clamp(self.t_ull_ch4_k + dt_uc * dt_s, 185.0, 355.0)
+
+        self.p_lox_pa = (
+            (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+        )
+        self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+
+        passiv = bool(touchdown_detected) and (t_since_touchdown_s >= 1.0)
+        dm_vent = 0.0
+        if passiv:
+            ramp = _clamp((t_since_touchdown_s - 1.0) / 0.5, 0.0, 1.0)
+            if self.p_lox_pa > self.P_PASSIVATION_TARGET_PA:
+                frac_v = _clamp(
+                    ramp
+                    * 0.65
+                    * (self.p_lox_pa - self.P_PASSIVATION_TARGET_PA)
+                    / max(self.p_lox_pa, 50_000.0)
+                    * dt_s
+                    * 1.4,
+                    0.0,
+                    0.25,
+                )
+                dv_gox = self.m_gox_kg * frac_v
+                dv_he = self.m_he_lox_kg * frac_v
+                self.m_gox_kg = max(0.05, self.m_gox_kg - dv_gox)
+                self.m_he_lox_kg = max(0.01, self.m_he_lox_kg - dv_he)
+                dm_vent += dv_gox + dv_he
+            if self.p_ch4_pa > self.P_PASSIVATION_TARGET_PA:
+                frac_v = _clamp(
+                    ramp
+                    * 0.65
+                    * (self.p_ch4_pa - self.P_PASSIVATION_TARGET_PA)
+                    / max(self.p_ch4_pa, 50_000.0)
+                    * dt_s
+                    * 1.4,
+                    0.0,
+                    0.25,
+                )
+                dv_gc = self.m_gch4_kg * frac_v
+                self.m_gch4_kg = max(0.05, self.m_gch4_kg - dv_gc)
+                dm_vent += dv_gc
+        elif not touchdown_detected:
+            if delivered_flow_kg_s > 5.0:
+                err_l = self.P_TARGET_LOX_PA - self.p_lox_pa
+                dm_gox_ff = (self.P_TARGET_LOX_PA * dv_l) / (self.R_O2 * 360.0)
+                dm_gox_fb = (err_l * v_ul) / (self.R_O2 * 360.0 * 0.45) if err_l > 0.0 else 0.0
+                dm_gox_in = _clamp(dm_gox_ff + dm_gox_fb, 0.0, 22.0) * dt_s
+                if dm_gox_in > 0.0:
+                    m_tot_l = self.m_gox_kg + dm_gox_in
+                    self.t_ull_lox_k = _clamp(
+                        (self.m_gox_kg * self.t_ull_lox_k + dm_gox_in * 360.0) / m_tot_l,
+                        175.0,
+                        345.0,
+                    )
+                    self.m_gox_kg = m_tot_l
+                err_c = self.P_TARGET_CH4_PA - self.p_ch4_pa
+                dm_gc_ff = (self.P_TARGET_CH4_PA * dv_c) / (self.R_CH4 * 380.0)
+                dm_gc_fb = (err_c * v_uc) / (self.R_CH4 * 380.0 * 0.45) if err_c > 0.0 else 0.0
+                dm_gc_in = _clamp(dm_gc_ff + dm_gc_fb, 0.0, 14.0) * dt_s
+                if dm_gc_in > 0.0:
+                    m_tot_c = self.m_gch4_kg + dm_gc_in
+                    self.t_ull_ch4_k = _clamp(
+                        (self.m_gch4_kg * self.t_ull_ch4_k + dm_gc_in * 380.0) / m_tot_c,
+                        185.0,
+                        355.0,
+                    )
+                    self.m_gch4_kg = m_tot_c
+            else:
+                if self.p_lox_pa < self.P_MIN_COAST_PA and self.m_copv_he_kg > 0.2:
+                    dm_he = min(
+                        self.m_copv_he_kg - 0.2,
+                        _clamp(
+                            (self.P_MIN_COAST_PA - self.p_lox_pa)
+                            * v_ul
+                            / (self.R_HE * 260.0 * 0.65),
+                            0.0,
+                            1.8,
+                        )
+                        * dt_s,
+                    )
+                    self.m_he_lox_kg += dm_he
+                    self.m_copv_he_kg -= dm_he
+                if self.p_ch4_pa < (self.P_MIN_COAST_PA - 5_000.0) and self.m_copv_he_kg > 0.2:
+                    dm_eq = min(
+                        self.m_copv_he_kg - 0.2,
+                        _clamp(
+                            ((self.P_MIN_COAST_PA - 5_000.0) - self.p_ch4_pa)
+                            * v_uc
+                            / (self.R_CH4 * 260.0 * 0.65),
+                            0.0,
+                            1.5,
+                        )
+                        * dt_s,
+                    )
+                    self.m_gch4_kg += dm_eq
+                    self.m_copv_he_kg = max(0.2, self.m_copv_he_kg - 0.25 * dm_eq)
+
+        self.p_lox_pa = (
+            (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+        )
+        self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+        if self.p_lox_pa > self.P_RELIEF_CRACK_PA:
+            frac_r = _clamp(
+                2.8 * (self.p_lox_pa - self.P_RELIEF_CRACK_PA) / self.p_lox_pa * dt_s, 0.0, 0.30
+            )
+            dv_l_g = self.m_gox_kg * frac_r
+            dv_l_h = self.m_he_lox_kg * frac_r
+            self.m_gox_kg = max(0.05, self.m_gox_kg - dv_l_g)
+            self.m_he_lox_kg = max(0.01, self.m_he_lox_kg - dv_l_h)
+            dm_vent += dv_l_g + dv_l_h
+            self.p_lox_pa = (
+                (self.m_gox_kg * self.R_O2 + self.m_he_lox_kg * self.R_HE) * self.t_ull_lox_k / v_ul
+            )
+        if self.p_ch4_pa > self.P_RELIEF_CRACK_PA:
+            frac_r = _clamp(
+                2.8 * (self.p_ch4_pa - self.P_RELIEF_CRACK_PA) / self.p_ch4_pa * dt_s, 0.0, 0.30
+            )
+            dv_c_g = self.m_gch4_kg * frac_r
+            self.m_gch4_kg = max(0.05, self.m_gch4_kg - dv_c_g)
+            dm_vent += dv_c_g
+            self.p_ch4_pa = (self.m_gch4_kg * self.R_CH4) * self.t_ull_ch4_k / v_uc
+        self.total_vented_kg += dm_vent
+
+        pl_bar = self.p_lox_pa * 1e-5
+        pc_bar = self.p_ch4_pa * 1e-5
+        if not passiv:
+            if pl_bar > self.peak_p_lox_bar:
+                self.peak_p_lox_bar = pl_bar
+            if pl_bar < self.min_p_lox_bar:
+                self.min_p_lox_bar = pl_bar
+            if pc_bar > self.peak_p_ch4_bar:
+                self.peak_p_ch4_bar = pc_bar
+            if pc_bar < self.min_p_ch4_bar:
+                self.min_p_ch4_bar = pc_bar
+        if passiv and pl_bar <= 1.65 and pc_bar <= 1.65:
+            self.passivation_completed = True
+        return (
+            self.p_lox_pa,
+            self.p_ch4_pa,
+            self.t_liq_lox_k,
+            self.t_liq_ch4_k,
+            dm_boil_l - dm_cond_l,
+            dm_boil_c - dm_cond_c,
+            dm_vent,
+            passiv,
+        )

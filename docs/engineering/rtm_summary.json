@@ -1,0 +1,204 @@
+{
+  "schema_version": "dm100_r_req_v70",
+  "total_requirements": 18,
+  "covered_requirements": 18,
+  "coverage_pct": 100.0,
+  "uncovered_ids": [],
+  "requirements": [
+    {
+      "id": "REQ-GNC-001",
+      "category": "GNC",
+      "title": "RTLS Touchdown Precision Envelope",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-GNC-002",
+      "category": "GNC",
+      "title": "Wet-Deck ASDS Touchdown and Settling Envelope",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-GNC-003",
+      "category": "GNC",
+      "title": "Native C++20 5 Hz FOH ADMM GFOLD MPC",
+      "milestone": "v6.5",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-GNC-004",
+      "category": "GNC",
+      "title": "3-Rate 200 Hz Avionics Architecture",
+      "milestone": "v6.5",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-GNC-005",
+      "category": "GNC",
+      "title": "Strictly Causal Ground Vortex Feedforward",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_b15_ground_vortex_disturbance_and_causal_fsw_ff",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-GNC-006",
+      "category": "GNC",
+      "title": "Autonomous RTLS-to-ASDS Divert and Wave-Off Safety",
+      "milestone": "v6.5",
+      "tests": [
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l16_5_rtm_full_coverage_and_regression_gate"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-ORB-001",
+      "category": "ORB",
+      "title": "Dual-Payload 700 km LEO / SSO Orbit Insertion",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_b11_l11_stage2_6dof_upfg_rtls_sso_and_asds_spoua_deorbit",
+        "tests/test_v70_batch_a_orbit_env_det.py::test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-ORB-002",
+      "category": "ORB",
+      "title": "Closed-Loop Finite-Burn SPOUA Deorbit Disposal",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_b11_l11_stage2_6dof_upfg_rtls_sso_and_asds_spoua_deorbit"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-ORB-003",
+      "category": "ORB",
+      "title": "Global WGS-84 J2-J4 Geodesy and NRLMSISE-00 Atmosphere",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_l12_1_l12_2_bowring_j2_j4_gmst_and_local_vertical_parity",
+        "tests/test_v70_batch_a_orbit_env_det.py::test_l12_3_geopotential_nrlmsise00_viscosity_and_parity",
+        "tests/test_v70_batch_a_orbit_env_det.py::test_l12_4_l12_5_wind_frame_dryden_spatial_wind_t4h_and_lcc"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-THM-001",
+      "category": "THM",
+      "title": "Two-Node Al-Li 2195 Structural Back-Face Temperature Limit",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_l4_3_l4_4_l4_5_2node_tps_pyrolysis_wet_evap_and_sidewall",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-THM-002",
+      "category": "THM",
+      "title": "Two-Tank Autogenous Pressurization and Zero Cavitation",
+      "milestone": "v6.5",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-THM-003",
+      "category": "THM",
+      "title": "Rubin 2-DOF Coupled POGO Suppression",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_l1_4_rubin_2dof_pogo_mass_sweep_and_he_suppressor",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-STR-001",
+      "category": "STR",
+      "title": "NASA SP-8007 Shell Buckling and Bending Safety Factor",
+      "milestone": "v6.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-STR-002",
+      "category": "STR",
+      "title": "A-Frame Landing Leg Binding and Reusable Fatigue Life",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_l5_3_l5_4_aframe_leg_binding_and_miner_fatigue_torsion",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-OCN-001",
+      "category": "OCN",
+      "title": "6DOF Cummins Barge Hydrodynamics and 4-Thruster DP",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_b_ocean_physics.py::test_l13_1_ocean_v2_tma_bimodal_swell_and_stokes2",
+        "tests/test_v70_batch_b_ocean_physics.py::test_l13_2_l13_3_barge_cummins_6dof_two_way_impact_and_dp_thruster_fault",
+        "tests/test_v70_batch_b_ocean_physics.py::test_v70_batch_b_closed_loop_rtls_and_wet_asds_flights"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-FDIR-001",
+      "category": "FDIR",
+      "title": "Integrated Engine-Out, Fin-Jam, and Sensor FDIR",
+      "milestone": "v6.5",
+      "tests": [
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l16_5_rtm_full_coverage_and_regression_gate"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-RTOS-001",
+      "category": "RTOS",
+      "title": "Zero-Heap Real-Time C++20 FSW Determinism",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_a_orbit_env_det.py::test_l15_5_philox4x64_determinism_and_statistics",
+        "tests/test_v70_batch_a_orbit_env_det.py::test_v70_batch_a_closed_loop_rtls_and_asds_with_philox_repeatability",
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l16_5_rtm_full_coverage_and_regression_gate",
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l20_2_do178c_artifacts_vehicle_yaml_and_checksums"
+      ],
+      "covered": true
+    },
+    {
+      "id": "REQ-RL-001",
+      "category": "RL",
+      "title": "Zero Sim-to-Sim 24D RL Observation Parity and 6DOF Gym Wrapper",
+      "milestone": "v7.0",
+      "tests": [
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l20_1_full_6dof_mujoco_env_and_vectorized_dm100r_sync",
+        "tests/test_v70_batch_c_rl_do178c_cli.py::test_l20_1_gym_24d_obs_parity_noise_and_render"
+      ],
+      "covered": true
+    }
+  ]
+}

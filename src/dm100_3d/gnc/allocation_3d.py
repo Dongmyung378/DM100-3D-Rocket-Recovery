@@ -21,6 +21,7 @@ import numpy as np
 
 from dm100_3d._backend import get_cpp_backend
 from dm100_3d.config import DM100VehicleConfig
+from dm100_3d.physics.faults_3d import ENGINE_NOZZLE_XY_M
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,11 @@ class Allocation3DInput:
     nominal_fin_deflection_rad: tuple[float, float, float, float] | None = None
     fin_jam_elapsed_s: float | None = None
     vb_gimbal_max_step_deg: float = 1.6
+    # v6.5.0 L9.3 unified 3x4 Fin Box QP, PWM-aware RCS modulator & outer diff-throttling
+    use_v65_allocator: bool = False
+    engine_mask_7: tuple[bool, ...] | None = None
+    base_throttle_total: float = 0.0
+    single_engine_full_thrust_n: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +71,8 @@ class Allocation3DOutput:
     fin_deflection_rad: tuple[float, float, float, float]
     allocated_torque_body_nm: tuple[float, float, float]
     effectiveness_matrix_3x9: np.ndarray
+    engine_throttles_7: tuple[float, ...] | None = None
+    diff_throttle_torque_nm: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 class PriorityControlAllocator3D:
@@ -83,7 +91,7 @@ class PriorityControlAllocator3D:
         priority) where coordinate descent stalls; runs in < 0.03 ms.
         """
         cpp = get_cpp_backend()
-        if cpp is not None and len(g_vec) <= 3:
+        if cpp is not None and len(g_vec) <= 4:
             return cpp.solve_small_box_qp(
                 np.ascontiguousarray(h_mat, dtype=np.float64),
                 np.ascontiguousarray(g_vec, dtype=np.float64),
@@ -141,6 +149,8 @@ class PriorityControlAllocator3D:
         self.vehicle = vehicle
         self._gim_lim = radians(vehicle.propulsion.gimbal_limit_deg)
         self._fin_lim = radians(vehicle.fins.deflection_limit_deg)
+        self._rcs_sd_err_nm = [0.0, 0.0, 0.0]
+        self._rcs_hi_bank = [False, False, False]
 
     def _per_fin_bounds(
         self, q_pa: float, fin_ext: float, alpha_retro: float
@@ -401,7 +411,83 @@ class PriorityControlAllocator3D:
                 eff_yaw = -2.0 * az * f_gain
                 eff_pitch = 2.0 * az * f_gain
                 eff_roll = 4.0 * rc * f_gain
-            if inp.allow_fin_allocation:
+            if inp.use_v65_allocator:
+                b_fin = b_mat[:, 0:4]
+                base_b4 = [(lo_y, hi_y), (lo_y, hi_y), (lo_x, hi_x), (lo_x, hi_x)]
+                feather_4 = (
+                    np.array(
+                        [
+                            max(-self._fin_lim, min(self._fin_lim, ay_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ay_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ax_ret)),
+                            max(-self._fin_lim, min(self._fin_lim, ax_ret)),
+                        ],
+                        dtype=np.float64,
+                    )
+                    if inp.fin_ref_deflection_rad is not None
+                    else np.array([ay_ret, ay_ret, ax_ret, ax_ret], dtype=np.float64)
+                )
+                if (
+                    inp.fin_ref_deflection_rad is not None
+                    and inp.fin_ref_torque_body_nm is not None
+                ):
+                    u_ref = np.asarray(inp.fin_ref_deflection_rad, dtype=np.float64)
+                    t_ref = np.asarray(inp.fin_ref_torque_body_nm, dtype=np.float64)
+                else:
+                    u_ref = feather_4.copy()
+                    t_ref = tau0 + b_fin @ u_ref
+                rhs_tau = req_guarded - t_ref
+                inv_i = 1.0 / np.maximum(i_vec, 1.0)
+                w_vec = (
+                    np.array([inv_i[0], inv_i[1], 10.0 * inv_i[2]], dtype=np.float64)
+                    if inp.allow_fin_allocation
+                    else np.array(
+                        [0.05 * inv_i[0], 0.05 * inv_i[1], 10.0 * inv_i[2]], dtype=np.float64
+                    )
+                )
+                q_therm_w = 1.0 + 0.50 * max(0.0, min(1.5, inp.dynamic_pressure_pa / 25_000.0))
+                reg_scale = (2e-5 if inp.allow_fin_allocation else 1e-3) * q_therm_w
+                slew_step = 2.5 * radians(fins.deflection_rate_deg_s) * inp.control_dt_s
+                u_lo = np.zeros(4, dtype=np.float64)
+                u_hi = np.zeros(4, dtype=np.float64)
+                u_feath = feather_4 - u_ref
+                for j in range(4):
+                    lj, hj = base_b4[j]
+                    if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
+                        cur_j = float(inp.nominal_fin_deflection_rad[j])
+                        sl_lo = cur_j - slew_step
+                        sl_hi = cur_j + slew_step
+                        if sl_lo <= hj and sl_hi >= lj:
+                            lj = max(lj, sl_lo)
+                            hj = min(hj, sl_hi)
+                    elif not inp.allow_fin_allocation:
+                        f4 = float(feather_4[j])
+                        cap_r = radians(4.0)
+                        lj = max(lj, f4 - cap_r)
+                        hj = min(hj, f4 + cap_r)
+                        if (
+                            inp.fin_ref_deflection_rad is not None
+                            and inp.nominal_fin_deflection_rad is not None
+                        ):
+                            cur_j = float(inp.nominal_fin_deflection_rad[j])
+                            sl_lo = cur_j - slew_step
+                            sl_hi = cur_j + slew_step
+                            if sl_lo <= hj and sl_hi >= lj:
+                                lj = max(lj, sl_lo)
+                                hj = min(hj, sl_hi)
+                        if lj > hj:
+                            mj = max(base_b4[j][0], min(base_b4[j][1], f4))
+                            lj, hj = mj, mj
+                    u_lo[j] = lj - float(u_ref[j])
+                    u_hi[j] = hj - float(u_ref[j])
+                wb = b_fin * w_vec[:, None]
+                reg_w = reg_scale * max(float(np.max(np.abs(wb))) ** 2, 1e-12)
+                h_mat = wb.T @ wb + reg_w * np.eye(4, dtype=np.float64)
+                g_vec = wb.T @ (w_vec * rhs_tau) + reg_w * u_feath
+                u_sol4 = self._solve_small_box_qp(h_mat, g_vec, u_lo, u_hi)
+                fin_cmd = [float(u_ref[j] + u_sol4[j]) for j in range(4)]
+                fin_tau = t_ref + b_mat[:, 0:4] @ (np.asarray(fin_cmd, dtype=np.float64) - u_ref)
+            elif inp.allow_fin_allocation:
                 # 1a) Differential roll command shared across all 4 fins (priority #1)
                 d_roll = float(req_guarded[2] - tau0[2]) / eff_roll if abs(eff_roll) > 1e-6 else 0.0
                 d_roll = max(-0.5 * self._fin_lim, min(0.5 * self._fin_lim, d_roll))
@@ -433,7 +519,8 @@ class PriorityControlAllocator3D:
                     max(lo_x, min(hi_x, ax_ret - d_roll)),
                     max(lo_x, min(hi_x, ax_ret + d_roll)),
                 ]
-            fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
+            if not inp.use_v65_allocator:
+                fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
             fin_tau_for_rcs = fin_tau.copy()
             if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
                 # Account for 1st-order fin actuator lag (tau=0.08 s) on the low-inertia roll axis
@@ -449,9 +536,99 @@ class PriorityControlAllocator3D:
                 u_mid = u_cur + np.clip(
                     (u_cmd_arr - u_cur) * alpha_mid, -max_step_mid, max_step_mid
                 )
-                fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
+                if (
+                    inp.use_v65_allocator
+                    and inp.fin_ref_deflection_rad is not None
+                    and inp.fin_ref_torque_body_nm is not None
+                ):
+                    du_mid = u_mid - np.asarray(inp.fin_ref_deflection_rad, dtype=np.float64)
+                    fin_tau_for_rcs[2] = float(
+                        inp.fin_ref_torque_body_nm[2] + b_mat[2, 0:4] @ du_mid
+                    )
+                else:
+                    fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
 
         res_after_fin = req_guarded - fin_tau
+
+        # --- Stage 1.5 (L9.3): Active Outer-Engine Differential Throttling ---
+        diff_thr_7: tuple[float, ...] | None = None
+        diff_tau = np.zeros(3, dtype=np.float64)
+        if (
+            inp.use_v65_allocator
+            and inp.engine_mask_7 is not None
+            and inp.thrust_tilt_cmd_body_xy is None
+            and inp.base_throttle_total > 1e-3
+            and inp.single_engine_full_thrust_n > 1.0
+        ):
+            mask7 = inp.engine_mask_7
+            n_on = sum(1 for b in mask7 if b)
+            if n_on >= 3:
+                x_mean = sum(ENGINE_NOZZLE_XY_M[i][0] for i in range(7) if mask7[i]) / n_on
+                y_mean = sum(ENGINE_NOZZLE_XY_M[i][1] for i in range(7) if mask7[i]) / n_on
+                eta_min = prop.min_engine_throttle
+                eta0 = max(eta_min, min(1.0, inp.base_throttle_total * (7.0 / n_on)))
+                max_d_eta = min(0.12, max(0.0, eta0 - eta_min), max(0.0, 1.0 - eta0))
+                f1 = inp.single_engine_full_thrust_n
+                g00 = 0.0
+                g01 = 0.0
+                g11 = 0.0
+                for i in range(7):
+                    if not mask7[i]:
+                        continue
+                    cx = ENGINE_NOZZLE_XY_M[i][0] - x_mean
+                    cy = ENGINE_NOZZLE_XY_M[i][1] - y_mean
+                    bx = cy * f1
+                    by = -cx * f1
+                    g00 += bx * bx
+                    g01 += bx * by
+                    g11 += by * by
+                det_g = g00 * g11 - g01 * g01
+                if max_d_eta > 1e-4 and det_g > 1e-6:
+                    tvc_cap = t_lev * sin(self._gim_lim)
+                    r_xy_nrm = hypot(float(res_after_fin[0]), float(res_after_fin[1]))
+                    share = 0.20
+                    if tvc_cap > 1.0 and r_xy_nrm > 0.75 * tvc_cap:
+                        share = min(1.0, share + (r_xy_nrm - 0.75 * tvc_cap) / max(r_xy_nrm, 1.0))
+                    tx_des = share * float(res_after_fin[0])
+                    ty_des = share * float(res_after_fin[1])
+                    inv_dg = 1.0 / det_g
+                    lam0 = (g11 * tx_des - g01 * ty_des) * inv_dg
+                    lam1 = (-g01 * tx_des + g00 * ty_des) * inv_dg
+                    d_eta = [0.0] * 7
+                    max_abs_d = 0.0
+                    for i in range(7):
+                        if not mask7[i]:
+                            continue
+                        cx = ENGINE_NOZZLE_XY_M[i][0] - x_mean
+                        cy = ENGINE_NOZZLE_XY_M[i][1] - y_mean
+                        di = f1 * (cy * lam0 - cx * lam1)
+                        d_eta[i] = di
+                        if abs(di) > max_abs_d:
+                            max_abs_d = abs(di)
+                    sc_d = (
+                        (max_d_eta / max_abs_d)
+                        if (max_abs_d > max_d_eta and max_abs_d > 1e-12)
+                        else 1.0
+                    )
+                    mean_d = 0.0
+                    for i in range(7):
+                        if not mask7[i]:
+                            continue
+                        d_eta[i] *= sc_d
+                        mean_d += d_eta[i]
+                    mean_d /= n_on
+                    thr_list = [0.0] * 7
+                    for i in range(7):
+                        if not mask7[i]:
+                            continue
+                        d_eta[i] -= mean_d
+                        eta_i = max(eta_min, min(1.0, eta0 + d_eta[i]))
+                        thr_list[i] = eta_i
+                        act_d = eta_i - eta0
+                        diff_tau[0] += ENGINE_NOZZLE_XY_M[i][1] * f1 * act_d
+                        diff_tau[1] += -ENGINE_NOZZLE_XY_M[i][0] * f1 * act_d
+                    diff_thr_7 = tuple(thr_list)
+                    res_after_fin = res_after_fin - diff_tau
 
         # --- Stage 2: 2-Axis Conical TVC Gimbal ---
         gim_y, gim_x = 0.0, 0.0
@@ -550,7 +727,7 @@ class PriorityControlAllocator3D:
             else:
                 eff_tvc = tvc_tau
 
-            res_after_tvc = req_guarded - (fin_tau_for_rcs + eff_tvc)
+            res_after_tvc = req_guarded - (fin_tau_for_rcs + diff_tau + eff_tvc)
             eff_rcs_xy = (
                 min(prop.rcs_torque_limit_nm, 55_000.0)
                 if self.vehicle.use_v50_full_thermo_tvc
@@ -587,28 +764,83 @@ class PriorityControlAllocator3D:
                     elif aval < 1.5 * db_i:
                         val *= (aval - db_i) / (0.5 * db_i)
                 g_tau_i = inp.inertia_diag_kg_m2[ax_i] * guard_rad_s2
-                sup = float(fin_tau_for_rcs[ax_i] + eff_tvc[ax_i])
+                sup = float(fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i])
                 lo = max(-lims[ax_i], -g_tau_i - float(bg[ax_i]) - sup)
                 hi = min(lims[ax_i], g_tau_i - float(bg[ax_i]) - sup)
+                if inp.use_v65_allocator and ax_i == 2 and (not has_jam):
+                    sup_end = float(fin_tau[2] + diff_tau[2] + eff_tvc[2])
+                    lo = max(lo, -g_tau_i - float(bg[2]) - sup_end)
+                    hi = min(hi, g_tau_i - float(bg[2]) - sup_end)
                 rcs_cmd[ax_i] = (
                     max(-lims[ax_i], min(lims[ax_i], -float(bg[ax_i]) - sup))
                     if lo > hi
                     else max(lo, min(hi, val))
                 )
+            if inp.use_v65_allocator:
+                roll_lo = 2_350.0 if self.vehicle.use_v60_core_physics else 1_450.0
+                roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
+                roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
+                vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+                vac_bg_lim = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
+                low_bank_roll_ok = (
+                    (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
+                    and (inp.sizing_thrust_n <= 1.0 or inp.fin_extension < 0.05)
+                    and not has_jam
+                    and abs(float(bg[2])) < vac_bg_lim
+                )
+                for ax_i in range(3):
+                    b_lo = 12_000.0 if ax_i < 2 else roll_lo
+                    h_up = 12_800.0 if ax_i < 2 else roll_up
+                    h_dn = 10_800.0 if ax_i < 2 else roll_dn
+                    mib = 600.0 if ax_i < 2 else 120.0
+                    u_r = float(rcs_cmd[ax_i])
+                    au_r = abs(u_r)
+                    if self._rcs_hi_bank[ax_i]:
+                        if au_r < h_dn:
+                            self._rcs_hi_bank[ax_i] = False
+                    else:
+                        if au_r > h_up:
+                            self._rcs_hi_bank[ax_i] = True
+                        elif au_r > b_lo:
+                            u_r = b_lo if u_r >= 0.0 else -b_lo
+                    if abs(u_r) < mib and not (has_jam and active_fin_slew):
+                        acc = max(-1.5 * mib, min(1.5 * mib, self._rcs_sd_err_nm[ax_i] + u_r))
+                        if abs(acc) >= mib:
+                            pulse = mib if acc >= 0.0 else -mib
+                            u_r = pulse
+                            self._rcs_sd_err_nm[ax_i] = acc - pulse
+                        else:
+                            u_r = 0.0
+                            self._rcs_sd_err_nm[ax_i] = 0.92 * acc
+                    else:
+                        self._rcs_sd_err_nm[ax_i] *= 0.50
+                    if ax_i == 2 and low_bank_roll_ok:
+                        u_r = max(-vac_roll_cap, min(vac_roll_cap, u_r))
+                    rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], u_r))
             # Final 3D Euclidean norm check on total commanded angular acceleration
-            tot_acc = (bg + fin_tau_for_rcs + eff_tvc + rcs_cmd) / i_vec
+            tot_acc = (bg + fin_tau_for_rcs + diff_tau + eff_tvc + rcs_cmd) / i_vec
             tot_acc_norm = float(np.linalg.norm(tot_acc))
             if tot_acc_norm > guard_rad_s2 and tot_acc_norm > 1e-12:
                 des_tot = tot_acc * (guard_rad_s2 / tot_acc_norm) * i_vec
-                rcs_scaled = des_tot - (bg + fin_tau_for_rcs + eff_tvc)
+                rcs_scaled = des_tot - (bg + fin_tau_for_rcs + diff_tau + eff_tvc)
                 # Under Fin-Jam pitch/yaw RCS saturation, never scale down roll RCS when the
                 # roll axis itself is already safely inside the guard!
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
+            vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
+            vac_bg_lim_end = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
+            if (
+                inp.use_v65_allocator
+                and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
+                and (inp.sizing_thrust_n <= 1.0 or inp.fin_extension < 0.05)
+                and not has_jam
+                and abs(float(bg[2])) < vac_bg_lim_end
+            ):
+                rcs_cmd[2] = max(-vac_roll_cap_end, min(vac_roll_cap_end, float(rcs_cmd[2])))
             _ = axis_guard
 
-        alloc_tau = fin_tau + tvc_tau + rcs_cmd
+        alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd
         return Allocation3DOutput(
             gimbal_rad=(float(gim_y), float(gim_x)),
             rcs_torque_body_nm=(float(rcs_cmd[0]), float(rcs_cmd[1]), float(rcs_cmd[2])),
@@ -624,4 +856,6 @@ class PriorityControlAllocator3D:
                 float(alloc_tau[2]),
             ),
             effectiveness_matrix_3x9=b_mat,
+            engine_throttles_7=diff_thr_7,
+            diff_throttle_torque_nm=(float(diff_tau[0]), float(diff_tau[1]), float(diff_tau[2])),
         )

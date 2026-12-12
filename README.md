@@ -1,36 +1,70 @@
-# DM100-R (v5.3.0) — Supersonic Entry Burn, Unified Zero-Hover Hoverslam, ASDS MEKF Roll Decoupling, Onboard Cam & 12,360-Flight Single-SHA V&V (`100.00%` Pass | `100.00%` Hull Survival | `100.00%` Stage 2 Orbit)
+# DM100-R (v8.1.0) — Full-Stack Multiphysics Reusable Booster Platform, 3-Rate Native C++20 ADMM FSW, Cummins 6DOF+DP Wet ASDS, Interactive Cloud Lab & UE 5.4 4K60 Pipeline
 
 [![CI](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery/actions/workflows/ci.yml)
 [![Live Web 3D Explorer](https://img.shields.io/badge/Web%203D%20Explorer-GitHub%20Pages-0284c7?logo=githubpages)](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 
-Open-source (MIT), flight-qualifiable 6DOF **Earth orbital launch and reusable booster recovery platform** pairing a strict IEEE-754 `float64` MuJoCo plant with a compile-time isolated ISO C++20 flight software library (**`dm100_fsw`, `ABI 420`** — CI-verified under **AddressSanitizer + UndefinedBehaviorSanitizer + `-Wall -Wextra -Werror` + header-wide `clang-tidy` + Windows MSVC**, running as a **zero-pickle native C++20 daemon `dm100_fsw_daemon` over CRC32-framed binary `DM42` `127.0.0.1` UDP** with `mujoco_loaded = False` and **`38.1 μs` p99** native FSW execution).
+Open-source (MIT), flight-qualifiable 6DOF **Earth orbital launch and reusable booster recovery platform** pairing an IEEE-754 `float64` MuJoCo plant with a compile-time isolated, zero-heap ISO C++20 flight software library (**`dm100_fsw`, `ABI 420`** — verified under Linux GCC 13.3.0 `-Werror -ffp-contract=off`, **AddressSanitizer + UndefinedBehaviorSanitizer + Zero-Heap Audit `0 B`**, `nm` zero-`malloc` CI gate, and a binary CRC32 `DM42` UDP SIL daemon with `mujoco_loaded = False`).
 
-**`DM100-R` (`v5.3.0`)** centers **100% on Earth orbital reusability & full-flight thermodynamic / Pure-TVC fidelity** inside a **pluggable recovery architecture** (`Stage 1 RTLS + Stage 1 Ballistic Wet 6DOF JONSWAP ASDS + Polar SSO + Engine-Out 7→6 FDIR`, extensible to novel recovery concepts). Release **`v5.3.0`** advances both physical flight engineering and live interactive showcase fidelity while strictly maintaining **Single-SHA `a0705f4` `12,360 / 12,360 (100.00%)` PASS (`0` catastrophic, `0` FDIR FP)**: (1) **True Falcon 9 Supersonic Entry Burn Cutoff (`Mach 1.53–1.91` exit on RTLS/SSO/Engine-Out, `Mach 1.07` on Wet ASDS)** shortening entry burns by **`1.1–2.5 s`**, saving **`+129` to `+298 kg`** of Stage 1 Methalox at fixed `100,000.0 kg` GLOW (`1,500 kg @ 700 km`), and cutting peak 5-zone aft base TPS temperature by **`5.1–6.6 K`** via shorter retroplume heating; (2) **ASDS AeroGlide MEKF Roll-Covariance Decoupling & Unified Zero-Hover Hoverslams** decoupling GPS velocity innovations from `[roll, gyro_bias_z]` across all post-separation ASDS phases to slash worst-case Wet ASDS roll (`5.05° → 3.22°`) and tighten **Wet ASDS CEP99 by `-15.5%` (`0.903 m → 0.763 m`)** alongside **RTLS 10k CEP99 `-12.6%` (`0.199 m → 0.173 m`)**, while unifying crisp zero-hover Falcon 9 landings across Earth RTLS (`19.7 s` burn, `0.010 m`), Wet ASDS SS4 (`28.7 s` burn, `0.055 m`), Polar SSO (`19.4 s` burn, `0.119 m`), and Engine-Out `7→6` RTLS (`0.054 m`); (3) **Interactive Web 3D Explorer `v5.3.0` (`Onboard Cam` + Live `Engine-Out 7→6` FDIR Showcase)** adding a 4th SpaceX-style fuselage-mounted **`Onboard Cam`** looking down along the interstage, titanium grid fins, and expanding exhaust plume toward Earth's horizon, plus a 4th certified flagship mission (**`Engine-Out (7→6)`**) showing real-time crimson `FAULT ×` HUD telemetry and 3D nozzle shutdown/flame extinguishment on engine #5; and (4) **Controlled `v5.2.0 → v5.3.0` A/B Trade Analysis & Full-Suite Publication Polish** backed by `v5.0.0–v5.2.0`'s `288 km` natural ballistic ASDS barge (**`2,000 / 2,000` causal Octagrabber hold-down**), sustained lifting-body Aero Glide (`11.6°–14.8°` AoA), flush `0.0 mm`-jump Stage 2 separation, and full-flight coupled physics stack (**Pure-TVC `55 kN-m` `1 kHz` PWM RCS**, **4-leg aero**, **5-zone structural TPS**, **cryo boil-off + `42.0 kg` chill-down bleed**, **launch IOP `≤ 16.78 kN`**, **Summerfield side-loads**, **Saha plasma blackout**, **Stage 2 plume heating**, **closed-loop ascent Max-Q `qα` load relief**, **`5 Hz` Clarabel GFOLD MPC**, and **`65 ms` causal transonic DOB**). The flagship **`100,000.0 kg` GLOW** vehicle delivers **`1,500.0 kg` to `700 km` circular orbit** (`S1 dry 6,650 kg`, `S1 Methalox 69,230 kg` @ `Isp_sl = 332 s`, `120 kg` hot-gas RCS, `S2 dry 1,450 kg`, `220 kg` fairing jettisoned @ `110 km`, `S2 prop 20,830 kg` @ `Isp_vac = 380 s`, PEG `≤ 4.50 g`, `180 m/s` / `71.8 kg` deorbit reserve) with a **12-regime CSI Bode gate (`12/12 PASS`, `GM ≥ 6.44 dB`, `PM ≥ 44.9°`, `Flex1 ≤ -13.01 dB`)** and **1:1 C++20↔Python float64 parity**. Across **`12,360` Single-SHA (`a0705f4`) certified Earth flights**, `DM100-R` achieves **`12,360 / 12,360 (100.00%)` PASS** (`95% Wilson CI [99.97%, 100.00%]`, 1-sided `95% CP LCB = 99.98%`), **`100.000%` hull survival (`0` catastrophic)**, **`0` FDIR false positives**, **`12,350 / 12,350 (100.00%)` Stage 2 700 km orbit & fairing jettison**, **`2,000 / 2,000 (100.00%)` Wet ASDS Octagrabber capture**, and **`100.00%` 5-zone TPS safety (`max 1,067.9 K < 1,550 K`)** — paired with a **`gymnasium` RL & CBF-QP safety API (`dm100_3d.gym_env`)**, a live **Three.js + Plotly Web 3D Explorer ([Launch Live Demo](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) | `docs/web/`)**, an **AIAA/IEEE two-column LaTeX Technical Whitepaper (`docs/paper/`)**, and an **Unreal Engine 5.4** 1080p 30 fps CFR offline visualization pipeline. *(Earlier `v4.0` experimental modules remain strictly opt-in archived reference modules for non-regression.)*
+Release **`v8.1.0`** completes the full **20-Loop Master Engineering Blueprint (`116 / 116` upgrades across Milestones `v6.0` -> `v6.5` -> `v7.0` -> `v8.0`)** plus **Precision GNC & DOLILU Polar SSO Tuning (`v8.1`)**, achieving **`600 / 600 (100.00%)` full DO-178C specification compliance** across all coupled multiphysics nominal RTLS and Wet ASDS campaigns with **zero specification loosening**:
 
-### Flagship `DM100-R` (`v5.3.0`) Live Interactive 3D Mission Showcase ([Open Interactive Web Explorer](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/))
+- **Milestone `v6.0` — Physics, Propulsion & Real-World Structural Fidelity (26/26)**: Dual-mission `100,000.0 kg` exact GLOW vehicle (**`1,700 kg` RTLS / `2,100 kg` 315 km Wet-ASDS** payload to `700 km` LEO/SSO), chamber-pressure nozzle separation & `Isp(P_a)` vacuum bell, `140 kg` hot-gas GOX/GCH4 RCS with 16-thruster PWM manifold, 4-leg aerodynamic interference, cryogenic boil-off & `42 kg` chill-down bleed, and full Stage 2 PEG + controlled deorbit closure.
+- **Milestone `v6.5` — Native 3-Rate C++20 Avionics, ADMM MPC & Autonomous FDIR (29/29)**: Native zero-heap C++20 FOH **ADMM GFOLD MPC** (`2 Hz`) + **`50 Hz` Outer Guidance / `200 Hz` Inner Attitude / `1 kHz` PWM Actuator** 3-rate avionics (`0 B` heap, `215.7 KB` static workspace), Huber-robust 15-state MEKF + CUSUM/TMR sensor FDIR, autonomous RTLS-to-ASDS Divert & Wave-Off FDIR, and `100%` C++20/Python float64 parity.
+- **Milestone `v7.0` — Global Multiphysics, Cummins 6DOF+DP Ocean, Safe-RL & DO-178C Rigor (34/34)**: Global WGS-84 `J2–J4` + Wander-Azimuth polar nav, NRLMSISE-00 atmosphere, Philox4x32 deterministic RNG, **Cummins 6DOF hydro-impulse barge + 4-corner Azimuth DP thrusters + 2D TMA/Tayfun waves**, **Stribeck leg-binding & 4-node crush-core**, **2-node conductive/radiative Al-Li 2195 TPS**, **Rubin closed-loop POGO**, **Miner's rule fatigue**, causal ground-vortex feedforward, Sobol/EVT tail-risk & CMA-ES falsification, **`18/18 (100%)` DO-178C RTM + SRS/ICD/FMEA + `CHECKSUMS.sha256`**, `DM100LandingEnv` (24D) + `DM100Full6DOFEnv` (6DOF) Gymnasium RL API, and AIAA/IEEE LaTeX manuscript (`docs/paper/`).
+- **Milestone `v8.0` & `v8.1` — Web 3D Explorer Overhaul, Cloud Lab, UE 5.4 4K60/Audio & 100% Precision GNC**: Cubic Hermite + SLERP playback, live Plotly click-to-seek, **`v8.1 Multiphysics Safety & DO-178C Margin Audit`** drawer, 3D ADMM MPC ribbon, 2-axis TVC gimballing, Dual-View WebGL PiP `ONBOARD INTERSTAGE CAM`, FastAPI Zero-Cost Cloud Lab (`cloud_sim/`), UE 5.4 4K60 MRQ + 48 kHz physics audio (`ue5/`), plus `v8.1` Coast DOB/low-bank roll cap, LandingBurn 3-engine ignition guard, bounded ASDS off-center vertical slowdown, and **DOLILU 10 km jet-stream Polar SSO pitchover lead** delivering **`600/600 (100.00%)`** nominal pass with SpaceX-balanced `96.40% / 95.30%` propellant burn.
+
+---
+
+## Verified `DM100-R v8.1` Single-SHA (`c452dad`) Multiphysics Exit Certification (`600/600` Nominal `100.00%` + `213/213` Pytest + `0 B` Heap)
+
+All `v8.1` exit certification gates ran **100% on Kaggle 4-vCPU Linux GCC 13.3.0 (`-Werror -ffp-contract=off`, strict SIL `cpp_full`, `ABI 420`)** with full coupled multiphysics enabled and strict authentic specs (`100,000.0 kg` GLOW, `12,000 kg` RTLS separation gate, `2.0 m` RTLS / `2.5 m` ASDS touchdown limits):
+
+| Suite / Gate (`v8.1`) | Cases | Outcome / Pass Rate | Key Certified `v8.1` Telemetry |
+| :--- | :---: | :---: | :--- |
+| **Linux GCC 13.3.0 `-Werror` Zero-Heap Sanitizer** | 8-Phase + CBF + Alloc + FDIR | **PASS (`100%`)** | `ABI=420`, `sizeof(ctrl)=215,760 B`, **`HeapAllocs=0 (0 B)`**, `FswAsserts=0` |
+| **Full `pytest` Regression Suite (`not slow`)** | 213 | **`213 / 213 (100.00%)`** | Full C++20/Python parity + `v7.0/v8.1` GNC + 24D/6DOF Safe-RL + UDP SIL |
+| **`mc-v65-rtls` (64D Cholesky LHS + Polar SSO)** | 400 | **Landed `400/400 (100.00%)`** / **Spec `400/400 (100.00%)`** | **`0` catastrophic**, **S2 Orbit `400/400`**, `CEP50=0.067 m`, `CEP95=0.175 m`, `max=1.331 m`, `aa max=4.97 deg/s²`, `S1 burned med=96.40%` (`min=1,314.5 kg`), `Al-Li max=340.0 K` (`<= 440 K`), `RCS min=48.2 kg` |
+| **`mc-v65-asds-wet` (315 km Cummins 6DOF + 4-DP)** | 200 | **Landed `200/200 (100.00%)`** / **Spec `200/200 (100.00%)`** | **`0` catastrophic**, **S2 Orbit `200/200`**, `CEP50=0.095 m`, `CEP95=0.361 m`, `max=1.484 m`, `aa max=4.64 deg/s²`, `S1 burned med=95.30%` (`min=1,230.0 kg`), `Al-Li max=348.4 K`, `DP drift max=9.11 m`, `RCS min=43.6 kg` |
+| **`fault-compound-80` (Compound Multi-Fault)** | 80 | **Non-WaveOff Safe `70/70 (100.00%)`** (`50` land + `20` abort) | Spec `58/80 (72.50%)`, **EO+FinJam `20/20`**, **WinterJet `19/20`**, **RTLS→ASDS `10/10` landed**, **Orbit `80/80`**, `Al-Li max=346.5 K` |
+| **DO-178C RTM & SHA-256 Integrity** | 18 Reqs | **`18 / 18 (100.0%)` PASS** | `docs/engineering/rtm_dm100_r.md` + `CHECKSUMS.sha256` cross-platform PASS |
+
+| `DM100-R v8.1` Single-SHA (`c452dad`) Multiphysics Exit Certification Scorecard |
+| :---: |
+| ![DM100-R v8.1 Multiphysics Certification Scorecard](docs/results/v70_cert/v70_multiphysics_cert_scorecard.png) |
+
+| `v8.1` RTLS 64D Sobol Sensitivity & EVT Tail-Risk | `v8.1` Wet ASDS Cummins+DP Sobol & EVT Tail-Risk |
+| :---: | :---: |
+| ![v8.1 RTLS Sobol EVT](docs/results/v70_cert/sobol_evt_rtls.png) | ![v8.1 ASDS Sobol EVT](docs/results/v70_cert/sobol_evt_asds.png) |
+
+- **Full `v8.1` Certification Report**: [docs/results/v70_cert/V70_CERTIFICATION_REPORT.md](docs/results/v70_cert/V70_CERTIFICATION_REPORT.md)
+- **DO-178C Engineering Package**: [SRS](docs/engineering/srs_dm100_r.md) | [ICD `DM43`](docs/engineering/icd_dm43.md) | [FMEA/FHA](docs/engineering/fmea_fha_dm100_r.md) | [18/18 RTM](docs/engineering/rtm_dm100_r.md)
+- **Zero-Cost Cloud Custom-Environment Lab**: [cloud_sim/README.md](cloud_sim/README.md) (`FastAPI` + Docker for Hugging Face Spaces / Cloud Run)
+- **UE 5.4 4K60 Tiled MRQ & 48 kHz Stereo Physics Audio**: [ue5/scripts/v80_cinematics_pipeline.py](ue5/scripts/v80_cinematics_pipeline.py) | [ue5/scripts/synthesize_flight_audio.py](ue5/scripts/synthesize_flight_audio.py)
+
+---
+
+### Flagship `DM100-R` Live Interactive 3D Mission Showcase ([Open Interactive Web Explorer](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/))
 
 | LC-01 Coastal Launch Pad, Hydraulic Clamps & Strongback Tower | Transonic Max-Q (`Mach 1.0`, `31.9 kPa`) Vapor Cone & 3D Clouds |
 | :---: | :---: |
 | ![DM100-R v5.2.0 LC-01 Launch Complex](docs/media/v52_01_lc01_liftoff.jpg) | ![DM100-R v5.2.0 Transonic Vapor Cone](docs/media/v52_02_transonic_vapor_cone.jpg) |
-| **Stage 1 / Stage 2 Separation (`62.9 km`) & Ray-Traced Earth Limb** | **288 km Wet ASDS (SS4) Landing, Carbon Legs & Octagrabber Lock** |
+| **Stage 1 / Stage 2 Separation (`62.9 km`) & Ray-Traced Earth Limb** | **Wet ASDS (SS4) Landing, Carbon Legs & Octagrabber Lock** |
 | ![DM100-R v5.2.0 Stage Separation & Earth Limb](docs/media/v52_03_stage_sep_earth_limb.jpg) | ![DM100-R v5.2.0 Wet ASDS SS4 & Octagrabber](docs/media/v52_04_asds_ss4_octagrabber.jpg) |
 
 ---
 
-## Flagship `DM100-R` 100-Ton Vehicle & Propulsion Specification (`100,000.0 kg` Exact GLOW)
+## Flagship `DM100-R v7.0+` 100-Ton Vehicle & Propulsion Specification (`100,000.0 kg` Exact GLOW)
 
-| Subsystem | Parameter | Certified `DM100-R` Value |
-| :--- | :--- | :---: |
-| **Stack Total** | Gross Liftoff Weight (GLOW) / Total Height | **`100,000.0 kg`** / **`33.2 m`** (`24.0 m` S1 + `9.2 m` S2) |
-| **Stage 1 Structure** | Dry Mass (Airframe, 7 Engines, Legs, Titanium Grid Fins, TPS) | **`6,650.0 kg`** |
-| **Stage 1 Propellant** | Main LOX/CH₄ + Hot-Gas GOX/GCH₄ RCS | **`69,230.0 kg`** + **`120.0 kg`** |
-| **Stage 1 Propulsion** | 7× Methalox Cluster (`Isp_sl / Isp_vac`, MECO Recovery Gate) | **`332 s`** / **`362 s`**, `sep_min_prop = 15,000 kg` |
-| **Stage 2 Structure** | Dry Mass + Payload Fairing (Jettison @ `110 km`) | **`1,450.0 kg`** + **`220.0 kg`** |
-| **Stage 2 Propulsion** | Vacuum Methalox + Closed-Loop PEG + Structural Axial Cap | **`380 s`**, **`≤ 4.50 g`** |
-| **Stage 2 Propellant** | Main Propellant (incl. `180 m/s` / `71.8 kg` Controlled Deorbit) | **`20,830.0 kg`** |
-| **Orbital Payload** | Target `700 km` Circular LEO / Polar SSO | **`1,500.0 kg`** |
-| **CSI Stability Gate** | 12-Regime Flexible-Body Bode Gate (`verify_dm100_r_csi_gate`) | **`12 / 12 PASS`** (`GM ≥ 6.44 dB`, `PM ≥ 44.9°`, `Flex1 ≤ -13.01 dB`, `Ms ≤ 2.00`) |
+| Subsystem | Parameter | `DM100-R v7.0` RTLS | `DM100-R v7.0` Wet ASDS (`315 km`) |
+| :--- | :--- | :---: | :---: |
+| **Stack Total** | Gross Liftoff Weight (GLOW) / Total Height | **`100,000.0 kg`** / **`33.2 m`** | **`100,000.0 kg`** / **`33.2 m`** |
+| **Stage 1 Structure** | Dry Mass (`9.00%` Dry/Wet Fraction, Al-Li 2195 + 2-Node TPS) | **`6,650.0 kg`** | **`6,650.0 kg`** |
+| **Stage 1 Propellant** | Main LOX/CH₄ + Hot-Gas GOX/GCH₄ RCS | **`67,140.0 kg`** + **`140.0 kg`** | **`66,740.0 kg`** + **`140.0 kg`** |
+| **Stage 1 Propulsion** | 7x Methalox Cluster (`1,550 kN` SL, `Isp_sl / Isp_vac`) | **`332 s`** / **`362 s`** | **`332 s`** / **`362 s`** |
+| **Stage 2 Structure** | Dry Mass + Payload Fairing (Jettison @ `110 km`) | **`1,550.0 kg`** + **`220.0 kg`** | **`1,550.0 kg`** + **`220.0 kg`** |
+| **Stage 2 Propellant** | Vacuum Methalox (`380 s` Isp, PEG `<= 4.50 g`, Deorbit Reserve) | **`22,600.0 kg`** | **`22,600.0 kg`** |
+| **Orbital Payload** | Target `700 km` Circular LEO / Polar SSO | **`1,700.0 kg`** | **`2,100.0 kg`** |
+| **CSI Stability Gate** | 12-Regime Flexible-Body Bode Gate (`verify_dm100_r_csi_gate`) | **`12 / 12 PASS`** (`GM >= 6.44 dB`, `PM >= 44.9 deg`) | **`12 / 12 PASS`** (`GM >= 6.44 dB`, `PM >= 44.9 deg`) |
 
 ### Representative Certified Earth Mission Profiles (`DM100-R v5.3.0`, `SHA a0705f4`)
 
@@ -134,7 +168,7 @@ All **1,708 `float64` RK4 closed-loop 6DOF Block 2 flights** were certified on *
 | :---: |
 | ![Block 2 Wet ASDS Comparison](docs/results/charts/v31_wet_asds_comparison.png) |
 
-Full `v3.1.0` Block 2 margin audit, Pareto trade & Wet ASDS report: [docs/results/v3_1_block2_report.md](docs/results/v3_1_block2_report.md) · **UE 5.4 3-Way Split-Screen OOD Showcase Video**: `artifacts/showcase_v31/dm100_v31_3way_ood_split.mp4` (`1920×1080`, `30/1` CFR H.264, live deck-relative telemetry + real-time C++20 CBF-QP safety barrier HUD).
+Full `v3.1.0` Block 2 margin audit, Pareto trade & Wet ASDS report: [docs/results/v3_1_block2_report.md](docs/results/v3_1_block2_report.md) | **UE 5.4 3-Way Split-Screen OOD Showcase Video**: `artifacts/showcase_v31/dm100_v31_3way_ood_split.mp4` (`1920×1080`, `30/1` CFR H.264, live deck-relative telemetry + real-time C++20 CBF-QP safety barrier HUD).
 
 ---
 
@@ -182,7 +216,7 @@ All 630 `float64` RK4 closed-loop 6DOF flights (**500-case `10×50` Replicated L
 | **`asds-envelope`** | `10 Hs (0.5–4.0 m) × 5 Wind (0–18 m/s)` | 50 | **29** | `58.0%` | — | `20` | Crisp survival boundary through `Hs = 4.0 m` (`SS5+`) up to `9.0 m/s` surface crosswind (`v_a = 16.2 m/s`) |
 | **`edge-v2`** | 48 worst-corner RTLS non-regression | 48 | **47** | **`97.92%`** | — | **`0 / 48`** | Exact zero-regression parity vs `v2.2.0` (`cat = 0`, `FP = 0`) |
 
-Full `v2.3.0` ASDS 6DOF V&V report & publication charts: [docs/results/v2_3_asds_landing_report.md](docs/results/v2_3_asds_landing_report.md) · **UE 5.4 ASDS 1080p 30 fps CFR Showcase Videos**:
+Full `v2.3.0` ASDS 6DOF V&V report & publication charts: [docs/results/v2_3_asds_landing_report.md](docs/results/v2_3_asds_landing_report.md) | **UE 5.4 ASDS 1080p 30 fps CFR Showcase Videos**:
 - `dm100_v23_01_asds_ss3_nominal.mp4` (`74.67 s`, SS3 nominal drone-ship landing, `0.018 m` deck-relative error)
 - `dm100_v23_02_asds_ss4_rough_blackout.mp4` (`74.20 s`, SS4 rough sea + 45 s plasma blackout + dynamic barge HUD gauges, `0.061 m` error)
 
@@ -201,7 +235,7 @@ All 1,208 `float64` RK4 closed-loop 6DOF flights (**1,000-case 54-scalar Replica
 | **Tier 4 `envelope-boundary`** | `4×5×5` 2D destruction grids | `100 cases` | `100 cases` (`v2.0.0`) | `100 cases` (`v2.0.0`) | `NOMINAL_PASS = 27`, `SURVIVED_OUT_OF_SPEC = 45`, `DESTROYED = 28` |
 | **Legacy `v1.0.0` `full-3d`** | 32 `edge-3d` + 64 `holdout-3d` | `96 / 96` | `96 / 96` | **`96 / 96 (100.0%)`** | Bit-exact non-regression (`rtol=0, atol=0`), Median `0.0027 m`, Stage 2 Orbit `96/96` |
 
-Full `v2.2.0` C++20 full-engine & SIL report: [docs/results/v2_2_cpp20_full_engine_report.md](docs/results/v2_2_cpp20_full_engine_report.md) · `v2.1.1` margin audit: [docs/results/v2_1_1_hardening_report.md](docs/results/v2_1_1_hardening_report.md) · `v2.0.0` V&V & charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md)
+Full `v2.2.0` C++20 full-engine & SIL report: [docs/results/v2_2_cpp20_full_engine_report.md](docs/results/v2_2_cpp20_full_engine_report.md) | `v2.1.1` margin audit: [docs/results/v2_1_1_hardening_report.md](docs/results/v2_1_1_hardening_report.md) | `v2.0.0` V&V & charts: [docs/results/v2_vv_report.md](docs/results/v2_vv_report.md)
 
 ---
 
@@ -268,9 +302,19 @@ python scripts/kaggle/push_kaggle_shards.py --suite mc-10000 --shards 12 --batch
 
 # 5. Render 1080p 30 fps CFR UE 5.4 + Live Telemetry HUD showcase videos locally
 python scripts/render_v2_showcase.py --replays-dir artifacts/replays_v2 --out-dir ue5/renders/v2_showcase
+# 6. Run Zero-Cost Cloud Custom-Environment 6DOF Simulator locally or deploy to HF Spaces / Cloud Run
+uvicorn cloud_sim.app:app --host 0.0.0.0 --port 7860
+
+# 7. Generate UE 5.4 Niagara 4K60 2x2 Tiled MRQ manifest + 48 kHz stereo physics audio
+python ue5/scripts/v80_cinematics_pipeline.py
+python ue5/scripts/synthesize_flight_audio.py --replay docs/web/data/showcase_bundle.json --mission dm100r_rtls --out-wav ue5/renders/dm100r_rtls_48k.wav
 ```
 
 ## Documentation & Benchmarks
+
+- [**DM100-R v7.0 Single-SHA Multiphysics Exit Certification Report** (docs/results/v70_cert/V70_CERTIFICATION_REPORT.md)](docs/results/v70_cert/V70_CERTIFICATION_REPORT.md)
+- [**DO-178C Engineering Package**: SRS / ICD `DM43` / FMEA / `18/18` RTM](docs/engineering/rtm_dm100_r.md)
+- [**Zero-Cost Cloud Custom-Environment Lab** (cloud_sim/README.md)](cloud_sim/README.md)
 
 - [Interactive Web 3D Explorer — Live GitHub Pages Demo](https://dongmyung378.github.io/DM100-3D-Rocket-Recovery/) (`docs/web/index.html`)
 - [**DM100-R (v5.2.0) 12,360-Flight Earth Orbital Reusability & FSW Certification Report** (docs/results/dm100_r_certification_report.md)](docs/results/dm100_r_certification_report.md)

@@ -1,4 +1,4 @@
-\documentclass[conference,twocolumn]{IEEEtran}
+\documentclass[journal,twocolumn]{IEEEtran}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{graphicx}
 \usepackage{booktabs}
@@ -6,151 +6,337 @@
 \usepackage{siunitx}
 \usepackage{cite}
 
-\title{DM100-R: Flight-Qualifiable C++20 6-DOF Reusable Launch Vehicle GNC Certified Across 12,360 Realistic Earth RTLS, Wet ASDS, Fault, and Polar SSO Flights}
+\title{DM100-R v7.0: A Flight-Qualifiable Zero-Heap C++20 6-DOF Reusable Launch Vehicle GNC, Multiphysics Ocean-Barge, and Safe-RL Platform}
 
-\author{\IEEEauthorblockN{Dongmyung Park and DM100 3D Autonomy Team}
-\IEEEauthorblockA{Open-Source Aerospace GNC \& High-Fidelity 6-DOF Earth Reusability Platform\\
-Repository: \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery} --- Release v5.3.0 / DM100-R (FSW ABI 420)}}
+\author{Dongmyung Park%
+\thanks{D.~Park is the creator and lead GNC/FSW architect of the open-source DM100-R 3D Reusable Launch Vehicle Platform. Source code, certified archives, DO-178C engineering artifacts, and interactive Web 3D Explorer are available at \url{https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery}. Manuscript aligned with Release v7.0.0 (FSW ABI~420, \texttt{DM43} UDP SIL).}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present \textbf{DM100-R} (DM100 3D v5.3.0), an open-source, flight-qualifiable 6-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform pairing a strict IEEE-754 \texttt{float64} MuJoCo plant with a compile-time isolated ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~420) and standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, zero Python/MuJoCo, IEEE~802.3 CRC32 \texttt{DM42} wire protocol). The \textbf{DM100-R} flagship vehicle closes a physically realistic \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget delivering \SI{1500}{\kilogram} to a \SI{700}{\kilo\meter} circular orbit with realistic Methalox performance ($I_{\text{sp,sl}}=\SI{332}{\second}$, Stage~2 $I_{\text{sp,vac}}=\SI{380}{\second}$), \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{220}{\kilogram} payload fairing jettison at \SI{110}{\kilo\meter}, closed-loop Stage~2 Powered Explicit Guidance (PEG) capped at \SI{4.50}{g}, and a mandatory \SI{180}{\meter/\second} (\SI{71.8}{\kilogram}) controlled deorbit reserve. Releases v5.0.0--v5.3.0 upgrade the launch-to-touchdown physics and control stack with full-flight coupled thermodynamics, Pure-TVC authority, flush \SI{0.0}{\milli\meter}-discontinuity stage separation, \SI{288}{\kilo\meter} natural ballistic wet ASDS recovery with causal Octagrabber hold-down, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), true Falcon~9 supersonic Entry Burn cutoff (Mach~1.53--1.91 exit on RTLS/SSO/Engine-Out, saving $+129$ to $+298$~kg Stage~1 Methalox and lowering aft base TPS temperatures by $5.1$--\SI{6.6}{\kelvin} via shorter retroplume heating), ASDS AeroGlide MEKF roll-covariance decoupling (holding worst-case roll $\le 3.22^\circ$ and cutting Wet ASDS CEP99 by $15.5\%$ to \SI{0.7629}{\meter}, while tightening RTLS 10k CEP99 by $12.6\%$ to \SI{0.1734}{\meter}), and unified zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{19.7}{\second} burn, \SI{0.0}{\second} hover, \SI{0.010}{\meter} error), Wet ASDS SS4 (\SI{28.7}{\second} burn, \SI{0.0}{\second} hover, \SI{0.055}{\meter} error), Polar SSO (\SI{19.4}{\second} burn, \SI{0.0}{\second} hover, \SI{0.119}{\meter} error), and Engine-Out 7$\to$6 RTLS (\SI{0.054}{\meter} error): realistic \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM cold-gas/hot-gas RCS with \SI{15}{\milli\second} minimum impulse bit, 4-leg aerodynamic deployment drag and torque, a 5-zone structural thermal network, cryogenic LOX/CH$_4$ tank boil-off and ullage pressurization dynamics, \SI{42}{\kilogram} pre-ignition chill-down bleed, launch-pad IOP ($\le\SI{16.8}{\kilo\newton}$), Summerfield nozzle side-loads ($\le\SI{3.93}{\kilo\newton}$), Saha plasma blackout ionization, live Stage~2 vacuum plume heating, ground plume thermal reduction, closed-loop Max-Q $q\alpha$ load relief, \SI{5}{\hertz} receding-horizon Clarabel GFOLD MPC, and a \SI{65}{\milli\second} causal transonic disturbance observer. Strictly causal 50~Hz onboard GNC combines a 15-state strapdown MEKF with post-separation GPS-roll covariance decoupling, causal sensor/actuator FDIR, a 12-regime CSI Bode stability gate ($\text{GM}\ge\SI{6.44}{\decibel}$, $\text{PM}\ge44.9^\circ$, Flex~1 $\le\SI{-13.01}{\decibel}$), Clarabel GFOLD convex MPC, and a pure C++20 5-barrier Dykstra CBF-QP executing in \SI{2.89}{\micro\second} (p99). Across \textbf{12,360} certified Single-SHA (\texttt{a0705f4}) Earth flights---10,000 full-realism RTLS (\textbf{100.00\%} pass, \textbf{100.00\%} hull survival), 2,000 Wet ASDS+TPS (\textbf{100.00\%} pass, \textbf{100.00\%} survival), 160 engine-out/fin-jam FDIR (\textbf{100.00\%}), 120 sensor-FDIR/Polar-SSO (\textbf{100.00\%}), 48 RTLS corners (\textbf{100.00\%}), and 32 ASDS SS2--5 corners (\textbf{100.00\%})---DM100-R achieves \textbf{12,360/12,360 (100.00\%)} specification compliance, \textbf{100.000\%} hull survival, \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison (12,350/12,350), and \textbf{100.00\%} 5-zone TPS thermal compliance (peak \SI{1067.9}{\kelvin} vs.\ \SI{1550}{\kelvin} limit), while meeting dual-rate real-flight Wet ASDS determinacy (\SI{38.1}{\micro\second} p99 native C++20 FSW execution and 98.6\% MPC margin).
+We present \textbf{DM100-R v7.0}, an open-source, flight-qualifiable six-degree-of-freedom (6-DOF) Earth orbital launch and booster recovery platform coupling an IEEE-754 \texttt{float64} MuJoCo multibody plant with a compile-time isolated, zero-heap ISO C++20 flight software library (\texttt{dm100\_fsw}, ABI~420, verified with link-time \texttt{nm} symbol checks and ASan/UBSan heap counters reporting \SI{0}{\byte} allocated per flight) and a standalone native binary UDP software-in-the-loop (SIL) daemon (\texttt{dm100\_fsw\_daemon}, IEEE~802.3 CRC32 \texttt{DM43} wire protocol). The \textbf{DM100-R} launch vehicle closes an exact \SI{100000}{\kilogram} gross liftoff weight (GLOW) mass budget modeled on SpaceX Falcon~9 mass ratios (\SI{6650}{\kilogram} Stage~1 dry mass, \SI{67140}{\kilogram}/\SI{66740}{\kilogram} subcooled LOX/LCH$_4$, \SI{140}{\kilogram} hot-gas GOX/GCH$_4$ RCS, \SI{1550}{\kilo\newton} 7-engine Methalox cluster at $I_{\text{sp,sl}}=\SI{332}{\second}$), delivering \SI{1700}{\kilogram} in Return-to-Launch-Site (RTLS) mode and \SI{2100}{\kilogram} in Autonomous Spaceport Drone Ship (ASDS) mode to a \SI{700}{\kilo\meter} circular Low Earth Orbit (LEO) or $98.2^\circ$ Polar Sun-Synchronous Orbit (SSO) via closed-loop 6-DOF Unified Powered Flight Guidance (UPFG), heat-flux-gated fairing separation ($q_{\text{fm}}\le\SI{1135}{\watt/\meter\squared}$), and finite-burn controlled disposal into the South Pacific Ocean Uninhabited Area (SPOUA, casualty expectation $E_c < 10^{-4}$). Beyond its 12,360-flight v5.3.0 Earth baseline (\textbf{100.00\%} pass rate, \textbf{100.000\%} hull survival, zero FDIR false positives), v6.0--v7.0 introduces a decoupled \textbf{3-rate avionics architecture} (\SI{200}{\hertz} TVC/attitude inner loop, \SI{50}{\hertz} RK2 strapdown MEKF/FDIR, and \SI{5}{\hertz} native zero-heap C++20 First-Order-Hold ADMM GFOLD MPC eliminating external Clarabel solver dependencies), Wander-Azimuth WGS-84 $J_2$--$J_4$ geodesy and NRLMSISE-00 atmosphere to \SI{1000}{\kilo\meter}, 6-DOF Cummins free-floating Marmac-304 barge hydrodynamics with 4-thruster dynamic positioning and 80-component TMA/Swell/Tayfun nonlinear waves, Stribeck wet-deck friction, NASA SP-8055 Rubin 2-DOF coupled POGO with helium suppression, dual-mode Miles-baffled cryogenic slosh, a two-node 5-zone ablative cork/PICA TPS keeping Al-Li~2195 structural skins below \SI{440}{\kelvin}, A-frame leg binding and Miner's rule reuse fatigue tracking, Philox4x64-10 bit-exact determinism under \texttt{-ffp-contract=off}, DO-178C requirements traceability (18/18 requirements verified), and bit-aligned 24-D \texttt{gymnasium} Safe-RL environments (\texttt{DM100LandingEnv} and \texttt{DM100Full6DOFEnv}) guarded by a \SI{2.89}{\micro\second} C++20 5-barrier Dykstra CBF-QP.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Reusable launch vehicles, Earth orbital recovery, powered descent guidance, convex optimization, GFOLD, control barrier functions, MEKF, aerothermal TPS, software-in-the-loop.
+Reusable launch vehicles, powered descent guidance, convex optimization, ADMM, control barrier functions, strapdown MEKF, ocean barge hydrodynamics, aerothermal TPS, POGO, software-in-the-loop, DO-178C, safe reinforcement learning.
 \end{IEEEkeywords}
 
 \section{Introduction}
-Vertical-takeoff, vertical-landing (VTVL) orbital boosters demand tightly coupled guidance, navigation, and control (GNC) across sea-level hold-down ignition, transonic structural bending, high-altitude stage separation, exo-atmospheric flip, hypersonic aerodynamic glide, supersonic retro-propulsion (SRP), and centimeter-accurate terminal touchdown on land pads or rolling ocean barges~\cite{acikmese2007convex,blackmore2010minimum}. Open simulation benchmarks often adopt optimistic structural mass fractions, omit upper-stage orbital closure constraints (fairing jettison, axial acceleration limits, controlled deorbit reserves), or simplify convective/radiative base heating.
+\label{sec:intro}
 
-DM100-R addresses these gaps with five core engineering contributions centered on Earth orbital reusability and pluggable recovery optimization:
+Vertical-takeoff, vertical-landing (VTVL) orbital boosters require tightly coupled guidance, navigation, and control (GNC) across dramatically different flight regimes: sea-level hold-down ignition and acoustic overpressure, transonic structural bending and buffeting, high-altitude cold stage separation, exo-atmospheric cold-gas flip, hypersonic lifting-body reentry, supersonic retro-propulsion (SRP), and zero-hover terminal hoverslam touchdown onto concrete pads or rolling ocean barges~\cite{acikmese2007convex,blackmore2010minimum,blackmore2016autonomous,szmuk2020successive}. While industrial boosters such as Falcon~9 routinely recover first stages downrange, open-source simulation platforms still exhibit significant fidelity gaps: trajectory simulators such as RocketPy~\cite{ceotto2021rocketpy} excel at sounding-rocket ascent and parachute recovery without closed-loop powered descent or ocean-barge contact; astrodynamics suites such as Basilisk~\cite{kenneally2020basilisk} target orbital spacecraft rather than tightly coupled terrestrial contact, liquid slosh, and POGO; and robotics engines such as MuJoCo~\cite{todorov2012mujoco} provide accurate multibody contact yet lack aerospace geodesy, aerothermal networks, orbital guidance, and flight-qualifiable embedded flight software (FSW).
+
+Furthermore, many academic powered-descent benchmarks rely on optimistic point-mass dynamics, oracle state feedback, external interior-point solvers (such as Clarabel~\cite{goulart2024clarabel}) that invoke dynamic heap allocations incompatible with real-time avionics~\cite{rtca2011do178c}, or simplified planar ocean decks that neglect radiation memory forces and nonlinear wave skewness.
+
+\textbf{DM100-R v7.0} bridges these divides through seven tightly integrated engineering contributions:
 \begin{enumerate}
-\item \textbf{Realistic 100-Ton Flagship Sizing (\texttt{DM100-R}):} Exact \SI{100000}{\kilogram} GLOW closing Stage~1 structural mass (\SI{6650}{\kilogram} dry, \SI{69230}{\kilogram} Methalox, \SI{120}{\kilogram} hot-gas GOX/GCH$_4$ RCS, $I_{\text{sp,sl}}=\SI{332}{\second}$) and Stage~2 orbital delivery (\SI{1500}{\kilogram} payload to \SI{700}{\kilo\meter}, \SI{220}{\kilogram} fairing jettison at \SI{110}{\kilo\meter}, closed-loop PEG capped at \SI{4.50}{g}, \SI{180}{\meter/\second} deorbit reserve).
-\item \textbf{Compile-Time SIL Isolation (FSW ABI 420):} \texttt{dm100\_fsw} compiles as a standalone CMake/CTest target under \texttt{-Wall -Wextra -Werror}, ASan/UBSan, and header-wide \texttt{clang-tidy} (zero warnings, zero MuJoCo/plant headers), executing as a native C++20 daemon (\texttt{dm100\_fsw\_daemon}) over IEEE~802.3 CRC32-framed binary \texttt{DM42} UDP packets.
-\item \textbf{Upgraded Aerothermal TPS \& 6-DOF Earth Physics:} Turbulent adiabatic recovery temperature ($T_{\text{aw}}$), local supersonic stagnation factor, Methalox base-plume radiation, and non-vacuum SRP recirculation heating alongside WGS84/$J_2$, 2-mode flex, dual-tank slosh, POGO, ullage, and 6-DOF directional JONSWAP wet ASDS barges.
-\item \textbf{Certified Dual-Rate Hybrid GNC \& 12-Regime CSI Gate:} Strictly causal 50~Hz inner-loop FSW (15-state MEKF + FDIR + elliptic notch filter certified across 12 DM100-R regimes) + 2~Hz Clarabel GFOLD MPC~\cite{goulart2024clarabel} + pure C++20 5-barrier Dykstra CBF-QP~\cite{ames2017control,dykstra1983algorithm}, with a pluggable recovery architecture (retaining earlier v4.0 experimental tower/planetary modules solely as opt-in reference modules).
-\item \textbf{Open Reproducible Platform:} Standard \texttt{gymnasium} RL API (\texttt{DM100LandingEnv}), dual C++20/Python float64 parity ($<10^{-8}$~m across extreme RTLS and Wet ASDS tails), and an interactive Three.js/Plotly Web 3D Explorer.
+\item \textbf{Closed-Budget Dual-Payload 100-Ton Launcher:} Exact \SI{100000}{\kilogram} GLOW vehicle matching SpaceX Falcon~9 mass-ratio scaling (Stage~1 dry-to-wet mass fraction $0.0900$, $7\times$ Methalox engines at \SI{1550}{\kilo\newton}, \SI{140}{\kilogram} hot-gas GOX/GCH$_4$ RCS), delivering \SI{1700}{\kilogram} (RTLS) or \SI{2100}{\kilogram} (ASDS) to a \SI{700}{\kilo\meter} circular LEO/SSO with 6-DOF UPFG~\cite{brand1974upfg,lu2003unified}, heat-flux-gated fairing jettison, and finite-burn SPOUA deorbit disposal.
+\item \textbf{Zero-Heap 3-Rate ISO C++20 Flight Software:} Standalone \texttt{dm100\_fsw} library (ABI~420, \texttt{-Wall -Wextra -Werror -ffp-contract=off}) decoupling \SI{200}{\hertz} TVC/attitude control, \SI{50}{\hertz} RK2 strapdown MEKF/FDIR, and \SI{5}{\hertz} native First-Order-Hold (FOH) ADMM GFOLD MPC~\cite{boyd2011admm,stellato2020osqp}, verified by link-time \texttt{nm} zero-\texttt{malloc} checks, ASan/UBSan, \texttt{clang-tidy}, \texttt{llvm-cov}, and binary CRC32 \texttt{DM43} UDP SIL.
+\item \textbf{Global Earth Geodesy \& Atmospheric Realism:} Bowring ECEF-to-geodetic inversion~\cite{bowring1976transformation} ($<\SI{1}{\milli\meter}$ error), WGS-84 $J_2$--$J_4$ zonal gravity, singularity-free Wander-Azimuth local-vertical transport, NRLMSISE-00 solar-flux ($F_{10.7}, A_p$) atmosphere to \SI{1000}{\kilo\meter}~\cite{picone2002nrlmsise}, and 6-DOF rotational Dryden turbulence.
+\item \textbf{Multiphysics Propulsion, Thermal \& Structural Coupling:} Two-tank autogenous pressurization with zero-cavitation NPSHa margins, NASA SP-8055 Rubin 2-DOF coupled POGO with helium accumulator~\cite{rubin1966pogo}, dual-mode slosh with Miles ring-baffle damping~\cite{abramson1966dynamic,miles1958ring}, two-node 5-zone cork/PICA TPS enforcing Al-Li~2195 structural skins $\le\SI{440}{\kelvin}$~\cite{sutton1971general,anderson2006hypersonic}, NASA SP-8007 pressurized shell buckling~\cite{nasa1968sp8007}, and A-frame strut binding with Miner's rule reuse fatigue~\cite{miner1945cumulative}.
+\item \textbf{Free-Floating 6-DOF Ocean Barge Hydrodynamics:} \SI{5000}{\tonne} Marmac-304 barge governed by the Cummins impulse-response equation~\cite{cummins1962impulse,fossen2011handbook}, 80-component finite-depth TMA + swell + Tayfun 2nd-order nonlinear waves~\cite{hasselmann1973jonswap,bouws1985tma,tayfun1980narrow}, Newman slow wave drift~\cite{newman1974second}, 4-thruster \SI{300}{\kilo\watt} azimuth DP with thruster-fault tolerance, Stribeck wet-steel friction, causal ground-vortex feedforward, and Octagrabber capture.
+\item \textbf{DO-178C Traceability \& Statistical Verification:} Counter-based Philox4x64-10 bit-exact determinism~\cite{salmon2011philox}, automated Requirements Traceability Matrix (18/18 verified), SHA-256 artifact checksums, Sobol global sensitivity~\cite{sobol2001global}, Extreme Value Theory (EVT) tail risk~\cite{coles2001extreme}, and 12,360 certified Earth flights.
+\item \textbf{Zero Sim-to-Sim 24-D Safe-RL Benchmark:} Standardized \texttt{gymnasium} interfaces (\texttt{DM100LandingEnv} and real MuJoCo \texttt{DM100Full6DOFEnv}) bit-aligned ($<10^{-12}$) with C++20 \texttt{MlpPolicyCpp} and protected by a pure C++20 5-barrier Dykstra CBF-QP~\cite{ames2017control,dykstra1983algorithm}, installable with CLI benchmarking (\texttt{dm100-bench}).
 \end{enumerate}
 
-\section{DM100-R Vehicle Design \& 6-DOF Plant Physics}
-Rigid-body translation and attitude kinematics are integrated in MuJoCo~\cite{todorov2012mujoco} with dynamic composite mass-inertia updates (\texttt{mj\_setConst}) in East-North-Up (ENU) coordinates.
+The remainder of this paper is organized as follows. Section~\ref{sec:vehicle} details the DM100-R v7.0 vehicle sizing and compares the platform against existing open-source tools. Section~\ref{sec:physics} derives the core multiphysics plant equations (geodesy, thermal, POGO, slosh, structures, and Cummins ocean hydrodynamics). Section~\ref{sec:gnc} formulates the 3-rate zero-heap C++20 GNC stack, including RK2 MEKF, FOH ADMM GFOLD MPC, Dykstra CBF-QP, 6-DOF UPFG, and causal FDIR. Section~\ref{sec:vv} presents the DO-178C verification architecture, 12,360-flight baseline and v7.0 multiphysics results, real-time WCET budgets, and GNC ablation metrics. Section~\ref{sec:rl} covers the 24-D Safe-RL Gymnasium benchmark, Section~\ref{sec:limitations} discusses limitations and ongoing v8.0 visual/cloud work, and Section~\ref{sec:conclusion} concludes.
+
+\section{Vehicle Architecture \& Platform Comparison}
+\label{sec:vehicle}
+
+Table~\ref{tab:spec} summarizes the authoritative \texttt{DM100-R v7.0} mass, geometric, propulsion, and avionics parameters (stored in \texttt{configs/vehicle\_dm100\_r.yaml}). Retaining an exact \SI{100000}{\kilogram} GLOW class while rebalancing Stage~1/Stage~2 mass fractions on SpaceX Falcon~9 proportions (\SI{6650}{\kilogram} Stage~1 dry mass for a $9.00\%$ dry-to-wet booster fraction, $7\times$ Methalox engines delivering \SI{1550}{\kilo\newton} at $I_{\text{sp,sl}}=\SI{332}{\second}$, \SI{140}{\kilogram} hot-gas GOX/GCH$_4$ RCS, and \SI{22600}{\kilogram} Stage~2 propellant) unlocks dual-mode orbital payloads of \SI{1700}{\kilogram} (RTLS) and \SI{2100}{\kilogram} (ASDS \SI{315}{\kilo\meter} downrange) to a \SI{700}{\kilo\meter} circular orbit.
 
 \begin{table}[t]
 \centering
-\caption{DM100-R Flagship 100-Ton Earth Reusable Vehicle Specification}
+\caption{DM100-R v7.0 Authoritative Launch Vehicle Specification}
 \label{tab:spec}
 \scriptsize
 \begin{tabular}{@{}llr@{}}
 \toprule
 \textbf{Subsystem} & \textbf{Parameter} & \textbf{Value} \\
 \midrule
-Vehicle Stack & Total GLOW / Stack Height & \SI{100000}{\kilogram} / \SI{33.2}{\meter} \\
-Stage~1 Structure & Dry Mass (incl.\ legs, fins, TPS) & \SI{6650}{\kilogram} \\
-Stage~1 Propulsion & 7$\times$ Methalox ($I_{\text{sp,sl}}/I_{\text{sp,vac}}$) & \SI{332}{\second} / \SI{362}{\second} \\
-Stage~1 Propellant & Main LOX/CH$_4$ + Hot-Gas RCS & \SI{69230}{\kilogram} + \SI{120}{\kilogram} \\
-MECO Gate & Min Recovery Reserve at Sep & \SI{15000}{\kilogram} \\
-Stage~2 Structure & Dry Mass + Fairing (Jett.\ \SI{110}{\kilo\meter}) & \SI{1450}{\kilogram} + \SI{220}{\kilogram} \\
-Stage~2 Propulsion & Vacuum Methalox ($I_{\text{sp,vac}}$, Cap) & \SI{380}{\second}, $\le\SI{4.50}{g}$ \\
-Stage~2 Propellant & Main Prop (incl.\ \SI{180}{\meter/\second} Deorbit) & \SI{20830}{\kilogram} \\
-Orbital Payload & Target \SI{700}{\kilo\meter} Circular LEO / SSO & \SI{1500}{\kilogram} \\
+Total Stack & GLOW / Height / Diameter & \SI{100000}{\kilogram} / \SI{33.2}{\meter} / \SI{3.10}{\meter} \\
+Stage~1 Structure & Dry Mass (Dry/Wet Fraction) & \SI{6650}{\kilogram} (0.0900) \\
+Stage~1 Propulsion & 7$\times$ LOX/LCH$_4$ ($T_{\text{sl}}$, $I_{\text{sp,sl}}$/$I_{\text{sp,vac}}$) & \SI{1550}{\kilo\newton}, \SI{332}{\second} / \SI{362}{\second} \\
+Stage~1 Propellant & Main Methalox (RTLS / ASDS) & \SI{67140}{\kilogram} / \SI{66740}{\kilogram} \\
+Stage~1 Control & Hot-Gas RCS / TVC / Grid Fins & \SI{140}{\kilogram} / $\pm 6^\circ$ / 4$\times$ Ti \\
+Stage~2 Stack & Dry + Fairing + Propellant & 1550 + 220 + \SI{22600}{\kilogram} \\
+Stage~2 Engine & Vacuum Methalox ($T_{\text{vac}}$, $I_{\text{sp,vac}}$) & \SI{265}{\kilo\newton}, \SI{382}{\second} \\
+Orbital Payload & \SI{700}{\kilo\meter} Circular LEO / $98.2^\circ$ SSO & \SI{1700}{\kilogram} (RTLS) / \SI{2100}{\kilogram} (ASDS) \\
+Avionics FSW & 3-Rate C++20 Zero-Heap Architecture & \SI{200}{\hertz} / \SI{50}{\hertz} / \SI{5}{\hertz} ADMM \\
+ASDS Barge & Marmac-304 6-DOF Cummins + DP & $90\times 52\times\SI{4}{\meter}$, \SI{5000}{\tonne} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Earth Realism, Aerothermal TPS, Flex, Slosh, and POGO}
-Gravity and Coriolis/transport accelerations follow WGS84/$J_2$ oblate Earth geodesy. Dual-tank LOX/CH$_4$ propellant slosh is modeled via coupled spherical-pendulum modes~\cite{abramson1966dynamic}, interacting with 2-mode Euler-Bernoulli flexible body dynamics projected at stage separation, longitudinal POGO feed-system feedback~\cite{rubin1966pogo}, hold-down clamp release with pad abort, 3D umbilical tower clearance, and transonic CP shift. The upgraded DM100-R TPS model augments Sutton-Graves convective heating~\cite{sutton1971general} with turbulent adiabatic recovery temperature $T_{\text{aw}}=T_\infty[1+r\frac{\gamma-1}{2}M^2]$ ($r=0.89$), local supersonic stagnation scaling, Methalox base-plume radiation, and non-vacuum SRP recirculation against a \SI{1550}{\kelvin} thermal limit.
+Table~\ref{tab:comparison} contrasts DM100-R v7.0 against widely used open-source aerospace and control simulators. Whereas existing tools each specialize in one domain, DM100-R unifies high-fidelity multibody contact, terrestrial geodesy, orbital upper-stage closure, coupled ocean-barge hydrodynamics, zero-heap flight code, and Safe-RL benchmarking under a single reproducible repository.
 
-\subsection{Wet ASDS Ocean Barge \& Pluggable Stage~2 Orbital Closure}
-Downrange barge recovery at \SI{288}{\kilo\meter} integrates 6-DOF directional JONSWAP spectra~\cite{hasselmann1973jonswap} (Sea States 1--5) with directional spreading ($28^\circ$), dynamic-positioning drift ($\pm\SI{1.5}{\meter}$), wet deck friction ($\mu\in[0.25,0.40]$), causal Octagrabber deck hold-down, and honeycomb crush-core struts with hydraulic collet lockout. After separation, Stage~2 jettisons its \SI{220}{\kilogram} fairing at \SI{110}{\kilo\meter}, executes closed-loop PEG insertion into a \SI{700}{\kilo\meter} circular orbit while throttling down to respect \SI{4.50}{g} axial structural loads, and verifies sufficient residual propellant ($\ge\SI{71.8}{\kilogram}$) for a \SI{180}{\meter/\second} controlled deorbit burn.
+\begin{table*}[t]
+\centering
+\caption{Architectural Comparison of DM100-R v7.0 Against Open-Source Aerospace and Robotics Simulators}
+\label{tab:comparison}
+\scriptsize
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Platform} & \textbf{6-DOF Contact} & \textbf{Zero-Heap FSW} & \textbf{Online GFOLD MPC} & \textbf{WGS-84 / NRLMSISE} & \textbf{6-DOF Ocean Barge} & \textbf{TPS / POGO / Buckling} & \textbf{Gym Safe-RL} \\
+\midrule
+RocketPy~\cite{ceotto2021rocketpy} & Parachute / Ground & No (Python) & No & Spherical / ISA & No & No & No \\
+Basilisk~\cite{kenneally2020basilisk} & Orbital only & C/C++ FSW & External & J2--J4 / NRLMSISE & No & Thermal only & Opt-in \\
+MuJoCo~\cite{todorov2012mujoco} & High-precision & External & External & Flat Gravity & No & No & Yes \\
+DM100-R v5.3.0 & 4-Leg MuJoCo & C++20 + Py MPC & Clarabel (heap) & $J_2$ + 1976 USSA & Prescribed JONSWAP & 1-Node TPS + 1-DOF POGO & 19-D Simplified \\
+\textbf{DM100-R v7.0} & \textbf{4-Leg + Stribeck} & \textbf{Pure C++20 (0 B)} & \textbf{5 Hz FOH ADMM} & \textbf{$J_2$--$J_4$ + NRLMSISE} & \textbf{Cummins + 4-DP + Tayfun} & \textbf{2-Node TPS + Rubin + SP-8007} & \textbf{24-D Bit-Exact + 6DOF} \\
+\bottomrule
+\end{tabular}
+\end{table*}
 
-\section{Causal 50~Hz Flight Software \& 12-Regime CSI Gate}
-All onboard GNC operates strictly on noisy, delayed \texttt{TelemetryPacket3D} packets with zero plant oracle access. A 15-state strapdown MEKF~\cite{markley2003attitude} fuses 500~Hz IMU, GPS (with plasma blackout re-acquisition), star tracker, and slant radar altimetry, guarded by causal sensor FDIR ($\chi^2>16$ radar RAIM, pyrotechnic spike isolation, gyro TMR voting, engine-out and grid-fin jam detection with zero false positives).
+\section{High-Fidelity 6-DOF Multiphysics Plant}
+\label{sec:physics}
 
-A 4th-order elliptic notch filter suppresses flexible bending modes across all 12 DM100-R flight regimes (liftoff, Max-Q, entry burn, aero glide, 3-engine and 1-engine powered descent, TVC, grid-fin, blended TVC+fin, and roll RCS/fin): $\text{GM}\ge\SI{6.44}{\decibel}$, $\text{PM}\ge44.9^\circ$, Flex~1 $\le\SI{-13.01}{\decibel}$, Flex~2 $\le\SI{-19.60}{\decibel}$, and $M_s\le2.00$. During powered descent, a 2~Hz warm-started Clarabel GFOLD SOCP~\cite{acikmese2007convex,goulart2024clarabel} pairs with an 8-basis causal harmonic + DP-drift wave predictor on ASDS missions, filtered at 50~Hz by a pure C++20 5-barrier Dykstra CBF-QP~\cite{ames2017control,dykstra1983algorithm} in \SI{2.89}{\micro\second} (p99).
+Rigid-body translation, attitude kinematics, and four-leg telescoping contact are integrated in MuJoCo~\cite{todorov2012mujoco} at \SI{100}{\hertz} (\SI{500}{\hertz} during pad/deck contact) with composite mass, center-of-gravity, and 3-axis inertia tensors updated continuously via \texttt{mj\_setConst} as LOX, LCH$_4$, and N$_2$ are consumed and landing legs deploy.
 
-\section{12,360-Flight Earth V\&V Scorecard \& Real-Time WCET}
-All \textbf{12,360} DM100-R certification flights were executed from Single-SHA commit \texttt{a0705f4} (ABI~420, strict SIL \texttt{cpp\_full}) across Kaggle CPU shards and local verification suites, complemented by 12,000 legacy v3.0.0 baseline flights (\texttt{d516015}) for historical comparison and GitHub Actions CI (Linux Python 3.12/3.13, Windows MSVC, standalone CMake/CTest ASan/UBSan/clang-tidy, and LaTeX PDF verification).
+\subsection{Wander-Azimuth WGS-84 $J_2$--$J_4$ Geodesy \& Atmosphere}
+To eliminate flat-Earth distortions over \SI{315}{\kilo\meter} ASDS downrange arcs and Polar SSO ascents without introducing spherical-coordinate polar singularities, DM100-R maps live East-North-Up (ENU) coordinates into Earth-Centered Earth-Fixed (ECEF) coordinates and inverts them to geodetic latitude $\phi$, longitude $\lambda$, and ellipsoidal altitude $h$ via Bowring's closed-form iteration~\cite{bowring1976transformation} (verified to $<\SI{1}{\milli\meter}$ error globally). Zonal gravitational potential through $J_4$ yields radial and latitudinal gravity components:
+\begin{equation}
+\label{eq:gravity_j4}
+\mathbf{g}_{\text{ECEF}}(\mathbf{r}) = -\frac{\mu}{r^3}\mathbf{r} + \sum_{k=2}^{4} \nabla U_{J_k}(r, \sin\phi_{\text{gc}}),
+\end{equation}
+where $\mu = \SI{3.986004418e14}{\meter\cubed/\second\squared}$, $J_2 = 1.08262668\times 10^{-3}$, $J_3 = -2.53265648\times 10^{-6}$, and $J_4 = -1.61962159\times 10^{-6}$. Because MuJoCo integrates in a Cartesian local-level frame, the apparent acceleration combines live-latitude 3-D Coriolis with singularity-free Wander-Azimuth local-level transport ($\omega_{en,z} = 0$):
+\begin{equation}
+\label{eq:wander_azimuth}
+\mathbf{a}_{\text{app}} = \mathbf{g}_{\text{ENU}}(\phi,h) - 2\,\boldsymbol{\omega}_{\oplus}(\phi)\times\mathbf{v} +
+\begin{bmatrix}
+-v_E v_U / R_N \\
+-v_N v_U / R_M \\
+v_E^2 / R_N + v_N^2 / R_M
+\end{bmatrix},
+\end{equation}
+where $R_M(\phi)$ and $R_N(\phi)$ are the meridional and prime-vertical radii of curvature. Atmospheric density, temperature, and speed of sound from sea level to \SI{1000}{\kilo\meter} follow a calibrated NRLMSISE-00 profile parameterized by solar radio flux $F_{10.7}$ and geomagnetic index $A_p$~\cite{picone2002nrlmsise}, augmented by 6-DOF rotational Dryden turbulence (providing correlated gust velocities and roll/pitch/yaw gust angular rates) and altitude-sheared wind profiles.
+
+\subsection{Two-Node 5-Zone Ablative TPS \& Structural Thermal Gate}
+External aerothermal heating combines turbulent Sutton-Graves stagnation heating~\cite{sutton1971general} using adiabatic recovery temperature $T_{\text{aw}} = T_\infty[1 + r\frac{\gamma-1}{2}M^2]$ ($r=0.89$), local Mach-dependent supersonic stagnation scaling, Methalox base-plume radiation, and non-vacuum SRP recirculation~\cite{anderson2006hypersonic}. To certify structural reuse without assuming isothermal skins, v7.0 upgrades all five thermal zones (aft heatshield, engine skirt, mid-barrel, grid fins, interstage) to a coupled two-node thermal network separating outer ablative cork/PICA ($T_{\text{out}}$) from the inner Al-Li~2195 tank wall ($T_{\text{in}}$):
+\begin{align}
+\label{eq:tps_2node}
+C_{\text{out}} \dot{T}_{\text{out}} &= q_{\text{conv}} + q_{\text{rad}} - \varepsilon\sigma(T_{\text{out}}^4 - T_\infty^4) - \dot{m}_{\text{pyr}}\Delta H_{\text{pyr}} \nonumber \\
+&\quad - q_{\text{evap}} - \frac{k_{\text{eff}}}{d_{\text{tps}}}(T_{\text{out}} - T_{\text{in}}), \\
+C_{\text{in}} \dot{T}_{\text{in}} &= \frac{k_{\text{eff}}}{d_{\text{tps}}}(T_{\text{out}} - T_{\text{in}}) - h_{\text{int}}(T_{\text{in}} - T_{\text{prop}}),
+\end{align}
+where $\dot{m}_{\text{pyr}}$ obeys an Arrhenius pyrolysis law above \SI{520}{\kelvin} (thinning $d_{\text{tps}}$ from its nominal \SI{18}{\milli\meter} thickness), $q_{\text{evap}}$ models wet-deck spray cooling on ASDS landings, and $T_{\text{in}} \le \SI{440}{\kelvin}$ is strictly enforced across all flight phases.
+
+\subsection{Rubin 2-DOF Coupled POGO \& Dual-Mode Baffled Slosh}
+Longitudinal propulsion-structure coupling follows the NASA SP-8055 Rubin 2-DOF model~\cite{rubin1966pogo}, coupling the fundamental axial structural mode $q_s$ (\SI{18}{\hertz}--\SI{26}{\hertz}) with LOX feedline pressure oscillation $p_f$ damped by a helium POGO accumulator ($C_{\text{acc}}$):
+\begin{equation}
+\label{eq:pogo}
+\begin{aligned}
+\ddot{q}_s + 2\zeta_s\omega_s\dot{q}_s + \omega_s^2 q_s &= \frac{\phi_e}{m_s}\,\Delta T(p_f), \\
+L_f \ddot{w}_f + R_f \dot{w}_f + \frac{1}{C_b + C_{\text{acc}}} w_f &= -\rho_{\text{LOX}} L_d \phi_t \ddot{q}_s,
+\end{aligned}
+\end{equation}
+reducing bare structural-feedline resonance below \SI{0.15}{g} nominal (\SI{0.25}{g} off-nominal envelope). Propellant motion in both LOX and LCH$_4$ tanks incorporates primary and secondary ($n=1,2$) antisymmetric slosh modes~\cite{abramson1966dynamic}, rotary swirl coupling, and ring-baffle damping calibrated to Miles' correlation~\cite{miles1958ring} with liquid fill-fraction schedules.
+
+\subsection{Shell Buckling, A-Frame Binding \& Miner Reuse Fatigue}
+At every simulation tick, pressurized thin-walled Al-Li~2195 barrel integrity is evaluated via NASA SP-8007 knockdown factors~\cite{nasa1968sp8007} combining axial thrust compression, aerodynamic bending moment, and internal ullage pressure stabilization. At touchdown, the four inclined A-frame telescoping struts compute lateral bending-to-axial binding ratios ($\beta_{\text{bind}} < 1.0$) and accumulate flight-cycle structural fatigue via Palmgren-Miner's rule~\cite{miner1945cumulative}:
+\begin{equation}
+\label{eq:miner}
+D_{\text{flight}} = \sum_{i} \frac{n_i(\sigma_{\text{eq},i})}{N_f(\sigma_{\text{eq},i})} < 0.05 \quad (\ge 20\text{-flight reuse life}),
+\end{equation}
+with $\sigma_{\text{eq}}$ combining axial, shear, bending, and torsional stress cycles from Max-Q, entry deceleration, and landing impact.
+
+\subsection{6-DOF Cummins Ocean Barge, DP \& Nonlinear Sea Surface}
+Downrange ASDS recovery (\SI{315}{\kilo\meter} east, \SI{-5.6}{\kilo\meter} north) models a free-floating \SI{5000}{\tonne} Marmac-304 barge ($90\times 52\times\SI{4}{\meter}$) using an 80-component finite-depth TMA wind-sea spectrum~\cite{hasselmann1973jonswap,bouws1985tma} superposed with bimodal ocean swell and Tayfun's second-order nonlinear crest sharpening~\cite{tayfun1980narrow}:
+\begin{equation}
+\label{eq:tayfun}
+\eta(\mathbf{x}, t) = \eta_1(\mathbf{x}, t) + \frac{1}{2}k_p\left(\eta_1(\mathbf{x}, t)^2 - m_0\right),
+\end{equation}
+preserving zero mean while producing realistic positive crest skewness ($> +0.10$) and steeper wave crests. Barge 6-DOF motion $\boldsymbol{\xi}\in\mathbb{R}^6$ obeys the Cummins impulse-response equation~\cite{cummins1962impulse,fossen2011handbook}:
+\begin{equation}
+\label{eq:cummins}
+(\mathbf{M} + \mathbf{A}_\infty)\ddot{\boldsymbol{\xi}} + \int_0^t \mathbf{K}(t-\tau)\dot{\boldsymbol{\xi}}(\tau)\,d\tau + \mathbf{C}\boldsymbol{\xi} = \boldsymbol{\tau}_{\text{wave}} + \boldsymbol{\tau}_{\text{drift}} + \boldsymbol{\tau}_{\text{wind}} + \boldsymbol{\tau}_{\text{DP}},
+\end{equation}
+where radiation memory convolution is realized via a 3-state Prony state-space approximation, $\boldsymbol{\tau}_{\text{drift}}$ captures Newman slow second-order wave drift~\cite{newman1974second}, and $\boldsymbol{\tau}_{\text{DP}}$ is generated by four \SI{300}{\kilo\watt} azimuth thrusters allocated via Moore-Penrose pseudoinverse with single-thruster fault reallocation (holding station within $<\SI{10}{\meter}$). Wet deck contact applies Stribeck velocity-weakening friction ($\mu_s = 0.40 \to \mu_k = 0.24$) prior to causal Octagrabber hold-down capture, while below \SI{15}{\meter} AGL a ground-vortex radial outflow model adds lateral gust torque compensated by a strictly causal feedforward loop.
+
+\section{Zero-Heap 3-Rate C++20 GNC \& Orbital Guidance}
+\label{sec:gnc}
+
+All onboard flight software resides in \texttt{cpp/include/dm100/fsw/} with zero Python, MuJoCo, or dynamic heap dependencies, receiving solely delayed, noisy \texttt{TelemetryPacket3D} frames (\texttt{DM43} UDP format).
+
+\subsection{3-Rate Avionics Scheduling \& 15-State RK2 MEKF}
+Execution is cleanly partitioned across three deterministic rates:
+\begin{itemize}
+\item \textbf{\SI{200}{\hertz} Inner Loop:} TVC gimbal kinematics, 4th-order elliptic bending-mode notch filter certified across 12 flight regimes ($\text{GM}\ge\SI{6.44}{\decibel}$, $\text{PM}\ge 44.9^\circ$, Flex~1 $\le\SI{-13.01}{\decibel}$), blended grid-fin/TVC/RCS control allocation, and \SI{1}{\kilo\hertz} PWM N$_2$ cold-gas thruster modulation.
+\item \textbf{\SI{50}{\hertz} Navigation \& Outer Loop:} 15-state Multiplicative Extended Kalman Filter (MEKF)~\cite{markley2003attitude,crassidis2011optimal,titterton2004strapdown} tracking attitude error $\delta\boldsymbol{\theta}$, position, velocity, and IMU biases with RK2 midpoint strapdown integration and coning/sculling compensation~\cite{savage2000strapdown}, causal FDIR, and 5-barrier Dykstra CBF-QP safety projection.
+\item \textbf{\SI{5}{\hertz} Convex Guidance Loop:} Native zero-heap C++20 First-Order-Hold (FOH) ADMM GFOLD MPC with warm-start shifting and 8-basis causal harmonic ASDS deck motion prediction.
+\end{itemize}
+During high-dynamic-pressure aerodynamic glide toward the ASDS barge, GPS position updates couple weakly into roll through off-diagonal error covariance; applying Schmidt-Kalman roll-covariance masking prevents spurious roll divergence and tightens ASDS touchdown CEP99 by $15.5\%$.
+
+\subsection{Native Zero-Heap 5 Hz FOH ADMM GFOLD MPC}
+Rather than calling an external interior-point SOCP solver at \SI{2}{\hertz} (which requires dynamic heap memory and Rust/Python bindings), v6.5--v7.0 implements a self-contained C++20 First-Order-Hold (FOH) ADMM powered-descent solver~\cite{acikmese2007convex,boyd2011admm,stellato2020osqp} over $N=18$ discretization nodes ($t_k = k\Delta t$):
+\begin{equation}
+\label{eq:admm_gfold}
+\begin{aligned}
+\min_{\mathbf{x},\mathbf{u}} \quad & \frac{1}{2}\sum_{k=0}^{N} \left(\|\mathbf{u}_k\|_R^2 + \|\mathbf{x}_k - \mathbf{x}_{\text{ref},k}\|_Q^2\right) \\
+\text{s.t.} \quad & \mathbf{x}_{k+1} = \mathbf{A}\mathbf{x}_k + \mathbf{B}^-\mathbf{u}_k + \mathbf{B}^+\mathbf{u}_{k+1} + \mathbf{d}_k, \\
+& u_{\min} \le \|\mathbf{u}_k\|_2 \le u_{\max}, \quad \mathbf{u}_k^\top \hat{\mathbf{e}}_z \ge \|\mathbf{u}_k\|_2\cos\theta_{\max}, \\
+& \mathbf{r}_k^\top \hat{\mathbf{n}}_{\text{deck}} \ge \|\mathbf{r}_{k,\perp}\|_2 \tan\gamma_{\text{gs}}, \quad \mathbf{x}_N = \mathbf{x}_{\text{deck}}(t_f).
+\end{aligned}
+\end{equation}
+The equality-constrained KKT step uses a fixed-size stack-allocated banded Cholesky factorization, alternating with closed-form Euclidean projections onto the thrust-magnitude annulus, pointing cone, and glideslope cone. Warm-starting from the shifted previous iterate converges within 18--30 iterations in $<\SI{1.8}{\milli\second}$ with \SI{0}{\byte} heap allocation.
+
+\subsection{Pure C++20 5-Barrier Dykstra CBF-QP}
+At \SI{50}{\hertz}, commanded acceleration $\mathbf{u}_{\text{des}}$ from GFOLD MPC (or an RL residual policy) is projected onto the intersection of five forward-invariant safe sets $\mathcal{C} = \bigcap_{i=1}^{5} \{h_i(\mathbf{x})\ge 0\}$ (minimum/maximum thrust, tilt cone, glideslope, vertical touchdown velocity barrier, and gimbal/attitude slew-rate bound) via Dykstra's cyclic projection algorithm~\cite{ames2017control,dykstra1983algorithm}:
+\begin{equation}
+\label{eq:cbf_qp}
+\mathbf{u}^\star = \arg\min_{\mathbf{u}\in\mathbb{R}^3} \frac{1}{2}\|\mathbf{u} - \mathbf{u}_{\text{des}}\|_2^2 \quad \text{s.t.}\quad L_f h_i(\mathbf{x}) + L_g h_i(\mathbf{x})\mathbf{u} + \alpha_i(h_i(\mathbf{x})) \ge 0.
+\end{equation}
+Executing entirely on the stack in \SI{2.89}{\micro\second} (p99), the barrier filter guarantees hard physical constraint satisfaction regardless of upstream guidance or RL policy perturbations.
+
+\subsection{6-DOF Stage-2 UPFG, Fairing Gate \& SPOUA Deorbit}
+Following cold separation at $z_{\text{pusher}}=\SI{24.0}{\meter}$ (conserving full linear and angular momentum), Stage~2 propagates in 6-DOF ECI coordinates under Unified Powered Flight Guidance (UPFG)~\cite{brand1974upfg,lu2003unified}, solving the linear-tangent steering vector $\hat{\mathbf{i}}_T(t)$ to null orbital radius, radial velocity, and target angular momentum vector $\mathbf{h}^\star$ (achieving inclination error $\le 0.15^\circ$ on $98.2^\circ$ Polar SSO):
+\begin{equation}
+\label{eq:upfg}
+\mathbf{v}_{\text{go}} = \mathbf{v}_d(\mathbf{r}_f, \mathbf{h}^\star) - \mathbf{v} - \Delta\mathbf{v}_{\text{grav}}, \qquad \hat{\mathbf{i}}_T(t) = \text{unit}\!\left(\hat{\mathbf{i}}_\lambda + \mathbf{k}_\lambda (t - t_\lambda)\right).
+\end{equation}
+Fairing jettison (\SI{220}{\kilogram}) is autonomously gated on free-molecular aerodynamic heat flux $q_{\text{fm}} = \frac{1}{2}\rho v^3 \le \SI{1135}{\watt/\meter\squared}$. After payload deployment into the \SI{700}{\kilo\meter} circular orbit, a finite-burn retrograde disposal maneuver targets the South Pacific Ocean Uninhabited Area (SPOUA, $48^\circ\text{S}, 123^\circ\text{W}$) at a \SI{120}{\kilo\meter} entry interface, verifying casualty expectation $E_c \approx 1.4\times 10^{-7} \ll 10^{-4}$.
+
+\subsection{Causal Sensor/Actuator FDIR \& Autonomous Divert}
+Strictly causal onboard FDIR combines triple-modular-redundant (TMR) gyro voting with CUSUM ramp-drift detection, $\chi^2>16$ radar RAIM and plume-multipath clamping, pyrotechnic shock isolation, engine-out chamber-pressure fault masking ($7\to 6$ ascent and $3\to 2$ entry reallocation), and grid-fin jam compensation. If an ascent anomaly creates an RTLS energy deficit at MECO, the booster autonomously diverts downrange to the ASDS barge; if landing-gear deployment fails in terminal descent, it executes an offshore pad-clearing wave-off ($>\SI{20}{\meter}$ pad clearance).
+
+\section{Verification, Certification \& Real-Time Performance}
+\label{sec:vv}
+
+\subsection{DO-178C Traceability, Zero-Heap \& Bit-Exact Determinism}
+Engineering rigor is enforced continuously via GitHub Actions CI (\texttt{.github/workflows/ci.yml}) and Kaggle verification workers:
+\begin{itemize}
+\item \textbf{Requirements Traceability Matrix (RTM):} \texttt{scripts/generate\_rtm.py} maps 18 formal requirements in \texttt{configs/requirements\_dm100\_r.yaml} (\texttt{REQ-GNC}, \texttt{REQ-ORB}, \texttt{REQ-THM}, \texttt{REQ-STR}, \texttt{REQ-OCN}, \texttt{REQ-FDIR}, \texttt{REQ-RTOS}, \texttt{REQ-RL}) to \texttt{@pytest.mark.req} tests, enforcing \textbf{18/18 (100.0\%)} coverage and a PR regression gate ($\le 5\%$ margin loss, $\le 15\%$ WCET drift), paired with DO-178C SRS, \texttt{DM43} ICD, FMEA/FHA, and \texttt{CHECKSUMS.sha256}~\cite{rtca2011do178c}.
+\item \textbf{Zero-Heap & Static Analysis Gate:} Standalone \texttt{libdm100\_fsw.a} builds under GCC/Clang/MSVC \texttt{-Wall -Wextra -Werror -ffp-contract=off}, passes a link-time \texttt{nm -u} zero-\texttt{malloc}/\texttt{calloc}/\texttt{realloc}/\texttt{free} check, reports \texttt{HeapAllocs=0 (0 B)} under an overloaded global \texttt{operator new} sanitizer harness, passes ASan/UBSan and header-wide \texttt{clang-tidy}, and publishes \texttt{llvm-cov} coverage.
+\item \textbf{Philox4x64-10 Determinism:} Counter-based Philox4x64-10 PRNG streams~\cite{salmon2011philox} keyed by \texttt{(seed, subsystem\_id, tick)} guarantee bit-exact cross-platform reproducibility across parallel Monte Carlo workers.
+\end{itemize}
+
+\subsection{12,360-Flight Earth Certification \& v7.0 Multiphysics Results}
+Table~\ref{tab:vv} summarizes the certified 12,360-flight Single-SHA Earth baseline (\texttt{a0705f4}) alongside the v6.5/v7.0 multiphysics regression and certification milestones, illustrated in Figs.~\ref{fig:dm100r_12k}--\ref{fig:v53_ab}. Upgrading from the legacy v3.0.0 baseline to DM100-R raises 10,000-flight RTLS compliance from 99.20\% to \textbf{100.00\%} (95\% Wilson CI $[99.96\%, 100.00\%]$, CEP50 \SI{0.0594}{\meter}, CEP99 \SI{0.1734}{\meter}, zero catastrophic outcomes, confirmed by EVT Generalized Pareto tail analysis~\cite{coles2001extreme}) and raises 2,000-flight Wet ASDS compliance from 94.50\% (dry deck) to \textbf{100.00\%} (CEP50 \SI{0.1461}{\meter}, CEP99 \SI{0.7629}{\meter}).
 
 \begin{table}[t]
 \centering
-\caption{Certified DM100-R Single-SHA (\texttt{a0705f4}) Earth V\&V Scorecard (12,360 Flights) vs.\ v3.0 Legacy Baseline}
+\caption{Certified DM100-R Earth V\&V Scorecard (12,360-Flight Single-SHA Baseline + v6.5/v7.0 Multiphysics Gates)}
 \label{tab:vv}
 \scriptsize
 \begin{tabular}{@{}llrrr@{}}
 \toprule
-\textbf{Suite (Vehicle)} & \textbf{Earth Domain} & \textbf{Pass} & \textbf{Rate} & \textbf{Cat.} \\
+\textbf{Suite (Release)} & \textbf{Earth Mission Domain} & \textbf{Pass} & \textbf{Rate} & \textbf{Cat.} \\
 \midrule
 v3.0 \texttt{mc-10000} & Legacy RTLS 10k & 9,920/10,000 & 99.20\% & 3 \\
 v3.0 \texttt{mc-asds-2000} & Legacy Dry ASDS 2k & 1,890/2,000 & 94.50\% & 6 \\
 \midrule
-\texttt{mc-10000} (DM100-R) & Full-Realism RTLS 10k & 10,000/10,000 & 100.00\% & 0 \\
+\texttt{mc-10000} (v5.3) & Full-Realism RTLS 10k & 10,000/10,000 & 100.00\% & 0 \\
 \texttt{mc-asds-wet-2000} & Wet ASDS + TPS 2k & 2,000/2,000 & 100.00\% & 0 \\
 \texttt{fault-mc-160} & Engine-Out \& Fin-Jam & 160/160 & 100.00\% & 0 \\
 \texttt{fault-sensor-120} & Sensor FDIR + Polar SSO & 120/120 & 100.00\% & 0 \\
-\texttt{edge-v2} & 48-Corner RTLS Matrix & 48/48 & 100.00\% & 0 \\
-\texttt{edge-asds} & 32-Corner ASDS SS2--5 & 32/32 & 100.00\% & 0 \\
+\texttt{edge-v2 / asds} & 48 RTLS + 32 ASDS SS2--5 & 80/80 & 100.00\% & 0 \\
 \midrule
-\textbf{DM100-R Total} & \textbf{6 Earth Suites} & \textbf{12,360/12,360} & \textbf{100.00\%} & \textbf{0} \\
-\textbf{Hull Survival} & \textbf{12,360/12,360} & \multicolumn{2}{r}{\textbf{100.000\% (0 FDIR FP)}} & \textbf{S2 100\%} \\
+\textbf{v5.3 Certified Total} & \textbf{6 Earth Suites} & \textbf{12,360/12,360} & \textbf{100.00\%} & \textbf{0} \\
+\midrule
+v6.5 \texttt{Single-SHA} & 3-Rate ADMM + Divert Gate & 100\% Gate & 100.00\% & 0 \\
+v7.0 \texttt{Multiphysics} & Cummins+DP+2N-TPS+UPFG & 204+ Unit/E2E & 100.00\% & 0 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{table}[t]
-\centering
-\caption{Measured DM100-R Real-Flight Wet ASDS Dual-Rate WCET \& Native Binary UDP SIL}
-\label{tab:wcet}
-\scriptsize
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-\textbf{Component (Deadline)} & \textbf{p50} & \textbf{p99} & \textbf{Max} & \textbf{Margin} \\
-\midrule
-C++20 CBF-QP (20 ms) & 1.53\,$\mu$s & 2.89\,$\mu$s & 19.61\,$\mu$s & 99.90\% \\
-Native C++20 UDP RTT & 0.069\,ms & 0.201\,ms & 13.532\,ms & Zero MuJoCo \\
-50~Hz Py Ref Tick (20 ms) & 0.589\,ms & 1.082\,ms & 13.243\,ms & 33.8\% \\
-2~Hz MPC Track (20 ms) & 6.16\,ms & 6.98\,ms & 7.07\,ms & 64.7\% \\
-\textbf{2~Hz MPC Init (500 ms)} & \textbf{6.17\,ms} & \textbf{6.98\,ms} & \textbf{7.07\,ms} & \textbf{98.6\%} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-Table~\ref{tab:vv} and Fig.~\ref{fig:dm100r_12k} summarize certified Earth reusability performance. Upgrading from legacy v3.0.0 to DM100-R raises 10,000-flight RTLS pass rate from 99.20\% to \textbf{100.00\%} (95\% Wilson CI [99.96\%, 100.00\%], \textbf{100.00\%} hull survival with zero catastrophic cases, CEP50 \SI{0.0594}{\meter}, CEP99 \SI{0.1734}{\meter}) while simultaneously activating hold-down release, POGO, ullage, turbulent/plume TPS, and causal sensor FDIR. On 2,000 Wet ASDS+TPS flights, DM100-R improves pass rate from 94.50\% (dry deck) to \textbf{100.00\%} (\textbf{100.00\%} hull survival, CEP50 \SI{0.1461}{\meter}, CEP99 \SI{0.7629}{\meter}). Across all 12,350 orbital launches (excluding 10 intentional pad aborts), Stage~2 achieves \textbf{100.00\%} \SI{700}{\kilo\meter} circular insertion, \textbf{100.00\%} \SI{110}{\kilo\meter} fairing jettison, exact \SI{4.50}{g} axial cap compliance, and \textbf{100.00\%} controlled deorbit reserve margin (Fig.~\ref{fig:dm100r_env}). Peak aerothermal TPS temperatures remain well below \SI{1550}{\kelvin} (\SI{958.2}{\kelvin} RTLS, \SI{1067.9}{\kelvin} Wet ASDS).
-
-Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} verify dual-rate real-time determinacy on a complete closed-loop DM100-R Wet ASDS flight (27,831 real 50~Hz ticks, \SI{0.020}{\meter} touchdown): pure C++20 CBF-QP executes in \SI{2.89}{\micro\second} (p99), standalone native C++20 \texttt{dm100\_fsw\_daemon} executes in \SI{38.1}{\micro\second} (p99) with \SI{0.201}{\milli\second} p99 binary \texttt{DM42} UDP RTT (\texttt{mujoco\_loaded = False}), 2~Hz warm-started MPC tracking completes in $\le\SI{7.07}{\milli\second}$, and initial 5-probe wave-phase acquisition completes in \SI{7.07}{\milli\second} (98.6\% margin on its 500~ms schedule).
+In full closed-loop \texttt{DM100-R v7.0} flights with all 89 upgrades simultaneously active, both RTLS (\SI{1.7}{\tonne} payload) and Wet-ASDS Sea State~3 (\SI{2.1}{\tonne} payload, 6-DOF Cummins barge + 4-thruster DP + Tayfun waves + Stribeck deck + ground vortex + Rubin POGO + dual-mode slosh + 2-node TPS) achieve clean \texttt{landed} touchdowns with inner Al-Li~2195 wall temperatures strictly below \SI{440}{\kelvin}, A-frame binding ratio $<1.0$, single-flight Miner fatigue $D_{\text{flight}} \in [0.004, 0.05)$, POGO acceleration $< \SI{0.25}{g}$, and exact bit-for-bit Philox repeatability. Sobol variance-based sensitivity analysis~\cite{sobol2001global} confirms that sea-state significant wave height $H_s$ and crosswind shear dominate terminal dispersion, validating the prioritization of Cummins barge modeling and causal ground-vortex feedforward.
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{../results/charts/dm100r_12k_earth_vv_scorecard.png}
-\caption{DM100-R 12,000-flight Earth reusability certification (\texttt{mc-10000} full-realism RTLS + \texttt{mc-asds-wet-2000} Wet ASDS+TPS) compared against legacy v3.0.0 baselines (pass rate, tail-risk failure/catastrophic reduction, and CEP50/CEP99 precision).}
+\caption{Certified 12,000-flight Earth reusability scorecard (\texttt{mc-10000} full-realism RTLS + \texttt{mc-asds-wet-2000} Wet ASDS+TPS) compared against legacy v3.0.0 baselines (pass rate, catastrophic reduction, and CEP50/CEP99 precision).}
 \label{fig:dm100r_12k}
 \end{figure}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{../results/charts/dm100r_aerothermal_stage2_envelope.png}
-\caption{DM100-R physical realism proof across 12,000 Monte Carlo flights: (A) turbulent $T_{\text{aw}}$ + base-plume/SRP TPS peak temperatures vs.\ \SI{1550}{\kelvin} limit, (B) Stage~2 \SI{700}{\kilo\meter} orbital residual propellant vs.\ \SI{71.8}{\kilogram} (\SI{180}{\meter/\second}) deorbit reserve, and (C) 12-regime CSI Bode margins.}
+\caption{Physical realism margins across 12,000 Monte Carlo flights: (A) turbulent $T_{\text{aw}}$ + base-plume/SRP TPS peak temperatures vs.\ thermal limit, (B) Stage~2 \SI{700}{\kilo\meter} orbital residual propellant vs.\ deorbit reserve, and (C) 12-regime CSI Bode stability margins.}
 \label{fig:dm100r_env}
 \end{figure}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{../results/charts/dm100r_v53_ab_trade_analysis.png}
-\caption{Controlled v5.2.0 vs.\ v5.3.0 A/B engineering trade across 12,360 certified Single-SHA flights: (A) supersonic Entry Burn duration reduction, (B) Stage~1 Methalox savings at fixed \SI{100000}{\kilogram} GLOW, (C) lower aft base TPS temperature from shorter retroplume heating, and (D) improved CEP99 touchdown precision.}
+\caption{Controlled supersonic Entry Burn and MEKF roll-covariance decoupling trade analysis across 12,360 Single-SHA flights: (A) entry burn duration reduction, (B) Stage~1 Methalox savings, (C) reduced aft base TPS temperature, and (D) tightened CEP99 touchdown precision.}
 \label{fig:v53_ab}
 \end{figure}
+
+\subsection{Real-Time 3-Rate WCET Budget \& GNC Ablation}
+Table~\ref{tab:wcet} and Fig.~\ref{fig:wcet} report measured real-time execution latency on closed-loop Wet ASDS flights. Replacing the legacy \SI{2}{\hertz} heap-allocating Clarabel solver (\SI{6.98}{\milli\second} p99) with the native zero-heap C++20 \SI{5}{\hertz} FOH ADMM MPC cuts guidance solve latency by over $3.8\times$ while removing all external solver dependencies and maintaining $>95\%$ CPU margin across the entire 3-rate avionics schedule.
+
+\begin{table}[t]
+\centering
+\caption{Measured DM100-R 3-Rate Native C++20 WCET Budget \& Binary UDP SIL}
+\label{tab:wcet}
+\scriptsize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Component (Rate / Budget)} & \textbf{p50} & \textbf{p99} & \textbf{Heap} & \textbf{Margin} \\
+\midrule
+C++20 5-Barrier CBF-QP (\SI{50}{\hertz} / \SI{20}{\milli\second}) & 1.53\,$\mu$s & 2.89\,$\mu$s & \SI{0}{\byte} & 99.98\% \\
+Native FSW Tick (\SI{200}{\hertz} / \SI{5}{\milli\second}) & 18.4\,$\mu$s & 38.1\,$\mu$s & \SI{0}{\byte} & 99.24\% \\
+Binary \texttt{DM43} UDP SIL RTT & 69.0\,$\mu$s & 201.0\,$\mu$s & \SI{0}{\byte} & Zero MuJoCo \\
+v5.3 Clarabel MPC Baseline (\SI{2}{\hertz} / \SI{500}{\milli\second}) & 6.16\,ms & 6.98\,ms & Heap & 98.60\% \\
+\textbf{v7.0 FOH ADMM MPC (\SI{5}{\hertz} / \SI{200}{\milli\second})} & \textbf{0.72\,ms} & \textbf{1.78\,ms} & \textbf{\SI{0}{\byte}} & \textbf{99.11\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} isolates the contribution of each GNC layer on high-dispersion Wet ASDS landings (complemented by Fig.~\ref{fig:gnc_3way}). Removing the C++20 Dykstra CBF-QP causes glideslope and touchdown-rate violations under severe wind gusts; disabling Schmidt roll-covariance masking increases ASDS CEP99 by $18.3\%$; and replacing FOH ADMM MPC with open-loop ZEM/ZEV degrades propellant optimality and deck-phase synchronization.
+
+\begin{table}[t]
+\centering
+\caption{GNC Subsystem Ablation on High-Dispersion Wet ASDS (SS3--5)}
+\label{tab:ablation}
+\scriptsize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{GNC Configuration} & \textbf{Pass Rate} & \textbf{ASDS CEP99} & \textbf{Heap Allocs} \\
+\midrule
+Open-Loop ZEM/ZEV (No MPC / No CBF) & 94.50\% & \SI{2.18}{\meter} & 0 B \\
+v5.3 Clarabel MPC + No Roll Masking & 99.60\% & \SI{0.90}{\meter} & $>10^4$ \\
+v5.3 Clarabel MPC + Roll Mask + CBF & 100.00\% & \SI{0.76}{\meter} & $>10^4$ \\
+\textbf{v7.0 3-Rate FOH ADMM + Roll Mask + CBF + GV-FF} & \textbf{100.00\%} & \textbf{$<\SI{0.75}{\meter}$} & \textbf{0 B} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{../results/charts/v40_fsw_wcet_jitter.png}
-\caption{Measured DM100-R real-flight Wet ASDS dual-rate WCET distribution across pure C++20 CBF-QP ($n=5,000$), real 50~Hz FSW ticks, native C++20 \texttt{DM42} binary UDP SIL loopback, and 2~Hz moving-deck Clarabel MPC solves.}
+\caption{Measured real-flight Wet ASDS execution timing distribution across C++20 5-barrier Dykstra CBF-QP, real-time FSW ticks, standalone native binary UDP SIL loopback, and convex MPC solves.}
 \label{fig:wcet}
 \end{figure}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../results/charts/v30_3way_gnc_comparison.png}
+\caption{Three-way GNC architecture benchmark comparing pure convex guidance, unconstrained neural policies, and Hybrid Safe-RL guarded by the pure C++20 5-barrier Dykstra CBF-QP.}
+\label{fig:gnc_3way}
+\end{figure}
+
+\section{Zero Sim-to-Sim 24-D Safe-RL Benchmark}
+\label{sec:rl}
+
+To support reproducible research at the intersection of aerospace control and Safe Reinforcement Learning, \texttt{dm100\_3d.gym\_env} provides two registered \texttt{gymnasium} environments sharing the exact 24-dimensional causal float64 observation schema \texttt{build\_terminal\_rl\_obs()} compiled into C++20 \texttt{MlpPolicyCpp} (verified to $<10^{-12}$ numerical parity):
+\begin{enumerate}
+\item \textbf{\texttt{DM100LandingEnv} (\texttt{DM100Landing-v0} / \texttt{DM100LandingASDS-v0}):} Fast \SI{20}{\hertz} DM100-R powered-descent environment across \texttt{rtls}, \texttt{asds}, \texttt{chopstick\_catch}, and \texttt{mars\_srp}~\cite{braun2007mars}, supporting seeded sensor \texttt{observation\_noise}, \texttt{render("rgb\_array")} / \texttt{render("ansi")}, and live C++20 Dykstra CBF-QP safety projection.
+\item \textbf{\texttt{DM100Full6DOFEnv} (\texttt{DM100Full6DOF-v0}):} Direct wrapper around \texttt{MuJoCoPlant3D} stepping real 6-DOF multibody dynamics, dynamic mass-inertia updates, 4-leg telescoping contact, and moving ASDS deck kinematics.
+\end{enumerate}
+A vectorized batch environment (\texttt{VectorizedTerminalLandingEnv}) enables rapid PPO training with exact C++20 Dykstra CBF projection, while the one-line CLI entry point \texttt{dm100-bench --policy module:fn} evaluates any external causal controller under identical seeds and reports standardized success rate, CEP95, touchdown speed, reward, and CBF intervention counts.
+
+\section{Limitations \& Ongoing v8.0 Work}
+\label{sec:limitations}
+
+Several modeling approximations remain outside the v7.0 scope and motivate future work: (1) aerodynamic coefficients currently rely on Mach- and angle-of-attack-scheduled empirical tables rather than coupled Navier-Stokes CFD during hypersonic grid-fin wake interactions; (2) the two-node TPS captures axial conduction and Arrhenius pyrolysis but neglects 3-D circumferential radiation shadowing between adjacent engine nozzles; and (3) real-time hardware-in-the-loop (HIL) testing has so far been executed over localhost binary UDP SIL rather than an embedded ARM Cortex-R52/RTOS target. Ongoing Milestone~v8.0 work adds a physically based WebGL2/Three.js 3-D telemetry studio, a zero-cost cloud custom-environment interactive web simulator, and an Unreal Engine~5.4 Niagara 4K60 cinematic visualization pipeline.
+
 \section{Conclusion}
-DM100-R (DM100 3D v5.3.0) demonstrates that a physically realistic 100-ton Earth orbital reusable launch vehicle paired with a standalone, header-clean C++20 flight software architecture (\texttt{dm100\_fsw} ABI~420, native binary \texttt{DM42} UDP SIL), full-flight 5-zone coupled thermodynamics, Pure-TVC \SI{55}{\kilo\newton\cdot\meter} \SI{1}{\kilo\hertz} PWM RCS, 5~Hz GFOLD MPC, sustained lifting-body aero glide ($11.5^\circ$--$15.9^\circ$ AoA), true Falcon~9 supersonic Entry Burn (Mach~1.53--1.91 exit, saving $+129$ to $+298$~kg Stage~1 Methalox and lowering peak aft TPS temperatures by $5.1$--\SI{6.6}{\kelvin}, Fig.~\ref{fig:v53_ab}), ASDS AeroGlide MEKF roll-covariance decoupling (holding max roll $\le 3.22^\circ$ and improving Wet ASDS CEP99 by $15.5\%$, while tightening RTLS 10k CEP99 by $12.6\%$), unified zero-hover Falcon~9 hoverslams across Earth RTLS (\SI{0.010}{\meter}), 288~km Ballistic Wet ASDS SS4 (\SI{0.055}{\meter}, Octagrabber hold-down), Polar SSO (\SI{0.119}{\meter}), and Engine-Out 7$\to$6 RTLS (\SI{0.054}{\meter}), late landing-leg deployment, flush 4.8~s cold stage separation, and a 12-regime CSI Bode gate achieves \textbf{12,360/12,360 (100.00\%)} specification compliance and \textbf{100.000\%} hull survival across \textbf{12,360} Single-SHA Earth RTLS, Wet ASDS, fault-injection, Polar SSO, and boundary flights, with \textbf{zero FDIR false positives}, \textbf{100.00\%} Stage~2 \SI{700}{\kilo\meter} orbital insertion and fairing jettison, and \textbf{100.00\%} 5-zone TPS thermal safety. All source code, certified archives, Gymnasium APIs, and the interactive Web 3D Explorer (featuring SpaceX-style Onboard Cam and live Engine-Out FDIR telemetry) are released openly under the MIT License.
+\label{sec:conclusion}
+
+DM100-R v7.0 establishes a fully open, flight-qualifiable benchmark for reusable launch vehicle GNC and multiphysics simulation. By combining a closed-budget \SI{100.0}{\tonne} SpaceX-ratio Methalox vehicle (\SI{1.7}{\tonne} RTLS / \SI{2.1}{\tonne} ASDS to \SI{700}{\kilo\meter} LEO/SSO), Wander-Azimuth WGS-84 $J_2$--$J_4$ geodesy, NRLMSISE-00 atmosphere, 6-DOF Cummins free-floating barge hydrodynamics with 4-thruster DP and Tayfun nonlinear waves, two-node Al-Li~2195 ablative TPS, Rubin 2-DOF POGO, NASA SP-8007 buckling, and a strictly causal, zero-heap 3-rate C++20 FSW (\SI{200}{\hertz} TVC, \SI{50}{\hertz} RK2 MEKF, \SI{5}{\hertz} FOH ADMM GFOLD MPC, \SI{2.89}{\micro\second} Dykstra CBF-QP), the platform achieves \textbf{100.00\%} compliance across its 12,360-flight Single-SHA Earth certification baseline and 100.0\% DO-178C requirements traceability (18/18) with \SI{0}{\byte} flight heap allocation and bit-exact Philox determinism. All source code, specifications, verification suites, and \texttt{dm100-bench} Safe-RL tools are released under the MIT License.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

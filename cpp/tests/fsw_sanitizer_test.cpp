@@ -6,10 +6,11 @@
 ///   - `clang-tidy` static analysis across ALL `cpp/include/dm100/*` headers
 /// Links ONLY against `dm100_fsw` (ZERO MuJoCo, ZERO Python, ZERO Plant headers).
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <vector>
+#include <new>
 
 #include "dm100/abi/mass_properties.hpp"
 #include "dm100/abi/wire_types.hpp"
@@ -19,8 +20,47 @@
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/fsw_safety.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
+#include "dm100/fsw/rt_platform.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
+#include "dm100/gnc/gfold_mpc_admm.hpp"
+
+namespace {
+std::atomic<bool> g_track_heap{false};
+std::atomic<std::size_t> g_heap_alloc_calls{0};
+std::atomic<std::size_t> g_heap_alloc_bytes{0};
+}  // namespace
+
+void* operator new(std::size_t sz) {
+    if (g_track_heap.load(std::memory_order_relaxed)) {
+        g_heap_alloc_calls.fetch_add(1, std::memory_order_relaxed);
+        g_heap_alloc_bytes.fetch_add(sz, std::memory_order_relaxed);
+    }
+    void* p = std::malloc(sz == 0 ? 1 : sz);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
+
+void* operator new[](std::size_t sz) {
+    return ::operator new(sz);
+}
+
+void operator delete[](void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete[](void* p, std::size_t) noexcept {
+    std::free(p);
+}
 
 namespace dm100::fsw {
 int fsw_abi_version() noexcept;
@@ -49,21 +89,19 @@ void check_cmd_finite(const dm100::abi::ActuatorCommand3DCpp& cmd, const char* s
     check(std::isfinite(cmd.ullage_thrust_n), stage);
 }
 
-dm100::fsw::MlpPolicyWeightsCpp make_test_mlp_weights() {
-    dm100::fsw::MlpPolicyWeightsCpp w{};
+void fill_test_mlp_weights(dm100::fsw::MlpPolicyWeightsCpp& w) noexcept {
     w.obs_dim = dm100::fsw::kRlObsDim;
     w.hidden1 = 32;
     w.hidden2 = 32;
     w.act_dim = dm100::fsw::kRlActDim;
-    w.obs_mean.assign(w.obs_dim, 0.0);
-    w.obs_std.assign(w.obs_dim, 1.0);
-    w.w1.assign(w.hidden1 * w.obs_dim, 0.01);
-    w.b1.assign(w.hidden1, 0.0);
-    w.w2.assign(w.hidden2 * w.hidden1, -0.005);
-    w.b2.assign(w.hidden2, 0.0);
-    w.w3.assign(w.act_dim * w.hidden2, 0.02);
-    w.b3.assign(w.act_dim, 0.0);
-    return w;
+    w.obs_mean.fill(0.0);
+    w.obs_std.fill(1.0);
+    w.w1.fill(0.01);
+    w.b1.fill(0.0);
+    w.w2.fill(-0.005);
+    w.b2.fill(0.0);
+    w.w3.fill(0.02);
+    w.b3.fill(0.0);
 }
 
 }  // namespace
@@ -154,9 +192,14 @@ int main() {
                   "Allocator fin-jam QP finite");
         }
 
-        // 5. Exercise MlpPolicyCpp (build_terminal_rl_obs + forward)
-        fsw::MlpPolicyCpp mlp{};
-        mlp.load(make_test_mlp_weights());
+        // 5. Exercise MlpPolicyCpp (build_terminal_rl_obs + forward) in static BSS (0 heap)
+        static fsw::MlpPolicyWeightsCpp mlp_w{};
+        static fsw::MlpPolicyCpp mlp{};
+        fill_test_mlp_weights(mlp_w);
+        g_heap_alloc_calls.store(0);
+        g_heap_alloc_bytes.store(0);
+        g_track_heap.store(true);
+        mlp.load(mlp_w);
         check(mlp.loaded(), "MLP policy weights must load");
         const auto rl_obs = fsw::build_terminal_rl_obs(
             {3.5, -2.1},
@@ -274,12 +317,14 @@ int main() {
             }
         }
 
-        // 7. Exercise full RtlsController3DCpp + CausalEstimator3DCpp across all 8 phases
-        atmo::AtmosphereLUTCORE atmo_lut{};
-        atmo::Wind3DLUTCORE wind_lut(
-            {0.0, 20'000.0}, {0.0, 0.0},
-            {0.0, 20'000.0}, {0.0, 0.0},
-            {0.0, 20'000.0}, {0.0, 0.0},
+        // 7. Exercise full RtlsController3DCpp + CausalEstimator3DCpp across all 8 phases (0 heap!)
+        static atmo::AtmosphereLUTCORE atmo_lut{};
+        atmo_lut.init();
+        static atmo::Wind3DLUTCORE wind_lut{};
+        const double z_knots[2] = {0.0, 20'000.0};
+        const double w_knots[2] = {0.0, 0.0};
+        wind_lut.init_from_spans(
+            z_knots, w_knots, 2, z_knots, w_knots, 2, z_knots, w_knots, 2,
             true, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 1.0
         );
         abi::SensorConfig3DCpp sc{};
@@ -290,12 +335,12 @@ int main() {
         gv2.use_asds_landing = false;
         gv2.rl_mode = abi::RlModeId::HybridCbf;
 
-        fsw::RtlsController3DCpp ctrl{};
-        ctrl.init(
+        static fsw::RtlsController3DCpp ctrl{};
+        ctrl.init_zero_heap(
             veh, &atmo_lut, &wind_lut, 37.0, true, false,
-            sc, gs, gv2, {}, {}, {}, {}, nullptr
+            sc, gs, gv2, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, nullptr
         );
-        ctrl.load_rl_policy(make_test_mlp_weights());
+        ctrl.load_rl_policy(mlp_w);
 
         struct PhaseProbe {
             const char* label;
@@ -370,17 +415,22 @@ int main() {
             }
         }
 
-        // 8. Exercise v4.3.0 / v5.0.0 DM100-R Pure-TVC, 5 Hz MPC, ascent opt & hoverslam path
-        abi::VehicleConfigCpp veh_v50 = veh;
-        veh_v50.use_v43_hoverslam_sep = true;
-        veh_v50.use_v50_full_thermo_tvc = true;
-        veh_v50.upper_ignition_coast_s = 4.8;
-        veh_v50.upper_sep_rel_speed_m_s = 2.2;
-        veh_v50.upper_plume_impingement_enabled = true;
-        fsw::RtlsController3DCpp ctrl_v50{};
-        ctrl_v50.init(
-            veh_v50, &atmo_lut, &wind_lut, 37.0, true, false,
-            sc, gs, gv2, {}, {}, {}, {}, nullptr
+        // 8. Exercise v6.0.0 DM100-R Pure-TVC, mass-scheduled CSI, Hopf flip & hoverslam (0 heap!)
+        abi::VehicleConfigCpp veh_v60 = veh;
+        veh_v60.use_v43_hoverslam_sep = true;
+        veh_v60.use_v50_full_thermo_tvc = true;
+        veh_v60.use_v60_core_physics = true;
+        veh_v60.upper_ignition_coast_s = 4.8;
+        veh_v60.upper_sep_rel_speed_m_s = 2.2;
+        veh_v60.upper_plume_impingement_enabled = true;
+        abi::GncV2ConfigCpp gv2_v60 = gv2;
+        gv2_v60.use_structural_filter = true;
+        const std::array<double, 6> dummy_sos[1] = {{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}};
+        const std::array<double, 2> dummy_zi[1] = {{0.0, 0.0}};
+        static fsw::RtlsController3DCpp ctrl_v60{};
+        ctrl_v60.init_zero_heap(
+            veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,
+            sc, gs, gv2_v60, dummy_sos, 1, dummy_sos, 1, dummy_zi, 1, dummy_zi, 1, nullptr
         );
         for (const auto& pr : probes) {
             for (int k = 0; k < 5; ++k) {
@@ -417,17 +467,171 @@ int main() {
                 pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
                 pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
 
-                const auto cmd = ctrl_v50.step(pkt);
+                const auto cmd = ctrl_v60.step(pkt);
                 check_cmd_finite(cmd, pr.label);
                 ++total_ctrl_ticks;
             }
         }
 
+        // 9. Exercise v6.5.0 Batch 6.5-A: Pure C++20 5 Hz FOH ADMM MPC, 3-Rate 200 Hz Inner Loop,
+        //    L9.3 3x4 Fin Box QP / Outer Diff-Throttle / PWM Sigma-Delta RCS, & L14.5 WCET (0 heap!)
+        static gnc::GfoldMpcAdmmCpp admm_mpc{};
+        {
+            gnc::GfoldAdmmConfigCpp mcfg{};
+            mcfg.moving_deck_enabled = false;
+            admm_mpc.reset(mcfg);
+            abi::MpcRequestCpp req{};
+            req.time_s = 355.0;
+            req.pos0_enu_m = {18.0, -6.0, 420.0};
+            req.vel0_enu_m_s = {-4.0, 1.5, -58.0};
+            req.mass0_kg = 12'800.0;
+            req.dry_mass_kg = 10'000.0;
+            req.t_min_n = 75'000.0;
+            req.t_max_n = 285'000.0;
+            req.isp_eff_s = 310.0;
+            req.gravity_m_s2 = kG0;
+            req.v_touchdown_m_s = 0.65;
+            req.a_aero_now_enu_m_s2 = {0.2, -0.1, 1.8};
+            req.ground_effect_coeff = 0.04;
+            req.z_target_m = 10.6;
+            const auto sol_rtls = admm_mpc.solve_online_mpc(req);
+            check(sol_rtls.feasible && sol_rtls.is_foh && sol_rtls.n_steps == 12,
+                  "v6.5 ADMM GFOLD MPC RTLS must be feasible FOH N=12");
+            check(std::isfinite(sol_rtls.pos_enu_m[12][2]) &&
+                      std::isfinite(sol_rtls.accel_enu_m_s2[12][2]),
+                  "v6.5 ADMM GFOLD MPC RTLS finite nodes");
+
+            // Moving-deck 5-probe ASDS wave sync
+            mcfg.moving_deck_enabled = true;
+            admm_mpc.reset(mcfg);
+            req.pos0_enu_m = {315'014.0, -8.0, 380.0};
+            req.moving_deck = true;
+            req.n_deck_probes = 5;
+            for (int pi = 0; pi < 5; ++pi) {
+                const auto upi = static_cast<std::size_t>(pi);
+                req.probe_tfs_s[upi] = 9.0 + 1.0 * pi;
+                req.probe_deck_pos_enu[upi] = {315'000.0, 0.0, 4.0 + 0.35 * std::sin(0.8 * pi)};
+                req.probe_deck_vel_enu[upi] = {0.1, -0.05, 0.25 * std::cos(0.8 * pi)};
+                req.probe_deck_normal_enu[upi] = {0.02, -0.015, 0.9996874};
+            }
+            const auto sol_asds = admm_mpc.solve_online_mpc(req);
+            check(sol_asds.feasible && sol_asds.is_foh,
+                  "v6.5 ADMM GFOLD MPC 5-probe ASDS must be feasible");
+        }
+        {
+            // L9.3 Allocator: 3x4 Fin Box QP roll isolation + diff-throttle + PWM Sigma-Delta RCS
+            fsw::Allocation3DInputCpp inp65{};
+            inp65.use_v65_allocator = true;
+            inp65.requested_torque_body_nm = {95'000.0, -48'000.0, 2'800.0};
+            inp65.background_torque_body_nm = {-2'000.0, 1'500.0, -300.0};
+            inp65.inertia_diag_kg_m2 = {4.2e5, 4.2e5, 1.8e4};
+            inp65.lever_arm_m = 10.5;
+            inp65.sizing_thrust_n = veh_v60.sea_level_thrust_n;
+            inp65.current_thrust_n = veh_v60.sea_level_thrust_n;
+            inp65.has_engine_mask_7 = true;
+            inp65.engine_mask_7 = {true, true, true, true, true, true, true};
+            inp65.base_throttle_total = 0.85;
+            inp65.single_engine_full_thrust_n = veh_v60.sea_level_thrust_n / 7.0;
+            inp65.fin_arm_z_m = 13.5;
+            inp65.dynamic_pressure_pa = 18'000.0;
+            inp65.fin_extension = 1.0;
+            inp65.rcs_available = true;
+            inp65.allow_fin_allocation = true;
+            const auto out65 = alloc.allocate(inp65);
+            check(out65.has_engine_throttles_7 && std::isfinite(out65.allocated_torque_body_nm[2]),
+                  "v6.5 L9.3 allocator diff-throttle + 3x4 Fin QP finite");
+            double sum_t7 = 0.0;
+            for (int e = 0; e < 7; ++e) {
+                sum_t7 += out65.engine_throttles_7[static_cast<std::size_t>(e)];
+            }
+            check(std::abs(sum_t7 - 7.0 * 0.85) < 1e-6,
+                  "v6.5 L9.3 outer differential throttling must preserve net total thrust");
+        }
+        {
+            // Full v6.5 RtlsController3DCpp (Batch 6.5-A + 6.5-B: ADMM MPC, 200 Hz inner loop,
+            // L9.3 allocator, smooth ascent/boostback/entry/glide/landing, RK2 MEKF, chi2, DOB) 0-heap!
+            abi::GncV2ConfigCpp gv2_v65 = gv2_v60;
+            gv2_v65.use_native_cpp_mpc = true;
+            gv2_v65.use_3rate_avionics = true;
+            gv2_v65.use_v65_allocator = true;
+            gv2_v65.use_v65_numerical_hardening = true;
+            gv2_v65.use_v65_thermo_prop = true;
+            gv2_v65.use_v65_smooth_gnc = true;
+            gv2_v65.use_v65_autonomy_fdir = true;
+            static fsw::RtlsController3DCpp ctrl_v65{};
+            ctrl_v65.init_zero_heap(
+                veh_v60, &atmo_lut, &wind_lut, 37.0, true, false,
+                sc, gs, gv2_v65, dummy_sos, 1, dummy_sos, 1, dummy_zi, 1, dummy_zi, 1, nullptr
+            );
+            fsw::rt::WcetHistogramCpp wcet{};
+            for (const auto& pr : probes) {
+                for (int k = 0; k < 5; ++k) {
+                    const double t = pr.t0 + k * 0.02;
+                    abi::TelemetryPacket3DCpp pkt{};
+                    pkt.time_s = t;
+                    pkt.measurement_time_s = t;
+                    pkt.pos_enu_m = pr.pos;
+                    pkt.vel_enu_m_s = pr.vel;
+                    pkt.quat_wxyz = pr.quat;
+                    pkt.omega_body_rad_s = {0.015, -0.012, 0.004};
+                    pkt.accel_body_m_s2 = {0.0, 0.0, pr.thr > 0.0 ? 22.0 : 0.5};
+                    pkt.main_propellant_kg = pr.prop;
+                    pkt.rcs_propellant_kg = 120.0;
+                    pkt.upper_attached = pr.upper;
+                    pkt.on_pad = pr.on_pad;
+                    pkt.touchdown_detected = pr.td;
+                    pkt.fin_extension = pr.fin_ext;
+                    pkt.gear_extension = pr.gear_ext;
+                    pkt.active_engines = pr.engines;
+                    pkt.engine_throttle = pr.thr;
+                    pkt.gps_valid = pr.gps_ok;
+                    pkt.has_gps_pos = pr.gps_ok;
+                    pkt.gps_pos_enu_m = pr.pos;
+                    pkt.has_gps_vel = pr.gps_ok;
+                    pkt.gps_vel_enu_m_s = pr.vel;
+                    pkt.attitude_valid = true;
+                    pkt.radar_alt_valid = (pr.pos[2] < 2'000.0);
+                    pkt.radar_range_m = std::max(0.1, pr.pos[2] - 10.4);
+                    pkt.radar_range_rate_m_s = pr.vel[2];
+                    pkt.baro_alt_valid = (pr.pos[2] < 25'000.0);
+                    pkt.baro_alt_m = pr.pos[2];
+                    pkt.has_tmr_imu = true;
+                    pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
+                    pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
+
+                    auto cmd = ctrl_v65.step(pkt);
+                    check_cmd_finite(cmd, pr.label);
+                    for (int sub = 0; sub < 3; ++sub) {
+                        ctrl_v65.step_inner_attitude_200hz(
+                            {0.016, -0.011, 0.004}, 0.005, cmd
+                        );
+                        check_cmd_finite(cmd, pr.label);
+                    }
+                    wcet.record_us(120.0 + static_cast<double>(k) * 5.0);
+                    ++total_ctrl_ticks;
+                }
+            }
+            check(ctrl_v65.last_diag.inner_loop_ticks > 0, "v6.5 B14 inner loop must tick");
+            check(wcet.samples == 40 && wcet.p99_us() >= wcet.p50_us(),
+                  "v6.5 L14.5 WCET histogram valid");
+        }
+        g_track_heap.store(false);
+        const std::size_t heap_calls = g_heap_alloc_calls.load();
+        const std::size_t heap_bytes = g_heap_alloc_bytes.load();
+        check(heap_calls == 0 && heap_bytes == 0,
+              "L14.2 JPL Rule 3 VIOLATION: dm100_fsw allocated heap memory during flight!");
+        check(fsw::fsw_assert_violation_count() == 0,
+              "L14.3 DM100_FSW_ASSERT violation count must be 0");
+
         std::printf(
-            "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | CBF=1000 | Wave=200 | "
-            "Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | 8-Phase Ctrl=%d ticks\n",
+            "[FSW SANITIZER PASS] ABI=%d | sizeof(ctrl)=%zu | HeapAllocs=%zu (%zu B) | "
+            "FswAsserts=%zu | CBF=1000 | Wave=200 | Alloc=2 | MLP=OK | FDIR(EO+FJ)=OK | "
+            "8-Phase Ctrl=%d ticks\n",
             fsw::fsw_abi_version(),
             fsw::fsw_controller_sizeof(),
+            heap_calls,
+            heap_bytes,
+            fsw::fsw_assert_violation_count(),
             total_ctrl_ticks
         );
         return 0;

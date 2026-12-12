@@ -40,7 +40,43 @@ struct VehicleForceParams {
     double fin_max_lift_coeff;
     double fin_induced_drag_factor;
     double fin_hinge_arm_m;
+    double fin_hinge_limit_nm{7500.0};
+    bool use_v60_core_physics{false};
 };
+
+struct SingleEngineThrustOut {
+    double thrust_n;
+    double flow_kg_s;
+};
+
+/// L1.1 Active-nozzle back-pressure & Summerfield separation-coupled single-engine thrust/flow.
+[[nodiscard]] inline SingleEngineThrustOut compute_single_engine_thrust_v60(
+    double per_eng_throttle,
+    double ambient_pressure_pa,
+    double sea_level_thrust_7_n,
+    double nozzle_exit_area_7_m2,
+    double sea_level_isp_s,
+    double thrust_scale,
+    double delivered_ratio
+) noexcept {
+    if (per_eng_throttle <= 0.0 || delivered_ratio <= 0.0) {
+        return {0.0, 0.0};
+    }
+    const double th = clamp_val(per_eng_throttle, 0.0, 1.2);
+    const double f_sl_1 = sea_level_thrust_7_n / 7.0;
+    const double a_e_1 = nozzle_exit_area_7_m2 / 7.0;
+    const double f_vac_1 = (f_sl_1 + 101'325.0 * a_e_1) * thrust_scale;
+    const double dth = 1.0 - std::min(th, 1.0);
+    const double eta_cstar = 1.0 - 0.015 * dth * dth;
+    const double p_e = 72'000.0 * th;
+    const double r_sep = p_e / std::max(ambient_pressure_pa, 100.0);
+    const double s_sep = clamp_val(r_sep / 0.38, 0.0, 1.0);
+    const double f_sep = s_sep * (0.55 + 0.45 * std::sqrt(s_sep));
+    const double thrust_1 =
+        std::max(0.0, (eta_cstar * th * f_vac_1 - ambient_pressure_pa * a_e_1 * f_sep) * delivered_ratio);
+    const double flow_1 = th * (f_sl_1 * thrust_scale / (sea_level_isp_s * kG0)) * delivered_ratio;
+    return {thrust_1, flow_1};
+}
 
 struct BodyAeroOut {
     Vec3 f_world_n;
@@ -101,7 +137,8 @@ struct ForcesTorquesOut {
     const Vec3& body_offset_body_m,
     double axial_drag_multiplier,
     double cp_shift_m,
-    const Vec3& extra_wind_enu_m_s
+    const Vec3& extra_wind_enu_m_s,
+    double throttle_for_base_drag = 0.0
 ) noexcept {
     const Vec3 atm = atmo_lut.at(altitude_m);
     const double t_k = atm[0];
@@ -115,7 +152,13 @@ struct ForcesTorquesOut {
     const double speed = v3_norm(v_rel_w);
     const double q = 0.5 * rho * speed * speed;
     const double heat_flux = compute_stagnation_heat_flux_w_m2(rho, speed, p.body_radius_m);
-    const double mach = speed > 1e-9 ? speed / std::sqrt(1.4 * kRAir * t_k) : 0.0;
+    double gamma_air = 1.4;
+    if (p.use_v60_core_physics && speed > 1e-9) {
+        const double m0 = speed / std::sqrt(1.4 * kRAir * t_k);
+        const double t0 = clamp_val(t_k * (1.0 + 0.2 * m0 * m0), 160.0, 6'000.0);
+        gamma_air = 1.40 - 0.14 * smoothstep((t0 - 600.0) / 2'400.0);
+    }
+    const double mach = speed > 1e-9 ? speed / std::sqrt(gamma_air * kRAir * t_k) : 0.0;
     if (speed <= 1e-9) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, 0.0};
     }
@@ -124,47 +167,108 @@ struct ForcesTorquesOut {
     const double vx_b = v_rel_b[0], vy_b = v_rel_b[1], vz_b = v_rel_b[2];
     const double v_perp = std::hypot(vx_b, vy_b);
 
-    const double dm = (mach - 1.0) / 0.2;
-    const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
     const double r = p.body_radius_m;
     const double length = p.body_length_m;
     const double axial_area = kPi * r * r;
     const double normal_area = 2.0 * r * length;
 
     const bool ascending_flow = (vz_b >= 0.0) || upper_attached;
-    double axial_cd = ascending_flow ? p.axial_cd_ascent : p.axial_cd_descent;
-    double cp_m = ascending_flow ? p.pressure_center_ascent_m : p.pressure_center_descent_m;
-    axial_cd *= axial_drag_multiplier;
-    cp_m += cp_shift_m;
-
-    const double scale = -0.5 * rho * corr * drag_scale;
-    const double fz_b = scale * axial_cd * axial_area * std::abs(vz_b) * vz_b;
-
+    const double rx = body_offset_body_m[0];
+    const double ry = body_offset_body_m[1];
     double fx_b = 0.0;
     double fy_b = 0.0;
-    if (v_perp > 1e-12) {
-        double f_perp = scale * p.normal_cd * normal_area * v_perp * v_perp;
-        if (!upper_attached && p.slender_lift_slope > 0.0) {
-            const double sin_a = v_perp / speed;
-            const double cos_a = std::abs(vz_b) / speed;
-            f_perp += scale * p.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a;
+    double fz_b = 0.0;
+    Vec3 tau_cp{0.0, 0.0, 0.0};
+
+    if (p.use_v60_core_physics) {
+        // L3.2: Full Mach-regime wave drag, power-on base drag reduction, permanent supersonic CP
+        // travel, split potential vs crossflow CP, and C-inf smooth tanh blending across vz_b = 0.
+        const double w_asc = upper_attached ? 1.0 : (0.5 * (1.0 + std::tanh(vz_b / 12.0)));
+        const double dm1 = (mach - 1.05) / 0.22;
+        const double dm_s = std::max(0.0, mach - 1.15);
+        const double corr_asc =
+            1.0 + 0.35 * std::exp(-(dm1 * dm1)) +
+            (0.12 + 0.14 / std::sqrt(1.0 + dm_s * dm_s)) * smoothstep((mach - 0.95) / 0.45);
+        const double base_red =
+            1.0 - 0.38 * smoothstep(throttle_for_base_drag / 0.30) *
+                      (1.0 - 0.50 * smoothstep((mach - 2.0) / 2.5));
+        const double dm2 = (mach - 1.02) / 0.22;
+        const double corr_desc =
+            1.0 + 0.22 * std::exp(-(dm2 * dm2)) + 0.16 * smoothstep((mach - 1.05) / 1.10);
+
+        const double axial_cd_eff =
+            (w_asc * (p.axial_cd_ascent * corr_asc * base_red) +
+             (1.0 - w_asc) * (p.axial_cd_descent * corr_desc)) *
+            axial_drag_multiplier;
+        const double corr_norm = w_asc * corr_asc + (1.0 - w_asc) * corr_desc;
+        const double q_fac = -0.5 * rho * drag_scale;
+        fz_b = q_fac * axial_cd_eff * axial_area * std::abs(vz_b) * vz_b;
+
+        const double w_sup = smoothstep((mach - 1.15) / 0.85);
+        const double cp_sup_perm = w_asc * (-0.65 * w_sup) + (1.0 - w_asc) * (0.45 * w_sup);
+        const double cp_pot = w_asc * p.pressure_center_ascent_m +
+                              (1.0 - w_asc) * p.pressure_center_descent_m + cp_shift_m + cp_sup_perm;
+        const double cp_cross = 0.5 * length;
+
+        double fx_cross = 0.0, fy_cross = 0.0;
+        double fx_pot = 0.0, fy_pot = 0.0;
+        if (v_perp > 1e-12) {
+            const double inv_vp = 1.0 / v_perp;
+            const double ux = vx_b * inv_vp;
+            const double uy = vy_b * inv_vp;
+            const double f_cross = q_fac * corr_norm * p.normal_cd * normal_area * v_perp * v_perp;
+            fx_cross = f_cross * ux;
+            fy_cross = f_cross * uy;
+            if (!upper_attached && p.slender_lift_slope > 0.0) {
+                const double sin_a = v_perp / speed;
+                const double cos_a = std::abs(vz_b) / speed;
+                const double f_pot =
+                    q_fac * corr_norm * p.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a;
+                fx_pot = f_pot * ux;
+                fy_pot = f_pot * uy;
+            }
+            fx_b = fx_cross + fx_pot;
+            fy_b = fy_cross + fy_pot;
         }
-        const double inv_vp = 1.0 / v_perp;
-        fx_b = f_perp * (vx_b * inv_vp);
-        fy_b = f_perp * (vy_b * inv_vp);
+        const double rz_pot = (cp_pot - cg_station_m) + body_offset_body_m[2];
+        const double rz_cross = (cp_cross - cg_station_m) + body_offset_body_m[2];
+        tau_cp = {
+            ry * fz_b - rz_pot * fy_pot - rz_cross * fy_cross,
+            rz_pot * fx_pot + rz_cross * fx_cross - rx * fz_b,
+            rx * fy_b - ry * fx_b,
+        };
+    } else {
+        const double dm = (mach - 1.0) / 0.2;
+        const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
+        double axial_cd = ascending_flow ? p.axial_cd_ascent : p.axial_cd_descent;
+        double cp_m = ascending_flow ? p.pressure_center_ascent_m : p.pressure_center_descent_m;
+        axial_cd *= axial_drag_multiplier;
+        cp_m += cp_shift_m;
+
+        const double scale = -0.5 * rho * corr * drag_scale;
+        fz_b = scale * axial_cd * axial_area * std::abs(vz_b) * vz_b;
+
+        if (v_perp > 1e-12) {
+            double f_perp = scale * p.normal_cd * normal_area * v_perp * v_perp;
+            if (!upper_attached && p.slender_lift_slope > 0.0) {
+                const double sin_a = v_perp / speed;
+                const double cos_a = std::abs(vz_b) / speed;
+                f_perp += scale * p.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a;
+            }
+            const double inv_vp = 1.0 / v_perp;
+            fx_b = f_perp * (vx_b * inv_vp);
+            fy_b = f_perp * (vy_b * inv_vp);
+        }
+        const double rz = (cp_m - cg_station_m) + body_offset_body_m[2];
+        tau_cp = {
+            ry * fz_b - rz * fy_b,
+            rz * fx_b - rx * fz_b,
+            rx * fy_b - ry * fx_b,
+        };
     }
 
     const Vec3 f_body{fx_b, fy_b, fz_b};
     const Vec3 f_world = m3_mul_v3(rot_wb, f_body);
-
-    const double rx = body_offset_body_m[0];
-    const double ry = body_offset_body_m[1];
-    const double rz = (cp_m - cg_station_m) + body_offset_body_m[2];
-    const Vec3 tau_cp{
-        ry * fz_b - rz * fy_b,
-        rz * fx_b - rx * fz_b,
-        rx * fy_b - ry * fx_b,
-    };
 
     const double damp_coeff = 0.5 * rho * drag_scale * normal_area * length * length * p.rotation_damping;
     const double roll_coeff = 0.5 * rho * drag_scale * (2.0 * kPi * r * length) * r * r * p.roll_damping;
@@ -203,18 +307,23 @@ struct ForcesTorquesOut {
     if (upper_attached || fin_extension <= 1e-9) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
     }
-    const double rho = atmo_lut.at(altitude_m)[2];
+    const Vec3 atm = atmo_lut.at(altitude_m);
+    const double t_k = atm[0];
+    const double rho = atm[2];
     const Vec3 w_lut = wind_lut.at(altitude_m, time_s);
     const Vec3 v_rel_w{
         vel_enu_m_s[0] - (w_lut[0] + extra_wind_enu_m_s[0]),
         vel_enu_m_s[1] - (w_lut[1] + extra_wind_enu_m_s[1]),
         vel_enu_m_s[2] - (w_lut[2] + extra_wind_enu_m_s[2]),
     };
-    if (v3_norm(v_rel_w) < 1e-6) {
+    const double spd_cg = v3_norm(v_rel_w);
+    if (spd_cg < 1e-6) {
         return {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
     }
 
     const Vec3 v_rel_b_cg = m3_tmul_v3(rot_wb, v_rel_w);
+    const double om_x = omega_body_rad_s[0];
+    const double om_y = omega_body_rad_s[1];
     const double om_z = omega_body_rad_s[2];
     const double ox = body_offset_body_m[0];
     const double oy = body_offset_body_m[1];
@@ -223,6 +332,27 @@ struct ForcesTorquesOut {
     const double area_fin = p.fin_per_area_m2 * fin_extension;
     const double max_a = p.fin_control_max_alpha_deg * kDegToRad;
     const double per_fin_cd0 = 0.5 * p.fin_base_drag_coeff;
+
+    // L3.1: Washington-Miller Mach-scheduled grid-fin aerodynamics, wake shadowing & hinge blowback
+    double k_cn = 1.0;
+    double k_cd0 = 1.0;
+    double hinge_arm_eff = p.fin_hinge_arm_m;
+    double alpha_body_deg = 0.0;
+    const double v_perp_cg = std::hypot(v_rel_b_cg[0], v_rel_b_cg[1]);
+    if (p.use_v60_core_physics) {
+        const double mach = spd_cg / std::sqrt(1.4 * kRAir * t_k);
+        const double dmc = (mach - 1.05) / 0.22;
+        const double k_choke = 1.0 - 0.48 * std::exp(-(dmc * dmc));
+        const double dm_sup = std::max(0.0, mach - 1.35);
+        const double k_sup = 1.0 / std::sqrt(1.0 + 0.42 * dm_sup * dm_sup);
+        k_cn = clamp_val(k_choke * k_sup, 0.28, 1.05);
+        const double dmd = (mach - 1.05) / 0.24;
+        k_cd0 = 1.0 + 1.60 * std::exp(-(dmd * dmd)) + 0.55 * smoothstep((mach - 0.90) / 0.60);
+        const double dmh = (mach - 1.02) / 0.20;
+        hinge_arm_eff = p.fin_hinge_arm_m * (1.0 - 0.55 * std::exp(-(dmh * dmh)) +
+                                             0.15 * smoothstep((mach - 1.35) / 0.60));
+        alpha_body_deg = std::atan2(v_perp_cg, std::max(-v_rel_b_cg[2], 1e-3)) * kRadToDeg;
+    }
 
     const std::array<Vec3, 4> r_fins = {{
         {r_c + ox, oy, arm_z},
@@ -236,6 +366,12 @@ struct ForcesTorquesOut {
         {1.0, 0.0, 0.0},
         {1.0, 0.0, 0.0},
     }};
+    constexpr std::array<std::array<double, 2>, 4> kFinRadUnit = {{
+        {1.0, 0.0},
+        {-1.0, 0.0},
+        {0.0, 1.0},
+        {0.0, -1.0},
+    }};
 
     Vec3 total_f_b{0.0, 0.0, 0.0};
     Vec3 total_tau_b{0.0, 0.0, 0.0};
@@ -244,28 +380,53 @@ struct ForcesTorquesOut {
     for (std::size_t idx = 0; idx < 4; ++idx) {
         const Vec3& r_fin = r_fins[idx];
         const Vec3& la = lift_axes[idx];
-        const Vec3 v_loc{
-            v_rel_b_cg[0] - om_z * r_fin[1],
-            v_rel_b_cg[1] + om_z * r_fin[0],
-            v_rel_b_cg[2],
-        };
+        const Vec3 v_loc = p.use_v60_core_physics
+                               ? Vec3{
+                                     v_rel_b_cg[0] + (om_y * r_fin[2] - om_z * r_fin[1]),
+                                     v_rel_b_cg[1] + (om_z * r_fin[0] - om_x * r_fin[2]),
+                                     v_rel_b_cg[2] + (om_x * r_fin[1] - om_y * r_fin[0]),
+                                 }
+                               : Vec3{
+                                     v_rel_b_cg[0] - om_z * r_fin[1],
+                                     v_rel_b_cg[1] + om_z * r_fin[0],
+                                     v_rel_b_cg[2],
+                                 };
         const double spd = v3_norm(v_loc);
         if (spd < 1e-6) {
             continue;
         }
         const double q_loc = 0.5 * rho * spd * spd;
+        double q_shadow = 1.0;
+        double ae_fac = 1.0;
+        if (p.use_v60_core_physics) {
+            if (v_perp_cg > 1e-6) {
+                const double lee_proj = std::max(
+                    0.0,
+                    -(kFinRadUnit[idx][0] * v_rel_b_cg[0] + kFinRadUnit[idx][1] * v_rel_b_cg[1]) /
+                        v_perp_cg
+                );
+                q_shadow = 1.0 - 0.35 * lee_proj * smoothstep((alpha_body_deg - 4.0) / 14.0);
+            }
+            ae_fac = clamp_val(1.0 - 0.32 * (q_loc / 145'000.0), 0.68, 1.0);
+        }
         const double v_lat = v3_dot(v_loc, la);
         const double v_ax = v_loc[2];
 
         const double alpha_retro = v_ax < 0.0 ? std::atan2(v_lat, std::max(-v_ax, 1e-3)) : 0.0;
         const double alpha_eff = clamp_val(fin_deflection_rad[idx] - alpha_retro, -max_a, max_a);
-        const double cl = clamp_val(
-            p.fin_lift_slope_rad_inv * alpha_eff, -p.fin_max_lift_coeff, p.fin_max_lift_coeff
-        );
+        const double cl_cap = p.fin_max_lift_coeff * k_cn;
+        double cl = clamp_val(p.fin_lift_slope_rad_inv * k_cn * ae_fac * alpha_eff, -cl_cap, cl_cap);
 
-        const double lift = q_loc * area_fin * cl * drag_scale;
-        const double drag =
-            q_loc * area_fin * (per_fin_cd0 + p.fin_induced_drag_factor * cl * cl) * drag_scale;
+        double lift = q_loc * q_shadow * area_fin * cl * drag_scale;
+        double hinge_nm = std::abs(lift) * hinge_arm_eff;
+        if (p.use_v60_core_physics && p.fin_hinge_limit_nm > 1.0 && hinge_nm > p.fin_hinge_limit_nm) {
+            const double bb = p.fin_hinge_limit_nm / hinge_nm;
+            lift *= bb;
+            cl *= bb;
+            hinge_nm = p.fin_hinge_limit_nm;
+        }
+        const double drag = q_loc * q_shadow * area_fin *
+                            (per_fin_cd0 * k_cd0 + p.fin_induced_drag_factor * cl * cl) * drag_scale;
 
         const double in_plane = std::hypot(v_lat, v_ax);
         double n_lat = 1.0, n_ax = 0.0;
@@ -281,7 +442,7 @@ struct ForcesTorquesOut {
         };
         total_f_b = v3_add(total_f_b, f_fin_b);
         total_tau_b = v3_add(total_tau_b, v3_cross(r_fin, f_fin_b));
-        hinges[idx] = std::abs(lift) * p.fin_hinge_arm_m;
+        hinges[idx] = hinge_nm;
     }
 
     return {m3_mul_v3(rot_wb, total_f_b), total_tau_b, hinges};
@@ -330,7 +491,8 @@ struct ForcesTorquesOut {
     const Vec3& body_offset_body_m,
     double axial_drag_multiplier,
     double cp_shift_m,
-    const Vec3& extra_wind_enu_m_s
+    const Vec3& extra_wind_enu_m_s,
+    int active_engines = 7
 ) {
     const Mat3 rot_wb = coords::quat_to_rotmat(quat_wxyz);
     const double pressure_pa = atmo_lut.at(altitude_m)[1];
@@ -338,12 +500,29 @@ struct ForcesTorquesOut {
     double thrust = 0.0;
     double main_flow = 0.0;
     if (throttle_actual > 0.0) {
-        thrust = throttle_actual *
-                 (p.sea_level_thrust_n + p.nozzle_exit_area_m2 * (101'325.0 - pressure_pa)) *
-                 thrust_scale * delivered_ratio;
-        main_flow =
-            throttle_actual * p.sea_level_thrust_n * thrust_scale / (p.sea_level_isp_s * kG0) *
-            delivered_ratio;
+        if (p.use_v60_core_physics) {
+            const int n_act = std::clamp(active_engines > 0 ? active_engines : 7, 1, 7);
+            const double th_per =
+                clamp_val(throttle_actual * (7.0 / static_cast<double>(n_act)), 0.0, 1.2);
+            const auto eng1 = compute_single_engine_thrust_v60(
+                th_per,
+                pressure_pa,
+                p.sea_level_thrust_n,
+                p.nozzle_exit_area_m2,
+                p.sea_level_isp_s,
+                thrust_scale,
+                delivered_ratio
+            );
+            thrust = static_cast<double>(n_act) * eng1.thrust_n;
+            main_flow = static_cast<double>(n_act) * eng1.flow_kg_s;
+        } else {
+            thrust = throttle_actual *
+                     (p.sea_level_thrust_n + p.nozzle_exit_area_m2 * (101'325.0 - pressure_pa)) *
+                     thrust_scale * delivered_ratio;
+            main_flow =
+                throttle_actual * p.sea_level_thrust_n * thrust_scale / (p.sea_level_isp_s * kG0) *
+                delivered_ratio;
+        }
     }
 
     const double rcs_flow =
@@ -366,7 +545,8 @@ struct ForcesTorquesOut {
         body_offset_body_m,
         axial_drag_multiplier,
         cp_shift_m,
-        extra_wind_enu_m_s
+        extra_wind_enu_m_s,
+        throttle_actual
     );
     const FinsAeroOut fa = compute_fins_aero_3d(
         altitude_m,
