@@ -1772,7 +1772,7 @@ class CausalEstimator3D:
                     self.gnc_v2.use_asds_landing
                     or (
                         self.gnc_v2.use_v70_ground_vortex_ff
-                        and (not pkt.gps_blackout)
+                        and (not self._in_gps_blackout)
                         and ((int(self.sensor_health_mask) & 0x1F) == 0)
                     )
                 )

@@ -901,7 +901,7 @@ private:
             is_glide_dob = asds_glide_dob;
             const bool asds_eb_idle_dob =
                 (gnc_v2.use_asds_landing ||
-                 (gnc_v2.use_v70_ground_vortex_ff && (!pkt.gps_blackout) &&
+                 (gnc_v2.use_v70_ground_vortex_ff && (!in_gps_blackout_) &&
                   ((sensor_health_mask_ & 0x1Fu) == 0u))) &&
                 (!pkt.upper_attached) && (pkt.engine_throttle >= 0.01) &&
                 (pkt.engine_throttle < 0.12) && (pkt.fin_extension > 0.5) &&
