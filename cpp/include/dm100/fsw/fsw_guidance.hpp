@@ -1889,13 +1889,13 @@ public:
                 const double h_above = std::max(h - h_ignite, 150.0);
                 const double k_gl_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? 0.205
+                        ? 0.180
                         : ((vehicle.use_v50_full_thermo_tvc && (!has_fj_gl) && asds_mode_active_)
                                ? 0.120
                                : 0.11);
                 const double k_gl_lo =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (has_fj_gl ? 0.10 : 0.155)
+                        ? (has_fj_gl ? 0.10 : 0.135)
                         : (vehicle.use_v50_full_thermo_tvc
                                ? (asds_mode_active_
                                       ? (0.07 + 0.130 * q_lift_w_asds)
@@ -1904,7 +1904,7 @@ public:
                 const double k_gl = clamp_val(
                     k_gl_base * (5'000.0 / std::max(h_above, 1'500.0)),
                     k_gl_lo,
-                    gnc_v2.use_v82_zerohover_glide ? 0.36
+                    gnc_v2.use_v82_zerohover_glide ? 0.33
                                                    : (vehicle.use_v50_full_thermo_tvc ? 0.34 : 0.28)
                 );
                 const double pre_taper =
@@ -1942,17 +1942,17 @@ public:
                         has_fj_gl ? 0.0
                                   : (1.0 - smoothstep((r_abs_gl0 - 1.4) / 1.2)) *
                                         (1.0 - smoothstep((r_om_gl0 - 0.9) / 0.8));
-                    const double alpha_sub_base = asds_mode_active_ ? 13.0 : 14.5;
+                    const double alpha_sub_base = asds_mode_active_ ? 13.5 : 14.5;
                     const double alpha_sub =
-                        alpha_sub_base * (1.0 - 0.34 * smoothstep((q_pa - 8'800.0) / 3'600.0));
-                    const double alpha_sup_base = asds_mode_active_ ? 5.8 : 6.5;
+                        alpha_sub_base * (1.0 - 0.36 * smoothstep((q_pa - 8'200.0) / 3'500.0));
+                    const double alpha_sup_base = asds_mode_active_ ? 6.2 : 7.0;
                     const double alpha_sup =
-                        alpha_sup_base * (1.0 - 0.55 * smoothstep((q_pa - 10'000.0) / 3'500.0));
+                        alpha_sup_base * (1.0 - 0.50 * smoothstep((q_pa - 10'500.0) / 3'800.0));
                     const double w_sup = smoothstep((mach_gl - 0.88) / 0.34);
                     double alpha_env =
                         ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (1.0 - 0.92 * w_trans_gl);
                     const double qa_num_v82 =
-                        asds_mode_active_ ? (94.0 - 16.0 * w_sup) : (106.0 - 22.0 * w_sup);
+                        asds_mode_active_ ? (88.0 - 8.0 * w_sup) : (94.0 - 12.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -2141,7 +2141,7 @@ public:
                 const double tau_gl_a =
                     has_fj_gl ? (vehicle.use_v50_full_thermo_tvc ? 0.18 : 0.55)
                               : (gnc_v2.use_v82_zerohover_glide
-                                     ? 0.62
+                                     ? 0.55
                                      : (gnc_v2.use_structural_filter ? 0.65 : 0.35));
                 const double a_gl = 1.0 - std::exp(-s.control_dt_s / tau_gl_a);
                 glide_alpha_xy_deg_[0] += a_gl * (raw_a_xy[0] - glide_alpha_xy_deg_[0]);
@@ -5371,7 +5371,7 @@ private:
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                 const double lead_floor =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (0.35 + 0.48 * smoothstep((h_vref - 15.0) / 45.0))
+                        ? (0.35 + 0.45 * smoothstep((h_vref - 15.0) / 45.0))
                         : (gnc_v2.use_block2_margin_hardening
                                ? (0.65 + 0.35 * smoothstep((v_xy_lead_now - 3.5) / 4.5))
                                : 0.65);
@@ -5381,7 +5381,7 @@ private:
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double t_go_lead_v82 =
                         2.0 * std::max(h_vref, 1.0) / std::max(vz_down + v_td, 1.0);
-                    tau_lead_mpc = std::min(tau_lead_mpc, 0.38 * t_go_lead_v82);
+                    tau_lead_mpc = std::min(tau_lead_mpc, 0.35 * t_go_lead_v82);
                 }
                 const double dt_mid = std::min(0.70, 0.40 * tau_lead_mpc);
                 const double tx_mid =
@@ -5484,16 +5484,9 @@ private:
                         gnc_v2.use_v82_zerohover_glide
                             ? v_td
                             : std::min(v_tgt_raw, std::max(2.5, vz_down + 1.0));
-                    const double a_kin_v82 = std::max(
-                        a_vb_nom_v82,
-                        (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vref, 4.0))
-                    );
                     const double t_max_mpc =
                         gnc_v2.use_v82_zerohover_glide
-                            ? std::min(
-                                  t_max_1,
-                                  std::max(t_min_1 + 35'000.0, mass * (g_loc + a_kin_v82 + 2.0))
-                              )
+                            ? t_max_1
                             : std::max(
                                   t_min_1 + 25'000.0,
                                   std::min(t_max_1, mass * (g_loc + a_hi + 1.0))
@@ -6344,34 +6337,27 @@ private:
                     ? std::max(r_stop_mpc, 2.2 * v_xy_mag_mpc)
                     : 0.0,
             });
-            if (gnc_v2.use_v82_zerohover_glide) {
-                const double top_v82_g =
-                    (asds_mode_active_ ? 13.0 : 12.5) +
-                    2.5 * smoothstep((r_err_mpc - 45.0) / 60.0);
-                const double th_nom_v82 =
-                    1.9 + 1.3 * smoothstep((h_vref - 8.0) / 24.0) +
-                    std::max(0.0, top_v82_g - 3.2) * smoothstep((h_vref - 14.0) / 68.0);
-                const double th_emg_v82 =
-                    1.9 + 5.5 * smoothstep((r_err_mpc - 3.5) / 6.0) *
-                              smoothstep((h_vref - 14.0) / 22.0);
-                max_tilt = deg2rad(std::max(th_nom_v82, th_emg_v82));
-            } else {
-                const double mpc_tilt_span_deg =
-                    (asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
-                        ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
-                        : 9.5;
-                const double mpc_tilt_lo_h =
-                    gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0);
-                const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
-                const double emg_mpc_h_ramp = gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0;
-                const double mpc_h_base = 32.0;
-                const double mpc_h_span = 55.0;
-                max_tilt = std::max(
-                    deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
-                    deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - 2.5) / 7.5) *
-                                       smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp)
-                );
-            }
+            const double mpc_tilt_span_deg =
+                gnc_v2.use_v82_zerohover_glide
+                    ? (11.0 + 2.0 * smoothstep((r_err_mpc - 55.0) / 65.0))
+                    : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
+                           ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
+                           : 9.5);
+            const double mpc_tilt_lo_h =
+                gnc_v2.use_v82_zerohover_glide
+                    ? 14.0
+                    : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
+            const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
+            const double emg_mpc_h_ramp = gnc_v2.use_v82_zerohover_glide
+                                              ? 18.0
+                                              : (gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0);
+            const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 24.0 : 32.0;
+            const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 52.0 : 55.0;
+            max_tilt = std::max(
+                deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
+                deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - 2.5) / 7.5) *
+                                   smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp)
+            );
             if (gnc_v2.use_block2_margin_hardening) {
                 const double f_wind_lat = std::hypot(
                     mass * land_bxy_smooth_[0] + aero_f[0],

@@ -602,10 +602,10 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
-        const double base_max_tilt_deg = cfg.use_v82_mode ? 13.0 : cfg.max_tilt_deg;
+        const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
-            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 45.0) / 60.0)
+            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
                               : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
@@ -615,17 +615,17 @@ private:
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
-                ? clamp_val((alt_rel - 22.0) / 50.0, 0.0, 1.0)
+                ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
-        const double final_tilt_eff = cfg.use_v82_mode ? 2.0 : cfg.final_tilt_deg;
+        const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
         const double top_tilt_deg =
             std::max((cfg.use_v82_mode ? 2.5 : 3.0) +
                          (eff_max_tilt_deg - (cfg.use_v82_mode ? 2.5 : 3.0)) * alt_frac,
                      emg_floor);
         const double mid_tilt_deg = std::min(
             std::max(
-                cfg.use_v82_mode ? (req.moving_deck ? 4.5 : 3.4)
+                cfg.use_v82_mode ? (req.moving_deck ? 4.2 : 3.2)
                                  : (req.moving_deck ? 4.8 : 3.5),
                 (cfg.use_v82_mode ? 0.80 : 0.85) * emg_floor
             ),
@@ -633,49 +633,24 @@ private:
         );
         const double emg_kv_deg =
             cfg.use_v82_mode
-                ? ((k_vert == 0 && emg_floor > 3.5 && alt_rel > 16.0)
-                       ? std::max(final_tilt_eff, 0.45 * emg_floor)
-                       : final_tilt_eff)
+                ? final_tilt_eff
                 : ((emg_floor > 3.5 && alt_rel > 20.0)
                        ? std::max(final_tilt_eff, 0.55 * emg_floor)
                        : final_tilt_eff);
 
         VecM theta_lim_rad{};
-        if (cfg.use_v82_mode) {
-            // v8.2 Bellman time-consistent smooth altitude tilt schedule:
-            // eliminates receding-horizon k_vert cliff (9 -> 0) so ADMM never
-            // over-accelerates expecting braking tilt that vanishes at low altitude.
-            const double top_v82 =
-                (req.moving_deck ? 13.0 : 12.5) +
-                2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 45.0) / 60.0);
-            const double ft_v82 = 1.9;
-            const double dh_v82 = std::max(0.0, alt_rel - req.z_target_m);
-            for (int k = 0; k < kM; ++k) {
-                const double s_k = static_cast<double>(k) / static_cast<double>(kN);
-                const double h_k = req.z_target_m + dh_v82 * std::pow(1.0 - s_k, 1.85);
-                const double w_mid = smoothstep((h_k - 8.0) / 24.0);
-                const double w_hi = smoothstep((h_k - 14.0) / 68.0);
-                const double th_nom =
-                    ft_v82 + 1.3 * w_mid + std::max(0.0, top_v82 - ft_v82 - 1.3) * w_hi;
-                const double th_emg =
-                    ft_v82 + 5.5 * emg_s * smoothstep((h_k - 14.0) / 22.0);
-                const double th_deg = (k == kN) ? ft_v82 : std::max(th_nom, th_emg);
-                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
-            }
-        } else {
-            for (int k = 0; k < kM; ++k) {
-                const double th_deg =
-                    (k >= k_vert)
-                        ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
-                        : (mid_tilt_deg +
-                           (top_tilt_deg - mid_tilt_deg) *
-                               std::pow(
-                                   static_cast<double>(k_vert - k) /
-                                       static_cast<double>(std::max(k_vert, 1)),
-                                   0.75
-                               ));
-                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
-            }
+        for (int k = 0; k < kM; ++k) {
+            const double th_deg =
+                (k >= k_vert)
+                    ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
+                    : (mid_tilt_deg +
+                       (top_tilt_deg - mid_tilt_deg) *
+                           std::pow(
+                               static_cast<double>(k_vert - k) /
+                                   static_cast<double>(std::max(k_vert, 1)),
+                               0.75
+                           ));
+            theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
@@ -766,8 +741,8 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 350.0 : 1'200.0);
-            const double reg_v = relaxed ? 0.011 : 0.0016;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 1'050.0);
+            const double reg_v = relaxed ? 0.012 : 0.0018;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += az0[i] * yxy0[i];
