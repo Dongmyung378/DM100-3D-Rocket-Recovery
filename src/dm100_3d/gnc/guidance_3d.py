@@ -4031,29 +4031,10 @@ class RtlsController3D:
                 tau_lead_mpc = (2.15 if self.gnc_v2.use_structural_filter else 0.55) * min(
                     1.0, max(lead_floor, (h_vref - 20.0) / 60.0)
                 )
-                z_tgt_v82 = 14.0
-                a_min_z_v82 = t_min_1 / mass - g_loc
-                v_raw_v82 = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82)
-                v_pmax_v82 = (
-                    sqrt(
-                        max(
-                            v_td * v_td,
-                            vz_down * vz_down
-                            - 2.0 * (a_min_z_v82 + 0.35) * max(h_vref - z_tgt_v82, 0.0),
-                        )
-                    )
-                    if a_min_z_v82 > 0.0
-                    else v_raw_v82
-                )
-                v_tgt_v82 = min(
-                    v_raw_v82,
-                    v_pmax_v82,
-                    max(2.5, vz_down + 1.5),
-                )
+                z_tgt_v82 = 0.0
+                v_tgt_v82 = v_td
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    t_go_lead_v82 = (
-                        2.0 * max(h_vref - z_tgt_v82, 1.0) / max(vz_down + v_tgt_v82, 1.0)
-                    )
+                    t_go_lead_v82 = 2.0 * max(h_vref, 1.0) / max(vz_down + v_td, 1.0)
                     tau_lead_mpc = min(tau_lead_mpc, 0.35 * t_go_lead_v82)
                 # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
                 # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
@@ -4093,7 +4074,7 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    mpc_min_h = 22.0
+                    mpc_min_h = 14.0
                     if h_vref <= 14.0:
                         self._mpc_terminal_latched = True
                 elif self.vehicle.use_v50_full_thermo_tvc:
@@ -4196,9 +4177,13 @@ class RtlsController3D:
                             * max(h_vref - z_tgt_mpc, 1.0)
                             / (max(-est.vel_enu_m_s[2], 0.5) + max(v_tgt_mpc, 0.2))
                         )
-                        t_vb_est = 2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td)
+                        t_vb_est = (
+                            0.0
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else (2.0 * z_tgt_mpc / (max(v_tgt_mpc, 0.5) + v_td))
+                        )
                         if self.gnc_v2.use_v82_zerohover_glide:
-                            sync_sc = _smoothstep((h_vref - 35.0) / 65.0) * (
+                            sync_sc = _smoothstep((h_vref - 18.0) / 55.0) * (
                                 1.0 - 0.20 * _smoothstep((h_vref - 350.0) / 100.0)
                             )
                             offsets_w: tuple[float, ...] = (
@@ -4227,15 +4212,8 @@ class RtlsController3D:
                             )
                             tf_floor_w = 1.2
                         probes = []
-                        k_nom_asds = (
-                            (1.00 + 0.14 * _smoothstep((h_vref - z_tgt_mpc - 12.0) / 38.0))
-                            if z_tgt_mpc > 1.0
-                            else 1.14
-                        )
                         t_kin_base_w = (
-                            k_nom_asds * t_kin_m
-                            if self.gnc_v2.use_v82_zerohover_glide
-                            else t_kin_m
+                            1.14 * t_kin_m if self.gnc_v2.use_v82_zerohover_glide else t_kin_m
                         )
                         for dt_off in offsets_w:
                             tf_c = max(tf_floor_w, t_kin_base_w + sync_sc * dt_off)
