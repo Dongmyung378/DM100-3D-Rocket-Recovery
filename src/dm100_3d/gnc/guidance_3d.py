@@ -2407,7 +2407,15 @@ class RtlsController3D:
         w4_dr = wx_4k * u_dr_x + wy_4k * u_dr_y if has_custom_az else wx_4k
         w1_cr = wx_1k * u_cr_x + wy_1k * u_cr_y if has_custom_az else wy_1k
         w4_cr = wx_4k * u_cr_x + wy_4k * u_cr_y if has_custom_az else wy_4k
-        kick_deg = max(3.5, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr)))
+        is_polar_kick = (
+            self.vehicle.use_v50_full_thermo_tvc
+            and self.gnc_v2.use_v70_ground_vortex_ff
+            and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
+        )
+        kick_floor_deg = 6.2 if is_polar_kick else 3.5
+        kick_deg = max(
+            kick_floor_deg, min(9.5, s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr))
+        )
         kick_y_deg = max(-3.0, min(3.0, 0.16 * (0.65 * w1_cr + 0.35 * w4_cr)))
         t_asc = (
             max(0.0, est.time_s - self._liftoff_time_s)
@@ -4628,9 +4636,8 @@ class RtlsController3D:
                     self._asds_mode_active
                     and self.gnc_v2.use_v70_ground_vortex_ff
                     and (not is_abort)
-                    and r_xy < 1.35
                     and h_vref > 0.30
-                    and h_vref < 5.0
+                    and h_vref < 8.0
                     and est.main_propellant_kg > 1_500.0
                     and (self._vb_started_s is not None)
                     and (est.time_s - self._vb_started_s) < 12.0
@@ -4639,14 +4646,28 @@ class RtlsController3D:
                     t_min_eff_vb = (t_min_1 + mass * max(0.0, float(self._land_bz_smooth))) / max(
                         mass * g_loc, 1.0
                     )
-                    w_vh_hold = (
-                        _smoothstep((v_rel_vb_h - 0.32) / 0.14)
-                        * _smoothstep((h_vref - 0.30) / 0.65)
-                        * (1.0 - _smoothstep((r_xy - 1.05) / 0.35))
-                        * (1.0 - _smoothstep((t_min_eff_vb - 0.90) / 0.04))
+                    w_t_ok = 1.0 - _smoothstep((t_min_eff_vb - 0.90) / 0.04)
+                    w_vh_part = (
+                        (
+                            _smoothstep((v_rel_vb_h - 0.32) / 0.14)
+                            * _smoothstep((h_vref - 0.30) / 0.65)
+                            * (1.0 - _smoothstep((r_xy - 1.05) / 0.35))
+                        )
+                        if (r_xy < 1.35 and h_vref < 5.0)
+                        else 0.0
                     )
+                    w_pos_part = (
+                        (_smoothstep((r_xy - 1.65) / 0.45) * _smoothstep((h_vref - 0.80) / 0.80))
+                        if (
+                            est.main_propellant_kg > 1_800.0
+                            and (est.time_s - self._vb_started_s) < 8.0
+                        )
+                        else 0.0
+                    )
+                    w_vh_hold = max(w_vh_part, w_pos_part) * w_t_ok
                     if w_vh_hold > 1e-4:
-                        az_vh_hold = max(-1.0, min(2.5, 2.0 * (-0.18 - vz_eff)))
+                        vz_tgt_h = -0.35 if w_pos_part > w_vh_part else -0.18
+                        az_vh_hold = max(-1.0, min(2.5, 2.0 * (vz_tgt_h - vz_eff)))
                         az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold
                         asds_vh_hold = w_vh_hold > 0.20
                 max_tilt = radians(s.landing_divert_max_tilt_deg)

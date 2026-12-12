@@ -3731,8 +3731,12 @@ private:
         const double w4_dr = has_custom_az ? (w4k[0] * u_dr_x + w4k[1] * u_dr_y) : w4k[0];
         const double w1_cr = has_custom_az ? (w1k[0] * u_cr_x + w1k[1] * u_cr_y) : w1k[1];
         const double w4_cr = has_custom_az ? (w4k[0] * u_cr_x + w4k[1] * u_cr_y) : w4k[1];
+        const bool is_polar_kick =
+            vehicle.use_v50_full_thermo_tvc && gnc_v2.use_v70_ground_vortex_ff &&
+            std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
+        const double kick_floor_deg = is_polar_kick ? 6.2 : 3.5;
         const double kick_deg =
-            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr), 3.5, 9.5);
+            clamp_val(s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr), kick_floor_deg, 9.5);
         const double kick_y_deg = clamp_val(0.16 * (0.65 * w1_cr + 0.35 * w4_cr), -3.0, 3.0);
         const double t_asc =
             (gnc_v2.use_hold_down_sequencer && has_liftoff_time_)
@@ -5809,20 +5813,28 @@ private:
                     a_xy_cmd[1] *= 3.5 / a_nrm;
                 }
                 if (asds_mode_active_ && gnc_v2.use_v70_ground_vortex_ff && (!is_abort) &&
-                    r_xy < 1.35 && h_vref > 0.30 && h_vref < 5.0 &&
-                    est.main_propellant_kg > 1'500.0 && has_vb_started &&
-                    (est.time_s - vb_started_s) < 12.0) {
+                    h_vref > 0.30 && h_vref < 8.0 && est.main_propellant_kg > 1'500.0 &&
+                    has_vb_started && (est.time_s - vb_started_s) < 12.0) {
                     const double v_rel_vb_h = std::hypot(v_xy[0], v_xy[1]);
                     const double t_min_eff_vb =
                         (t_min_1 + mass * std::max(0.0, land_bz_smooth_)) /
                         std::max(mass * g_loc, 1.0);
-                    const double w_vh_hold =
-                        smoothstep((v_rel_vb_h - 0.32) / 0.14) *
-                        smoothstep((h_vref - 0.30) / 0.65) *
-                        (1.0 - smoothstep((r_xy - 1.05) / 0.35)) *
-                        (1.0 - smoothstep((t_min_eff_vb - 0.90) / 0.04));
+                    const double w_t_ok = 1.0 - smoothstep((t_min_eff_vb - 0.90) / 0.04);
+                    const double w_vh_part =
+                        (r_xy < 1.35 && h_vref < 5.0)
+                            ? (smoothstep((v_rel_vb_h - 0.32) / 0.14) *
+                               smoothstep((h_vref - 0.30) / 0.65) *
+                               (1.0 - smoothstep((r_xy - 1.05) / 0.35)))
+                            : 0.0;
+                    const double w_pos_part =
+                        (est.main_propellant_kg > 1'800.0 && (est.time_s - vb_started_s) < 8.0)
+                            ? (smoothstep((r_xy - 1.65) / 0.45) *
+                               smoothstep((h_vref - 0.80) / 0.80))
+                            : 0.0;
+                    const double w_vh_hold = std::max(w_vh_part, w_pos_part) * w_t_ok;
                     if (w_vh_hold > 1e-4) {
-                        const double az_vh_hold = clamp_val(2.0 * (-0.18 - vz_eff), -1.0, 2.5);
+                        const double vz_tgt_h = (w_pos_part > w_vh_part) ? -0.35 : -0.18;
+                        const double az_vh_hold = clamp_val(2.0 * (vz_tgt_h - vz_eff), -1.0, 2.5);
                         az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold;
                         asds_vh_hold = (w_vh_hold > 0.20);
                     }
