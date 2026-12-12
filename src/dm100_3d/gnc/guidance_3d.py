@@ -4222,9 +4222,7 @@ class RtlsController3D:
                             tf_floor_w = 1.2
                         probes = []
                         t_kin_base_w = (
-                            (1.04 if z_tgt_mpc > 1.0 else 1.14) * t_kin_m
-                            if self.gnc_v2.use_v82_zerohover_glide
-                            else t_kin_m
+                            1.14 * t_kin_m if self.gnc_v2.use_v82_zerohover_glide else t_kin_m
                         )
                         for dt_off in offsets_w:
                             tf_c = max(tf_floor_w, t_kin_base_w + sync_sc * dt_off)
@@ -7389,7 +7387,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide:
                     t_k_gl, _, _ = self.forecast_atmo.at(est.pos_enu_m[2])
                     mach_gl = float(np.linalg.norm(v_air)) / sqrt(1.4 * R_AIR * max(t_k_gl, 150.0))
-                    dm_gl = (mach_gl - 1.06) / 0.18
+                    dm_gl = (mach_gl - 1.06) / 0.24
                     w_trans_gl = exp(-(dm_gl * dm_gl)) * _smoothstep((q_pa - 6_000.0) / 3_000.0)
                     r_safe_v82 = (
                         0.0

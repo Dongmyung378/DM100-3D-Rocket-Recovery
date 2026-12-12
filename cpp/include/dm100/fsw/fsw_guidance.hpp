@@ -1937,7 +1937,7 @@ public:
                     // q*alpha <= 98 kPa*deg for aa <= 5.0 deg/s^2 with 1.20 m^2 fins.
                     const double t_k_gl = forecast_atmo->at(est.pos_enu_m[2])[0];
                     mach_gl = norm3(v_air) / std::sqrt(1.4 * kRAir * std::max(t_k_gl, 150.0));
-                    const double dm_gl = (mach_gl - 1.06) / 0.18;
+                    const double dm_gl = (mach_gl - 1.06) / 0.24;
                     w_trans_gl =
                         std::exp(-(dm_gl * dm_gl)) * smoothstep((q_pa - 6'000.0) / 3'000.0);
                     const double r_safe_v82 =
@@ -5552,11 +5552,8 @@ private:
                             req.n_deck_probes = 9;
                             req.wave_sync_weight = gnc_v2.asds_wave_sync_weight * sync_sc;
                             for (std::size_t pi = 0; pi < 9; ++pi) {
-                                const double tf_c = std::max(
-                                    1.0,
-                                    ((z_tgt_mpc > 1.0) ? 1.04 : 1.14) * t_kin_m +
-                                        sync_sc * kOffsetsV82[pi]
-                                );
+                                const double tf_c =
+                                    std::max(1.0, 1.14 * t_kin_m + sync_sc * kOffsetsV82[pi]);
                                 const DeckPredictionCpp pr_c =
                                     wave_predictor_.predict(est.time_s + tf_c + t_vb_est);
                                 req.probe_tfs_s[pi] = tf_c;

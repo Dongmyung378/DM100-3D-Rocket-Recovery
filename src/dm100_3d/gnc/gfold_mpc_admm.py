@@ -811,7 +811,7 @@ class OnlineGfoldMpcAdmm3D:
                 az_e += w_ge * ground_effect_coeff * (t_min_n / m0) * exp(-max(h_est, 0.0) / 3.744)
             a_ext[k, 2] = az_e
 
-        t_nom_v82 = _clamp((1.04 if z_target_m > 1.0 else 1.14) * t_kin, tf_lo, tf_hi)
+        t_nom_v82 = _clamp(1.14 * t_kin, tf_lo, tf_hi)
         best: GfoldAdmmSolution | None = None
         best_lam_u: NDArray[np.float64] | None = None
         best_rho_u = 22.0
