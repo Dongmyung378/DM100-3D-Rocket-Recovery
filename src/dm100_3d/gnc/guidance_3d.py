@@ -2415,9 +2415,9 @@ class RtlsController3D:
         if is_polar_kick:
             wx_10k, wy_10k, _ = self.forecast_wind.at(10_000.0, 0.0)
             w10_dr = wx_10k * u_dr_x + wy_10k * u_dr_y if has_custom_az else wx_10k
-            dolilu_lead_deg = 0.10 * max(0.0, w10_dr) + 0.16 * max(0.0, w1_dr)
+            dolilu_lead_deg = 0.22 * max(0.0, w10_dr - 10.0)
             kick_deg = max(
-                5.8,
+                6.2,
                 min(
                     11.0,
                     s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_lead_deg,

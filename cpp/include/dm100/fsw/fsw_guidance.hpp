@@ -3738,13 +3738,12 @@ private:
         if (is_polar_kick) {
             const Vec3 w10k = forecast_wind->at(10'000.0, 0.0);
             const double w10_dr = has_custom_az ? (w10k[0] * u_dr_x + w10k[1] * u_dr_y) : w10k[0];
-            // DOLILU Polar SSO tailwind pitchover lead: offsets zero-AoA Max-Q tailwind
-            // steepening without pushing headwind flights flatter (preserves S1 RTLS margin).
-            const double dolilu_lead_deg =
-                0.10 * std::max(0.0, w10_dr) + 0.16 * std::max(0.0, w1_dr);
+            // DOLILU Polar SSO jet-stream tailwind pitchover lead (> 10 m/s deadband): offsets
+            // extreme zero-AoA Max-Q tailwind steepening without perturbing nominal flights.
+            const double dolilu_lead_deg = 0.22 * std::max(0.0, w10_dr - 10.0);
             kick_deg = clamp_val(
                 s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_lead_deg,
-                5.8,
+                6.2,
                 11.0
             );
         } else {
