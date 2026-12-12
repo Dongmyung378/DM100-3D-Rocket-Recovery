@@ -186,8 +186,8 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_base = 34.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
-        align_h = max(align_base, z_target_m + (14.0 if self.cfg.use_v82_mode else 12.0))
+        align_base = 24.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_h = max(align_base, z_target_m + 12.0)
         if h0_m <= align_h:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
         sol = self.last_valid_solution
@@ -227,7 +227,8 @@ class OnlineGfoldMpcAdmm3D:
         dt2 = dt * dt
         ox, oy, oz_d = float(p_targ[0]), float(p_targ[1]), float(p_targ[2])
         z_targ_abs = oz_d + z_target_m
-        vz_targ_abs = float(v_targ[2]) - abs(v_touchdown_m_s)
+        vz_targ_raw = float(v_targ[2]) - abs(v_touchdown_m_s)
+        vz_targ_abs = min(vz_targ_raw, -0.35) if self.cfg.use_v82_mode else vz_targ_raw
         p0_rel = (float(pos0[0]) - ox, float(pos0[1]) - oy, float(pos0[2]))
         v0 = (float(vel0[0]), float(vel0[1]), float(vel0[2]))
 
@@ -269,9 +270,9 @@ class OnlineGfoldMpcAdmm3D:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         )
         alt_rel = float(pos0[2]) - oz_d
-        base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
+        base_max_tilt_deg = 13.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 45.0) / 60.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 65.0) / 70.0)
         )
@@ -283,7 +284,7 @@ class OnlineGfoldMpcAdmm3D:
             else 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
         )
         alt_frac = (
-            _clamp((alt_rel - 30.0) / 56.0, 0.0, 1.0)
+            _clamp((alt_rel - 22.0) / 50.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
             else (
                 _clamp((alt_rel - 34.0) / 52.0, 0.0, 1.0)
@@ -291,12 +292,12 @@ class OnlineGfoldMpcAdmm3D:
                 else _clamp((alt_rel - 48.0) / 70.0, 0.0, 1.0)
             )
         )
-        final_tilt_eff = 1.8 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
+        final_tilt_eff = 2.0 if self.cfg.use_v82_mode else self.cfg.final_tilt_deg
         top_base_deg = 2.5 if self.cfg.use_v82_mode else 3.0
         top_tilt_deg = max(top_base_deg + (eff_max_tilt_deg - top_base_deg) * alt_frac, emg_floor)
         mid_tilt_deg = min(
             max(
-                (4.2 if moving_deck else 3.2)
+                (4.5 if moving_deck else 3.4)
                 if self.cfg.use_v82_mode
                 else (4.8 if moving_deck else 3.5),
                 (0.80 if self.cfg.use_v82_mode else 0.85) * emg_floor,
@@ -304,7 +305,11 @@ class OnlineGfoldMpcAdmm3D:
             top_tilt_deg,
         )
         emg_kv_deg = (
-            final_tilt_eff
+            (
+                max(final_tilt_eff, 0.45 * emg_floor)
+                if (k_vert == 0 and emg_floor > 3.5 and alt_rel > 16.0)
+                else final_tilt_eff
+            )
             if self.cfg.use_v82_mode
             else (
                 max(final_tilt_eff, 0.55 * emg_floor)
@@ -321,7 +326,7 @@ class OnlineGfoldMpcAdmm3D:
                 th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
             theta_lim[k] = radians(th_deg)
 
-        rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
+        rho_u = _clamp(24.0 + 1.5 * tf, 24.0, 56.0) if self.cfg.use_v82_mode else self.cfg.rho_u
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
@@ -393,8 +398,8 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            reg_p = tf2 / (350.0 if relaxed else 950.0)
-            reg_v = 0.012 if relaxed else 0.0020
+            reg_p = tf2 / (400.0 if relaxed else 1_500.0)
+            reg_v = 0.010 if relaxed else 0.0014
             sx00 = float(np.dot(az0, yxy0)) + reg_p
             sx01 = float(np.dot(az0, yxy1))
             sx11 = float(np.dot(az1, yxy1)) + reg_v
@@ -684,10 +689,10 @@ class OnlineGfoldMpcAdmm3D:
         finite_ok = isfinite(z_err) and isfinite(vz_err) and isfinite(xy_err)
         mono_ok = True
         if self.cfg.use_v82_mode:
-            for k in range(1, n + 1):
+            for k in range(1, n):
                 vz_k = vel_list[k][2]
                 vz_rel_k = vz_k - float(v_targ[2])
-                if vz_k > 0.02 or vz_rel_k > -0.20:
+                if vz_k > 0.05 or vz_rel_k > 0.02:
                     mono_ok = False
                     break
         z_tol = 4.2 if relaxed else 2.5
@@ -795,7 +800,7 @@ class OnlineGfoldMpcAdmm3D:
             tf_hi = max(tf_lo + 1.0, min(48.0, 0.98 * t_prop_max, 1.35 * t_kin + tf_lat_extra))
         k_vert = self._compute_k_vert(z0 - z_deck_ref, z_target_m, z_deck_ref)
 
-        h_aero_gain = 0.0 if self.cfg.use_v82_mode else self.cfg.horiz_aero_decay_gain
+        h_aero_gain = 0.45 if self.cfg.use_v82_mode else self.cfg.horiz_aero_decay_gain
         a_ext = np.zeros((self.K_N, 3), dtype=np.float64)
         for k in range(self.K_N):
             s_mid = (k + 0.5) / self.K_N

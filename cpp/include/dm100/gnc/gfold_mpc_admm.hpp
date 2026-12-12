@@ -140,7 +140,7 @@ public:
         const int k_vert = compute_k_vert(z0 - z_deck_ref, req.z_target_m, z_deck_ref);
 
         // Pre-compute exponentially decaying 3D aero drag + terminal ground-effect acceleration
-        const double h_aero_gain = cfg.use_v82_mode ? 0.0 : cfg.horiz_aero_decay_gain;
+        const double h_aero_gain = cfg.use_v82_mode ? 0.45 : cfg.horiz_aero_decay_gain;
         std::array<Vec3, kN> a_ext{};
         for (int k = 0; k < kN; ++k) {
             const double s_mid = (static_cast<double>(k) + 0.5) / static_cast<double>(kN);
@@ -418,8 +418,8 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_base = cfg.use_v82_mode ? 34.0 : cfg.vertical_align_alt_m;
-        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 14.0 : 12.0));
+        const double align_base = cfg.use_v82_mode ? 24.0 : cfg.vertical_align_alt_m;
+        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 12.0 : 12.0));
         if (h0_m <= align_h) {
             return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
         }
@@ -541,7 +541,9 @@ private:
         const double ox = p_targ[0];
         const double oy = p_targ[1];
         const double z_targ_abs = p_targ[2] + req.z_target_m;
-        const double vz_targ_abs = v_targ[2] - std::abs(req.v_touchdown_m_s);
+        const double vz_targ_raw = v_targ[2] - std::abs(req.v_touchdown_m_s);
+        const double vz_targ_abs =
+            cfg.use_v82_mode ? std::min(vz_targ_raw, -0.35) : vz_targ_raw;
 
         // Relative XY frame centered at target pad/deck (p_rel_xy = p - p_targ_xy)
         const Vec3 p0_rel{req.pos0_enu_m[0] - ox, req.pos0_enu_m[1] - oy, req.pos0_enu_m[2]};
@@ -599,10 +601,10 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
-        const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
+        const double base_max_tilt_deg = cfg.use_v82_mode ? 13.0 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
-            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 45.0) / 60.0)
                               : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 65.0) / 70.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
@@ -612,17 +614,17 @@ private:
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
-                ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
+                ? clamp_val((alt_rel - 22.0) / 50.0, 0.0, 1.0)
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
-        const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
+        const double final_tilt_eff = cfg.use_v82_mode ? 2.0 : cfg.final_tilt_deg;
         const double top_tilt_deg =
             std::max((cfg.use_v82_mode ? 2.5 : 3.0) +
                          (eff_max_tilt_deg - (cfg.use_v82_mode ? 2.5 : 3.0)) * alt_frac,
                      emg_floor);
         const double mid_tilt_deg = std::min(
             std::max(
-                cfg.use_v82_mode ? (req.moving_deck ? 4.2 : 3.2)
+                cfg.use_v82_mode ? (req.moving_deck ? 4.5 : 3.4)
                                  : (req.moving_deck ? 4.8 : 3.5),
                 (cfg.use_v82_mode ? 0.80 : 0.85) * emg_floor
             ),
@@ -630,7 +632,9 @@ private:
         );
         const double emg_kv_deg =
             cfg.use_v82_mode
-                ? final_tilt_eff
+                ? ((k_vert == 0 && emg_floor > 3.5 && alt_rel > 16.0)
+                       ? std::max(final_tilt_eff, 0.45 * emg_floor)
+                       : final_tilt_eff)
                 : ((emg_floor > 3.5 && alt_rel > 20.0)
                        ? std::max(final_tilt_eff, 0.55 * emg_floor)
                        : final_tilt_eff);
@@ -653,7 +657,7 @@ private:
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
         // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
-            cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
+            cfg.use_v82_mode ? clamp_val(24.0 + 1.5 * tf, 24.0, 56.0) : cfg.rho_u;
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
@@ -738,8 +742,8 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
-            const double reg_v = relaxed ? 0.012 : 0.0020;
+            const double reg_p = tf2 / (relaxed ? 400.0 : 1'500.0);
+            const double reg_v = relaxed ? 0.010 : 0.0014;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += az0[i] * yxy0[i];
@@ -1060,10 +1064,11 @@ private:
         const bool finite_ok = std::isfinite(z_err) && std::isfinite(vz_err) && std::isfinite(xy_err);
         bool mono_ok = true;
         if (cfg.use_v82_mode) {
-            for (int k = 1; k <= kN; ++k) {
+            // Check interior nodes k = 1..N-1 for zero climb (k = N is checked by vz_err <= vz_tol)
+            for (int k = 1; k < kN; ++k) {
                 const double vz_k = res.vel[static_cast<std::size_t>(k)][2];
                 const double vz_rel_k = vz_k - v_targ[2];
-                if (vz_k > 0.02 || vz_rel_k > -0.20) {
+                if (vz_k > 0.05 || vz_rel_k > 0.02) {
                     mono_ok = false;
                     break;
                 }
