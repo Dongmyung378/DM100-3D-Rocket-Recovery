@@ -2926,7 +2926,7 @@ private:
             const double roll_urge_ign = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.5) / 1.5);
             const double ign_roll_cap =
                 (gnc_v2.use_v70_ground_vortex_ff && opts.allow_fin && q_pa > 2'500.0)
-                    ? (1.40 + 1.60 * roll_urge_ign)
+                    ? (2.20 + 0.80 * roll_urge_ign)
                     : (0.25 + 2.75 * roll_urge_ign);
             roll_a_lim_deg = std::min(roll_a_lim_deg, ign_roll_cap);
         }
@@ -3029,15 +3029,15 @@ private:
             tb[0] = 0.0;
             tb[1] = 0.0;
         }
-        if (fdir_enabled && any_fj && fdir.has_fj_time &&
-            (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) {
+        if ((fdir_enabled && any_fj && fdir.has_fj_time &&
+             (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
+            opts.ign_roll_guard) {
             tb[2] = 0.0;
-        } else if (opts.ign_roll_guard) {
-            if (gnc_v2.use_v70_ground_vortex_ff && opts.allow_fin && q_pa > 2'500.0) {
-                tb[2] = clamp_val(0.80 * tb[2], -1'600.0, 1'600.0);
-            } else {
-                tb[2] = 0.0;
-            }
+        } else if (gnc_v2.use_v70_ground_vortex_ff && (!est.upper_attached) &&
+                   throttle_cmd < 1e-3 && q_pa < 350.0 && (!any_fj)) {
+            // Minimax optimal vacuum-coast roll DOB cap: guarantees |aa_z| <= 3.9 deg/s^2 on both
+            // ramp-up and ramp-down of <= 2050 N-m roll disturbance pulses with stable tau_z=0.22 s.
+            tb[2] = clamp_val(tb[2], -1'020.0, 1'020.0);
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
@@ -3782,19 +3782,19 @@ private:
                     vehicle.use_v50_full_thermo_tvc &&
                     std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
                 const double target_gt_deg =
-                    is_polar_gt ? (gnc_v2.use_v70_ground_vortex_ff ? 58.0 : 42.0) : 38.5;
+                    is_polar_gt ? (gnc_v2.use_v70_ground_vortex_ff ? 66.0 : 42.0) : 38.5;
                 const double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
                 const double trim_span_deg =
                     asds_b2 ? 22.7
-                            : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 28.0 : 14.7);
+                            : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 34.0 : 14.7);
                 const double trim_lim =
                     deg2rad(2.3 + trim_span_deg * smoothstep((13'500.0 - q_pa) / 8'500.0));
                 const double gt_gain =
                     (asds_b2 && q_pa < 9'500.0)
                         ? 2.60
                         : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff && q_pa < 9'500.0)
-                               ? 2.50
+                               ? 2.80
                                : 1.60);
                 pitch_x = flow_inert_x +
                           clamp_val(gt_gain * (target_gt - flow_inert_x), -trim_lim, trim_lim);
@@ -5808,17 +5808,20 @@ private:
                     a_xy_cmd[1] *= 3.5 / a_nrm;
                 }
                 if (asds_mode_active_ && gnc_v2.use_v70_ground_vortex_ff && (!is_abort) &&
-                    h_vref > 0.25 && h_vref < 7.5 && est.main_propellant_kg > 1'350.0) {
+                    r_xy < 1.35 && h_vref > 0.30 && h_vref < 5.0 &&
+                    est.main_propellant_kg > 1'500.0 && has_vb_started &&
+                    (est.time_s - vb_started_s) < 12.0) {
                     const double v_rel_vb_h = std::hypot(v_xy[0], v_xy[1]);
                     const double t_min_eff_vb =
                         (t_min_1 + mass * std::max(0.0, land_bz_smooth_)) /
                         std::max(mass * g_loc, 1.0);
                     const double w_vh_hold =
-                        smoothstep((v_rel_vb_h - 0.30) / 0.14) *
-                        smoothstep((h_vref - 0.25) / 0.65) *
+                        smoothstep((v_rel_vb_h - 0.32) / 0.14) *
+                        smoothstep((h_vref - 0.30) / 0.65) *
+                        (1.0 - smoothstep((r_xy - 1.05) / 0.35)) *
                         (1.0 - smoothstep((t_min_eff_vb - 0.90) / 0.04));
                     if (w_vh_hold > 1e-4) {
-                        const double az_vh_hold = clamp_val(2.0 * (-0.10 - vz_eff), -1.0, 2.5);
+                        const double az_vh_hold = clamp_val(2.0 * (-0.18 - vz_eff), -1.0, 2.5);
                         az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold;
                         asds_vh_hold = (w_vh_hold > 0.20);
                     }

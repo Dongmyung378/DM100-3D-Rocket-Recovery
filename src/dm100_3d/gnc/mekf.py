@@ -1759,7 +1759,6 @@ class CausalEstimator3D:
         res_3 = d_l_dt - tau_model
         asds_eb_idle_dob = False
         land_low_q_dob = False
-        vac_coast_dob = False
         if matched_dob:
             # CDR Rev 3.1 §3.1 locked Matched DOB time constants & bounds
             asds_glide_dob = (
@@ -1769,7 +1768,14 @@ class CausalEstimator3D:
                 and (pkt.fin_extension > 0.5)
             )
             asds_eb_idle_dob = (
-                (self.gnc_v2.use_asds_landing or self.gnc_v2.use_v70_ground_vortex_ff)
+                (
+                    self.gnc_v2.use_asds_landing
+                    or (
+                        self.gnc_v2.use_v70_ground_vortex_ff
+                        and (not pkt.gps_blackout)
+                        and ((int(self.sensor_health_mask) & 0x1F) == 0)
+                    )
+                )
                 and (not pkt.upper_attached)
                 and (0.01 <= pkt.engine_throttle < 0.12)
                 and (pkt.fin_extension > 0.5)
@@ -1787,13 +1793,6 @@ class CausalEstimator3D:
                 and (pkt.engine_throttle >= 0.01)
                 and (float(self.p[2]) < 3_500.0)
                 and (float(ft.dynamic_pressure_pa) > 80.0)
-            )
-            land_hiq_dob = land_low_q_dob and (float(ft.dynamic_pressure_pa) > 2_500.0)
-            vac_coast_dob = (
-                self.gnc_v2.use_v70_ground_vortex_ff
-                and (not pkt.upper_attached)
-                and (pkt.engine_throttle < 0.01)
-                and (float(ft.dynamic_pressure_pa) < 350.0)
             )
             u_q_gl = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 12_000.0) / 3_000.0))
             s_q_gl = u_q_gl * u_q_gl * (3.0 - 2.0 * u_q_gl)
@@ -1846,11 +1845,7 @@ class CausalEstimator3D:
                 if (is_glide_dob or is_eb_idle_dob)
                 else (max(tau_xy, 0.095) if (matched_dob and land_low_q_dob) else max(tau_xy, 0.16))
             )
-            tau_z_m = (
-                0.065
-                if (matched_dob and vac_coast_dob)
-                else (0.055 if (matched_dob and land_hiq_dob) else 0.22)
-            )
+            tau_z_m = 0.22
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
                 float(i_vec[0]) * float(om_b[0]),

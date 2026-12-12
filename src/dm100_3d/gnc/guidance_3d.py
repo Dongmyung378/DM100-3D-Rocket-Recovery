@@ -1521,7 +1521,7 @@ class RtlsController3D:
             # roll authority smoothly if |roll| grows past 1.5 deg.
             roll_urge_ign = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.5) / 1.5)
             ign_roll_cap = (
-                (1.40 + 1.60 * roll_urge_ign)
+                (2.20 + 0.80 * roll_urge_ign)
                 if (self.gnc_v2.use_v70_ground_vortex_ff and allow_fin and q_pa > 2_500.0)
                 else (0.25 + 2.75 * roll_urge_ign)
             )
@@ -1645,13 +1645,16 @@ class RtlsController3D:
             and any(self.fdir.fin_jammed)
             and self.fdir.fin_jam_detected_time_s is not None
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
-        ):
+        ) or ign_roll_guard:
             tb[2] = 0.0
-        elif ign_roll_guard:
-            if self.gnc_v2.use_v70_ground_vortex_ff and allow_fin and q_pa > 2_500.0:
-                tb[2] = max(-1_600.0, min(1_600.0, 0.80 * float(tb[2])))
-            else:
-                tb[2] = 0.0
+        elif (
+            self.gnc_v2.use_v70_ground_vortex_ff
+            and (not est.upper_attached)
+            and throttle_cmd < 1e-3
+            and q_pa < 350.0
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
+        ):
+            tb[2] = max(-1_020.0, min(1_020.0, float(tb[2])))
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -1951,7 +1954,7 @@ class RtlsController3D:
         if (
             (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
             and allow_fin
-            and (not has_fin_jam)
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
             and (not est.upper_attached)
             and q_pa > 6_000.0
             and est.fin_extension > 0.5
@@ -1996,7 +1999,7 @@ class RtlsController3D:
         apply_vac_roll_cap = (
             ((not allow_fin) or q_pa < vac_q_lim_i)
             and (sizing_t <= 1.0 or est.fin_extension < 0.05)
-            and (not has_fin_jam)
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
             and abs(float(bg_tau[2])) < vac_bg_lim_i
         )
         if self.gnc_v2.use_v70_ground_vortex_ff and apply_vac_roll_cap:
@@ -2457,7 +2460,7 @@ class RtlsController3D:
                     and abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 25.0
                 )
                 target_gt_deg = (
-                    (58.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
+                    (66.0 if self.gnc_v2.use_v70_ground_vortex_ff else 42.0)
                     if is_polar_gt
                     else 38.5
                 )
@@ -2466,14 +2469,14 @@ class RtlsController3D:
                 trim_span_deg = (
                     22.7
                     if asds_b2
-                    else (28.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
+                    else (34.0 if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff) else 14.7)
                 )
                 trim_lim = radians(2.3 + trim_span_deg * _smoothstep((13_500.0 - q_pa) / 8_500.0))
                 gt_gain = (
                     2.60
                     if (asds_b2 and q_pa < 9_500.0)
                     else (
-                        2.50
+                        2.80
                         if (is_polar_gt and self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 9_500.0)
                         else 1.60
                     )
@@ -4623,21 +4626,25 @@ class RtlsController3D:
                     self._asds_mode_active
                     and self.gnc_v2.use_v70_ground_vortex_ff
                     and (not is_abort)
-                    and h_vref > 0.25
-                    and h_vref < 7.5
-                    and est.main_propellant_kg > 1_350.0
+                    and r_xy < 1.35
+                    and h_vref > 0.30
+                    and h_vref < 5.0
+                    and est.main_propellant_kg > 1_500.0
+                    and (self._vb_started_s is not None)
+                    and (est.time_s - self._vb_started_s) < 12.0
                 ):
                     v_rel_vb_h = hypot(float(v_xy[0]), float(v_xy[1]))
                     t_min_eff_vb = (t_min_1 + mass * max(0.0, float(self._land_bz_smooth))) / max(
                         mass * g_loc, 1.0
                     )
                     w_vh_hold = (
-                        _smoothstep((v_rel_vb_h - 0.30) / 0.14)
-                        * _smoothstep((h_vref - 0.25) / 0.65)
+                        _smoothstep((v_rel_vb_h - 0.32) / 0.14)
+                        * _smoothstep((h_vref - 0.30) / 0.65)
+                        * (1.0 - _smoothstep((r_xy - 1.05) / 0.35))
                         * (1.0 - _smoothstep((t_min_eff_vb - 0.90) / 0.04))
                     )
                     if w_vh_hold > 1e-4:
-                        az_vh_hold = max(-1.0, min(2.5, 2.0 * (-0.10 - vz_eff)))
+                        az_vh_hold = max(-1.0, min(2.5, 2.0 * (-0.18 - vz_eff)))
                         az_net = (1.0 - w_vh_hold) * az_net + w_vh_hold * az_vh_hold
                         asds_vh_hold = w_vh_hold > 0.20
                 max_tilt = radians(s.landing_divert_max_tilt_deg)
