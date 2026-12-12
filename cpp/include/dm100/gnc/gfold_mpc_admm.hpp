@@ -116,6 +116,8 @@ public:
             (r_xy_ref > 40.0)
                 ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, cfg.use_v82_mode ? 5.5 : 12.0)
                 : 0.0;
+        const double u_dz = clamp_val((dz - 12.0) / 38.0, 0.0, 1.0);
+        const double w_hi_dz = u_dz * u_dz * (3.0 - 2.0 * u_dz);
         double tf_lo = 1.0;
         double tf_hi = 2.0;
         if (cfg.use_v82_mode) {
@@ -123,11 +125,16 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
+            const double k_hi_v82 = (req.z_target_m > 1.0) ? (1.08 + 0.34 * w_hi_dz) : 1.45;
+            const double tf_lat_eff =
+                (req.z_target_m > 1.0) ? (tf_lat_extra * w_hi_dz) : tf_lat_extra;
+            const double tf_span_min =
+                (req.z_target_m > 1.0) ? (0.25 + 0.55 * w_hi_dz) : 0.80;
             tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
             const double tf_hi_phys = std::min(
-                {34.0, 0.98 * t_prop_max, tf_hi_mono, 1.45 * t_kin + tf_lat_extra}
+                {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
             );
-            tf_hi = std::max(tf_lo + 0.8, tf_hi_phys);
+            tf_hi = std::max(tf_lo + tf_span_min, tf_hi_phys);
         } else {
             tf_lo = std::max(
                 1.0, std::max((vz_down - std::abs(req.v_touchdown_m_s)) / a_max_net, 0.80 * t_kin)
@@ -159,7 +166,9 @@ public:
             a_ext[static_cast<std::size_t>(k)] = {ax_e, ay_e, az_e};
         }
 
-        const double t_nom_v82 = clamp_val(1.14 * t_kin, tf_lo, tf_hi);
+        const double k_nom_v82 =
+            (req.z_target_m > 1.0) ? (1.00 + 0.14 * w_hi_dz) : 1.14;
+        const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
         int max_it = 0;
@@ -287,14 +296,17 @@ public:
                 const double dt_el = std::max(0.0, req.time_s - last_valid.plan_start_s);
                 const double tf_pred = last_valid.flight_time_s - dt_el;
                 const double t_tgt_rtls = cfg.use_v82_mode ? t_nom_v82 : t_kin;
-                const double tf_c = clamp_val(0.50 * tf_pred + 0.50 * t_tgt_rtls, tf_lo, tf_hi);
+                const double w_pred_tf = (cfg.use_v82_mode && req.z_target_m > 1.0) ? 0.85 : 0.50;
+                const double tf_c =
+                    clamp_val(w_pred_tf * tf_pred + (1.0 - w_pred_tf) * t_tgt_rtls, tf_lo, tf_hi);
                 try_tf(tf_c, p_zero, v_zero, n_up, 0.0);
                 // 1 fast refinement neighbor or fallback bracket
                 if (best.feasible) {
+                    const double dt_nbr_v82 = (req.z_target_m > 1.0) ? (0.75 * w_hi_dz) : 0.75;
                     const double tf_nbr =
                         cfg.use_v82_mode
-                            ? ((best.term_pos_err_m > 0.8)
-                                   ? clamp_val(tf_c + 0.75, tf_lo, tf_hi)
+                            ? ((best.term_pos_err_m > 0.8 && dt_nbr_v82 > 0.15)
+                                   ? clamp_val(tf_c + dt_nbr_v82, tf_lo, tf_hi)
                                    : t_nom_v82)
                             : ((best.term_pos_err_m > 1.0)
                                    ? clamp_val(tf_c + 0.80, tf_lo, tf_hi)

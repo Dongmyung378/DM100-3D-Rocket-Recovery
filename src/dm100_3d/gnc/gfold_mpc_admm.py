@@ -782,14 +782,19 @@ class OnlineGfoldMpcAdmm3D:
             if r_xy_ref > 40.0
             else 0.0
         )
+        u_dz = _clamp((dz - 12.0) / 38.0, 0.0, 1.0)
+        w_hi_dz = u_dz * u_dz * (3.0 - 2.0 * u_dz)
         if self.cfg.use_v82_mode:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
+            k_hi_v82 = (1.08 + 0.34 * w_hi_dz) if z_target_m > 1.0 else 1.45
+            tf_lat_eff = (tf_lat_extra * w_hi_dz) if z_target_m > 1.0 else tf_lat_extra
+            tf_span_min = (0.25 + 0.55 * w_hi_dz) if z_target_m > 1.0 else 0.80
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin))
             tf_hi = max(
-                tf_lo + 0.8,
-                min(34.0, 0.98 * t_prop_max, tf_hi_mono, 1.45 * t_kin + tf_lat_extra),
+                tf_lo + tf_span_min,
+                min(34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff),
             )
         else:
             tf_lo = max(1.0, max((vz_down - abs(v_touchdown_m_s)) / a_max_net, 0.80 * t_kin))
@@ -811,7 +816,8 @@ class OnlineGfoldMpcAdmm3D:
                 az_e += w_ge * ground_effect_coeff * (t_min_n / m0) * exp(-max(h_est, 0.0) / 3.744)
             a_ext[k, 2] = az_e
 
-        t_nom_v82 = _clamp(1.14 * t_kin, tf_lo, tf_hi)
+        k_nom_v82 = (1.00 + 0.14 * w_hi_dz) if z_target_m > 1.0 else 1.14
+        t_nom_v82 = _clamp(k_nom_v82 * t_kin, tf_lo, tf_hi)
         best: GfoldAdmmSolution | None = None
         best_lam_u: NDArray[np.float64] | None = None
         best_rho_u = 22.0
@@ -913,11 +919,17 @@ class OnlineGfoldMpcAdmm3D:
             dt_el = max(0.0, time_s - self.last_valid_solution.plan_start_s)
             tf_pred = self.last_valid_solution.flight_time_s - dt_el
             t_tgt_rtls = t_nom_v82 if self.cfg.use_v82_mode else t_kin
-            tf_c = _clamp(0.50 * tf_pred + 0.50 * t_tgt_rtls, tf_lo, tf_hi)
+            w_pred_tf = 0.85 if (self.cfg.use_v82_mode and z_target_m > 1.0) else 0.50
+            tf_c = _clamp(w_pred_tf * tf_pred + (1.0 - w_pred_tf) * t_tgt_rtls, tf_lo, tf_hi)
             _try(tf_c, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             if best is not None:
                 if self.cfg.use_v82_mode:
-                    tf_nbr = _clamp(tf_c + 0.75, tf_lo, tf_hi) if best_xy_err > 0.8 else t_nom_v82
+                    dt_nbr_v82 = (0.75 * w_hi_dz) if z_target_m > 1.0 else 0.75
+                    tf_nbr = (
+                        _clamp(tf_c + dt_nbr_v82, tf_lo, tf_hi)
+                        if (best_xy_err > 0.8 and dt_nbr_v82 > 0.15)
+                        else t_nom_v82
+                    )
                 else:
                     tf_nbr = (
                         _clamp(tf_c + 0.80, tf_lo, tf_hi)

@@ -5380,16 +5380,21 @@ private:
                 double tau_lead_mpc =
                     (gnc_v2.use_structural_filter ? 2.15 : 0.55) *
                     clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0);
-                const double z_tgt_v82 = (h_vref > 24.0) ? 14.0 : std::max(2.0, h_vref - 10.0);
-                const double a_min_z_v82 = std::max(0.25, t_min_1 / mass - g_loc + 0.45);
-                const double v_pmax_v82 = std::sqrt(std::max(
-                    v_td * v_td,
-                    vz_down * vz_down - 2.0 * a_min_z_v82 * std::max(h_vref - z_tgt_v82, 0.0)
-                ));
+                const double z_tgt_v82 = 14.0;
+                const double a_min_z_v82 = t_min_1 / mass - g_loc;
+                const double v_raw_v82 = std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82);
+                const double v_pmax_v82 =
+                    (a_min_z_v82 > 0.0)
+                        ? std::sqrt(std::max(
+                              v_td * v_td,
+                              vz_down * vz_down -
+                                  2.0 * (a_min_z_v82 + 0.35) * std::max(h_vref - z_tgt_v82, 0.0)
+                          ))
+                        : v_raw_v82;
                 const double v_tgt_v82 = std::min({
-                    std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * z_tgt_v82),
+                    v_raw_v82,
                     v_pmax_v82,
-                    std::max(2.5, vz_down + 1.0),
+                    std::max(2.5, vz_down + 1.5),
                 });
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double t_go_lead_v82 =
@@ -5422,8 +5427,9 @@ private:
                 );
                 double mpc_min_h = 22.0;
                 if (gnc_v2.use_v82_zerohover_glide) {
-                    // v8.2: Continuous 5 Hz Bellman ADMM MPC down to h = 14.0 m soft-flare handoff
-                    mpc_min_h = 14.0;
+                    // v8.2: Replan 5 Hz Bellman ADMM down to h = 22.0 m targeting z_tgt = 14.0 m;
+                    // between 22.0 m and 14.0 m smoothly track the converged spline into vertical_body!
+                    mpc_min_h = 22.0;
                     if (h_vref <= 14.0) {
                         mpc_terminal_latched_ = true;
                     }
@@ -5543,8 +5549,12 @@ private:
                             2.0 * z_tgt_mpc / (std::max(v_tgt_mpc, 0.5) + v_td);
                         if (gnc_v2.use_v82_zerohover_glide) {
                             const double sync_sc =
-                                smoothstep((h_vref - 18.0) / 55.0) *
+                                smoothstep((h_vref - 35.0) / 65.0) *
                                 (1.0 - 0.20 * smoothstep((h_vref - 350.0) / 100.0));
+                            const double k_nom_asds =
+                                (z_tgt_mpc > 1.0)
+                                    ? (1.00 + 0.14 * smoothstep((h_vref - z_tgt_mpc - 12.0) / 38.0))
+                                    : 1.14;
                             constexpr std::array<double, 9> kOffsetsV82 = {
                                 -2.5, -1.75, -1.0, -0.5, 0.0, 0.5, 1.25, 2.25, 3.5
                             };
@@ -5552,8 +5562,9 @@ private:
                             req.n_deck_probes = 9;
                             req.wave_sync_weight = gnc_v2.asds_wave_sync_weight * sync_sc;
                             for (std::size_t pi = 0; pi < 9; ++pi) {
-                                const double tf_c =
-                                    std::max(1.0, 1.14 * t_kin_m + sync_sc * kOffsetsV82[pi]);
+                                const double tf_c = std::max(
+                                    1.0, k_nom_asds * t_kin_m + sync_sc * kOffsetsV82[pi]
+                                );
                                 const DeckPredictionCpp pr_c =
                                     wave_predictor_.predict(est.time_s + tf_c + t_vb_est);
                                 req.probe_tfs_s[pi] = tf_c;
