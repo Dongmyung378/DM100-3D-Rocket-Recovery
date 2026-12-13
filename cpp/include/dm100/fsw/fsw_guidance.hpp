@@ -1918,8 +1918,8 @@ public:
                           )
                         : 0.0;
                 const double pt_off_asds_v82 =
-                    480.0 - 180.0 * smoothstep((iip_err_pre_v82 - 220.0) / 160.0) *
-                                smoothstep((5'500.0 - h) / 1'000.0);
+                    520.0 - 200.0 * smoothstep((iip_err_pre_v82 - 240.0) / 160.0) *
+                                smoothstep((6'000.0 - h) / 1'000.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -1985,13 +1985,13 @@ public:
                             : 0.0;
                     const double w_big_div_v82 =
                         asds_mode_active_
-                            ? (smoothstep((iip_err_v82 - 220.0) / 160.0) * (1.0 - w_sup) *
-                               smoothstep((5'500.0 - h) / 1'000.0) *
+                            ? (smoothstep((iip_err_v82 - 260.0) / 160.0) * (1.0 - w_sup) *
+                               smoothstep((9'500.0 - h) / 1'200.0) *
                                (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (94.0 - 4.0 * smoothstep((q_pa - 8'500.0) / 1'500.0) +
+                            ? (91.5 - 1.5 * smoothstep((q_pa - 8'500.0) / 1'500.0) +
                                14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
@@ -2360,13 +2360,13 @@ public:
                     );
                     const double lo_h_sh_v82 =
                         asds_mode_active_
-                            ? (0.24 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
+                            ? (0.30 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
                                smoothstep((q_pa - 9'000.0) / 1'800.0))
                             : 0.0;
                     gl_acc_lim =
-                        std::max(0.34, gl_acc_lim - q_sh_v82 - 0.50 * lo_h_sh_v82);
+                        std::max(0.32, gl_acc_lim - q_sh_v82 - 0.55 * lo_h_sh_v82);
                     gl_acc_guard =
-                        std::max(0.50, gl_acc_guard - q_sh_v82 - lo_h_sh_v82);
+                        std::max(0.46, gl_acc_guard - q_sh_v82 - lo_h_sh_v82);
                 }
                 if (gnc_v2.use_v65_smooth_gnc && (!has_fj_gl) && est.engine_throttle > 0.005) {
                     gl_acc_lim = std::min(gl_acc_lim, 0.90);
@@ -5903,7 +5903,7 @@ private:
                 }
                 const double k_mid_deg =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? (1.45 + 0.70 * smoothstep((r_xy - 1.4) / 1.4))
+                        ? (1.55 + 0.85 * smoothstep((r_xy - 1.2) / 1.4))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
                     -deg2rad(k_mid_deg) * p_stop_xy[0] * vb_mid_env,
@@ -6840,12 +6840,14 @@ private:
                 if (gnc_v2.use_block2_margin_hardening) {
                     land_rate_lim = 2.8 + 3.2 * smoothstep((h_vref - 2.00) / 4.50);
                     has_land_fb_rate_lim = true;
+                    const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.20 : 0.32;
+                    const double v_fb_h0 = gnc_v2.use_v82_zerohover_glide ? 0.25 : 0.10;
                     land_fb_rate_lim =
                         vehicle.use_v50_full_thermo_tvc
                             ? (0.05 + 3.95 * smoothstep((h_vref - 1.35) / 3.80) +
-                               0.32 *
+                               v_fb_gain *
                                    smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) - 0.16) / 0.18) *
-                                   smoothstep((h_vref - 0.10) / 0.45))
+                                   smoothstep((h_vref - v_fb_h0) / 0.50))
                             : (0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50));
                     if (vehicle.use_v50_full_thermo_tvc) {
                         const double zdn_now =

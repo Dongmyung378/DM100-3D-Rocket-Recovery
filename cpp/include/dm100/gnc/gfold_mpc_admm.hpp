@@ -660,7 +660,7 @@ private:
                 : 0.0;
         const double u_v_emg_asds =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((v_xy_0 - 3.2) / 2.2) * smoothstep((alt_rel - 16.0) / 14.0))
+                ? (smoothstep((v_xy_0 - 3.0) / 2.0) * smoothstep((alt_rel - 13.0) / 11.0))
                 : 0.0;
         const double th_kv_v82 =
             (cfg.use_v82_mode && req.moving_deck)
@@ -714,8 +714,8 @@ private:
                 ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
-        const double cp_corr_gain = 10'000.0;
-        const double cv_corr_gain = req.moving_deck ? 140.0 : 150.0;
+        const double cp_corr_gain = req.moving_deck ? 2'000.0 : 10'000.0;
+        const double cv_corr_gain = req.moving_deck ? 200.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
