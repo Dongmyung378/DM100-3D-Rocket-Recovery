@@ -4539,7 +4539,7 @@ class RtlsController3D:
                                 )
                             )
                             p_sc = (p_cap_mid / r_xy) if (r_xy > p_cap_mid and r_xy > 1e-6) else 1.0
-                            k_v_stop = 2.15 if self.gnc_v2.use_v82_zerohover_glide else 4.20
+                            k_v_stop = 3.20 if self.gnc_v2.use_v82_zerohover_glide else 4.20
                             p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
                         else:
                             p_cap_mid = (
@@ -4664,7 +4664,11 @@ class RtlsController3D:
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
                     h_vin_lo = (
-                        (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
+                        (
+                            (5.5 - 1.5 * _smoothstep((r_xy - 2.0) / 1.5))
+                            if self._asds_mode_active
+                            else (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
+                        )
                         if self.gnc_v2.use_v82_zerohover_glide
                         else 1.5
                     )
@@ -5150,10 +5154,17 @@ class RtlsController3D:
             # Track attitude-lead state + exact 50 Hz crosswind/bias decoupling (zero wind drift!)
             p_err_xy = p_ref[0:2] - np.array([p_lead_mpc[0], p_lead_mpc[1]], dtype=np.float64)
             v_err_xy = v_ref[0:2] - np.array([v_lead_mpc[0], v_lead_mpc[1]], dtype=np.float64)
-            kp_mpc_xy = 0.35 + (
-                0.65 * _smoothstep((r_xy_now - 1.5) / 2.0)
-                if self.gnc_v2.use_v82_zerohover_glide
-                else 0.0
+            kp_mpc_xy = (
+                0.42 + 0.78 * _smoothstep((r_xy_now - 1.2) / 1.8)
+                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                else (
+                    0.35
+                    + (
+                        0.65 * _smoothstep((r_xy_now - 1.5) / 2.0)
+                        if self.gnc_v2.use_v82_zerohover_glide
+                        else 0.0
+                    )
+                )
             )
             a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
@@ -5836,7 +5847,7 @@ class RtlsController3D:
                     )
                 )
                 ig_q_base = (
-                    (0.25 if self._asds_mode_active else 0.55)
+                    (0.14 if self._asds_mode_active else 0.55)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55)
                 )
@@ -7156,7 +7167,11 @@ class RtlsController3D:
                 non_east_eb = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
-                    asds_eb_bias = 165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
+                    asds_eb_bias = (
+                        (75.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
+                        if self.vehicle.use_v50_full_thermo_tvc
+                        else 0.0
+                    )
                     err_xy = np.array(
                         [
                             self.cached_iip_xy_m[0] - (self._asds_target_xy[0] + asds_eb_bias),
@@ -7556,7 +7571,7 @@ class RtlsController3D:
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_800.0))
+                        * (1.0 - _smoothstep((q_pa - 10_500.0) / 1_400.0))
                         * _smoothstep((h - 2_600.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
@@ -7575,7 +7590,7 @@ class RtlsController3D:
                     w_sub_hi_v82 = (
                         _smoothstep((h - 3_000.0) / 1_200.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_400.0))
+                        * (1.0 - _smoothstep((q_pa - 10_600.0) / 1_400.0))
                         * r_safe_v82
                         if self._asds_mode_active
                         else 0.0
@@ -8048,6 +8063,16 @@ class RtlsController3D:
                     rcs_deadband_nm=rcs_db_gl,
                     accel_guard_deg_s2=gl_acc_guard,
                     use_xy_torque_bias=True,
+                    roll_accel_limit_deg_s2=(
+                        1.05 + 1.65 * _smoothstep((roll_err_gl - 1.4) / 1.0)
+                        if (
+                            self.gnc_v2.use_v82_zerohover_glide
+                            and self._asds_mode_active
+                            and (not has_fj_gl)
+                            and q_pa > 7_500.0
+                        )
+                        else None
+                    ),
                 )
                 cmd = ActuatorCommand3D(
                     throttle_cmd=0.0,
