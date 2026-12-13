@@ -4556,7 +4556,18 @@ class RtlsController3D:
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 4.20
                             )
-                            p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
+                            v_stop_eff = v_xy
+                            if self.gnc_v2.use_v82_zerohover_glide:
+                                wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
+                                tau_ps_ld = 0.78 * _smoothstep((h_vref - 0.50) / 1.35)
+                                v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
+                                    [
+                                        tilt_x - float(self._vb_wind_trim_xy[0]) * wt_ps_tp,
+                                        tilt_y - float(self._vb_wind_trim_xy[1]) * wt_ps_tp,
+                                    ],
+                                    dtype=np.float64,
+                                )
+                            p_stop_xy = p_xy * p_sc + k_v_stop * v_stop_eff
                         else:
                             p_cap_mid = (
                                 (
@@ -4701,7 +4712,7 @@ class RtlsController3D:
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     if self._asds_mode_active and self.gnc_v2.use_v82_zerohover_glide:
                         wt_lead_taper = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                        tau_vb_lead = 0.55 * _smoothstep((h_vref - 0.45) / 1.25)
+                        tau_vb_lead = 1.05 * _smoothstep((h_vref - 0.50) / 1.35)
                         v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                             [
                                 tilt_x - float(self._vb_wind_trim_xy[0]) * wt_lead_taper,
@@ -4723,9 +4734,13 @@ class RtlsController3D:
                     )
                     k_v_brk_deg = (
                         (
-                            (4.20 + 2.50 * w_v_hi)
-                            if self.gnc_v2.use_v70_ground_vortex_ff
-                            else (3.20 + 2.05 * w_v_hi)
+                            (4.20 + 3.10 * w_v_hi)
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else (
+                                (4.20 + 2.50 * w_v_hi)
+                                if self.gnc_v2.use_v70_ground_vortex_ff
+                                else (3.20 + 2.05 * w_v_hi)
+                            )
                         )
                         if self._asds_mode_active
                         else (
@@ -4737,9 +4752,13 @@ class RtlsController3D:
                     th_v_brake_v5 = -radians(k_v_brk_deg) * v_err_v5 * w_v_brk
                     vb_brk_base = (
                         (
-                            (2.45 + 1.35 * w_v_hi)
-                            if self.gnc_v2.use_v70_ground_vortex_ff
-                            else (1.95 + 1.15 * w_v_hi)
+                            (2.85 + 2.40 * w_v_hi)
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else (
+                                (2.45 + 1.35 * w_v_hi)
+                                if self.gnc_v2.use_v70_ground_vortex_ff
+                                else (1.95 + 1.15 * w_v_hi)
+                            )
                         )
                         if self._asds_mode_active
                         else (
@@ -5825,6 +5844,18 @@ class RtlsController3D:
                                 * _smoothstep((rel_tl_now - 2.75) / 0.75)
                                 * _smoothstep((h_vref - 1.15) / 1.15)
                             )
+                    if self.gnc_v2.use_v82_zerohover_glide and h_vref > 0.65:
+                        wt_rec_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
+                        ax_rec = a_t_sm * (tilt_x - float(self._vb_wind_trim_xy[0]) * wt_rec_tp)
+                        ay_rec = a_t_sm * (tilt_y - float(self._vb_wind_trim_xy[1]) * wt_rec_tp)
+                        v_dot_a = float(v_rel_xy[0]) * ax_rec + float(v_rel_xy[1]) * ay_rec
+                        v_rel_r = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
+                        land_fb_rate_lim += (
+                            1.25
+                            * _smoothstep((v_dot_a - 0.04) / 0.14)
+                            * _smoothstep((v_rel_r - 0.25) / 0.18)
+                            * _smoothstep((h_vref - 0.65) / 0.70)
+                        )
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
                     land_fb_rate_lim = 0.05 + 3.95 * _smoothstep((h_vref - 2.00) / 4.50)
