@@ -6427,24 +6427,9 @@ private:
                 0.35 + (gnc_v2.use_v82_zerohover_glide
                             ? (0.65 * smoothstep((r_xy_now - 1.5) / 2.0))
                             : 0.0);
-            Vec2 a_ff_mpc_xy{0.0, 0.0};
-            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && h_vref > 22.0) {
-                const double w_ff_h = smoothstep((h_vref - 22.0) / 28.0);
-                const MpcRefSample mpc_ff = sample_mpc_reference(est.time_s, 1.50);
-                if (mpc_ff.valid) {
-                    double ffx = 0.85 * w_ff_h * (mpc_ff.a_ref[0] - mpc_ref.a_ref[0]);
-                    double ffy = 0.85 * w_ff_h * (mpc_ff.a_ref[1] - mpc_ref.a_ref[1]);
-                    const double ff_n = std::hypot(ffx, ffy);
-                    if (ff_n > 2.2 && ff_n > 1e-9) {
-                        ffx *= 2.2 / ff_n;
-                        ffy *= 2.2 / ff_n;
-                    }
-                    a_ff_mpc_xy = {ffx, ffy};
-                }
-            }
             const Vec2 a_xy_mpc{
-                mpc_ref.a_ref[0] + a_ff_mpc_xy[0] + kp_mpc_xy * p_err_xy[0] + 1.30 * v_err_xy[0],
-                mpc_ref.a_ref[1] + a_ff_mpc_xy[1] + kp_mpc_xy * p_err_xy[1] + 1.30 * v_err_xy[1],
+                mpc_ref.a_ref[0] + kp_mpc_xy * p_err_xy[0] + 1.30 * v_err_xy[0],
+                mpc_ref.a_ref[1] + kp_mpc_xy * p_err_xy[1] + 1.30 * v_err_xy[1],
             };
             f_xy_req = {
                 mass * (a_xy_mpc[0] - land_bxy_smooth_[0] - a_cor[0]) - aero_f[0],

@@ -5155,25 +5155,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 0.0
             )
-            a_ff_mpc_xy = np.zeros(2, dtype=np.float64)
-            if (
-                self.gnc_v2.use_v82_zerohover_glide
-                and self._asds_mode_active
-                and h_vref > 22.0
-                and self.online_mpc is not None
-            ):
-                w_ff_h = _smoothstep((h_vref - 22.0) / 28.0)
-                mpc_ff = self.online_mpc.sample_reference(est.time_s, extra_lead_s=1.50)
-                if mpc_ff is not None:
-                    ffx = 0.85 * w_ff_h * (float(mpc_ff[2][0]) - float(a_ref[0]))
-                    ffy = 0.85 * w_ff_h * (float(mpc_ff[2][1]) - float(a_ref[1]))
-                    ff_n = hypot(ffx, ffy)
-                    if ff_n > 2.2 and ff_n > 1e-9:
-                        ffx *= 2.2 / ff_n
-                        ffy *= 2.2 / ff_n
-                    a_ff_mpc_xy[0] = ffx
-                    a_ff_mpc_xy[1] = ffy
-            a_xy_mpc = a_ref[0:2] + a_ff_mpc_xy + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
+            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
