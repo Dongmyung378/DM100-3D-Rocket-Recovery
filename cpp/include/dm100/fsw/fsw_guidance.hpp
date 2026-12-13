@@ -1910,10 +1910,19 @@ public:
                     gnc_v2.use_v82_zerohover_glide ? 0.33
                                                    : (vehicle.use_v50_full_thermo_tvc ? 0.34 : 0.28)
                 );
+                const double iip_err_pre_v82 =
+                    (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                        ? std::hypot(
+                              cached_iip_xy_m[0] - asds_target_xy_[0],
+                              cached_iip_xy_m[1] - asds_target_xy_[1]
+                          )
+                        : 0.0;
+                const double pt_off_asds_v82 =
+                    480.0 - 180.0 * smoothstep((iip_err_pre_v82 - 200.0) / 160.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
-                               ? smoothstep((h - (h_ignite + 480.0)) / 520.0)
+                               ? smoothstep((h - (h_ignite + pt_off_asds_v82)) / 520.0)
                                : smoothstep((h - (h_ignite + 280.0)) / 420.0))
                         : (asds_mode_active_
                                ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
@@ -1969,24 +1978,25 @@ public:
                             : 0.0;
                     const double w_div_v82 =
                         asds_mode_active_
-                            ? (smoothstep((iip_err_v82 - 180.0) / 180.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) *
-                               smoothstep((h - 2'200.0) / 1'200.0) * r_safe_v82)
+                            ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
+                               (1.0 - smoothstep((q_pa - 11'800.0) / 1'800.0)) *
+                               smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
+                            : 0.0;
+                    const double w_big_div_v82 =
+                        asds_mode_active_
+                            ? (smoothstep((iip_err_v82 - 200.0) / 160.0) * (1.0 - w_sup) *
+                               (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (90.0 + 22.0 * w_div_v82 -
+                            ? (90.0 + 14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
-                    const double w_lo_div_v82 =
-                        asds_mode_active_
-                            ? (smoothstep((iip_err_v82 - 140.0) / 100.0) * r_safe_v82)
-                            : 0.0;
                     const double alpha_low_v82 =
                         asds_mode_active_
-                            ? ((4.4 + 2.8 * w_lo_div_v82) +
-                               (6.6 - 2.8 * w_lo_div_v82) * smoothstep((h - 2'400.0) / 1'400.0))
+                            ? (5.8 + 5.2 * smoothstep((h - 2'200.0) / 1'400.0) +
+                               2.5 * w_big_div_v82)
                             : 15.0;
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -2339,16 +2349,18 @@ public:
                     const double roll_ok_v82 =
                         1.0 - smoothstep((roll_err_gl - (asds_mode_active_ ? 1.8 : 1.0)) /
                                          (asds_mode_active_ ? 1.0 : 0.8));
-                    const double q_sh_v82 =
-                        roll_ok_v82 *
-                        (0.40 * smoothstep((q_pa - 6'500.0) / 3'000.0) +
-                         (asds_mode_active_
-                              ? (0.38 * smoothstep((q_pa - 9'200.0) / 2'800.0))
-                              : (0.30 * smoothstep((q_pa - 10'500.0) / 3'500.0))));
-                    gl_acc_lim =
-                        std::max(asds_mode_active_ ? 0.34 : 0.38, gl_acc_lim - q_sh_v82);
+                    const double q_sh_v82 = roll_ok_v82 * (
+                        0.40 * smoothstep((q_pa - 6'500.0) / 3'000.0) +
+                        0.30 * smoothstep((q_pa - 10'500.0) / 3'500.0)
+                    );
+                    const double lo_h_sh_v82 =
+                        asds_mode_active_
+                            ? (0.14 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
+                               smoothstep((q_pa - 9'000.0) / 1'800.0))
+                            : 0.0;
+                    gl_acc_lim = std::max(0.38, gl_acc_lim - q_sh_v82);
                     gl_acc_guard =
-                        std::max(asds_mode_active_ ? 0.54 : 0.64, gl_acc_guard - q_sh_v82);
+                        std::max(0.56, gl_acc_guard - q_sh_v82 - lo_h_sh_v82);
                 }
                 if (gnc_v2.use_v65_smooth_gnc && (!has_fj_gl) && est.engine_throttle > 0.005) {
                     gl_acc_lim = std::min(gl_acc_lim, 0.90);
@@ -5858,8 +5870,8 @@ private:
                                    : 1.50);
                     const double h_mid_env =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (asds_mode_active_ ? smoothstep((h_vref - 2.0) / 3.0)
-                                                 : smoothstep((h_vref - 4.8) / 3.6))
+                            ? (asds_mode_active_ ? smoothstep((h_vref - 2.6) / 3.2)
+                                                 : smoothstep((h_vref - 4.2) / 3.8))
                             : (vehicle.use_v50_full_thermo_tvc
                                    ? smoothstep((h_vref - 1.6) / 3.2)
                                    : (gnc_v2.use_block2_margin_hardening
@@ -6103,9 +6115,7 @@ private:
                             : (0.10 + 0.65 * ax_lim_rcs * std::max(t_rem - 0.35, 0.0));
                     const double v_deck_cap =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (asds_mode_active_
-                                   ? (0.05 + 3.2 * smoothstep((h_vref - 1.2) / 2.2))
-                                   : (0.05 + 3.2 * smoothstep((h_vref - 1.8) / 2.4)))
+                            ? (0.05 + 3.2 * smoothstep((h_vref - 1.8) / 2.4))
                             : (0.08 + 3.2 * smoothstep((h_vref - 0.5) / 1.8));
                     closing = std::min({
                         0.65 * r_xy,
@@ -6427,7 +6437,7 @@ private:
                 );
                 const double w_wt_h =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? smoothstep((h_vref - 10.0) / 12.0)
+                        ? smoothstep((h_vref - 12.0) / 14.0)
                         : smoothstep((h_vref - 16.0) / 18.0);
                 const double theta_wind_trim =
                     std::min(deg2rad(6.5), std::atan2(f_wind_lat, std::max(fz_req, 1.0))) * w_wt_h;
@@ -6826,7 +6836,7 @@ private:
                     land_fb_rate_lim =
                         vehicle.use_v50_full_thermo_tvc
                             ? ((gnc_v2.use_v82_zerohover_glide
-                                    ? (0.05 + 4.95 * smoothstep((h_vref - 1.05) / 2.60))
+                                    ? (0.05 + 4.45 * smoothstep((h_vref - 1.35) / 2.40))
                                     : (0.05 + 3.95 * smoothstep((h_vref - 1.35) / 3.80))) +
                                0.32 *
                                    smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) - 0.16) / 0.18) *
@@ -6855,7 +6865,7 @@ private:
             } else if (gnc_v2.use_structural_filter) {
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (0.06 + 5.94 * smoothstep((h_vref - 0.55) / 3.00))
+                        ? (0.06 + 5.94 * smoothstep((h_vref - 0.90) / 2.40))
                         : (0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50));
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double tl_rtls_vb = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
