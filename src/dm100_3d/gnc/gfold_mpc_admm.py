@@ -270,9 +270,11 @@ class OnlineGfoldMpcAdmm3D:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         )
         alt_rel = float(pos0[2]) - oz_d
-        base_max_tilt_deg = self.cfg.max_tilt_deg
-        eff_max_tilt_deg = base_max_tilt_deg + 2.5 * _smoothstep(
-            (max(r_xy_0, r_stop_0) - 60.0) / 65.0
+        base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
+        eff_max_tilt_deg = base_max_tilt_deg + (
+            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            if self.cfg.use_v82_mode
+            else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
@@ -321,8 +323,8 @@ class OnlineGfoldMpcAdmm3D:
             theta_lim[k] = radians(th_deg)
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
-        w_du_eff = 0.45 if self.cfg.use_v82_mode else self.cfg.w_du
-        w_lat_eff = 0.25 if self.cfg.use_v82_mode else self.cfg.w_lat_u
+        w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
         tf2 = max(tf * tf, 1.0)

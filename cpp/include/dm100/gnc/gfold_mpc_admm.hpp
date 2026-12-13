@@ -614,9 +614,11 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
-        const double base_max_tilt_deg = cfg.max_tilt_deg;
+        const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
-            base_max_tilt_deg + 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0);
+            base_max_tilt_deg +
+            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+                              : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double emg_floor =
@@ -667,8 +669,8 @@ private:
         // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
-        const double w_du_eff = cfg.use_v82_mode ? 0.45 : cfg.w_du;
-        const double w_lat_eff = cfg.use_v82_mode ? 0.25 : cfg.w_lat_u;
+        const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
+        const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
         const double tf2 = std::max(tf * tf, 1.0);
