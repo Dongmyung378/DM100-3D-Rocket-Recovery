@@ -429,7 +429,7 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_base = cfg.use_v82_mode ? 34.0 : cfg.vertical_align_alt_m;
+        const double align_base = cfg.use_v82_mode ? 16.0 : cfg.vertical_align_alt_m;
         const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 14.0 : 12.0));
         if (h0_m <= align_h) {
             return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
@@ -441,6 +441,10 @@ private:
                     return std::clamp(k, 1, kN - 2);
                 }
             }
+        }
+        if (cfg.use_v82_mode && h0_m > align_h) {
+            const double frac_kv = 1.0 - std::sqrt(align_h / std::max(h0_m, align_h));
+            return std::clamp(static_cast<int>(std::llround(frac_kv * kN)), 1, kN - 2);
         }
         return std::clamp(static_cast<int>(std::llround(0.75 * kN)), 1, kN - 2);
     }
@@ -650,14 +654,19 @@ private:
                        ? std::max(final_tilt_eff, 0.55 * emg_floor)
                        : final_tilt_eff);
 
+        const double r_trk_asds = std::hypot(
+            p0_rel[0] + 1.45 * (v0[0] - v_targ[0]), p0_rel[1] + 1.45 * (v0[1] - v_targ[1])
+        );
         const double u_asds_trk =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((r_stop_0 - 0.85) / 2.40) *
+                ? (smoothstep((r_trk_asds - 0.85) / 2.40) *
                    smoothstep((alt_rel - 14.0) / 14.0))
                 : 0.0;
         const double th_kv_v82 =
             (cfg.use_v82_mode && req.moving_deck) ? (final_tilt_eff + 3.4 * u_asds_trk)
                                                   : final_tilt_eff;
+        const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
+        const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -675,8 +684,8 @@ private:
                     th_deg = (k < kN) ? emg_kv_deg : final_tilt_eff;
                 }
             } else {
-                th_deg = mid_tilt_deg +
-                         (top_tilt_deg - mid_tilt_deg) *
+                th_deg = mid_tilt_eff +
+                         (top_tilt_eff - mid_tilt_eff) *
                              std::pow(
                                  static_cast<double>(k_vert - k) /
                                      static_cast<double>(std::max(k_vert, 1)),

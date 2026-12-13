@@ -186,7 +186,7 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_base = 34.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_base = 16.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
         align_h = max(align_base, z_target_m + (14.0 if self.cfg.use_v82_mode else 12.0))
         if h0_m <= align_h:
             return 0 if z_target_m <= 1.0 else max(1, n - 2)
@@ -195,6 +195,9 @@ class OnlineGfoldMpcAdmm3D:
             for k in range(1, n):
                 if (sol.pos_enu_m[k][2] - z_deck_ref_m) <= align_h:
                     return max(1, min(n - 2, k))
+        if self.cfg.use_v82_mode and h0_m > align_h:
+            frac_kv = 1.0 - sqrt(align_h / max(h0_m, align_h))
+            return max(1, min(n - 2, int(round(frac_kv * n))))
         return max(1, min(n - 2, int(round(0.75 * n))))
 
     def _solve_fixed_tf(
@@ -313,8 +316,12 @@ class OnlineGfoldMpcAdmm3D:
                 else final_tilt_eff
             )
         )
+        r_trk_asds = hypot(
+            float(p0_rel[0]) + 1.45 * (float(v0[0]) - float(v_targ[0])),
+            float(p0_rel[1]) + 1.45 * (float(v0[1]) - float(v_targ[1])),
+        )
         u_asds_trk = (
-            _smoothstep((r_stop_0 - 0.85) / 2.40) * _smoothstep((alt_rel - 14.0) / 14.0)
+            _smoothstep((r_trk_asds - 0.85) / 2.40) * _smoothstep((alt_rel - 14.0) / 14.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -323,6 +330,8 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else final_tilt_eff
         )
+        top_tilt_eff = max(top_tilt_deg, th_kv_v82)
+        mid_tilt_eff = min(max(mid_tilt_deg, th_kv_v82), top_tilt_eff)
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
@@ -337,7 +346,7 @@ class OnlineGfoldMpcAdmm3D:
                     th_deg = emg_kv_deg if k < n else final_tilt_eff
             else:
                 frac_rem = (k_vert - k) / max(k_vert, 1)
-                th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
+                th_deg = mid_tilt_eff + (top_tilt_eff - mid_tilt_eff) * (frac_rem**0.75)
             theta_lim[k] = radians(th_deg)
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
