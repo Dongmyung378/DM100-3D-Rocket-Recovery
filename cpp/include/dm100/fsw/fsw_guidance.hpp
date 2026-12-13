@@ -1947,14 +1947,14 @@ public:
                     const double alpha_sub_base = asds_mode_active_ ? 13.5 : 14.5;
                     const double alpha_sub =
                         alpha_sub_base * (1.0 - 0.36 * smoothstep((q_pa - 8'200.0) / 3'500.0));
-                    const double alpha_sup_base = asds_mode_active_ ? 5.5 : 6.8;
+                    const double alpha_sup_base = asds_mode_active_ ? 5.0 : 6.8;
                     const double alpha_sup =
                         alpha_sup_base * (1.0 - 0.50 * smoothstep((q_pa - 10'500.0) / 3'800.0));
                     const double w_sup = smoothstep((mach_gl - 0.88) / 0.34);
                     double alpha_env =
                         ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) * (1.0 - 0.92 * w_trans_gl);
                     const double qa_num_v82 =
-                        asds_mode_active_ ? (66.0 - 18.0 * w_sup) : (86.0 - 10.0 * w_sup);
+                        asds_mode_active_ ? (63.0 - 15.0 * w_sup) : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -6351,14 +6351,14 @@ private:
                            : 9.5);
             const double mpc_tilt_lo_h =
                 gnc_v2.use_v82_zerohover_glide
-                    ? 12.0
+                    ? 14.0
                     : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
             const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
             const double emg_mpc_h_ramp = gnc_v2.use_v82_zerohover_glide
                                               ? 18.0
                                               : (gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0);
-            const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 14.0 : 32.0;
-            const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 50.0 : 55.0;
+            const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 24.0 : 32.0;
+            const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 52.0 : 55.0;
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - 2.5) / 7.5) *
