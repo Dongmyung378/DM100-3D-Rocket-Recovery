@@ -656,9 +656,8 @@ private:
                    smoothstep((alt_rel - 14.0) / 14.0))
                 : 0.0;
         const double th_kv_v82 =
-            (cfg.use_v82_mode && req.moving_deck)
-                ? std::max(final_tilt_eff + 2.8 * u_asds_trk, 0.80 * emg_floor)
-                : final_tilt_eff;
+            (cfg.use_v82_mode && req.moving_deck) ? (final_tilt_eff + 2.8 * u_asds_trk)
+                                                  : final_tilt_eff;
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -702,11 +701,10 @@ private:
 
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - (req.moving_deck ? 22.0 : 28.0)) /
-                             (req.moving_deck ? 24.0 : 26.0))
+                ? smoothstep((alt_rel - (req.moving_deck ? 26.0 : 28.0)) / 26.0)
                 : 0.0;
         const double cp_corr_gain = 10'000.0;
-        const double cv_corr_gain = req.moving_deck ? 160.0 : 150.0;
+        const double cv_corr_gain = req.moving_deck ? 150.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
