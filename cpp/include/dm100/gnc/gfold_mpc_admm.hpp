@@ -431,10 +431,10 @@ private:
     [[nodiscard]] int compute_k_vert(
         double h0_m, double z_target_m, double z_deck_ref_m
     ) const noexcept {
-        const double align_base = cfg.use_v82_mode ? 34.0 : cfg.vertical_align_alt_m;
-        const double align_h = std::max(align_base, z_target_m + (cfg.use_v82_mode ? 14.0 : 12.0));
+        const double align_base = cfg.use_v82_mode ? 12.0 : cfg.vertical_align_alt_m;
+        const double align_h = std::max(align_base, z_target_m + 12.0);
         if (h0_m <= align_h) {
-            return (z_target_m <= 1.0) ? 0 : std::max(1, kN - 2);
+            return cfg.use_v82_mode ? 1 : ((z_target_m <= 1.0) ? 0 : std::max(1, kN - 2));
         }
         if (has_last_valid && last_valid.n_steps == kN) {
             for (int k = 1; k < kN; ++k) {
@@ -443,6 +443,10 @@ private:
                     return std::clamp(k, 1, kN - 2);
                 }
             }
+        }
+        if (cfg.use_v82_mode) {
+            const double frac = 1.0 - std::sqrt(std::min(1.0, align_h / std::max(h0_m, align_h)));
+            return std::clamp(static_cast<int>(frac * static_cast<double>(kN) + 0.5), 1, kN - 2);
         }
         return std::clamp(static_cast<int>(std::llround(0.75 * kN)), 1, kN - 2);
     }
@@ -621,11 +625,11 @@ private:
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double emg_floor =
             cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0))
+                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 12.0) / 18.0, 0.0, 1.0))
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
-                ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
+                ? clamp_val((alt_rel - 14.0) / 50.0, 0.0, 1.0)
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
         const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
@@ -667,8 +671,8 @@ private:
         // v8.2: Boyd-optimal rho_u + smooth non-bang-bang slew/quadratic weights -> 100% conv!
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
-        const double w_du_eff = cfg.use_v82_mode ? 0.35 : cfg.w_du;
-        const double w_lat_eff = cfg.use_v82_mode ? 0.12 : cfg.w_lat_u;
+        const double w_du_eff = cfg.use_v82_mode ? 0.45 : cfg.w_du;
+        const double w_lat_eff = cfg.use_v82_mode ? 0.25 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
         const double tf2 = std::max(tf * tf, 1.0);
@@ -751,17 +755,14 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, az0, yxy0);
             cholesky_solve(L_xy, az1, yxy1);
-            double s00_raw = 0.0, s01_raw = 0.0, s11_raw = 0.0;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
+            const double reg_v = relaxed ? 0.012 : 0.0020;
+            double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
-                s00_raw += az0[i] * yxy0[i];
-                s01_raw += az0[i] * yxy1[i];
-                s11_raw += az1[i] * yxy1[i];
+                sx00 += az0[i] * yxy0[i];
+                sx01 += az0[i] * yxy1[i];
+                sx11 += az1[i] * yxy1[i];
             }
-            const double rel_reg_p = relaxed ? 0.055 : 0.018;
-            const double rel_reg_v = relaxed ? 0.030 : 0.005;
-            const double sx00 = s00_raw * (1.0 + rel_reg_p) + 1e-10;
-            const double sx01 = s01_raw;
-            const double sx11 = s11_raw * (1.0 + rel_reg_v) + 1e-10;
             const double det_xy = sx00 * sx11 - sx01 * sx01;
             if (std::abs(det_xy) < 1e-18 || !std::isfinite(det_xy)) return res;
             const double inv_det_xy = 1.0 / det_xy;

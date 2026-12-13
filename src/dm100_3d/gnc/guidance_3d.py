@@ -5133,7 +5133,7 @@ class RtlsController3D:
                 )
             )
             mpc_tilt_lo_h = (
-                14.0
+                12.0
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (
                     13.0
@@ -5147,8 +5147,8 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (18.0 if self.gnc_v2.use_block2_margin_hardening else 25.0)
             )
-            mpc_h_base = 24.0 if self.gnc_v2.use_v82_zerohover_glide else 32.0
-            mpc_h_span = 52.0 if self.gnc_v2.use_v82_zerohover_glide else 55.0
+            mpc_h_base = 14.0 if self.gnc_v2.use_v82_zerohover_glide else 32.0
+            mpc_h_span = 50.0 if self.gnc_v2.use_v82_zerohover_glide else 55.0
             max_tilt = max(
                 radians(2.0)
                 + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - mpc_h_base) / mpc_h_span),
@@ -7399,7 +7399,7 @@ class RtlsController3D:
                         1.0 - 0.92 * w_trans_gl
                     )
                     qa_num_v82 = (
-                        (76.0 - 24.0 * w_sup) if self._asds_mode_active else (92.0 - 16.0 * w_sup)
+                        (66.0 - 18.0 * w_sup) if self._asds_mode_active else (86.0 - 10.0 * w_sup)
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     if alpha_env > 6.0:

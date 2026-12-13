@@ -186,15 +186,18 @@ class OnlineGfoldMpcAdmm3D:
 
     def _compute_k_vert(self, h0_m: float, z_target_m: float, z_deck_ref_m: float) -> int:
         n = self.K_N
-        align_base = 34.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
-        align_h = max(align_base, z_target_m + (14.0 if self.cfg.use_v82_mode else 12.0))
+        align_base = 12.0 if self.cfg.use_v82_mode else self.cfg.vertical_align_alt_m
+        align_h = max(align_base, z_target_m + 12.0)
         if h0_m <= align_h:
-            return 0 if z_target_m <= 1.0 else max(1, n - 2)
+            return 1 if self.cfg.use_v82_mode else (0 if z_target_m <= 1.0 else max(1, n - 2))
         sol = self.last_valid_solution
         if sol is not None and len(sol.pos_enu_m) == n + 1:
             for k in range(1, n):
                 if (sol.pos_enu_m[k][2] - z_deck_ref_m) <= align_h:
                     return max(1, min(n - 2, k))
+        if self.cfg.use_v82_mode:
+            frac = 1.0 - sqrt(min(1.0, align_h / max(h0_m, align_h)))
+            return max(1, min(n - 2, int(frac * n + 0.5)))
         return max(1, min(n - 2, int(round(0.75 * n))))
 
     def _solve_fixed_tf(
@@ -277,12 +280,12 @@ class OnlineGfoldMpcAdmm3D:
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
         emg_floor = (
-            2.5 + 5.5 * emg_s * _clamp((alt_rel - 18.0) / 22.0, 0.0, 1.0)
+            2.5 + 5.5 * emg_s * _clamp((alt_rel - 12.0) / 18.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
             else 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
         )
         alt_frac = (
-            _clamp((alt_rel - 30.0) / 56.0, 0.0, 1.0)
+            _clamp((alt_rel - 14.0) / 50.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
             else (
                 _clamp((alt_rel - 34.0) / 52.0, 0.0, 1.0)
@@ -321,8 +324,8 @@ class OnlineGfoldMpcAdmm3D:
             theta_lim[k] = radians(th_deg)
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
-        w_du_eff = 0.35 if self.cfg.use_v82_mode else self.cfg.w_du
-        w_lat_eff = 0.12 if self.cfg.use_v82_mode else self.cfg.w_lat_u
+        w_du_eff = 0.45 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_lat_eff = 0.25 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
         tf2 = max(tf * tf, 1.0)
@@ -392,14 +395,11 @@ class OnlineGfoldMpcAdmm3D:
         if self.cfg.use_v82_mode:
             yxy0 = self._cholesky_solve(l_xy, az0)
             yxy1 = self._cholesky_solve(l_xy, az1)
-            s00_raw = float(np.dot(az0, yxy0))
-            s01_raw = float(np.dot(az0, yxy1))
-            s11_raw = float(np.dot(az1, yxy1))
-            rel_reg_p = 0.055 if relaxed else 0.018
-            rel_reg_v = 0.030 if relaxed else 0.005
-            sx00 = s00_raw * (1.0 + rel_reg_p) + 1e-10
-            sx01 = s01_raw
-            sx11 = s11_raw * (1.0 + rel_reg_v) + 1e-10
+            reg_p = tf2 / (350.0 if relaxed else 950.0)
+            reg_v = 0.012 if relaxed else 0.0020
+            sx00 = reg_p + float(np.dot(az0, yxy0))
+            sx01 = float(np.dot(az0, yxy1))
+            sx11 = reg_v + float(np.dot(az1, yxy1))
             det_xy = sx00 * sx11 - sx01 * sx01
             if abs(det_xy) < 1e-18 or not isfinite(det_xy):
                 return None, 0, 1e9, None, rho_u
