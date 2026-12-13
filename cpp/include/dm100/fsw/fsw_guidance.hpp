@@ -1980,7 +1980,7 @@ public:
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     const double alpha_low_v82 =
-                        asds_mode_active_ ? (5.6 + 5.4 * smoothstep((h - 2'200.0) / 1'400.0))
+                        asds_mode_active_ ? (4.4 + 6.6 * smoothstep((h - 2'400.0) / 1'400.0))
                                           : 15.0;
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -5875,7 +5875,7 @@ private:
                 }
                 const double k_mid_deg =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? 1.45
+                        ? 1.55
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
                     -deg2rad(k_mid_deg) * p_stop_xy[0] * vb_mid_env,
@@ -5895,10 +5895,13 @@ private:
                 Vec2 th_v_brake_v5{0.0, 0.0};
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_err_v5 = v_xy;
-                    const double h_vin_lo = gnc_v2.use_v82_zerohover_glide ? 2.4 : 1.5;
+                    const double h_vin_lo =
+                        gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 3.4 : 2.4) : 1.5;
+                    const double v_in_max =
+                        (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 0.95 : 1.40;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
                         const double v_in_cap =
-                            std::min({0.50 * r_xy, 0.35 + 0.25 * std::max(t_rem - 1.0, 0.0), 1.40}) *
+                            std::min({0.50 * r_xy, 0.35 + 0.25 * std::max(t_rem - 1.0, 0.0), v_in_max}) *
                             smoothstep((h_vref - h_vin_lo) / 2.5);
                         v_err_v5 = {
                             v_xy[0] - (-p_xy[0] / r_xy) * v_in_cap,
@@ -6399,8 +6402,10 @@ private:
                                               : (gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0);
             const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 24.0 : 32.0;
             const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 52.0 : 55.0;
-            const double r_emg_0 = (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 1.0 : 2.5;
-            const double r_emg_sp = (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 3.5 : 7.5;
+            const double r_emg_0 =
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 1.0 : 1.5) : 2.5;
+            const double r_emg_sp =
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 3.5 : 4.0) : 7.5;
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - r_emg_0) / r_emg_sp) *

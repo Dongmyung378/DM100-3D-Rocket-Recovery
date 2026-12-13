@@ -4604,7 +4604,7 @@ class RtlsController3D:
                         * _smoothstep((r_stop - 1.2) / 1.8)
                     )
                 k_mid_deg = (
-                    1.45
+                    1.55
                     if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                     else (1.05 if self.gnc_v2.use_block2_margin_hardening else 0.75)
                 )
@@ -4623,12 +4623,21 @@ class RtlsController3D:
                 th_v_brake_v5 = np.zeros(2, dtype=np.float64)
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
-                    h_vin_lo = 2.4 if self.gnc_v2.use_v82_zerohover_glide else 1.5
+                    h_vin_lo = (
+                        (3.4 if self._asds_mode_active else 2.4)
+                        if self.gnc_v2.use_v82_zerohover_glide
+                        else 1.5
+                    )
+                    v_in_max = (
+                        0.95
+                        if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                        else 1.40
+                    )
                     if r_xy > 0.35 and h_vref > h_vin_lo:
                         v_in_cap = min(
                             0.50 * r_xy,
                             0.35 + 0.25 * max(t_rem - 1.0, 0.0),
-                            1.40,
+                            v_in_max,
                         ) * _smoothstep((h_vref - h_vin_lo) / 2.5)
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     v_vb_nrm = float(np.linalg.norm(v_err_v5))
@@ -5176,10 +5185,14 @@ class RtlsController3D:
             mpc_h_base = 24.0 if self.gnc_v2.use_v82_zerohover_glide else 32.0
             mpc_h_span = 52.0 if self.gnc_v2.use_v82_zerohover_glide else 55.0
             r_emg_0 = (
-                1.0 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active) else 2.5
+                (1.0 if self._asds_mode_active else 1.5)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 2.5
             )
             r_emg_sp = (
-                3.5 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active) else 7.5
+                (3.5 if self._asds_mode_active else 4.0)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 7.5
             )
             max_tilt = max(
                 radians(2.0)
@@ -7477,7 +7490,7 @@ class RtlsController3D:
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     alpha_low_v82 = (
-                        (5.6 + 5.4 * _smoothstep((h - 2_200.0) / 1_400.0))
+                        (4.4 + 6.6 * _smoothstep((h - 2_400.0) / 1_400.0))
                         if self._asds_mode_active
                         else 15.0
                     )
