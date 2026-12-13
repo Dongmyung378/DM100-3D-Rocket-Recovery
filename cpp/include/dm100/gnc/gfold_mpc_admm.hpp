@@ -166,7 +166,8 @@ public:
 
         const double k_nom_v82 =
             (req.z_target_m > 1.0) ? (1.00 + 0.14 * w_hi_dz) : 1.14;
-        const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
+        const double t_nom_v82 =
+            clamp_val(k_nom_v82 * t_kin + (use_probes ? 0.55 * tf_lat_extra : 0.0), tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
         int max_it = 0;
@@ -759,14 +760,7 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0))
                 : 0.0;
-        const double w_huge_slew =
-            (cfg.use_v82_mode && req.moving_deck)
-                ? std::max(
-                      smoothstep((r_xy_0 - 52.0) / 28.0) * smoothstep((alt_rel - 35.0) / 30.0),
-                      smoothstep((v_xy_0 - 7.0) / 2.8) * smoothstep((alt_rel - 24.0) / 22.0)
-                  )
-                : 0.0;
-        const double w_du_xy = w_du_eff + 4.5 * w_big_slew + 12.0 * w_huge_slew;
+        const double w_du_xy = w_du_eff + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;

@@ -3275,10 +3275,15 @@ class RtlsController3D:
         b_sc = min(1.0, 3.5 / max(b_norm, 1e-9)) * blend_b
         b_xy = b_sc * b_vec[0:2]
         b_z = float(b_sc * b_vec[2])
+        r_bxy_now = hypot(p_rel_xy[0], p_rel_xy[1])
         tau_bxy = (
             0.60
             if self.in_vertical_body
-            else (0.55 if self.gnc_v2.use_v82_zerohover_glide else 1.50)
+            else (
+                1.45 - 1.00 * _smoothstep((r_bxy_now - 1.35) / 1.65)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 1.50
+            )
         )
         a_bxy = 1.0 - exp(-s.control_dt_s / tau_bxy)
         self._land_bxy_smooth += a_bxy * (b_xy - self._land_bxy_smooth)
@@ -4016,7 +4021,7 @@ class RtlsController3D:
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
-            mpc_gate_h_min = 14.0 if self.gnc_v2.use_v82_zerohover_glide else 12.0
+            mpc_gate_h_min = 8.5 if self.gnc_v2.use_v82_zerohover_glide else 12.0
             if (
                 allow_online_mpc
                 and (not self.in_vertical_body)
@@ -5142,7 +5147,7 @@ class RtlsController3D:
             p_err_xy = p_ref[0:2] - np.array([p_lead_mpc[0], p_lead_mpc[1]], dtype=np.float64)
             v_err_xy = v_ref[0:2] - np.array([v_lead_mpc[0], v_lead_mpc[1]], dtype=np.float64)
             kp_mpc_xy = 0.35 + (
-                0.45 * _smoothstep((r_xy_now - 2.2) / 2.2)
+                0.65 * _smoothstep((r_xy_now - 1.5) / 2.0)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 0.0
             )
@@ -7544,11 +7549,10 @@ class RtlsController3D:
                         if self._asds_mode_active
                         else 0.0
                     )
-                    q_div_safe_v82 = 1.0 - _smoothstep((q_pa - 8_800.0) / 1_400.0)
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
-                        * q_div_safe_v82
+                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_800.0))
                         * _smoothstep((h - 2_600.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
@@ -7558,7 +7562,7 @@ class RtlsController3D:
                         _smoothstep((iip_err_v82 - 220.0) / 150.0)
                         * (1.0 - w_sup)
                         * _smoothstep((7_000.0 - h) / 1_200.0)
-                        * q_div_safe_v82
+                        * (1.0 - _smoothstep((q_pa - 12_000.0) / 1_800.0))
                         * r_safe_v82
                         if self._asds_mode_active
                         else 0.0
@@ -7575,8 +7579,8 @@ class RtlsController3D:
                         (
                             90.0
                             + 4.0 * w_sub_hi_v82
-                            + 8.0 * w_div_v82
-                            + 10.0 * w_big_div_v82
+                            + 14.0 * w_div_v82
+                            + 22.0 * w_big_div_v82
                             - 20.0 * _smoothstep((q_pa - 11_300.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
@@ -7595,27 +7599,6 @@ class RtlsController3D:
                     if alpha_env > 6.0:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82
                     q_cap = min(hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0)
-                    if self._asds_mode_active and q_pa > 9_200.0:
-                        fin_xy_deg = degrees(
-                            hypot(
-                                0.5
-                                * (
-                                    float(est.fin_deflection_rad[0])
-                                    + float(est.fin_deflection_rad[1])
-                                ),
-                                0.5
-                                * (
-                                    float(est.fin_deflection_rad[2])
-                                    + float(est.fin_deflection_rad[3])
-                                ),
-                            )
-                        )
-                        fin_sh_v82 = (
-                            3.4
-                            * _smoothstep((fin_xy_deg - 11.5) / 2.4)
-                            * _smoothstep((q_pa - 9_200.0) / 1_200.0)
-                        )
-                        q_cap = max(3.5, q_cap - fin_sh_v82)
                 elif self.gnc_v2.use_structural_filter:
                     qcap_asds_base = (
                         11.0
@@ -8019,9 +8002,14 @@ class RtlsController3D:
                         (roll_err_gl - (1.8 if self._asds_mode_active else 1.0))
                         / (1.0 if self._asds_mode_active else 0.8)
                     )
-                    q_sh_v82 = roll_ok_v82 * (
-                        0.40 * _smoothstep((q_pa - 6_500.0) / 3_000.0)
-                        + 0.30 * _smoothstep((q_pa - 10_500.0) / 3_500.0)
+                    gust_damp_v82 = _smoothstep((om_xy_gl - 0.45) / 0.55)
+                    q_sh_v82 = (
+                        roll_ok_v82
+                        * (1.0 - 0.65 * gust_damp_v82)
+                        * (
+                            0.40 * _smoothstep((q_pa - 6_500.0) / 3_000.0)
+                            + 0.30 * _smoothstep((q_pa - 10_500.0) / 3_500.0)
+                        )
                     )
                     lo_h_sh_v82 = (
                         0.34

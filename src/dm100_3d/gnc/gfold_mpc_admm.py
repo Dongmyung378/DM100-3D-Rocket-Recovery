@@ -374,15 +374,7 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        w_huge_slew = (
-            max(
-                _smoothstep((r_xy_0 - 52.0) / 28.0) * _smoothstep((alt_rel - 35.0) / 30.0),
-                _smoothstep((v_xy_0 - 7.0) / 2.8) * _smoothstep((alt_rel - 24.0) / 22.0),
-            )
-            if (self.cfg.use_v82_mode and moving_deck)
-            else 0.0
-        )
-        w_du_xy = w_du_eff + 4.5 * w_big_slew + 12.0 * w_huge_slew
+        w_du_xy = w_du_eff + 4.5 * w_big_slew
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
@@ -910,7 +902,9 @@ class OnlineGfoldMpcAdmm3D:
             a_ext[k, 2] = az_e
 
         k_nom_v82 = (1.00 + 0.14 * w_hi_dz) if z_target_m > 1.0 else 1.14
-        t_nom_v82 = _clamp(k_nom_v82 * t_kin, tf_lo, tf_hi)
+        t_nom_v82 = _clamp(
+            k_nom_v82 * t_kin + (0.55 * tf_lat_extra if use_probes else 0.0), tf_lo, tf_hi
+        )
         best: GfoldAdmmSolution | None = None
         best_lam_u: NDArray[np.float64] | None = None
         best_rho_u = 22.0

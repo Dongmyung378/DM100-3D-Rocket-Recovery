@@ -1977,16 +1977,17 @@ public:
                                   cached_iip_xy_m[1] - asds_target_xy_[1]
                               )
                             : 0.0;
-                    const double q_div_safe_v82 = 1.0 - smoothstep((q_pa - 8'800.0) / 1'400.0);
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               q_div_safe_v82 * smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
+                               (1.0 - smoothstep((q_pa - 11'800.0) / 1'800.0)) *
+                               smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
                             : 0.0;
                     const double w_big_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 220.0) / 150.0) * (1.0 - w_sup) *
-                               smoothstep((7'000.0 - h) / 1'200.0) * q_div_safe_v82 * r_safe_v82)
+                               smoothstep((7'000.0 - h) / 1'200.0) *
+                               (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
                     const double w_sub_hi_v82 =
                         asds_mode_active_
@@ -1995,8 +1996,8 @@ public:
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (90.0 + 4.0 * w_sub_hi_v82 + 8.0 * w_div_v82 +
-                               10.0 * w_big_div_v82 -
+                            ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
+                               22.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 11'300.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
@@ -2011,16 +2012,6 @@ public:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
                     }
                     q_cap = std::min({hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0});
-                    if (asds_mode_active_ && q_pa > 9'200.0) {
-                        const double fin_xy_deg = rad2deg(std::hypot(
-                            0.5 * (est.fin_deflection_rad[0] + est.fin_deflection_rad[1]),
-                            0.5 * (est.fin_deflection_rad[2] + est.fin_deflection_rad[3])
-                        ));
-                        const double fin_sh_v82 =
-                            3.4 * smoothstep((fin_xy_deg - 11.5) / 2.4) *
-                            smoothstep((q_pa - 9'200.0) / 1'200.0);
-                        q_cap = std::max(3.5, q_cap - fin_sh_v82);
-                    }
                 } else if (gnc_v2.use_structural_filter) {
                     const double qcap_asds_base =
                         11.0 - 4.8 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
@@ -2368,10 +2359,11 @@ public:
                     const double roll_ok_v82 =
                         1.0 - smoothstep((roll_err_gl - (asds_mode_active_ ? 1.8 : 1.0)) /
                                          (asds_mode_active_ ? 1.0 : 0.8));
-                    const double q_sh_v82 = roll_ok_v82 * (
-                        0.40 * smoothstep((q_pa - 6'500.0) / 3'000.0) +
-                        0.30 * smoothstep((q_pa - 10'500.0) / 3'500.0)
-                    );
+                    const double gust_damp_v82 = smoothstep((om_xy_gl - 0.45) / 0.55);
+                    const double q_sh_v82 =
+                        roll_ok_v82 * (1.0 - 0.65 * gust_damp_v82) *
+                        (0.40 * smoothstep((q_pa - 6'500.0) / 3'000.0) +
+                         0.30 * smoothstep((q_pa - 10'500.0) / 3'500.0));
                     const double lo_h_sh_v82 =
                         asds_mode_active_
                             ? (0.34 * roll_ok_v82 * smoothstep((5'400.0 - h) / 800.0) *
@@ -4794,8 +4786,13 @@ private:
         const double b_sc = std::min(1.0, 3.5 / std::max(b_norm, 1e-9)) * blend_b;
         const Vec2 b_xy{b_sc * b_vec[0], b_sc * b_vec[1]};
         const double b_z = b_sc * b_vec[2];
+        const double r_bxy_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
         const double tau_bxy =
-            in_vertical_body ? 0.60 : (gnc_v2.use_v82_zerohover_glide ? 0.55 : 1.50);
+            in_vertical_body
+                ? 0.60
+                : (gnc_v2.use_v82_zerohover_glide
+                       ? (1.45 - 1.00 * smoothstep((r_bxy_now - 1.35) / 1.65))
+                       : 1.50);
         const double a_bxy = 1.0 - std::exp(-s.control_dt_s / tau_bxy);
         land_bxy_smooth_[0] += a_bxy * (b_xy[0] - land_bxy_smooth_[0]);
         land_bxy_smooth_[1] += a_bxy * (b_xy[1] - land_bxy_smooth_[1]);
@@ -5439,7 +5436,7 @@ private:
             const bool allow_online_mpc =
                 (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
                 (gnc_v2.rl_mode != abi::RlModeId::PureRl);
-            const double mpc_gate_h_min = gnc_v2.use_v82_zerohover_glide ? 14.0 : 12.0;
+            const double mpc_gate_h_min = gnc_v2.use_v82_zerohover_glide ? 8.5 : 12.0;
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > mpc_gate_h_min) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -6421,7 +6418,7 @@ private:
             };
             const double kp_mpc_xy =
                 0.35 + (gnc_v2.use_v82_zerohover_glide
-                            ? (0.45 * smoothstep((r_xy_now - 2.2) / 2.2))
+                            ? (0.65 * smoothstep((r_xy_now - 1.5) / 2.0))
                             : 0.0);
             const Vec2 a_xy_mpc{
                 mpc_ref.a_ref[0] + kp_mpc_xy * p_err_xy[0] + 1.30 * v_err_xy[0],
