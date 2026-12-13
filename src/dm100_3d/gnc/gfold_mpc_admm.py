@@ -366,6 +366,7 @@ class OnlineGfoldMpcAdmm3D:
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_du_xy = 6.5 if (self.cfg.use_v82_mode and moving_deck) else w_du_eff
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
@@ -381,7 +382,11 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = 6_000.0 if moving_deck else 10_000.0
+        cp_corr_gain = (
+            6_000.0 * (1.0 - 0.85 * _smoothstep((r_xy_0 - 30.0) / 45.0))
+            if moving_deck
+            else 10_000.0
+        )
         cv_corr_gain = 180.0 if moving_deck else 150.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
@@ -402,11 +407,15 @@ class OnlineGfoldMpcAdmm3D:
             for j in range(m):
                 gs_term = float(gs_mat[i, j])
                 corr_term = float(corr_mat[i, j])
-                slew_term = 0.0
+                slew_term_z = 0.0
+                slew_term_xy = 0.0
                 if i == j:
-                    slew_term = w_du_eff if (i == 0 or i == m - 1) else (2.0 * w_du_eff)
+                    diag_d = 1.0 if (i == 0 or i == m - 1) else 2.0
+                    slew_term_z = diag_d * w_du_eff
+                    slew_term_xy = diag_d * w_du_xy
                 elif i + 1 == j or j + 1 == i:
-                    slew_term = -w_du_eff
+                    slew_term_z = -w_du_eff
+                    slew_term_xy = -w_du_xy
                 diag_xy = (w_lat_eff + rho_u) if i == j else 0.0
                 fl_w = (
                     0.70 * ((i - k_vert + 1) / max(n - k_vert + 1, 1))
@@ -419,8 +428,8 @@ class OnlineGfoldMpcAdmm3D:
                     if self.cfg.use_v82_mode
                     else (wp_xy * float(mp[n, i] * mp[n, j]) + wv_xy * float(mv[n, i] * mv[n, j]))
                 )
-                h_xy[i, j] = diag_xy + slew_term + gs_term + term_xy + corr_term
-                h_z[i, j] = diag_z + slew_term + gs_term
+                h_xy[i, j] = diag_xy + slew_term_xy + gs_term + term_xy + corr_term
+                h_z[i, j] = diag_z + slew_term_z + gs_term
 
         l_xy = self._cholesky_factor(h_xy)
         l_z = self._cholesky_factor(h_z)

@@ -1985,7 +1985,7 @@ public:
                             : 0.0;
                     const double w_big_div_v82 =
                         asds_mode_active_
-                            ? (smoothstep((iip_err_v82 - 200.0) / 150.0) * (1.0 - w_sup) *
+                            ? (smoothstep((iip_err_v82 - 220.0) / 150.0) * (1.0 - w_sup) *
                                smoothstep((7'000.0 - h) / 1'200.0) *
                                (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
@@ -2006,7 +2006,7 @@ public:
                         asds_mode_active_
                             ? ((6.4 - 1.8 * q_hi_lo_v82) +
                                (4.6 + 1.8 * q_hi_lo_v82) * smoothstep((h - 2'200.0) / 1'200.0) +
-                               2.5 * w_big_div_v82)
+                               4.0 * w_big_div_v82)
                             : 15.0;
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -5885,8 +5885,13 @@ private:
                                    : 1.50);
                     const double h_mid_env =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (asds_mode_active_ ? smoothstep((h_vref - 2.6) / 3.2)
-                                                 : smoothstep((h_vref - 4.2) / 3.8))
+                            ? (asds_mode_active_
+                                   ? smoothstep((h_vref - 2.6) / 3.2)
+                                   : smoothstep(
+                                         (h_vref -
+                                          (4.2 - 1.2 * smoothstep((r_xy - 1.75) / 1.25))) /
+                                         3.6
+                                     ))
                             : (vehicle.use_v50_full_thermo_tvc
                                    ? smoothstep((h_vref - 1.6) / 3.2)
                                    : (gnc_v2.use_block2_margin_hardening
@@ -5911,8 +5916,10 @@ private:
                                  smoothstep((r_stop - 1.2) / 1.8);
                 }
                 const double k_mid_deg =
-                    (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? (1.55 + 0.85 * smoothstep((r_xy - 1.2) / 1.4))
+                    gnc_v2.use_v82_zerohover_glide
+                        ? (asds_mode_active_
+                               ? (1.55 + 0.85 * smoothstep((r_xy - 1.2) / 1.4))
+                               : (1.05 + 0.95 * smoothstep((r_xy - 1.75) / 1.25)))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
                     -deg2rad(k_mid_deg) * p_stop_xy[0] * vb_mid_env,
@@ -6438,9 +6445,9 @@ private:
             const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 24.0 : 32.0;
             const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 52.0 : 55.0;
             const double r_emg_0 =
-                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 1.0 : 2.5;
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 1.0 : 1.6) : 2.5;
             const double r_emg_sp =
-                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 3.5 : 7.5;
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 3.5 : 4.5) : 7.5;
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - r_emg_0) / r_emg_sp) *
@@ -6890,8 +6897,8 @@ private:
                         smoothstep((h_vref - 1.20) / 2.20);
                     const double v_rtls_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                     const double v_rec_floor =
-                        0.12 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
-                        smoothstep((h_vref - 0.30) / 0.50);
+                        0.20 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
+                        smoothstep((h_vref - 0.14) / 0.50);
                     land_rate_lim = std::max({land_rate_lim, tl_rec_floor, v_rec_floor});
                 }
                 if (gnc_v2.use_block2_margin_hardening &&

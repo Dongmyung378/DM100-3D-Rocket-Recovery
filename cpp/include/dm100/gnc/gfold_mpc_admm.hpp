@@ -754,6 +754,7 @@ private:
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
+        const double w_du_xy = (cfg.use_v82_mode && req.moving_deck) ? 6.5 : w_du_eff;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -767,7 +768,10 @@ private:
                 ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
-        const double cp_corr_gain = req.moving_deck ? 6'000.0 : 10'000.0;
+        const double cp_corr_gain =
+            req.moving_deck
+                ? (6'000.0 * (1.0 - 0.85 * smoothstep((r_xy_0 - 30.0) / 45.0)))
+                : 10'000.0;
         const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
@@ -796,12 +800,16 @@ private:
                                      wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
                 }
-                // Slew D^T D term
-                double slew_term = 0.0;
+                // Slew D^T D term (smooth physical tilt-rate slew on H_xy, crisp vertical H_z)
+                double slew_term_z = 0.0;
+                double slew_term_xy = 0.0;
                 if (i == j) {
-                    slew_term = (i == 0 || i == kMs - 1u) ? w_du_eff : (2.0 * w_du_eff);
+                    const double diag_d = (i == 0 || i == kMs - 1u) ? 1.0 : 2.0;
+                    slew_term_z = diag_d * w_du_eff;
+                    slew_term_xy = diag_d * w_du_xy;
                 } else if (i + 1u == j || j + 1u == i) {
-                    slew_term = -w_du_eff;
+                    slew_term_z = -w_du_eff;
+                    slew_term_xy = -w_du_xy;
                 }
                 const double diag_xy = (i == j) ? (w_lat_eff + rho_u) : 0.0;
                 const double fl_w =
@@ -816,8 +824,8 @@ private:
                     cfg.use_v82_mode
                         ? 0.0
                         : (wp_xy * Mp[kN][i] * Mp[kN][j] + wv_xy * Mv[kN][i] * Mv[kN][j]);
-                H_xy[i][j] = diag_xy + slew_term + gs_term + term_xy + corr_term;
-                H_z[i][j] = diag_z + slew_term + gs_term;
+                H_xy[i][j] = diag_xy + slew_term_xy + gs_term + term_xy + corr_term;
+                H_z[i][j] = diag_z + slew_term_z + gs_term;
             }
         }
 
