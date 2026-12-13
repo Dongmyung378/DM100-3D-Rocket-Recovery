@@ -660,7 +660,10 @@ private:
             base_max_tilt_deg +
             (cfg.use_v82_mode
                  ? ((req.moving_deck ? 3.2 : 2.5) *
-                    smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
+                        smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0) +
+                    (req.moving_deck
+                         ? 2.2 * smoothstep((std::max(r_xy_0, r_stop_0) - 95.0) / 45.0)
+                         : 0.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
@@ -773,7 +776,7 @@ private:
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
                 : 0.0;
-        const double w_du_xy = w_du_eff + 1.6 * w_mid_slew + 4.5 * w_big_slew;
+        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
