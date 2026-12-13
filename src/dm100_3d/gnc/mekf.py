@@ -1865,7 +1865,15 @@ class CausalEstimator3D:
                     )
                 )
             )
-            tau_z_m = 0.10 if (matched_dob and vac_coast_dob) else 0.22
+            tau_z_m = (
+                0.10
+                if (matched_dob and vac_coast_dob)
+                else (
+                    0.22 - 0.11 * s_q_gl_v82
+                    if (self.gnc_v2.use_v82_zerohover_glide and is_glide_dob)
+                    else 0.22
+                )
+            )
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
                 float(i_vec[0]) * float(om_b[0]),

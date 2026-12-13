@@ -1987,6 +1987,7 @@ public:
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 220.0) / 150.0) * (1.0 - w_sup) *
                                smoothstep((7'000.0 - h) / 1'200.0) *
+                               smoothstep((h - 2'800.0) / 1'000.0) *
                                (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
                     const double w_sub_hi_v82 =
@@ -2359,7 +2360,9 @@ public:
                     const double roll_ok_v82 =
                         1.0 - smoothstep((roll_err_gl - (asds_mode_active_ ? 1.8 : 1.0)) /
                                          (asds_mode_active_ ? 1.0 : 0.8));
-                    const double gust_damp_v82 = smoothstep((om_xy_gl - 0.45) / 0.55);
+                    const double gust_damp_v82 =
+                        smoothstep((om_xy_gl - 0.45) / 0.55) *
+                        smoothstep((h - 4'200.0) / 800.0);
                     const double q_sh_v82 =
                         roll_ok_v82 * (1.0 - 0.65 * gust_damp_v82) *
                         (0.40 * smoothstep((q_pa - 6'500.0) / 3'000.0) +
@@ -5436,7 +5439,8 @@ private:
             const bool allow_online_mpc =
                 (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
                 (gnc_v2.rl_mode != abi::RlModeId::PureRl);
-            const double mpc_gate_h_min = gnc_v2.use_v82_zerohover_glide ? 8.5 : 12.0;
+            const double mpc_gate_h_min =
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 10.5 : 8.5) : 12.0;
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > mpc_gate_h_min) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -5483,10 +5487,11 @@ private:
                     const double r_vb_gate = asds_mode_active_ ? 3.6 : 3.2;
                     const double v_vb_gate = asds_mode_active_ ? 3.0 : 2.2;
                     const double h_vb_lim_v82 =
-                        14.0 - 5.0 * std::max(
-                                         smoothstep((r_xy_now - r_vb_gate) / 2.2),
-                                         smoothstep((v_xy_pre - v_vb_gate) / 1.8)
-                                     );
+                        14.0 - (asds_mode_active_ ? 3.5 : 5.0) *
+                                   std::max(
+                                       smoothstep((r_xy_now - r_vb_gate) / 2.2),
+                                       smoothstep((v_xy_pre - v_vb_gate) / 1.8)
+                                   );
                     mpc_min_h = h_vb_lim_v82;
                     if (h_vref <= h_vb_lim_v82) {
                         mpc_terminal_latched_ = true;

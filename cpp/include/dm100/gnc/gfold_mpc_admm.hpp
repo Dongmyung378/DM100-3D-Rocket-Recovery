@@ -166,8 +166,7 @@ public:
 
         const double k_nom_v82 =
             (req.z_target_m > 1.0) ? (1.00 + 0.14 * w_hi_dz) : 1.14;
-        const double t_nom_v82 =
-            clamp_val(k_nom_v82 * t_kin + (use_probes ? 0.55 * tf_lat_extra : 0.0), tf_lo, tf_hi);
+        const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
         int max_it = 0;
@@ -701,7 +700,12 @@ private:
         const double u_asds_trk =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_trk_asds - 0.85) / 2.40) *
-                   smoothstep((alt_rel - 14.0) / 14.0))
+                   smoothstep((alt_rel - 10.0) / 10.0))
+                : 0.0;
+        const double u_asds_trk_hi =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((r_trk_asds - 3.50) / 2.50) *
+                   smoothstep((alt_rel - 10.0) / 10.0))
                 : 0.0;
         const double u_v_emg_asds =
             (cfg.use_v82_mode && req.moving_deck)
@@ -718,7 +722,8 @@ private:
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
-                       ? (final_tilt_eff + 3.4 * u_asds_trk + 5.5 * u_v_emg_asds)
+                       ? (final_tilt_eff + 3.4 * u_asds_trk + 2.4 * u_asds_trk_hi +
+                          5.5 * u_v_emg_asds)
                        : (final_tilt_eff + 5.2 * u_rtls_trk))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);

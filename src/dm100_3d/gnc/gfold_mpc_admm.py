@@ -320,7 +320,13 @@ class OnlineGfoldMpcAdmm3D:
         w_lo_v82 = 1.0 - _smoothstep((alt_rel - 24.0) / 14.0)
         u_asds_trk = (
             _smoothstep((r_trk_asds - 0.85) / 2.40)
-            * _smoothstep((alt_rel - 14.0) / 14.0)
+            * _smoothstep((alt_rel - 10.0) / 10.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
+        u_asds_trk_hi = (
+            _smoothstep((r_trk_asds - 3.50) / 2.50)
+            * _smoothstep((alt_rel - 10.0) / 10.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -341,7 +347,7 @@ class OnlineGfoldMpcAdmm3D:
         )
         th_kv_v82 = (
             (
-                (final_tilt_eff + 3.4 * u_asds_trk + 5.5 * u_v_emg_asds)
+                (final_tilt_eff + 3.4 * u_asds_trk + 2.4 * u_asds_trk_hi + 5.5 * u_v_emg_asds)
                 if moving_deck
                 else (final_tilt_eff + 5.2 * u_rtls_trk)
             )
@@ -902,9 +908,7 @@ class OnlineGfoldMpcAdmm3D:
             a_ext[k, 2] = az_e
 
         k_nom_v82 = (1.00 + 0.14 * w_hi_dz) if z_target_m > 1.0 else 1.14
-        t_nom_v82 = _clamp(
-            k_nom_v82 * t_kin + (0.55 * tf_lat_extra if use_probes else 0.0), tf_lo, tf_hi
-        )
+        t_nom_v82 = _clamp(k_nom_v82 * t_kin, tf_lo, tf_hi)
         best: GfoldAdmmSolution | None = None
         best_lam_u: NDArray[np.float64] | None = None
         best_rho_u = 22.0

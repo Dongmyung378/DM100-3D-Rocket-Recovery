@@ -4021,7 +4021,11 @@ class RtlsController3D:
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
-            mpc_gate_h_min = 8.5 if self.gnc_v2.use_v82_zerohover_glide else 12.0
+            mpc_gate_h_min = (
+                (10.5 if self._asds_mode_active else 8.5)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 12.0
+            )
             if (
                 allow_online_mpc
                 and (not self.in_vertical_body)
@@ -4086,7 +4090,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide:
                     r_vb_gate = 3.6 if self._asds_mode_active else 3.2
                     v_vb_gate = 3.0 if self._asds_mode_active else 2.2
-                    h_vb_lim_v82 = 14.0 - 5.0 * max(
+                    h_vb_lim_v82 = 14.0 - (3.5 if self._asds_mode_active else 5.0) * max(
                         _smoothstep((r_xy_pre - r_vb_gate) / 2.2),
                         _smoothstep((v_xy_pre - v_vb_gate) / 1.8),
                     )
@@ -7562,6 +7566,7 @@ class RtlsController3D:
                         _smoothstep((iip_err_v82 - 220.0) / 150.0)
                         * (1.0 - w_sup)
                         * _smoothstep((7_000.0 - h) / 1_200.0)
+                        * _smoothstep((h - 2_800.0) / 1_000.0)
                         * (1.0 - _smoothstep((q_pa - 12_000.0) / 1_800.0))
                         * r_safe_v82
                         if self._asds_mode_active
@@ -8002,7 +8007,9 @@ class RtlsController3D:
                         (roll_err_gl - (1.8 if self._asds_mode_active else 1.0))
                         / (1.0 if self._asds_mode_active else 0.8)
                     )
-                    gust_damp_v82 = _smoothstep((om_xy_gl - 0.45) / 0.55)
+                    gust_damp_v82 = _smoothstep((om_xy_gl - 0.45) / 0.55) * _smoothstep(
+                        (h - 4_200.0) / 800.0
+                    )
                     q_sh_v82 = (
                         roll_ok_v82
                         * (1.0 - 0.65 * gust_damp_v82)
