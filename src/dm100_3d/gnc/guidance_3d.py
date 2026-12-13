@@ -1670,15 +1670,6 @@ class RtlsController3D:
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
         ) or ign_roll_guard:
             tb[2] = 0.0
-        elif (
-            self.gnc_v2.use_v82_zerohover_glide
-            and self._asds_mode_active
-            and roll_accel_limit_deg_s2 is not None
-            and q_pa > 7_500.0
-            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
-        ):
-            w_r_tb = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.4) / 0.8)
-            tb[2] *= w_r_tb
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -4097,11 +4088,12 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    r_vb_gate = 3.6 if self._asds_mode_active else 3.2
-                    v_vb_gate = 3.0 if self._asds_mode_active else 2.2
-                    h_vb_lim_v82 = 14.0 - (3.5 if self._asds_mode_active else 5.0) * max(
+                    r_vb_gate = 2.2 if self._asds_mode_active else 3.2
+                    v_vb_gate = 1.05 if self._asds_mode_active else 2.2
+                    v_vb_gsp = 1.1 if self._asds_mode_active else 1.8
+                    h_vb_lim_v82 = 14.0 - 5.0 * max(
                         _smoothstep((r_xy_pre - r_vb_gate) / 2.2),
-                        _smoothstep((v_xy_pre - v_vb_gate) / 1.8),
+                        _smoothstep((v_xy_pre - v_vb_gate) / v_vb_gsp),
                     )
                     mpc_min_h = h_vb_lim_v82
                     if h_vref <= h_vb_lim_v82:
@@ -7168,7 +7160,7 @@ class RtlsController3D:
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
                     asds_eb_bias = (
-                        (145.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
+                        (160.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
                         if self.vehicle.use_v50_full_thermo_tvc
                         else 0.0
                     )
@@ -7492,8 +7484,8 @@ class RtlsController3D:
                     if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                     else 0.0
                 )
-                pt_off_asds_v82 = 520.0 - 160.0 * _smoothstep(
-                    (iip_err_pre_v82 - 190.0) / 140.0
+                pt_off_asds_v82 = 540.0 - 110.0 * _smoothstep(
+                    (iip_err_pre_v82 - 260.0) / 160.0
                 ) * _smoothstep((6_000.0 - h) / 1_000.0)
                 pre_taper = (
                     (
@@ -7610,8 +7602,8 @@ class RtlsController3D:
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     q_hi_lo_v82 = _smoothstep((q_pa - 8_800.0) / 1_000.0)
                     alpha_low_v82 = (
-                        (6.4 - 1.8 * q_hi_lo_v82)
-                        + (4.6 + 1.8 * q_hi_lo_v82) * _smoothstep((h - 2_200.0) / 1_200.0)
+                        (6.4 - 2.3 * q_hi_lo_v82)
+                        + (4.6 + 2.3 * q_hi_lo_v82) * _smoothstep((h - 2_550.0) / 1_200.0)
                         + 4.0 * w_big_div_v82
                         if self._asds_mode_active
                         else 15.0
@@ -8063,17 +8055,6 @@ class RtlsController3D:
                     rcs_deadband_nm=rcs_db_gl,
                     accel_guard_deg_s2=gl_acc_guard,
                     use_xy_torque_bias=True,
-                    roll_accel_limit_deg_s2=(
-                        0.45 + 2.25 * _smoothstep((roll_err_gl - 1.4) / 1.0)
-                        if (
-                            self.gnc_v2.use_v82_zerohover_glide
-                            and self._asds_mode_active
-                            and (not has_fj_gl)
-                            and h < 3_200.0
-                            and q_pa > 7_500.0
-                        )
-                        else None
-                    ),
                 )
                 cmd = ActuatorCommand3D(
                     throttle_cmd=0.0,

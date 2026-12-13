@@ -768,11 +768,12 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0))
                 : 0.0;
-        const double w_du_xy =
-            ((cfg.use_v82_mode && req.moving_deck)
-                 ? clamp_val(0.75 / std::max(dt * dt, 0.0625), 0.45, 4.0)
-                 : w_du_eff) +
-            3.0 * w_big_slew;
+        const double w_mid_slew =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((alt_rel - 25.0) / 18.0) *
+                   (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
+                : 0.0;
+        const double w_du_xy = w_du_eff + 1.8 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -783,11 +784,11 @@ private:
 
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - (req.moving_deck ? 23.0 : 28.0)) /
+                ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
         const double cp_corr_gain =
-            req.moving_deck ? (4'000.0 * (1.0 - 0.35 * w_big_slew)) : 10'000.0;
+            req.moving_deck ? (6'000.0 * (1.0 - 0.35 * w_big_slew)) : 10'000.0;
         const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;

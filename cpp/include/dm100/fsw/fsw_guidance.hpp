@@ -1633,7 +1633,7 @@ public:
                 const double az_eb = deg2rad(gnc_v2.launch_azimuth_deg);
                 const double asds_eb_bias =
                     vehicle.use_v50_full_thermo_tvc
-                        ? (gnc_v2.use_v82_zerohover_glide ? 145.0 : 165.0)
+                        ? (gnc_v2.use_v82_zerohover_glide ? 160.0 : 165.0)
                         : 0.0;
                 const Vec2 err_xy =
                     asds_mode_active_
@@ -1921,7 +1921,7 @@ public:
                           )
                         : 0.0;
                 const double pt_off_asds_v82 =
-                    520.0 - 160.0 * smoothstep((iip_err_pre_v82 - 190.0) / 140.0) *
+                    540.0 - 110.0 * smoothstep((iip_err_pre_v82 - 260.0) / 160.0) *
                                 smoothstep((6'000.0 - h) / 1'000.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
@@ -2008,8 +2008,8 @@ public:
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
                     const double alpha_low_v82 =
                         asds_mode_active_
-                            ? ((6.4 - 1.8 * q_hi_lo_v82) +
-                               (4.6 + 1.8 * q_hi_lo_v82) * smoothstep((h - 2'200.0) / 1'200.0) +
+                            ? ((6.4 - 2.3 * q_hi_lo_v82) +
+                               (4.6 + 2.3 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
                                4.0 * w_big_div_v82)
                             : 15.0;
                     if (alpha_env > 6.0) {
@@ -2398,12 +2398,6 @@ public:
                 opts.rcs_deadband_nm = rcs_db_gl;
                 opts.accel_guard_deg_s2 = gl_acc_guard;
                 opts.use_xy_torque_bias = true;
-                if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
-                    h < 3'200.0 && q_pa > 7'500.0) {
-                    opts.has_roll_accel_limit = true;
-                    opts.roll_accel_limit_deg_s2 =
-                        0.45 + 2.25 * smoothstep((roll_err_gl - 1.4) / 1.0);
-                }
                 const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
 
                 abi::ActuatorCommand3DCpp cmd{};
@@ -3208,10 +3202,6 @@ private:
              (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
             opts.ign_roll_guard) {
             tb[2] = 0.0;
-        } else if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ &&
-                   opts.has_roll_accel_limit && q_pa > 7'500.0 && (!any_fj)) {
-            const double w_r_tb = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.4) / 0.8);
-            tb[2] *= w_r_tb;
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
@@ -5499,14 +5489,14 @@ private:
                 double mpc_min_h = 22.0;
                 if (gnc_v2.use_v82_zerohover_glide) {
                     // v8.2: Continuous 5 Hz Bellman ADMM MPC down to h = 14.0 m (9.0 m on extreme tail)
-                    const double r_vb_gate = asds_mode_active_ ? 3.6 : 3.2;
-                    const double v_vb_gate = asds_mode_active_ ? 3.0 : 2.2;
+                    const double r_vb_gate = asds_mode_active_ ? 2.2 : 3.2;
+                    const double v_vb_gate = asds_mode_active_ ? 1.05 : 2.2;
+                    const double v_vb_gsp = asds_mode_active_ ? 1.1 : 1.8;
                     const double h_vb_lim_v82 =
-                        14.0 - (asds_mode_active_ ? 3.5 : 5.0) *
-                                   std::max(
-                                       smoothstep((r_xy_now - r_vb_gate) / 2.2),
-                                       smoothstep((v_xy_pre - v_vb_gate) / 1.8)
-                                   );
+                        14.0 - 5.0 * std::max(
+                                         smoothstep((r_xy_now - r_vb_gate) / 2.2),
+                                         smoothstep((v_xy_pre - v_vb_gate) / v_vb_gsp)
+                                     );
                     mpc_min_h = h_vb_lim_v82;
                     if (h_vref <= h_vb_lim_v82) {
                         mpc_terminal_latched_ = true;
