@@ -4731,7 +4731,7 @@ class RtlsController3D:
                         tau_vb_lead = (
                             1.05
                             * _smoothstep((h_vref - 0.50) / 1.35)
-                            * (1.0 - 0.55 * _smoothstep((r_xy - 1.30) / 0.70))
+                            * (1.0 - 0.40 * _smoothstep((r_xy - 1.65) / 0.60))
                         )
                         v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                             [
