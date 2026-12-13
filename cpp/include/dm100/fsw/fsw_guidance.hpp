@@ -1633,7 +1633,7 @@ public:
                 const double az_eb = deg2rad(gnc_v2.launch_azimuth_deg);
                 const double asds_eb_bias =
                     vehicle.use_v50_full_thermo_tvc
-                        ? (gnc_v2.use_v82_zerohover_glide ? 75.0 : 165.0)
+                        ? (gnc_v2.use_v82_zerohover_glide ? 135.0 : 165.0)
                         : 0.0;
                 const Vec2 err_xy =
                     asds_mode_active_
@@ -1991,7 +1991,7 @@ public:
                             ? (smoothstep((iip_err_v82 - 220.0) / 150.0) * (1.0 - w_sup) *
                                smoothstep((7'000.0 - h) / 1'200.0) *
                                smoothstep((h - 2'800.0) / 1'000.0) *
-                               (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
+                               (1.0 - smoothstep((q_pa - 10'600.0) / 1'400.0)) * r_safe_v82)
                             : 0.0;
                     const double w_sub_hi_v82 =
                         asds_mode_active_
@@ -5451,7 +5451,7 @@ private:
                 (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
                 (gnc_v2.rl_mode != abi::RlModeId::PureRl);
             const double mpc_gate_h_min =
-                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 10.5 : 8.5) : 12.0;
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 8.0 : 8.5) : 12.0;
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > mpc_gate_h_min) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -5720,12 +5720,13 @@ private:
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (gnc_v2.use_v82_zerohover_glide) {
                     // v8.2: Hand off cleanly from ADMM to monotonic vertical_body at h <= 14.0 m (9.0 m tail)
-                    const double r_vb_tr = asds_mode_active_ ? 3.6 : 3.2;
-                    const double v_vb_tr = asds_mode_active_ ? 3.0 : 2.2;
+                    const double r_vb_tr = asds_mode_active_ ? 2.2 : 3.2;
+                    const double v_vb_tr = asds_mode_active_ ? 1.05 : 2.2;
+                    const double v_vb_sp = asds_mode_active_ ? 1.1 : 1.8;
                     const double h_vb_lim_tr =
                         14.0 - 5.0 * std::max(
                                          smoothstep((r_xy_now - r_vb_tr) / 2.2),
-                                         smoothstep((v_xy_mag_now - v_vb_tr) / 1.8)
+                                         smoothstep((v_xy_mag_now - v_vb_tr) / v_vb_sp)
                                      );
                     vb_trigger = (h_vref <= h_vb_lim_tr) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
@@ -6435,14 +6436,14 @@ private:
                 mpc_ref.v_ref[0] - v_lead_mpc[0], mpc_ref.v_ref[1] - v_lead_mpc[1]
             };
             const double kp_mpc_xy =
-                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                    ? (0.42 + 0.78 * smoothstep((r_xy_now - 1.2) / 1.8))
-                    : (0.35 + (gnc_v2.use_v82_zerohover_glide
-                                   ? (0.65 * smoothstep((r_xy_now - 1.5) / 2.0))
-                                   : 0.0));
+                0.35 + (gnc_v2.use_v82_zerohover_glide
+                            ? (0.65 * smoothstep((r_xy_now - 1.5) / 2.0))
+                            : 0.0);
+            const double kd_mpc_xy =
+                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 1.55 : 1.30;
             const Vec2 a_xy_mpc{
-                mpc_ref.a_ref[0] + kp_mpc_xy * p_err_xy[0] + 1.30 * v_err_xy[0],
-                mpc_ref.a_ref[1] + kp_mpc_xy * p_err_xy[1] + 1.30 * v_err_xy[1],
+                mpc_ref.a_ref[0] + kp_mpc_xy * p_err_xy[0] + kd_mpc_xy * v_err_xy[0],
+                mpc_ref.a_ref[1] + kp_mpc_xy * p_err_xy[1] + kd_mpc_xy * v_err_xy[1],
             };
             f_xy_req = {
                 mass * (a_xy_mpc[0] - land_bxy_smooth_[0] - a_cor[0]) - aero_f[0],
@@ -6492,14 +6493,15 @@ private:
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
                            : 9.5);
-            const double r_lo_gate = asds_mode_active_ ? 3.6 : 3.2;
-            const double v_lo_gate = asds_mode_active_ ? 3.0 : 2.2;
+            const double r_lo_gate = asds_mode_active_ ? 2.2 : 3.2;
+            const double v_lo_gate = asds_mode_active_ ? 1.05 : 2.2;
+            const double v_lo_sp = asds_mode_active_ ? 1.1 : 1.8;
             const double mpc_tilt_lo_h =
                 gnc_v2.use_v82_zerohover_glide
                     ? ((asds_mode_active_ ? 13.0 : 14.0) -
                        4.5 * std::max(
                                  smoothstep((r_xy_now - r_lo_gate) / 2.2),
-                                 smoothstep((v_xy_mag_mpc - v_lo_gate) / 1.8)
+                                 smoothstep((v_xy_mag_mpc - v_lo_gate) / v_lo_sp)
                              ))
                     : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
             const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
@@ -6920,7 +6922,7 @@ private:
                 if (gnc_v2.use_block2_margin_hardening) {
                     land_rate_lim = 2.8 + 3.2 * smoothstep((h_vref - 2.00) / 4.50);
                     has_land_fb_rate_lim = true;
-                    const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.20 : 0.32;
+                    const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.30 : 0.32;
                     const double v_fb_h0 = gnc_v2.use_v82_zerohover_glide ? 0.18 : 0.10;
                     land_fb_rate_lim =
                         vehicle.use_v50_full_thermo_tvc
@@ -7019,7 +7021,7 @@ private:
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (asds_mode_active_ ? 0.14 : 0.55)
+                        ? 0.55
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);
@@ -7071,7 +7073,8 @@ private:
         const bool block2_fin_handoff =
             (!landing_single_engine) && (el_lb < 1.8) &&
             ((est.engine_throttle < 0.18) ||
-             (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) && (el_lb < 0.85)));
+             (vehicle.use_v50_full_thermo_tvc &&
+              ((!asds_mode_active_) || gnc_v2.use_v82_zerohover_glide) && (el_lb < 0.85)));
         const bool block2_1eng_fin_trim =
             landing_single_engine && (!vertical_body) &&
             ((!gnc_v2.use_v65_smooth_gnc) || h_vref > 650.0);
