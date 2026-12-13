@@ -166,7 +166,7 @@ public:
 
         const double w_far_asds = std::max(
             smoothstep((r_xy_ref - 90.0) / 40.0),
-            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.15) / 0.10)
+            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18)
         );
         const double k_nom_v82 =
             (req.z_target_m > 1.0)

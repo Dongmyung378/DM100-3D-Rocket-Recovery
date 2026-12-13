@@ -917,7 +917,7 @@ class OnlineGfoldMpcAdmm3D:
 
         w_far_asds = max(
             _smoothstep((r_xy_ref - 90.0) / 40.0),
-            _smoothstep((r_xy_ref / max(dz, 30.0) - 0.15) / 0.10),
+            _smoothstep((r_xy_ref / max(dz, 30.0) - 0.28) / 0.18),
         )
         k_nom_v82 = (
             (1.00 + 0.14 * w_hi_dz)

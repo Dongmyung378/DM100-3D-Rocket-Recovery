@@ -4232,7 +4232,7 @@ class RtlsController3D:
                         probes = []
                         w_far_asds = max(
                             _smoothstep((r_xy_pre - 90.0) / 40.0),
-                            _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.15) / 0.10),
+                            _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.28) / 0.18),
                         )
                         k_nom_asds = 1.14 + 0.22 * w_far_asds * _smoothstep((h_vref - 28.0) / 32.0)
                         t_kin_base_w = (
@@ -4556,7 +4556,18 @@ class RtlsController3D:
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 4.20
                             )
-                            p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
+                            v_stop_eff = v_xy
+                            if self.gnc_v2.use_v82_zerohover_glide:
+                                wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
+                                tau_ps_ld = 0.65 * _smoothstep((h_vref - 0.50) / 1.35)
+                                v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
+                                    [
+                                        tilt_x - float(self._vb_wind_trim_xy[0]) * wt_ps_tp,
+                                        tilt_y - float(self._vb_wind_trim_xy[1]) * wt_ps_tp,
+                                    ],
+                                    dtype=np.float64,
+                                )
+                            p_stop_xy = p_xy * p_sc + k_v_stop * v_stop_eff
                         else:
                             p_cap_mid = (
                                 (
@@ -4660,6 +4671,12 @@ class RtlsController3D:
                     else (1.05 if self.gnc_v2.use_block2_margin_hardening else 0.75)
                 )
                 th_vb_mid = -radians(k_mid_deg) * p_stop_xy * vb_mid_env
+                w_hi_ov_asds = (
+                    _smoothstep((max(r_stop, 1.8 * v_xy_mag_now) - 1.8) / 1.5)
+                    * _smoothstep((h_vref - 3.2) / 3.0)
+                    if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                    else 0.0
+                )
                 vb_mid_lim_deg = (
                     2.40
                     + 1.00
@@ -4671,6 +4688,7 @@ class RtlsController3D:
                             1.25
                             * _smoothstep((hypot(float(v_xy[0]), float(v_xy[1])) - 1.6) / 1.0)
                             * _smoothstep((h_vref - 3.5) / 3.0)
+                            + 2.60 * w_hi_ov_asds
                             if self._asds_mode_active
                             else 0.0
                         )
@@ -4701,15 +4719,7 @@ class RtlsController3D:
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     if self._asds_mode_active and self.gnc_v2.use_v82_zerohover_glide:
                         wt_lead_taper = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                        r_stop_ld = hypot(
-                            float(p_xy[0]) + 1.8 * float(v_xy[0]),
-                            float(p_xy[1]) + 1.8 * float(v_xy[1]),
-                        )
-                        tau_vb_lead = (
-                            1.05
-                            * _smoothstep((h_vref - 0.50) / 1.35)
-                            * (1.0 - _smoothstep((r_stop_ld - 1.35) / 0.85))
-                        )
+                        tau_vb_lead = 1.05 * _smoothstep((h_vref - 0.50) / 1.35)
                         v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                             [
                                 tilt_x - float(self._vb_wind_trim_xy[0]) * wt_lead_taper,
@@ -4764,7 +4774,11 @@ class RtlsController3D:
                             else (1.45 + 1.00 * w_v_hi)
                         )
                     )
-                    vb_brk_lim = radians(vb_brk_base + 0.85 * _smoothstep((h_vref - 2.5) / 4.0))
+                    vb_brk_lim = radians(
+                        vb_brk_base
+                        + 0.85 * _smoothstep((h_vref - 2.5) / 4.0)
+                        + 2.60 * w_hi_ov_asds
+                    )
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
                         th_v_brake_v5 *= vb_brk_lim / brk_nrm
@@ -4891,7 +4905,7 @@ class RtlsController3D:
                             + 0.85 * _smoothstep((h_vref - 4.5) / 5.0)
                             + 0.95 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
                             + (
-                                1.50 * _smoothstep((h_vref - 1.6) / 2.6)
+                                1.50 * _smoothstep((h_vref - 1.6) / 2.6) + 3.40 * w_hi_ov_asds
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 0.0
                             )
@@ -4926,6 +4940,7 @@ class RtlsController3D:
                     )
                     + vb_v_boost
                     + vb_r_resc
+                    + 3.40 * w_hi_ov_asds
                 )
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
                 if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:
