@@ -272,7 +272,7 @@ class OnlineGfoldMpcAdmm3D:
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            2.0 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            (4.5 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -332,27 +332,32 @@ class OnlineGfoldMpcAdmm3D:
         wp_xy = self.cfg.w_term_p_xy / tf2
         wv_xy = self.cfg.w_term_v_xy
 
-        w_corr_env = _smoothstep((alt_rel - 28.0) / 26.0) if self.cfg.use_v82_mode else 0.0
-        w_cp_base = (w_corr_env * 8000.0 / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
-        w_cv_base = (w_corr_env * 40.0 / tf2) if w_corr_env > 1e-6 else 0.0
+        w_corr_env = (
+            _smoothstep((alt_rel - (24.0 if moving_deck else 28.0)) / 26.0)
+            if self.cfg.use_v82_mode
+            else 0.0
+        )
+        cp_corr_gain = 22_000.0 if moving_deck else 10_000.0
+        cv_corr_gain = 85.0 if moving_deck else 50.0
+        w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
+        w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
 
         h_xy = np.zeros((m, m), dtype=np.float64)
         h_z = np.zeros((m, m), dtype=np.float64)
+        mp_sub = mp[1:n, :]
+        gs_mat = rho_p * (mp_sub.T @ mp_sub)
+        if w_cp_base > 0.0 or w_cv_base > 0.0:
+            fk_arr = np.arange(1, n, dtype=np.float64) / float(n)
+            wp_vec = w_cp_base * (fk_arr * fk_arr * fk_arr)
+            wv_vec = w_cv_base * (fk_arr * fk_arr)
+            mv_sub = mv[1:n, :]
+            corr_mat = (mp_sub.T * wp_vec) @ mp_sub + (mv_sub.T * wv_vec) @ mv_sub
+        else:
+            corr_mat = np.zeros((m, m), dtype=np.float64)
         for i in range(m):
             for j in range(m):
-                mp_prod = 0.0
-                for k in range(1, n):
-                    mp_prod += float(mp[k, i] * mp[k, j])
-                gs_term = rho_p * mp_prod
-                corr_term = 0.0
-                if w_cp_base > 0.0 or w_cv_base > 0.0:
-                    for kc in range(1, n):
-                        fk = kc / n
-                        wp_k = w_cp_base * (fk * fk * fk)
-                        wv_k = w_cv_base * (fk * fk)
-                        corr_term += wp_k * float(mp[kc, i] * mp[kc, j]) + wv_k * float(
-                            mv[kc, i] * mv[kc, j]
-                        )
+                gs_term = float(gs_mat[i, j])
+                corr_term = float(corr_mat[i, j])
                 slew_term = 0.0
                 if i == j:
                     slew_term = w_du_eff if (i == 0 or i == m - 1) else (2.0 * w_du_eff)
@@ -905,12 +910,16 @@ class OnlineGfoldMpcAdmm3D:
             w_sync = max(0.0, float(wave_sync_weight))
             np_max = 9 if self.cfg.use_v82_mode else 5
             w_dt_rank = 10.0 if self.cfg.use_v82_mode else 12.0
+            t_ref_rk = t_nom_v82 if self.cfg.use_v82_mode else t_kin
+            if self.cfg.use_v82_mode and self.last_valid_solution is not None:
+                dt_el_a = max(0.0, time_s - self.last_valid_solution.plan_start_s)
+                tf_pred_a = _clamp(self.last_valid_solution.flight_time_s - dt_el_a, tf_lo, tf_hi)
+                t_ref_rk = 0.75 * tf_pred_a + 0.25 * t_nom_v82
             ranked = []
             for tf_p, p_p, v_p, n_p in deck_probes[:np_max]:
                 tf_cl = _clamp(float(tf_p), tf_lo, tf_hi * 1.15)
                 sin_tilt = hypot(float(n_p[0]), float(n_p[1]))
                 w_pen = w_sync * (abs(float(v_p[2])) + 2.5 * sin_tilt)
-                t_ref_rk = t_nom_v82 if self.cfg.use_v82_mode else t_kin
                 ranked.append(
                     (w_pen + w_dt_rank * abs(tf_cl - t_ref_rk), w_pen, tf_cl, p_p, v_p, n_p)
                 )

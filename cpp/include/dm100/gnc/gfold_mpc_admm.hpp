@@ -210,6 +210,13 @@ public:
             std::array<ProbeRank, 9> ranked{};
             const double w_sync = std::max(0.0, req.wave_sync_weight);
             const double w_dt_rank = cfg.use_v82_mode ? 10.0 : 12.0;
+            double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
+            if (cfg.use_v82_mode && has_last_valid) {
+                const double dt_el_a = std::max(0.0, req.time_s - last_valid.plan_start_s);
+                const double tf_pred_a =
+                    clamp_val(last_valid.flight_time_s - dt_el_a, tf_lo, tf_hi);
+                t_ref_rk = 0.75 * tf_pred_a + 0.25 * t_nom_v82;
+            }
             for (int i = 0; i < np; ++i) {
                 const auto idx = static_cast<std::size_t>(i);
                 const double tf_cl = clamp_val(req.probe_tfs_s[idx], tf_lo, tf_hi * 1.15);
@@ -217,7 +224,6 @@ public:
                 const Vec3& v_p = req.probe_deck_vel_enu[idx];
                 const double sin_tilt = std::hypot(n_p[0], n_p[1]);
                 const double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
-                const double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
                 ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_ref_rk), w_pen, tf_cl, i};
             }
             // Insertion sort on <= 9 elements (zero heap, bounded)
@@ -615,8 +621,10 @@ private:
         const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
-            (cfg.use_v82_mode ? 2.0 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0)
-                              : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
+            (cfg.use_v82_mode
+                 ? ((req.moving_deck ? 4.5 : 2.5) *
+                    smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
+                 : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double emg_floor =
@@ -677,11 +685,15 @@ private:
         const double wv_xy = cfg.w_term_v_xy;
 
         const double w_corr_env =
-            cfg.use_v82_mode ? smoothstep((alt_rel - 28.0) / 26.0) : 0.0;
+            cfg.use_v82_mode
+                ? smoothstep((alt_rel - (req.moving_deck ? 24.0 : 28.0)) / 26.0)
+                : 0.0;
+        const double cp_corr_gain = req.moving_deck ? 22'000.0 : 10'000.0;
+        const double cv_corr_gain = req.moving_deck ? 85.0 : 50.0;
         const double w_cp_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * 8000.0 / (tf2 * tf2)) : 0.0;
+            (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * 40.0 / tf2) : 0.0;
+            (w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0;
 
         MatM H_xy{};
         MatM H_z{};
