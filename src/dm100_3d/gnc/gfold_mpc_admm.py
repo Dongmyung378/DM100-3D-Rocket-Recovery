@@ -319,7 +319,7 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        th_asds_kv = final_tilt_eff + 2.8 * u_asds_trk
+        th_asds_kv = final_tilt_eff + 3.4 * u_asds_trk
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
@@ -348,7 +348,9 @@ class OnlineGfoldMpcAdmm3D:
         wv_xy = self.cfg.w_term_v_xy
 
         w_corr_env = (
-            _smoothstep((alt_rel - (26.0 if moving_deck else 28.0)) / 26.0)
+            _smoothstep(
+                (alt_rel - (18.0 if moving_deck else 28.0)) / (24.0 if moving_deck else 26.0)
+            )
             if self.cfg.use_v82_mode
             else 0.0
         )

@@ -4560,8 +4560,12 @@ class RtlsController3D:
                         )
                     )
                     h_mid_env = (
-                        _smoothstep((h_vref - 2.4) / 3.2)
-                        if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active))
+                        (
+                            _smoothstep((h_vref - 2.6) / 3.2)
+                            if self._asds_mode_active
+                            else _smoothstep((h_vref - 4.2) / 3.8)
+                        )
+                        if self.gnc_v2.use_v82_zerohover_glide
                         else (
                             _smoothstep((h_vref - 1.6) / 3.2)
                             if self.vehicle.use_v50_full_thermo_tvc
@@ -4828,7 +4832,7 @@ class RtlsController3D:
                         else 0.10 + 0.65 * ax_lim_rcs * max(t_rem - 0.35, 0.0)
                     )
                     v_deck_cap = (
-                        0.05 + 3.2 * _smoothstep((h_vref - 1.2) / 2.2)
+                        0.05 + 3.2 * _smoothstep((h_vref - 1.8) / 2.4)
                         if self.gnc_v2.use_v82_zerohover_glide
                         else 0.08 + 3.2 * _smoothstep((h_vref - 0.5) / 1.8)
                     )
@@ -5680,7 +5684,7 @@ class RtlsController3D:
                     )
                     v_rtls_vb = hypot(v_rel_xy[0], v_rel_xy[1])
                     v_rec_floor = (
-                        0.28
+                        0.22
                         * _smoothstep((v_rtls_vb - 0.20) / 0.18)
                         * _smoothstep((h_vref - 0.12) / 0.50)
                     )
@@ -7455,8 +7459,8 @@ class RtlsController3D:
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 10_800.0) / 1_800.0))
-                        * _smoothstep((h - 2_200.0) / 1_400.0)
+                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_800.0))
+                        * _smoothstep((h - 2_600.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
                         else 0.0
@@ -7464,7 +7468,7 @@ class RtlsController3D:
                     qa_num_v82 = (
                         (
                             90.0
-                            + 10.0 * w_div_v82
+                            + 14.0 * w_div_v82
                             - 20.0 * _smoothstep((q_pa - 10_800.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
@@ -7473,7 +7477,7 @@ class RtlsController3D:
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     alpha_low_v82 = (
-                        (6.8 + 4.2 * _smoothstep((h - 1_900.0) / 1_200.0))
+                        (5.6 + 5.4 * _smoothstep((h - 2_200.0) / 1_400.0))
                         if self._asds_mode_active
                         else 15.0
                     )

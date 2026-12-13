@@ -1970,17 +1970,17 @@ public:
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 10'800.0) / 1'800.0)) *
-                               smoothstep((h - 2'200.0) / 1'400.0) * r_safe_v82)
+                               (1.0 - smoothstep((q_pa - 11'800.0) / 1'800.0)) *
+                               smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (90.0 + 10.0 * w_div_v82 -
+                            ? (90.0 + 14.0 * w_div_v82 -
                                20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     const double alpha_low_v82 =
-                        asds_mode_active_ ? (6.8 + 4.2 * smoothstep((h - 1'900.0) / 1'200.0))
+                        asds_mode_active_ ? (5.6 + 5.4 * smoothstep((h - 2'200.0) / 1'400.0))
                                           : 15.0;
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
@@ -5847,8 +5847,9 @@ private:
                                    ? (1.50 - 1.05 * smoothstep((v_xy_spd - 0.25) / 0.25))
                                    : 1.50);
                     const double h_mid_env =
-                        (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
-                            ? smoothstep((h_vref - 2.4) / 3.2)
+                        gnc_v2.use_v82_zerohover_glide
+                            ? (asds_mode_active_ ? smoothstep((h_vref - 2.6) / 3.2)
+                                                 : smoothstep((h_vref - 4.2) / 3.8))
                             : (vehicle.use_v50_full_thermo_tvc
                                    ? smoothstep((h_vref - 1.6) / 3.2)
                                    : (gnc_v2.use_block2_margin_hardening
@@ -6092,7 +6093,7 @@ private:
                             : (0.10 + 0.65 * ax_lim_rcs * std::max(t_rem - 0.35, 0.0));
                     const double v_deck_cap =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (0.05 + 3.2 * smoothstep((h_vref - 1.2) / 2.2))
+                            ? (0.05 + 3.2 * smoothstep((h_vref - 1.8) / 2.4))
                             : (0.08 + 3.2 * smoothstep((h_vref - 0.5) / 1.8));
                     closing = std::min({
                         0.65 * r_xy,
@@ -6841,7 +6842,7 @@ private:
                         smoothstep((h_vref - 1.20) / 2.20);
                     const double v_rtls_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                     const double v_rec_floor =
-                        0.28 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
+                        0.22 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
                         smoothstep((h_vref - 0.12) / 0.50);
                     land_rate_lim = std::max({land_rate_lim, tl_rec_floor, v_rec_floor});
                 }
