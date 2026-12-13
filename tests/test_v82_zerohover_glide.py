@@ -200,20 +200,36 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
     assert sum_rtls["mpc_metrics"]["valid_rate"] >= 0.98
     assert sum_rtls["mpc_metrics"]["converged_rate"] >= 0.95
 
-    # Verify Python fallback parity on the exact same RTLS scenario
+    # Verify bit-aligned C++ vs Python fallback parity on the exact same RTLS scenario
+    # (use_philox_rng=False shares the exact NumPy PCG64 noise stream across C++ and Python)
+    scfg_rtls_par = SimConfig3D(
+        seed=82001,
+        sensor_seed=83001,
+        physics_v2=replace(PhysicsV2Config.dm100r_v82(), use_philox_rng=False),
+        gnc_v2=GncV2Config.dm100r_v82(),
+        strict_fsw_isolation=True,
+    )
+    sum_rtls_cpp_par, _ = run_flight_3d(
+        scen_rtls,
+        vehicle=DM100VehicleConfig.dm100_r_v82(),
+        sim_config=scfg_rtls_par,
+    )
+    assert sum_rtls_cpp_par["requirements_passed"] is True, (
+        f"v8.2 RTLS C++ parity ref failed: {sum_rtls_cpp_par['failed_criteria']}"
+    )
     with backend_override("python"):
         sum_rtls_py, _ = run_flight_3d(
             scen_rtls,
             vehicle=DM100VehicleConfig.dm100_r_v82(),
-            sim_config=scfg_rtls,
+            sim_config=scfg_rtls_par,
         )
     assert sum_rtls_py["requirements_passed"] is True, (
         f"v8.2 RTLS Python mirror failed: {sum_rtls_py['failed_criteria']}"
     )
-    assert abs(sum_rtls["position_error_m"] - sum_rtls_py["position_error_m"]) < 0.25
+    assert abs(sum_rtls_cpp_par["position_error_m"] - sum_rtls_py["position_error_m"]) < 0.25
     assert (
         abs(
-            m_rtls["landing_burn_duration_s"]
+            sum_rtls_cpp_par["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
             - sum_rtls_py["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
         )
         < 0.50
