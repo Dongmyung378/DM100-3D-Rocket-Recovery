@@ -947,9 +947,9 @@ private:
         }
         if (gnc_v2.use_v65_smooth_gnc) {
             // L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
-            const double u_q_gl_v82 = clamp_val((ft.dynamic_pressure_pa - 9'500.0) / 1'000.0, 0.0, 1.0);
+            const double u_q_gl_v82 = clamp_val((ft.dynamic_pressure_pa - 7'500.0) / 2'500.0, 0.0, 1.0);
             const double s_q_gl_v82 = u_q_gl_v82 * u_q_gl_v82 * (3.0 - 2.0 * u_q_gl_v82);
-            const double tau_gl_v82 = 0.085 - 0.037 * s_q_gl_v82;
+            const double tau_gl_v82 = 0.085 - 0.041 * s_q_gl_v82;
             const double tau_xy_m =
                 (gnc_v2.use_v82_zerohover_glide && is_glide_dob)
                     ? tau_gl_v82

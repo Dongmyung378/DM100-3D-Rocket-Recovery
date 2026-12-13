@@ -1680,14 +1680,6 @@ class RtlsController3D:
             w_r_tb = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.4) / 0.8)
             tb[2] *= w_r_tb
         if (
-            ign_roll_guard
-            and self.gnc_v2.use_v82_zerohover_glide
-            and self._asds_mode_active
-            and q_pa > 7_500.0
-        ):
-            tb[0] *= 0.25
-            tb[1] *= 0.25
-        if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
             and self.fdir.engine_out_detected_time_s is not None
@@ -5855,7 +5847,7 @@ class RtlsController3D:
                     )
                 )
                 ig_q_base = (
-                    (0.28 if self._asds_mode_active else 0.55)
+                    (0.25 if self._asds_mode_active else 0.55)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55)
                 )
@@ -7176,7 +7168,7 @@ class RtlsController3D:
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
                     asds_eb_bias = (
-                        (155.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
+                        (145.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
                         if self.vehicle.use_v50_full_thermo_tvc
                         else 0.0
                     )
@@ -7609,7 +7601,7 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
-                            - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_500.0)
+                            - 20.0 * _smoothstep((q_pa - 10_300.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
                         if self._asds_mode_active
@@ -8077,6 +8069,7 @@ class RtlsController3D:
                             self.gnc_v2.use_v82_zerohover_glide
                             and self._asds_mode_active
                             and (not has_fj_gl)
+                            and h < 3_200.0
                             and q_pa > 7_500.0
                         )
                         else None

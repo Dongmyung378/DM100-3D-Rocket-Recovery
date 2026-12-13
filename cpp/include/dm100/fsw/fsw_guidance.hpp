@@ -1633,7 +1633,7 @@ public:
                 const double az_eb = deg2rad(gnc_v2.launch_azimuth_deg);
                 const double asds_eb_bias =
                     vehicle.use_v50_full_thermo_tvc
-                        ? (gnc_v2.use_v82_zerohover_glide ? 155.0 : 165.0)
+                        ? (gnc_v2.use_v82_zerohover_glide ? 145.0 : 165.0)
                         : 0.0;
                 const Vec2 err_xy =
                     asds_mode_active_
@@ -2002,7 +2002,7 @@ public:
                         asds_mode_active_
                             ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
                                22.0 * w_big_div_v82 -
-                               20.0 * smoothstep((q_pa - 10'600.0) / 2'500.0) - 24.0 * w_sup)
+                               20.0 * smoothstep((q_pa - 10'300.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
@@ -2399,7 +2399,7 @@ public:
                 opts.accel_guard_deg_s2 = gl_acc_guard;
                 opts.use_xy_torque_bias = true;
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
-                    q_pa > 7'500.0) {
+                    h < 3'200.0 && q_pa > 7'500.0) {
                     opts.has_roll_accel_limit = true;
                     opts.roll_accel_limit_deg_s2 =
                         0.45 + 2.25 * smoothstep((roll_err_gl - 1.4) / 1.0);
@@ -3212,11 +3212,6 @@ private:
                    opts.has_roll_accel_limit && q_pa > 7'500.0 && (!any_fj)) {
             const double w_r_tb = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.4) / 0.8);
             tb[2] *= w_r_tb;
-        }
-        if (opts.ign_roll_guard && gnc_v2.use_v82_zerohover_glide && asds_mode_active_ &&
-            q_pa > 7'500.0) {
-            tb[0] *= 0.25;
-            tb[1] *= 0.25;
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
@@ -7026,7 +7021,7 @@ private:
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (asds_mode_active_ ? 0.28 : 0.55)
+                        ? (asds_mode_active_ ? 0.25 : 0.55)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);

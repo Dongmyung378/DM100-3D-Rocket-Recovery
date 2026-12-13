@@ -384,7 +384,9 @@ class OnlineGfoldMpcAdmm3D:
             else 0.0
         )
         w_du_xy = (
-            3.50 if (self.cfg.use_v82_mode and moving_deck) else w_du_eff
+            _clamp(0.75 / max(dt * dt, 0.0625), 0.45, 4.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else w_du_eff
         ) + 3.0 * w_big_slew
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
@@ -396,12 +398,12 @@ class OnlineGfoldMpcAdmm3D:
 
         w_corr_env = (
             _smoothstep(
-                (alt_rel - (40.0 if moving_deck else 28.0)) / (24.0 if moving_deck else 26.0)
+                (alt_rel - (23.0 if moving_deck else 28.0)) / (24.0 if moving_deck else 26.0)
             )
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = (1_000.0 * (1.0 - 0.35 * w_big_slew)) if moving_deck else 10_000.0
+        cp_corr_gain = (4_000.0 * (1.0 - 0.35 * w_big_slew)) if moving_deck else 10_000.0
         cv_corr_gain = 180.0 if moving_deck else 150.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
