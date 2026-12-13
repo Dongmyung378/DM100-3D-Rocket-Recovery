@@ -333,12 +333,12 @@ class OnlineGfoldMpcAdmm3D:
         wv_xy = self.cfg.w_term_v_xy
 
         w_corr_env = (
-            _smoothstep((alt_rel - (24.0 if moving_deck else 28.0)) / 26.0)
+            _smoothstep((alt_rel - (26.0 if moving_deck else 28.0)) / 26.0)
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = 22_000.0 if moving_deck else 10_000.0
-        cv_corr_gain = 85.0 if moving_deck else 50.0
+        cp_corr_gain = 14_000.0 if moving_deck else 10_000.0
+        cv_corr_gain = 65.0 if moving_deck else 50.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
 
@@ -911,10 +911,6 @@ class OnlineGfoldMpcAdmm3D:
             np_max = 9 if self.cfg.use_v82_mode else 5
             w_dt_rank = 10.0 if self.cfg.use_v82_mode else 12.0
             t_ref_rk = t_nom_v82 if self.cfg.use_v82_mode else t_kin
-            if self.cfg.use_v82_mode and self.last_valid_solution is not None:
-                dt_el_a = max(0.0, time_s - self.last_valid_solution.plan_start_s)
-                tf_pred_a = _clamp(self.last_valid_solution.flight_time_s - dt_el_a, tf_lo, tf_hi)
-                t_ref_rk = 0.75 * tf_pred_a + 0.25 * t_nom_v82
             ranked = []
             for tf_p, p_p, v_p, n_p in deck_probes[:np_max]:
                 tf_cl = _clamp(float(tf_p), tf_lo, tf_hi * 1.15)

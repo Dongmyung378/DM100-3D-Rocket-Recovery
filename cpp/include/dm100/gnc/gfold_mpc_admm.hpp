@@ -210,13 +210,7 @@ public:
             std::array<ProbeRank, 9> ranked{};
             const double w_sync = std::max(0.0, req.wave_sync_weight);
             const double w_dt_rank = cfg.use_v82_mode ? 10.0 : 12.0;
-            double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
-            if (cfg.use_v82_mode && has_last_valid) {
-                const double dt_el_a = std::max(0.0, req.time_s - last_valid.plan_start_s);
-                const double tf_pred_a =
-                    clamp_val(last_valid.flight_time_s - dt_el_a, tf_lo, tf_hi);
-                t_ref_rk = 0.75 * tf_pred_a + 0.25 * t_nom_v82;
-            }
+            const double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
             for (int i = 0; i < np; ++i) {
                 const auto idx = static_cast<std::size_t>(i);
                 const double tf_cl = clamp_val(req.probe_tfs_s[idx], tf_lo, tf_hi * 1.15);
@@ -686,10 +680,10 @@ private:
 
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - (req.moving_deck ? 24.0 : 28.0)) / 26.0)
+                ? smoothstep((alt_rel - (req.moving_deck ? 26.0 : 28.0)) / 26.0)
                 : 0.0;
-        const double cp_corr_gain = req.moving_deck ? 22'000.0 : 10'000.0;
-        const double cv_corr_gain = req.moving_deck ? 85.0 : 50.0;
+        const double cp_corr_gain = req.moving_deck ? 14'000.0 : 10'000.0;
+        const double cv_corr_gain = req.moving_deck ? 65.0 : 50.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
