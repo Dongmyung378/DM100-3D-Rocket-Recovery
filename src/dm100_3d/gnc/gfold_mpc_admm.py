@@ -320,7 +320,7 @@ class OnlineGfoldMpcAdmm3D:
         w_lo_v82 = 1.0 - _smoothstep((alt_rel - 24.0) / 14.0)
         u_asds_trk = (
             _smoothstep((r_trk_asds - 0.85) / 2.40)
-            * _smoothstep((alt_rel - 10.0) / 10.0)
+            * _smoothstep((alt_rel - 14.0) / 14.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -1186,19 +1186,20 @@ class OnlineGfoldMpcAdmm3D:
         return p_ref, v_ref, a_ref
 
     def sample_reference(
-        self, time_s: float
+        self, time_s: float, *, extra_lead_s: float = 0.0
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
         """Query FOH lead-compensated `(p_ref, v_ref, a_ref)` with 0.15 s replan crossfade."""
         sol = self.last_valid_solution
         if sol is None or (time_s - self.last_valid_solve_time_s) > self.cfg.max_fallback_hold_s:
             return None
-        cur = self._eval_sol(sol, time_s, self.cfg.lead_time_s)
+        lead_tot = self.cfg.lead_time_s + extra_lead_s
+        cur = self._eval_sol(sol, time_s, lead_tot)
         if cur is None:
             return None
         if self.prev_valid_solution is not None:
             el_b = time_s - self.blend_start_time_s
             if 0.0 <= el_b < 0.15:
-                prev = self._eval_sol(self.prev_valid_solution, time_s, self.cfg.lead_time_s)
+                prev = self._eval_sol(self.prev_valid_solution, time_s, lead_tot)
                 if prev is not None:
                     w = _smoothstep(el_b / 0.15)
                     return (

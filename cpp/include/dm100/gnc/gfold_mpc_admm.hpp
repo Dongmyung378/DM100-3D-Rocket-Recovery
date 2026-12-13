@@ -700,7 +700,7 @@ private:
         const double u_asds_trk =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_trk_asds - 0.85) / 2.40) *
-                   smoothstep((alt_rel - 10.0) / 10.0))
+                   smoothstep((alt_rel - 14.0) / 14.0))
                 : 0.0;
         const double u_asds_trk_hi =
             (cfg.use_v82_mode && req.moving_deck)

@@ -1851,7 +1851,7 @@ class CausalEstimator3D:
             is_eb_idle_dob = matched_dob and asds_eb_idle_dob
             u_q_gl_v82 = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 7_500.0) / 2_500.0))
             s_q_gl_v82 = u_q_gl_v82 * u_q_gl_v82 * (3.0 - 2.0 * u_q_gl_v82)
-            tau_gl_v82 = 0.085 - 0.037 * s_q_gl_v82
+            tau_gl_v82 = 0.085 - 0.041 * s_q_gl_v82
             tau_xy_m = (
                 tau_gl_v82
                 if (self.gnc_v2.use_v82_zerohover_glide and is_glide_dob)
@@ -1865,15 +1865,7 @@ class CausalEstimator3D:
                     )
                 )
             )
-            tau_z_m = (
-                0.10
-                if (matched_dob and vac_coast_dob)
-                else (
-                    0.22 - 0.11 * s_q_gl_v82
-                    if (self.gnc_v2.use_v82_zerohover_glide and is_glide_dob)
-                    else 0.22
-                )
-            )
+            tau_z_m = 0.10 if (matched_dob and vac_coast_dob) else 0.22
             tau_obs = (tau_xy_m, tau_xy_m, tau_z_m)
             l_meas = (
                 float(i_vec[0]) * float(om_b[0]),
