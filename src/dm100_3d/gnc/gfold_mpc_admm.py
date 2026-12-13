@@ -320,13 +320,12 @@ class OnlineGfoldMpcAdmm3D:
         w_lo_v82 = 1.0 - _smoothstep((alt_rel - 28.0) / 18.0)
         u_asds_trk = (
             _smoothstep((r_trk_asds - 0.85) / 2.40)
-            * _smoothstep((alt_rel - 14.0) / 14.0)
-            * w_lo_v82
+            * _smoothstep((alt_rel - 10.0) / 10.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
         u_v_emg_asds = (
-            _smoothstep((v_xy_0 - 3.0) / 2.0) * _smoothstep((alt_rel - 8.0) / 8.0) * w_lo_v82
+            _smoothstep((v_xy_0 - 2.0) / 1.8) * _smoothstep((alt_rel - 6.0) / 6.0) * w_lo_v82
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -336,8 +335,7 @@ class OnlineGfoldMpcAdmm3D:
         )
         u_rtls_trk = (
             _smoothstep((r_trk_rtls - 3.20) / 1.80)
-            * _smoothstep((alt_rel - 11.0) / 10.0)
-            * w_lo_v82
+            * _smoothstep((alt_rel - 10.0) / 10.0)
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )
@@ -376,7 +374,7 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        w_du_xy = w_du_eff + 4.5 * w_big_slew
+        w_du_xy = w_du_eff + 14.0 * w_big_slew
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin

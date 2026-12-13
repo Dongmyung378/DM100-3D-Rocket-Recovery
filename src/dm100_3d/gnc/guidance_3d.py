@@ -4074,7 +4074,7 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    r_vb_gate = 5.5 if self._asds_mode_active else 3.2
+                    r_vb_gate = 3.6 if self._asds_mode_active else 3.2
                     v_vb_gate = 3.0 if self._asds_mode_active else 2.2
                     h_vb_lim_v82 = 14.0 - 5.0 * max(
                         _smoothstep((r_xy_pre - r_vb_gate) / 2.2),
@@ -4320,7 +4320,7 @@ class RtlsController3D:
                 # keeps MPC smoothly active down to h=14 m whenever r_xy or stopping distance > 4 m.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    r_vb_tr = 5.5 if self._asds_mode_active else 3.2
+                    r_vb_tr = 3.6 if self._asds_mode_active else 3.2
                     v_vb_tr = 3.0 if self._asds_mode_active else 2.2
                     h_vb_lim_tr = 14.0 - 5.0 * max(
                         _smoothstep((r_xy_now - r_vb_tr) / 2.2),
@@ -4836,8 +4836,10 @@ class RtlsController3D:
                     else 0.0
                 )
                 vb_r_resc = (
-                    1.20 * _smoothstep((r_xy - 2.0) / 1.5) * _smoothstep((h_vref - 2.8) / 3.2)
-                    if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active))
+                    1.20
+                    * _smoothstep((r_xy - 1.85) / 1.5)
+                    * _smoothstep((h_vref - (3.5 if self._asds_mode_active else 2.8)) / 3.2)
+                    if self.gnc_v2.use_v82_zerohover_glide
                     else 0.0
                 )
                 vb_cap_deg = (
@@ -5134,7 +5136,12 @@ class RtlsController3D:
             # Track attitude-lead state + exact 50 Hz crosswind/bias decoupling (zero wind drift!)
             p_err_xy = p_ref[0:2] - np.array([p_lead_mpc[0], p_lead_mpc[1]], dtype=np.float64)
             v_err_xy = v_ref[0:2] - np.array([v_lead_mpc[0], v_lead_mpc[1]], dtype=np.float64)
-            a_xy_mpc = a_ref[0:2] + 0.35 * p_err_xy + 1.30 * v_err_xy
+            kp_mpc_xy = 0.35 + (
+                0.45 * _smoothstep((r_xy_now - 2.2) / 2.2)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 0.0
+            )
+            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
@@ -5195,7 +5202,7 @@ class RtlsController3D:
                     else 9.5
                 )
             )
-            r_lo_gate = 5.5 if self._asds_mode_active else 3.2
+            r_lo_gate = 3.6 if self._asds_mode_active else 2.4
             v_lo_gate = 3.0 if self._asds_mode_active else 2.2
             mpc_tilt_lo_h = (
                 (
@@ -5245,8 +5252,8 @@ class RtlsController3D:
                     mass * float(self._land_bxy_smooth[1]) + float(aero_f[1]),
                 )
                 w_wt_h = (
-                    _smoothstep((h_vref - 12.0) / 14.0)
-                    if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                    _smoothstep((h_vref - 9.0) / 11.0)
+                    if self.gnc_v2.use_v82_zerohover_glide
                     else _smoothstep((h_vref - 16.0) / 18.0)
                 )
                 theta_wind_trim = (
@@ -7565,6 +7572,9 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 8.0 * w_div_v82
                             + 10.0 * w_big_div_v82
+                            - 14.0
+                            * _smoothstep((h - 5_500.0) / 1_000.0)
+                            * _smoothstep((q_pa - 9_400.0) / 1_200.0)
                             - 20.0 * _smoothstep((q_pa - 11_300.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
@@ -7993,7 +8003,7 @@ class RtlsController3D:
                     lo_h_sh_v82 = (
                         0.34
                         * roll_ok_v82
-                        * _smoothstep((5_400.0 - h) / 800.0)
+                        * _smoothstep((7_800.0 - h) / 1_000.0)
                         * _smoothstep((q_pa - 9_000.0) / 1_800.0)
                         if self._asds_mode_active
                         else 0.0
