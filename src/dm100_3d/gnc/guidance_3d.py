@@ -4496,24 +4496,46 @@ class RtlsController3D:
                     if self.gnc_v2.use_block2_margin_hardening:
                         if self._asds_mode_active:
                             p_cap_mid = (
-                                0.80
-                                + 1.50 * _smoothstep((h_vref - 6.0) / 10.0)
-                                + 2.60
-                                * _smoothstep((r_xy - 4.5) / 3.5)
-                                * _smoothstep((h_vref - 4.5) / 5.5)
+                                (
+                                    2.80
+                                    + 1.80 * _smoothstep((h_vref - 4.0) / 8.0)
+                                    + 2.60
+                                    * _smoothstep((r_xy - 4.5) / 3.5)
+                                    * _smoothstep((h_vref - 4.5) / 5.5)
+                                )
+                                if self.gnc_v2.use_v82_zerohover_glide
+                                else (
+                                    0.80
+                                    + 1.50 * _smoothstep((h_vref - 6.0) / 10.0)
+                                    + 2.60
+                                    * _smoothstep((r_xy - 4.5) / 3.5)
+                                    * _smoothstep((h_vref - 4.5) / 5.5)
+                                )
                             )
                             p_sc = (p_cap_mid / r_xy) if (r_xy > p_cap_mid and r_xy > 1e-6) else 1.0
-                            p_stop_xy = p_xy * p_sc + 4.20 * v_xy
+                            k_v_stop = 2.80 if self.gnc_v2.use_v82_zerohover_glide else 4.20
+                            p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
                         else:
                             p_cap_mid = (
-                                1.15
-                                + 1.80 * _smoothstep((h_vref - 6.0) / 10.0)
-                                + 2.40
-                                * _smoothstep((r_xy - 5.0) / 3.5)
-                                * _smoothstep((h_vref - 4.5) / 5.5)
+                                (
+                                    2.60
+                                    + 1.80 * _smoothstep((h_vref - 4.0) / 8.0)
+                                    + 2.40
+                                    * _smoothstep((r_xy - 5.0) / 3.5)
+                                    * _smoothstep((h_vref - 4.5) / 5.5)
+                                )
+                                if self.gnc_v2.use_v82_zerohover_glide
+                                else (
+                                    1.15
+                                    + 1.80 * _smoothstep((h_vref - 6.0) / 10.0)
+                                    + 2.40
+                                    * _smoothstep((r_xy - 5.0) / 3.5)
+                                    * _smoothstep((h_vref - 4.5) / 5.5)
+                                )
                             )
                             p_sc = (p_cap_mid / r_xy) if (r_xy > p_cap_mid and r_xy > 1e-6) else 1.0
-                            p_stop_xy = p_xy * p_sc + 4.00 * v_xy
+                            k_v_stop = 2.80 if self.gnc_v2.use_v82_zerohover_glide else 4.00
+                            p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
                     else:
                         p_stop_xy = p_xy + 2.40 * v_xy
                     r_stop = float(np.linalg.norm(p_stop_xy))
@@ -4532,9 +4554,13 @@ class RtlsController3D:
                         )
                     )
                     r_stop_thr = (
-                        1.50 - 1.05 * _smoothstep((v_xy_spd - 0.25) / 0.25)
-                        if self.gnc_v2.use_block2_margin_hardening
-                        else 1.50
+                        0.85 - 0.55 * _smoothstep((v_xy_spd - 0.25) / 0.25)
+                        if self.gnc_v2.use_v82_zerohover_glide
+                        else (
+                            1.50 - 1.05 * _smoothstep((v_xy_spd - 0.25) / 0.25)
+                            if self.gnc_v2.use_block2_margin_hardening
+                            else 1.50
+                        )
                     )
                     h_mid_env = (
                         _smoothstep((h_vref - 1.6) / 3.2)
@@ -4545,22 +4571,18 @@ class RtlsController3D:
                             else _smoothstep((h_vref - 3.2) / 5.5)
                         )
                     )
+                    r_vb_thr = (
+                        0.90
+                        if self.gnc_v2.use_v82_zerohover_glide
+                        else (
+                            1.5
+                            if (self._asds_mode_active or self.gnc_v2.use_block2_margin_hardening)
+                            else 2.0
+                        )
+                    )
                     vb_mid_env = (
                         h_mid_env
-                        * _smoothstep(
-                            (
-                                r_vb_eff
-                                - (
-                                    1.5
-                                    if (
-                                        self._asds_mode_active
-                                        or self.gnc_v2.use_block2_margin_hardening
-                                    )
-                                    else 2.0
-                                )
-                            )
-                            / 2.0
-                        )
+                        * _smoothstep((r_vb_eff - r_vb_thr) / 2.0)
                         * _smoothstep((r_stop - r_stop_thr) / 2.0)
                     )
                 else:
@@ -5911,7 +5933,7 @@ class RtlsController3D:
                 t_go_td = max(0.0, sol_l.flight_time_s - (est.time_s - sol_l.plan_start_s))
             else:
                 t_go_td = t_go_kin
-            if (h_vref <= 60.0) or (h_vref <= 135.0 and t_go_td <= 5.6):
+            if (h_vref <= 40.0) or (h_vref <= 135.0 and t_go_td <= 5.6):
                 self._gear_deploy_latched = True
             deploy_gear_cmd = (not self.gnc_v2.use_chopstick_catch) and self._gear_deploy_latched
         elif self.vehicle.use_v43_hoverslam_sep:
@@ -7336,7 +7358,7 @@ class RtlsController3D:
                 )
                 pre_taper = (
                     (
-                        _smoothstep((h - (h_ignite + 220.0)) / 380.0)
+                        _smoothstep((h - (h_ignite + 300.0)) / 420.0)
                         if self._asds_mode_active
                         else _smoothstep((h - (h_ignite + 280.0)) / 420.0)
                     )
@@ -7389,7 +7411,7 @@ class RtlsController3D:
                     alpha_sub = alpha_sub_base * (
                         1.0 - 0.36 * _smoothstep((q_pa - 8_200.0) / 3_500.0)
                     )
-                    alpha_sup_base = 4.9 if self._asds_mode_active else 6.8
+                    alpha_sup_base = 4.4 if self._asds_mode_active else 6.8
                     alpha_sup = alpha_sup_base * (
                         1.0 - 0.50 * _smoothstep((q_pa - 10_500.0) / 3_800.0)
                     )
