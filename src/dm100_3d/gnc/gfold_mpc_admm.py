@@ -272,14 +272,7 @@ class OnlineGfoldMpcAdmm3D:
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            (
-                (3.2 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
-                + (
-                    2.2 * _smoothstep((max(r_xy_0, r_stop_0) - 95.0) / 45.0)
-                    if moving_deck
-                    else 0.0
-                )
-            )
+            (3.2 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -922,7 +915,20 @@ class OnlineGfoldMpcAdmm3D:
                 az_e += w_ge * ground_effect_coeff * (t_min_n / m0) * exp(-max(h_est, 0.0) / 3.744)
             a_ext[k, 2] = az_e
 
-        k_nom_v82 = (1.00 + 0.14 * w_hi_dz) if z_target_m > 1.0 else 1.14
+        k_nom_v82 = (
+            (1.00 + 0.14 * w_hi_dz)
+            if z_target_m > 1.0
+            else (
+                1.14
+                + (
+                    0.22
+                    * _smoothstep((r_xy_ref - 42.0) / 38.0)
+                    * _smoothstep((dz - 28.0) / 32.0)
+                    if use_probes
+                    else 0.0
+                )
+            )
+        )
         t_nom_v82 = _clamp(k_nom_v82 * t_kin, tf_lo, tf_hi)
         best: GfoldAdmmSolution | None = None
         best_lam_u: NDArray[np.float64] | None = None

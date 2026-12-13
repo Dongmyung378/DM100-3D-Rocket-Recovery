@@ -165,7 +165,12 @@ public:
         }
 
         const double k_nom_v82 =
-            (req.z_target_m > 1.0) ? (1.00 + 0.14 * w_hi_dz) : 1.14;
+            (req.z_target_m > 1.0)
+                ? (1.00 + 0.14 * w_hi_dz)
+                : (1.14 + (use_probes
+                               ? (0.22 * smoothstep((r_xy_ref - 42.0) / 38.0) *
+                                  smoothstep((dz - 28.0) / 32.0))
+                               : 0.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
@@ -660,10 +665,7 @@ private:
             base_max_tilt_deg +
             (cfg.use_v82_mode
                  ? ((req.moving_deck ? 3.2 : 2.5) *
-                        smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0) +
-                    (req.moving_deck
-                         ? 2.2 * smoothstep((std::max(r_xy_0, r_stop_0) - 95.0) / 45.0)
-                         : 0.0))
+                    smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
