@@ -1892,13 +1892,13 @@ public:
                 const double h_above = std::max(h - h_ignite, 150.0);
                 const double k_gl_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (asds_mode_active_ ? 0.205 : 0.180)
+                        ? (asds_mode_active_ ? 0.228 : 0.180)
                         : ((vehicle.use_v50_full_thermo_tvc && (!has_fj_gl) && asds_mode_active_)
                                ? 0.120
                                : 0.11);
                 const double k_gl_lo =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (has_fj_gl ? 0.10 : (asds_mode_active_ ? 0.155 : 0.135))
+                        ? (has_fj_gl ? 0.10 : (asds_mode_active_ ? 0.172 : 0.135))
                         : (vehicle.use_v50_full_thermo_tvc
                                ? (asds_mode_active_
                                       ? (0.07 + 0.130 * q_lift_w_asds)
@@ -1918,7 +1918,7 @@ public:
                           )
                         : 0.0;
                 const double pt_off_asds_v82 =
-                    520.0 - 200.0 * smoothstep((iip_err_pre_v82 - 240.0) / 160.0) *
+                    520.0 - 240.0 * smoothstep((iip_err_pre_v82 - 190.0) / 140.0) *
                                 smoothstep((6'000.0 - h) / 1'000.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
@@ -1985,14 +1985,13 @@ public:
                             : 0.0;
                     const double w_big_div_v82 =
                         asds_mode_active_
-                            ? (smoothstep((iip_err_v82 - 260.0) / 160.0) * (1.0 - w_sup) *
-                               smoothstep((9'500.0 - h) / 1'200.0) *
+                            ? (smoothstep((iip_err_v82 - 200.0) / 150.0) * (1.0 - w_sup) *
+                               smoothstep((7'000.0 - h) / 1'200.0) *
                                (1.0 - smoothstep((q_pa - 12'000.0) / 1'800.0)) * r_safe_v82)
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (91.5 - 1.5 * smoothstep((q_pa - 8'500.0) / 1'500.0) +
-                               14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
+                            ? (90.0 + 14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
@@ -2360,7 +2359,7 @@ public:
                     );
                     const double lo_h_sh_v82 =
                         asds_mode_active_
-                            ? (0.30 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
+                            ? (0.30 * roll_ok_v82 * smoothstep((5'400.0 - h) / 800.0) *
                                smoothstep((q_pa - 9'000.0) / 1'800.0))
                             : 0.0;
                     gl_acc_lim =
@@ -6370,9 +6369,52 @@ private:
                 mpc_ref.a_ref[0] + 0.35 * p_err_xy[0] + 1.30 * v_err_xy[0],
                 mpc_ref.a_ref[1] + 0.35 * p_err_xy[1] + 1.30 * v_err_xy[1],
             };
+            Vec2 aero_ff_xy{aero_f[0], aero_f[1]};
+            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
+                // v8.2: Use upright wind-drag feedforward (no self-induced tilt-lift feedback!)
+                const auto ba_up = forces::compute_body_aero_3d(
+                    est.pos_enu_m[2],
+                    est.vel_enu_m_s,
+                    {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                    {0.0, 0.0, 0.0},
+                    cg,
+                    *forecast_atmo,
+                    *forecast_wind,
+                    est.time_s,
+                    force_params,
+                    1.0,
+                    false,
+                    {0.0, 0.0, 0.0},
+                    1.0,
+                    0.0,
+                    {0.0, 0.0, 0.0}
+                );
+                Vec2 fa_up_xy{0.0, 0.0};
+                if (est.fin_extension >= 0.05) {
+                    const auto fa_up = forces::compute_fins_aero_3d(
+                        est.pos_enu_m[2],
+                        est.vel_enu_m_s,
+                        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                        {0.0, 0.0, 0.0},
+                        cg,
+                        {0.0, 0.0, 0.0, 0.0},
+                        est.fin_extension,
+                        *forecast_atmo,
+                        *forecast_wind,
+                        est.time_s,
+                        force_params,
+                        1.0,
+                        false,
+                        {0.0, 0.0, 0.0},
+                        {0.0, 0.0, 0.0}
+                    );
+                    fa_up_xy = {fa_up.f_world_n[0], fa_up.f_world_n[1]};
+                }
+                aero_ff_xy = {ba_up.f_world_n[0] + fa_up_xy[0], ba_up.f_world_n[1] + fa_up_xy[1]};
+            }
             f_xy_req = {
-                mass * (a_xy_mpc[0] - land_bxy_smooth_[0] - a_cor[0]) - aero_f[0],
-                mass * (a_xy_mpc[1] - land_bxy_smooth_[1] - a_cor[1]) - aero_f[1],
+                mass * (a_xy_mpc[0] - land_bxy_smooth_[0] - a_cor[0]) - aero_ff_xy[0],
+                mass * (a_xy_mpc[1] - land_bxy_smooth_[1] - a_cor[1]) - aero_ff_xy[1],
             };
             const double u_z_mpc = mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - (h_vref + p_d[2])) +
                                    1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]) - a_cor[2];
@@ -6881,8 +6923,8 @@ private:
                         smoothstep((h_vref - 1.20) / 2.20);
                     const double v_rtls_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                     const double v_rec_floor =
-                        0.22 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
-                        smoothstep((h_vref - 0.12) / 0.50);
+                        0.15 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
+                        smoothstep((h_vref - 0.25) / 0.50);
                     land_rate_lim = std::max({land_rate_lim, tl_rec_floor, v_rec_floor});
                 }
                 if (gnc_v2.use_block2_margin_hardening &&

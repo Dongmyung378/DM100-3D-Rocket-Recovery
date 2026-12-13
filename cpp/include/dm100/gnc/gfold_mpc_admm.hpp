@@ -714,8 +714,8 @@ private:
                 ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
-        const double cp_corr_gain = req.moving_deck ? 2'000.0 : 10'000.0;
-        const double cv_corr_gain = req.moving_deck ? 200.0 : 150.0;
+        const double cp_corr_gain = req.moving_deck ? 5'000.0 : 10'000.0;
+        const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
