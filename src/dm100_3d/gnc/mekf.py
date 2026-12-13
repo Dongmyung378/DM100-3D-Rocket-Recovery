@@ -1849,11 +1849,9 @@ class CausalEstimator3D:
             # L8.4: Angular-Momentum-Domain PWM-Aware DOB (zero 1/dt gyro differentiation!)
             is_glide_dob = matched_dob and asds_glide_dob
             is_eb_idle_dob = matched_dob and asds_eb_idle_dob
-            u_q_gl_v82 = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 9_400.0) / 1_000.0))
+            u_q_gl_v82 = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 9_000.0) / 1_000.0))
             s_q_gl_v82 = u_q_gl_v82 * u_q_gl_v82 * (3.0 - 2.0 * u_q_gl_v82)
-            u_h_gl_v82 = max(0.0, min(1.0, (float(self.p[2]) - 4_200.0) / 1_000.0))
-            s_h_gl_v82 = u_h_gl_v82 * u_h_gl_v82 * (3.0 - 2.0 * u_h_gl_v82)
-            tau_gl_v82 = 0.085 - 0.037 * s_q_gl_v82 * s_h_gl_v82
+            tau_gl_v82 = 0.085 - 0.037 * s_q_gl_v82
             tau_xy_m = (
                 tau_gl_v82
                 if (self.gnc_v2.use_v82_zerohover_glide and is_glide_dob)

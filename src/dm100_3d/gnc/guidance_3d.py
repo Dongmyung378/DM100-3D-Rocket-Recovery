@@ -1670,6 +1670,14 @@ class RtlsController3D:
             and (est.time_s - self.fdir.fin_jam_detected_time_s) <= 1.05
         ) or ign_roll_guard:
             tb[2] = 0.0
+        elif (
+            self.gnc_v2.use_v82_zerohover_glide
+            and self._asds_mode_active
+            and roll_accel_limit_deg_s2 is not None
+            and q_pa > 7_500.0
+            and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
+        ):
+            tb[2] = max(-260.0, min(260.0, float(tb[2])))
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -4540,7 +4548,7 @@ class RtlsController3D:
                                 )
                             )
                             p_sc = (p_cap_mid / r_xy) if (r_xy > p_cap_mid and r_xy > 1e-6) else 1.0
-                            k_v_stop = 3.20 if self.gnc_v2.use_v82_zerohover_glide else 4.20
+                            k_v_stop = 2.40 if self.gnc_v2.use_v82_zerohover_glide else 4.20
                             p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
                         else:
                             p_cap_mid = (
@@ -4665,11 +4673,7 @@ class RtlsController3D:
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
                     h_vin_lo = (
-                        (
-                            (5.5 - 1.5 * _smoothstep((r_xy - 2.0) / 1.5))
-                            if self._asds_mode_active
-                            else (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
-                        )
+                        (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
                         if self.gnc_v2.use_v82_zerohover_glide
                         else 1.5
                     )
@@ -5160,10 +5164,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 0.0
             )
-            kd_mpc_xy = (
-                1.55 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active) else 1.30
-            )
-            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + kd_mpc_xy * v_err_xy
+            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
@@ -5728,7 +5729,7 @@ class RtlsController3D:
             if self._asds_mode_active:
                 if self.gnc_v2.use_block2_margin_hardening:
                     land_rate_lim = 2.8 + 3.2 * _smoothstep((h_vref - 2.00) / 4.50)
-                    v_fb_gain = 0.30 if self.gnc_v2.use_v82_zerohover_glide else 0.32
+                    v_fb_gain = 0.20 if self.gnc_v2.use_v82_zerohover_glide else 0.32
                     v_fb_h0 = 0.18 if self.gnc_v2.use_v82_zerohover_glide else 0.10
                     land_fb_rate_lim = (
                         (
@@ -5845,7 +5846,7 @@ class RtlsController3D:
                     )
                 )
                 ig_q_base = (
-                    0.55
+                    (0.28 if self._asds_mode_active else 0.55)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55)
                 )
@@ -5908,7 +5909,7 @@ class RtlsController3D:
                 (est.engine_throttle < 0.18)
                 or (
                     self.vehicle.use_v50_full_thermo_tvc
-                    and ((not self._asds_mode_active) or self.gnc_v2.use_v82_zerohover_glide)
+                    and (not self._asds_mode_active)
                     and (el_lb < 0.85)
                 )
             )
@@ -7166,7 +7167,7 @@ class RtlsController3D:
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
                 if self._asds_mode_active:
                     asds_eb_bias = (
-                        (135.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
+                        (155.0 if self.gnc_v2.use_v82_zerohover_glide else 165.0)
                         if self.vehicle.use_v50_full_thermo_tvc
                         else 0.0
                     )
