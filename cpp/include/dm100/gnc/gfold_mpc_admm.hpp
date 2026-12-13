@@ -650,18 +650,37 @@ private:
                        ? std::max(final_tilt_eff, 0.55 * emg_floor)
                        : final_tilt_eff);
 
+        const double u_asds_trk =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((std::max(r_xy_0, r_stop_0) - 0.85) / 2.40) *
+                   smoothstep((alt_rel - 12.0) / 14.0))
+                : 0.0;
+        const double th_asds_kv = final_tilt_eff + 3.4 * u_asds_trk;
+
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
-            const double th_deg =
-                (k >= k_vert)
-                    ? ((k < kN) ? emg_kv_deg : final_tilt_eff)
-                    : (mid_tilt_deg +
-                       (top_tilt_deg - mid_tilt_deg) *
-                           std::pow(
-                               static_cast<double>(k_vert - k) /
-                                   static_cast<double>(std::max(k_vert, 1)),
-                               0.75
-                           ));
+            double th_deg = 0.0;
+            if (k >= k_vert) {
+                if (cfg.use_v82_mode && req.moving_deck && u_asds_trk > 1e-6) {
+                    if (k < kN - 2) {
+                        th_deg = th_asds_kv;
+                    } else if (k == kN - 2) {
+                        th_deg = 0.5 * (th_asds_kv + final_tilt_eff);
+                    } else {
+                        th_deg = final_tilt_eff;
+                    }
+                } else {
+                    th_deg = (k < kN) ? emg_kv_deg : final_tilt_eff;
+                }
+            } else {
+                th_deg = mid_tilt_deg +
+                         (top_tilt_deg - mid_tilt_deg) *
+                             std::pow(
+                                 static_cast<double>(k_vert - k) /
+                                     static_cast<double>(std::max(k_vert, 1)),
+                                 0.75
+                             );
+            }
             theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
         }
 

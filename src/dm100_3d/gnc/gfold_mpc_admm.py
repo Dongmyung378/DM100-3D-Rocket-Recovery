@@ -313,10 +313,24 @@ class OnlineGfoldMpcAdmm3D:
                 else final_tilt_eff
             )
         )
+        u_asds_trk = (
+            _smoothstep((max(r_xy_0, r_stop_0) - 0.85) / 2.40) * _smoothstep((alt_rel - 12.0) / 14.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
+        th_asds_kv = final_tilt_eff + 3.4 * u_asds_trk
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
-                th_deg = emg_kv_deg if k < n else final_tilt_eff
+                if self.cfg.use_v82_mode and moving_deck and u_asds_trk > 1e-6:
+                    if k < n - 2:
+                        th_deg = th_asds_kv
+                    elif k == n - 2:
+                        th_deg = 0.5 * (th_asds_kv + final_tilt_eff)
+                    else:
+                        th_deg = final_tilt_eff
+                else:
+                    th_deg = emg_kv_deg if k < n else final_tilt_eff
             else:
                 frac_rem = (k_vert - k) / max(k_vert, 1)
                 th_deg = mid_tilt_deg + (top_tilt_deg - mid_tilt_deg) * (frac_rem**0.75)
