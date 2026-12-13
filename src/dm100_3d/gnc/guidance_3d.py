@@ -1677,7 +1677,16 @@ class RtlsController3D:
             and q_pa > 7_500.0
             and (not (self.fdir is not None and any(self.fdir.fin_jammed)))
         ):
-            tb[2] = max(-260.0, min(260.0, float(tb[2])))
+            w_r_tb = _smoothstep((abs(degrees(float(err_vec[2]))) - 1.4) / 0.8)
+            tb[2] *= w_r_tb
+        if (
+            ign_roll_guard
+            and self.gnc_v2.use_v82_zerohover_glide
+            and self._asds_mode_active
+            and q_pa > 7_500.0
+        ):
+            tb[0] *= 0.25
+            tb[1] *= 0.25
         if (
             self.fdir is not None
             and any(self.fdir.engine_failed)
@@ -7600,7 +7609,7 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
-                            - 20.0 * _smoothstep((q_pa - 11_300.0) / 2_500.0)
+                            - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
                         if self._asds_mode_active
@@ -8063,7 +8072,7 @@ class RtlsController3D:
                     accel_guard_deg_s2=gl_acc_guard,
                     use_xy_torque_bias=True,
                     roll_accel_limit_deg_s2=(
-                        1.05 + 1.65 * _smoothstep((roll_err_gl - 1.4) / 1.0)
+                        0.45 + 2.25 * _smoothstep((roll_err_gl - 1.4) / 1.0)
                         if (
                             self.gnc_v2.use_v82_zerohover_glide
                             and self._asds_mode_active

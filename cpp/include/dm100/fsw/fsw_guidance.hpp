@@ -2002,7 +2002,7 @@ public:
                         asds_mode_active_
                             ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
                                22.0 * w_big_div_v82 -
-                               20.0 * smoothstep((q_pa - 11'300.0) / 2'500.0) - 24.0 * w_sup)
+                               20.0 * smoothstep((q_pa - 10'600.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
@@ -2402,7 +2402,7 @@ public:
                     q_pa > 7'500.0) {
                     opts.has_roll_accel_limit = true;
                     opts.roll_accel_limit_deg_s2 =
-                        1.05 + 1.65 * smoothstep((roll_err_gl - 1.4) / 1.0);
+                        0.45 + 2.25 * smoothstep((roll_err_gl - 1.4) / 1.0);
                 }
                 const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
 
@@ -3210,7 +3210,13 @@ private:
             tb[2] = 0.0;
         } else if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ &&
                    opts.has_roll_accel_limit && q_pa > 7'500.0 && (!any_fj)) {
-            tb[2] = clamp_val(tb[2], -260.0, 260.0);
+            const double w_r_tb = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.4) / 0.8);
+            tb[2] *= w_r_tb;
+        }
+        if (opts.ign_roll_guard && gnc_v2.use_v82_zerohover_glide && asds_mode_active_ &&
+            q_pa > 7'500.0) {
+            tb[0] *= 0.25;
+            tb[1] *= 0.25;
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
