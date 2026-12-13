@@ -5616,9 +5616,12 @@ private:
                             const double sync_sc =
                                 smoothstep((h_vref - 25.0) / 60.0) *
                                 (1.0 - 0.20 * smoothstep((h_vref - 350.0) / 100.0));
+                            const double w_far_asds = std::max(
+                                smoothstep((r_xy_now - 90.0) / 40.0),
+                                smoothstep((r_xy_now / std::max(h_vref, 30.0) - 0.28) / 0.18)
+                            );
                             const double k_nom_asds =
-                                1.14 + 0.22 * smoothstep((r_xy_now - 42.0) / 38.0) *
-                                           smoothstep((h_vref - 28.0) / 32.0);
+                                1.14 + 0.22 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0);
                             const double pos_sc_v82 =
                                 std::max(sync_sc, smoothstep((h_vref - 14.0) / 22.0));
                             constexpr std::array<double, 9> kOffsetsV82 = {
@@ -5921,7 +5924,11 @@ private:
                     const double h_mid_env =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
-                                   ? smoothstep((h_vref - 2.6) / 3.2)
+                                   ? smoothstep(
+                                         (h_vref -
+                                          (2.6 - 0.9 * smoothstep((r_xy - 1.75) / 0.85))) /
+                                         3.0
+                                     )
                                    : smoothstep(
                                          (h_vref -
                                           (4.2 - 1.2 * smoothstep((r_xy - 1.75) / 1.25))) /
@@ -5980,13 +5987,20 @@ private:
                     Vec2 v_err_v5 = v_xy;
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25))
+                            ? (asds_mode_active_
+                                   ? (4.8 - 3.1 * smoothstep((r_xy - 1.65) / 0.95))
+                                   : (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25)))
                             : 1.5;
                     const double h_vin_sp = gnc_v2.use_v82_zerohover_glide ? 2.8 : 2.5;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
-                        const double v_in_cap =
+                        double v_in_cap =
                             std::min({0.50 * r_xy, 0.35 + 0.25 * std::max(t_rem - 1.0, 0.0), 1.40}) *
                             smoothstep((h_vref - h_vin_lo) / h_vin_sp);
+                        if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
+                            v_in_cap = std::min(
+                                v_in_cap, 0.35 + 1.05 * smoothstep((h_vref - 1.7) / 2.0)
+                            );
+                        }
                         v_err_v5 = {
                             v_xy[0] - (-p_xy[0] / r_xy) * v_in_cap,
                             v_xy[1] - (-p_xy[1] / r_xy) * v_in_cap,
@@ -6142,7 +6156,7 @@ private:
                             1.65 + 0.85 * smoothstep((h_vref - 4.5) / 5.0) +
                             0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24) +
                             (gnc_v2.use_v82_zerohover_glide
-                                 ? (1.50 * smoothstep((h_vref - 3.5) / 3.0))
+                                 ? (1.50 * smoothstep((h_vref - 1.6) / 2.6))
                                  : 0.0)
                         );
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
@@ -6258,9 +6272,9 @@ private:
                         est.main_propellant_kg > 1'500.0) {
                         const double v_rel_vb_h = std::hypot(v_xy[0], v_xy[1]);
                         const double w_vh_mod =
-                            smoothstep((v_rel_vb_h - 0.34) / 0.16) *
+                            smoothstep((v_rel_vb_h - 0.26) / 0.16) *
                             (1.0 - smoothstep((h_vref - 4.0) / 0.8)) *
-                            (1.0 - smoothstep((r_xy - 2.2) / 0.8));
+                            (1.0 - smoothstep((r_xy - 1.85) / 0.55));
                         if (w_vh_mod > 1e-4) {
                             const double w_hi_h = smoothstep((h_vref - 1.15) / 0.45);
                             const double vz_tgt_v82 = -0.58 - 0.74 * w_hi_h;
@@ -6777,6 +6791,12 @@ private:
                            om_lat_cut * (1.0 - 0.85 * w_vh_keep) *
                                (1.0 - smoothstep((h_vref - 0.8) / 2.7)) *
                                smoothstep((om_err_deg - om_lat_start) / om_lat_span);
+                if (gnc_v2.use_v82_zerohover_glide) {
+                    const double tilt_err_vb_deg =
+                        rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
+                    lat_frac *= 1.0 - 0.35 * smoothstep((tilt_err_vb_deg - 1.8) / 1.2) *
+                                          smoothstep((h_vref - 1.6) / 1.2);
+                }
             } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) {
                 const double om_xy_vb_deg =
                     rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
@@ -6939,9 +6959,12 @@ private:
                     has_land_fb_rate_lim = true;
                     const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.20 : 0.32;
                     const double v_fb_h0 = gnc_v2.use_v82_zerohover_glide ? 0.18 : 0.10;
+                    const double fb_amp_asds = gnc_v2.use_v82_zerohover_glide ? 5.15 : 3.95;
+                    const double fb_h0_asds = gnc_v2.use_v82_zerohover_glide ? 1.15 : 1.35;
+                    const double fb_sp_asds = gnc_v2.use_v82_zerohover_glide ? 3.50 : 3.80;
                     land_fb_rate_lim =
                         vehicle.use_v50_full_thermo_tvc
-                            ? (0.05 + 3.95 * smoothstep((h_vref - 1.35) / 3.80) +
+                            ? (0.05 + fb_amp_asds * smoothstep((h_vref - fb_h0_asds) / fb_sp_asds) +
                                v_fb_gain *
                                    smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) - 0.16) / 0.18) *
                                    smoothstep((h_vref - v_fb_h0) / 0.50))

@@ -915,15 +915,17 @@ class OnlineGfoldMpcAdmm3D:
                 az_e += w_ge * ground_effect_coeff * (t_min_n / m0) * exp(-max(h_est, 0.0) / 3.744)
             a_ext[k, 2] = az_e
 
+        w_far_asds = max(
+            _smoothstep((r_xy_ref - 90.0) / 40.0),
+            _smoothstep((r_xy_ref / max(dz, 30.0) - 0.28) / 0.18),
+        )
         k_nom_v82 = (
             (1.00 + 0.14 * w_hi_dz)
             if z_target_m > 1.0
             else (
                 1.14
                 + (
-                    0.22
-                    * _smoothstep((r_xy_ref - 42.0) / 38.0)
-                    * _smoothstep((dz - 28.0) / 32.0)
+                    0.22 * w_far_asds * _smoothstep((dz - 28.0) / 32.0)
                     if use_probes
                     else 0.0
                 )

@@ -164,12 +164,15 @@ public:
             a_ext[static_cast<std::size_t>(k)] = {ax_e, ay_e, az_e};
         }
 
+        const double w_far_asds = std::max(
+            smoothstep((r_xy_ref - 90.0) / 40.0),
+            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18)
+        );
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)
                 : (1.14 + (use_probes
-                               ? (0.22 * smoothstep((r_xy_ref - 42.0) / 38.0) *
-                                  smoothstep((dz - 28.0) / 32.0))
+                               ? (0.22 * w_far_asds * smoothstep((dz - 28.0) / 32.0))
                                : 0.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
