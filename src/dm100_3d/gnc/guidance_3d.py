@@ -378,6 +378,7 @@ class RtlsController3D:
                 anchor_xy_m=self.gnc_v2.asds_anchor_xy_m,
                 deck_mean_z_m=self.gnc_v2.asds_deck_mean_z_m,
                 enable_dp_drift_basis=self.gnc_v2.use_block2_margin_hardening,
+                use_v82_kinematic_xy=self.gnc_v2.use_v82_zerohover_glide,
             )
             if self.gnc_v2.use_asds_landing
             else None
@@ -5143,7 +5144,9 @@ class RtlsController3D:
                 else 0.0,
             )
             mpc_tilt_span_deg = (
-                11.0 + 2.5 * _smoothstep((r_err_mpc - 55.0) / 65.0)
+                11.0
+                + (3.2 if self._asds_mode_active else 2.5)
+                * _smoothstep((r_err_mpc - 55.0) / 65.0)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (
                     11.5 + 1.8 * _smoothstep((r_err_mpc - 80.0) / 80.0)
@@ -7378,7 +7381,7 @@ class RtlsController3D:
                 )
                 pre_taper = (
                     (
-                        _smoothstep((h - (h_ignite + 560.0)) / 560.0)
+                        _smoothstep((h - (h_ignite + 480.0)) / 520.0)
                         if self._asds_mode_active
                         else _smoothstep((h - (h_ignite + 280.0)) / 420.0)
                     )
@@ -7429,7 +7432,7 @@ class RtlsController3D:
                     )
                     alpha_sub_base = 14.5
                     alpha_sub = (
-                        alpha_sub_base * (1.0 - 0.34 * _smoothstep((q_pa - 8_500.0) / 3_200.0))
+                        alpha_sub_base * (1.0 - 0.24 * _smoothstep((q_pa - 9_500.0) / 3_500.0))
                         if self._asds_mode_active
                         else alpha_sub_base * (1.0 - 0.36 * _smoothstep((q_pa - 8_200.0) / 3_500.0))
                     )
@@ -7453,24 +7456,30 @@ class RtlsController3D:
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
                         * (1.0 - _smoothstep((q_pa - 10_800.0) / 1_800.0))
+                        * _smoothstep((h - 2_200.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
                         else 0.0
                     )
                     qa_num_v82 = (
                         (
-                            84.0
-                            + 12.0 * w_div_v82
-                            - 18.0 * _smoothstep((q_pa - 9_400.0) / 2_400.0)
+                            90.0
+                            + 10.0 * w_div_v82
+                            - 20.0 * _smoothstep((q_pa - 10_800.0) / 2_500.0)
                             - 24.0 * w_sup
                         )
                         if self._asds_mode_active
                         else (90.0 - 10.0 * w_sup)
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
+                    alpha_low_v82 = (
+                        (6.8 + 4.2 * _smoothstep((h - 1_900.0) / 1_200.0))
+                        if self._asds_mode_active
+                        else 15.0
+                    )
                     if alpha_env > 6.0:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82
-                    q_cap = min(hi_z_cap, alpha_env, alpha_qa, 15.0)
+                    q_cap = min(hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0)
                 elif self.gnc_v2.use_structural_filter:
                     qcap_asds_base = (
                         11.0

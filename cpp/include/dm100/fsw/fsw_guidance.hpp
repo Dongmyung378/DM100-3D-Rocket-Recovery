@@ -545,7 +545,10 @@ public:
         last_deck_om_t_s_ = 0.0;
         last_deck_om_w_ = {0.0, 0.0, 0.0};
         wave_predictor_.reset(
-            asds_target_xy_, asds_deck_mean_z_m_, gnc_v2.use_block2_margin_hardening
+            asds_target_xy_,
+            asds_deck_mean_z_m_,
+            gnc_v2.use_block2_margin_hardening,
+            gnc_v2.use_v82_zerohover_glide
         );
 
         // Build TrajectoryPredParams once
@@ -1910,7 +1913,7 @@ public:
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
-                               ? smoothstep((h - (h_ignite + 560.0)) / 560.0)
+                               ? smoothstep((h - (h_ignite + 480.0)) / 520.0)
                                : smoothstep((h - (h_ignite + 280.0)) / 420.0))
                         : (asds_mode_active_
                                ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
@@ -1948,7 +1951,7 @@ public:
                     const double alpha_sub =
                         asds_mode_active_
                             ? (alpha_sub_base *
-                               (1.0 - 0.34 * smoothstep((q_pa - 8'500.0) / 3'200.0)))
+                               (1.0 - 0.24 * smoothstep((q_pa - 9'500.0) / 3'500.0)))
                             : (alpha_sub_base *
                                (1.0 - 0.36 * smoothstep((q_pa - 8'200.0) / 3'500.0)));
                     const double alpha_sup_base = asds_mode_active_ ? 3.2 : 6.8;
@@ -1967,18 +1970,22 @@ public:
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 10'800.0) / 1'800.0)) * r_safe_v82)
+                               (1.0 - smoothstep((q_pa - 10'800.0) / 1'800.0)) *
+                               smoothstep((h - 2'200.0) / 1'400.0) * r_safe_v82)
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (84.0 + 12.0 * w_div_v82 -
-                               18.0 * smoothstep((q_pa - 9'400.0) / 2'400.0) - 24.0 * w_sup)
+                            ? (90.0 + 10.0 * w_div_v82 -
+                               20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
+                    const double alpha_low_v82 =
+                        asds_mode_active_ ? (6.8 + 4.2 * smoothstep((h - 1'900.0) / 1'200.0))
+                                          : 15.0;
                     if (alpha_env > 6.0) {
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
                     }
-                    q_cap = std::min({hi_z_cap, alpha_env, alpha_qa, 15.0});
+                    q_cap = std::min({hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0});
                 } else if (gnc_v2.use_structural_filter) {
                     const double qcap_asds_base =
                         11.0 - 4.8 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
@@ -6376,7 +6383,8 @@ private:
             });
             const double mpc_tilt_span_deg =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (11.0 + 2.5 * smoothstep((r_err_mpc - 55.0) / 65.0))
+                    ? (11.0 + (asds_mode_active_ ? 3.2 : 2.5) *
+                                  smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
                            : 9.5);

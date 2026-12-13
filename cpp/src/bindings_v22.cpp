@@ -1949,25 +1949,33 @@ void register_v22_bindings(nb::module_& m) {
             [](fsw::CausalWavePredictor3DCpp* self,
                nb::handle anchor_xy,
                double deck_mean_z_m,
-               bool dp_drift_basis) {
+               bool dp_drift_basis,
+               bool v82_kinematic_xy) {
                 new (self) fsw::CausalWavePredictor3DCpp();
-                self->reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis);
+                self->reset(
+                    read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis, v82_kinematic_xy
+                );
             },
             nb::arg("anchor_xy"),
             nb::arg("deck_mean_z_m"),
-            nb::arg("dp_drift_basis") = false
+            nb::arg("dp_drift_basis") = false,
+            nb::arg("v82_kinematic_xy") = false
         )
         .def(
             "reset",
             [](fsw::CausalWavePredictor3DCpp& self,
                nb::handle anchor_xy,
                double deck_mean_z_m,
-               bool dp_drift_basis) {
-                self.reset(read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis);
+               bool dp_drift_basis,
+               bool v82_kinematic_xy) {
+                self.reset(
+                    read_vec_v22<2>(anchor_xy), deck_mean_z_m, dp_drift_basis, v82_kinematic_xy
+                );
             },
             nb::arg("anchor_xy"),
             nb::arg("deck_mean_z_m"),
-            nb::arg("dp_drift_basis") = false
+            nb::arg("dp_drift_basis") = false,
+            nb::arg("v82_kinematic_xy") = false
         )
         .def(
             "observe",

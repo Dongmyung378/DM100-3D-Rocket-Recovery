@@ -101,6 +101,7 @@ public:
     Vec2 anchor_xy_m{0.0, 0.0};
     double deck_mean_z_m{4.0};
     bool enable_dp_drift_basis{false};
+    bool use_v82_kinematic_xy{false};
     std::array<Sample, kBufCap> buf_{};
     std::size_t buf_head_{0};
     std::size_t buf_count_{0};
@@ -117,18 +118,23 @@ public:
     std::array<std::array<double, kBasisDim>, 5> theta_{};
     // Optional 8-dim horizontal channels [dx, dy] with linear barge DP drift term
     std::array<std::array<double, kBasisDimDp>, 2> theta_xy_dp_{};
+    // v8.2: Causal 6 s weighted quadratic (pos+vel) horizontal DP/surge model [dx, dy]
+    std::array<std::array<double, 3>, 2> kin_xy_{};
+    bool kin_xy_valid_{false};
     double fit_rms_z_{0.15};
     double fit_rms_vz_{0.15};
 
     void reset(
         const Vec2& anchor_xy = {0.0, 0.0},
         double mean_z = 4.0,
-        bool dp_drift_basis = false
+        bool dp_drift_basis = false,
+        bool v82_kinematic_xy = false
     ) noexcept {
         *this = CausalWavePredictor3DCpp{};
         anchor_xy_m = anchor_xy;
         deck_mean_z_m = mean_z;
         enable_dp_drift_basis = dp_drift_basis;
+        use_v82_kinematic_xy = v82_kinematic_xy;
     }
 
     void observe(
@@ -224,7 +230,17 @@ public:
         double dz = 0.0, vz = 0.0;
         double nx = 0.0, dnx = 0.0;
         double ny = 0.0, dny = 0.0;
-        if (enable_dp_drift_basis) {
+        if (use_v82_kinematic_xy && kin_xy_valid_) {
+            const double tau_p = std::max(0.0, tau);
+            const double ev_k = std::exp(-tau_p / 18.0);
+            const double ea_k = std::exp(-tau_p / 8.0);
+            const double tv_k = tau * ev_k;
+            const double ta_k = tau * ea_k;
+            dx = kin_xy_[0][0] + kin_xy_[0][1] * tv_k + 0.5 * kin_xy_[0][2] * ta_k * ta_k;
+            vx = kin_xy_[0][1] * ev_k + kin_xy_[0][2] * ta_k;
+            dy = kin_xy_[1][0] + kin_xy_[1][1] * tv_k + 0.5 * kin_xy_[1][2] * ta_k * ta_k;
+            vy = kin_xy_[1][1] * ev_k + kin_xy_[1][2] * ta_k;
+        } else if (enable_dp_drift_basis) {
             eval_xy_dp(0, dx, vx);
             eval_xy_dp(1, dy, vy);
         } else {
@@ -427,6 +443,47 @@ private:
                     for (std::size_t j = 0; j < kBasisDim; ++j) theta_xy_dp_[ch][j] = theta_[ch][j];
                     theta_xy_dp_[ch][7] = 0.0;
                 }
+            }
+        }
+        if (use_v82_kinematic_xy) {
+            std::array<std::array<double, 3>, 3> ata_k{};
+            std::array<std::array<double, 3>, 2> atb_k{};
+            int n_win_k = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& s = buf_[(buf_head_ + i) % kBufCap];
+                const double ts = s.t - t_ref_;
+                if (ts < -6.05) continue;
+                ++n_win_k;
+                const double w = std::exp(ts / 3.5);
+                const double wv = 2.0 * w;
+                const std::array<double, 3> ap{1.0, ts, 0.5 * ts * ts};
+                const std::array<double, 3> av{0.0, 1.0, ts};
+                const double y_dx = s.pos[0] - anchor_xy_m[0];
+                const double y_dy = s.pos[1] - anchor_xy_m[1];
+                for (std::size_t r = 0; r < 3; ++r) {
+                    const double wp = w * ap[r];
+                    const double wvr = wv * av[r];
+                    atb_k[0][r] += wp * y_dx + wvr * s.vel[0];
+                    atb_k[1][r] += wp * y_dy + wvr * s.vel[1];
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        ata_k[r][c] += wp * ap[c] + wvr * av[c];
+                    }
+                }
+            }
+            if (n_win_k >= 6) {
+                ata_k[0][0] += 1e-6;
+                ata_k[1][1] += 1e-4;
+                ata_k[2][2] += 2e-2;
+                bool ok_k = true;
+                for (std::size_t ch = 0; ch < 2; ++ch) {
+                    ok_k = ok_k && solve_small_linear<3>(ata_k, atb_k[ch], kin_xy_[ch]);
+                    if (ok_k) {
+                        kin_xy_[ch][2] = clamp_val(kin_xy_[ch][2], -0.15, 0.15);
+                    }
+                }
+                kin_xy_valid_ = ok_k;
+            } else {
+                kin_xy_valid_ = false;
             }
         }
         fit_valid_ = ok;
