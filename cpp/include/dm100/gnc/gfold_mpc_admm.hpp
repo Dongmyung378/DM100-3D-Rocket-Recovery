@@ -125,9 +125,9 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
-            const double k_hi_v82 = 1.18 + 0.27 * w_hi_dz;
-            const double tf_lat_eff = tf_lat_extra * w_hi_dz;
-            const double tf_span_min = 0.35 + 0.45 * w_hi_dz;
+            const double k_hi_v82 = 1.45;
+            const double tf_lat_eff = tf_lat_extra;
+            const double tf_span_min = 0.80;
             tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
             const double tf_hi_phys = std::min(
                 {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
@@ -677,15 +677,11 @@ private:
         const double wv_xy = cfg.w_term_v_xy;
 
         const double w_corr_env =
-            (cfg.use_v82_mode && k_vert >= 2 && alt_rel > 34.0)
-                ? smoothstep((alt_rel - 34.0) / 22.0)
-                : 0.0;
-        const int n_corr_nodes = std::max(1, kN - k_vert);
-        const double w_corr_k =
-            (w_corr_env > 1e-6)
-                ? (w_corr_env * 3500.0 * 100.0 /
-                   (tf2 * tf2 * static_cast<double>(n_corr_nodes)))
-                : 0.0;
+            cfg.use_v82_mode ? smoothstep((alt_rel - 28.0) / 26.0) : 0.0;
+        const double w_cp_base =
+            (w_corr_env > 1e-6) ? (w_corr_env * 8000.0 / (tf2 * tf2)) : 0.0;
+        const double w_cv_base =
+            (w_corr_env > 1e-6) ? (w_corr_env * 40.0 / tf2) : 0.0;
 
         MatM H_xy{};
         MatM H_z{};
@@ -699,10 +695,14 @@ private:
                 }
                 const double gs_term = rho_p * mp_prod;
                 double corr_term = 0.0;
-                if (w_corr_k > 0.0) {
-                    for (int kc = k_vert; kc < kN; ++kc) {
+                if (w_cp_base > 0.0 || w_cv_base > 0.0) {
+                    for (int kc = 1; kc < kN; ++kc) {
                         const auto kcs = static_cast<std::size_t>(kc);
-                        corr_term += w_corr_k * Mp[kcs][i] * Mp[kcs][j];
+                        const double fk = static_cast<double>(kc) / static_cast<double>(kN);
+                        const double wp_k = w_cp_base * (fk * fk * fk);
+                        const double wv_k = w_cv_base * (fk * fk);
+                        corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
+                                     wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
                 }
                 // Slew D^T D term
@@ -799,14 +799,18 @@ private:
                     lin_xy_base[ax][i] = wp_xy * Mp[kN][i] * ep + wv_xy * Mv[kN][i] * ev;
                 }
             }
-        } else if (w_corr_k > 0.0) {
+        } else if (w_cp_base > 0.0 || w_cv_base > 0.0) {
             for (std::size_t ax = 0; ax < 2; ++ax) {
-                for (int kc = k_vert; kc < kN; ++kc) {
+                for (int kc = 1; kc < kN; ++kc) {
                     const auto kcs = static_cast<std::size_t>(kc);
+                    const double fk = static_cast<double>(kc) / static_cast<double>(kN);
+                    const double wp_k = w_cp_base * (fk * fk * fk);
+                    const double wv_k = w_cv_base * (fk * fk);
                     const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
                     const double ec = p_targ_kc - p_free[ax][kcs];
+                    const double evc = v_targ[ax] - v_free[ax][kcs];
                     for (std::size_t i = 0; i < kMs; ++i) {
-                        lin_xy_base[ax][i] += w_corr_k * Mp[kcs][i] * ec;
+                        lin_xy_base[ax][i] += wp_k * Mp[kcs][i] * ec + wv_k * Mv[kcs][i] * evc;
                     }
                 }
             }

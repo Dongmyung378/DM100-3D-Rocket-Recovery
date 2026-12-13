@@ -1947,7 +1947,7 @@ public:
                     const double alpha_sub_base = asds_mode_active_ ? 13.5 : 14.5;
                     const double alpha_sub =
                         alpha_sub_base * (1.0 - 0.36 * smoothstep((q_pa - 8'200.0) / 3'500.0));
-                    const double alpha_sup_base = asds_mode_active_ ? 4.4 : 6.8;
+                    const double alpha_sup_base = asds_mode_active_ ? 3.9 : 6.8;
                     const double alpha_sup =
                         alpha_sup_base * (1.0 - 0.50 * smoothstep((q_pa - 10'500.0) / 3'800.0));
                     const double w_sup = smoothstep((mach_gl - 0.88) / 0.34);
@@ -6860,13 +6860,14 @@ private:
                                           : (1.0 - smoothstep((el_lb - 0.18) / 0.27));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? 0.55
+                        ? (asds_mode_active_ ? 0.38 : 0.55)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);
                 rtls_hiq_ign =
                     gnc_v2.use_v82_zerohover_glide
-                        ? ((el_lb < 0.35) && (q_lb_ig > 7'500.0))
+                        ? ((el_lb < (asds_mode_active_ ? 0.45 : 0.35)) &&
+                           (q_lb_ig > (asds_mode_active_ ? 6'800.0 : 7'500.0)))
                         : (gnc_v2.use_v70_ground_vortex_ff
                                ? ((el_lb < 0.45) && (q_lb_ig > 6'800.0))
                                : ((el_lb < 0.35) && (q_lb_ig > 8'000.0)));

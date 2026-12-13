@@ -332,17 +332,9 @@ class OnlineGfoldMpcAdmm3D:
         wp_xy = self.cfg.w_term_p_xy / tf2
         wv_xy = self.cfg.w_term_v_xy
 
-        w_corr_env = (
-            _smoothstep((alt_rel - 34.0) / 22.0)
-            if (self.cfg.use_v82_mode and k_vert >= 2 and alt_rel > 34.0)
-            else 0.0
-        )
-        n_corr_nodes = max(1, n - k_vert)
-        w_corr_k = (
-            (w_corr_env * 3500.0 * 100.0 / (tf2 * tf2 * n_corr_nodes))
-            if w_corr_env > 1e-6
-            else 0.0
-        )
+        w_corr_env = _smoothstep((alt_rel - 28.0) / 26.0) if self.cfg.use_v82_mode else 0.0
+        w_cp_base = (w_corr_env * 8000.0 / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
+        w_cv_base = (w_corr_env * 40.0 / tf2) if w_corr_env > 1e-6 else 0.0
 
         h_xy = np.zeros((m, m), dtype=np.float64)
         h_z = np.zeros((m, m), dtype=np.float64)
@@ -353,9 +345,14 @@ class OnlineGfoldMpcAdmm3D:
                     mp_prod += float(mp[k, i] * mp[k, j])
                 gs_term = rho_p * mp_prod
                 corr_term = 0.0
-                if w_corr_k > 0.0:
-                    for kc in range(k_vert, n):
-                        corr_term += w_corr_k * float(mp[kc, i] * mp[kc, j])
+                if w_cp_base > 0.0 or w_cv_base > 0.0:
+                    for kc in range(1, n):
+                        fk = kc / n
+                        wp_k = w_cp_base * (fk * fk * fk)
+                        wv_k = w_cv_base * (fk * fk)
+                        corr_term += wp_k * float(mp[kc, i] * mp[kc, j]) + wv_k * float(
+                            mv[kc, i] * mv[kc, j]
+                        )
                 slew_term = 0.0
                 if i == j:
                     slew_term = w_du_eff if (i == 0 or i == m - 1) else (2.0 * w_du_eff)
@@ -431,11 +428,16 @@ class OnlineGfoldMpcAdmm3D:
                 ep = 0.0 - float(p_free[ax, n])
                 ev = float(v_targ[ax]) - float(v_free[ax, n])
                 lin_xy_base[ax, :] = wp_xy * mp[n, :] * ep + wv_xy * mv[n, :] * ev
-        elif w_corr_k > 0.0:
+        elif w_cp_base > 0.0 or w_cv_base > 0.0:
             for ax in range(2):
-                for kc in range(k_vert, n):
+                for kc in range(1, n):
+                    fk = kc / n
+                    wp_k = w_cp_base * (fk * fk * fk)
+                    wv_k = w_cv_base * (fk * fk)
                     p_targ_kc = -float(v_targ[ax]) * float(n - kc) * dt
-                    lin_xy_base[ax, :] += w_corr_k * mp[kc, :] * (p_targ_kc - float(p_free[ax, kc]))
+                    lin_xy_base[ax, :] += wp_k * mp[kc, :] * (
+                        p_targ_kc - float(p_free[ax, kc])
+                    ) + wv_k * mv[kc, :] * (float(v_targ[ax]) - float(v_free[ax, kc]))
         m0_fl = max(mass0_kg, 100.0)
         a_min_fl = t_min_n / m0_fl
         a_max_fl = t_max_n / m0_fl
@@ -809,9 +811,9 @@ class OnlineGfoldMpcAdmm3D:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
-            k_hi_v82 = 1.18 + 0.27 * w_hi_dz
-            tf_lat_eff = tf_lat_extra * w_hi_dz
-            tf_span_min = 0.35 + 0.45 * w_hi_dz
+            k_hi_v82 = 1.45
+            tf_lat_eff = tf_lat_extra
+            tf_span_min = 0.80
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin))
             tf_hi = max(
                 tf_lo + tf_span_min,

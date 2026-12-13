@@ -5726,14 +5726,17 @@ class RtlsController3D:
                     else (1.0 - _smoothstep((el_lb - 0.18) / 0.27))
                 )
                 ig_q_base = (
-                    0.55
+                    (0.38 if self._asds_mode_active else 0.55)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55)
                 )
                 ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base)
                 land_acc_lim = min(land_acc_lim, ig_q_cap)
                 rtls_hiq_ign = (
-                    ((el_lb < 0.35) and (q_lb_ig > 7_500.0))
+                    (
+                        (el_lb < (0.45 if self._asds_mode_active else 0.35))
+                        and (q_lb_ig > (6_800.0 if self._asds_mode_active else 7_500.0))
+                    )
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (
                         ((el_lb < 0.45) and (q_lb_ig > 6_800.0))
@@ -7411,7 +7414,7 @@ class RtlsController3D:
                     alpha_sub = alpha_sub_base * (
                         1.0 - 0.36 * _smoothstep((q_pa - 8_200.0) / 3_500.0)
                     )
-                    alpha_sup_base = 4.4 if self._asds_mode_active else 6.8
+                    alpha_sup_base = 3.9 if self._asds_mode_active else 6.8
                     alpha_sup = alpha_sup_base * (
                         1.0 - 0.50 * _smoothstep((q_pa - 10_500.0) / 3_800.0)
                     )
