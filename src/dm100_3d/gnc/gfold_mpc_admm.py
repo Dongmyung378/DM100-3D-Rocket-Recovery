@@ -327,9 +327,22 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
+        r_trk_rtls = hypot(
+            float(p0_rel[0]) + 1.75 * float(v0[0]),
+            float(p0_rel[1]) + 1.75 * float(v0[1]),
+        )
+        u_rtls_trk = (
+            _smoothstep((r_trk_rtls - 1.25) / 2.60) * _smoothstep((alt_rel - 14.0) / 12.0)
+            if (self.cfg.use_v82_mode and (not moving_deck))
+            else 0.0
+        )
         th_kv_v82 = (
-            (final_tilt_eff + 3.4 * u_asds_trk + 3.8 * u_v_emg_asds)
-            if (self.cfg.use_v82_mode and moving_deck)
+            (
+                (final_tilt_eff + 3.4 * u_asds_trk + 3.8 * u_v_emg_asds)
+                if moving_deck
+                else (final_tilt_eff + 3.0 * u_rtls_trk)
+            )
+            if self.cfg.use_v82_mode
             else final_tilt_eff
         )
         top_tilt_eff = max(top_tilt_deg, th_kv_v82)
@@ -368,7 +381,7 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = 5_000.0 if moving_deck else 10_000.0
+        cp_corr_gain = 6_000.0 if moving_deck else 10_000.0
         cv_corr_gain = 180.0 if moving_deck else 150.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
@@ -837,9 +850,9 @@ class OnlineGfoldMpcAdmm3D:
         )
         r_xy_ref = hypot(float(pos0_enu_m[0]) - ox_ref, float(pos0_enu_m[1]) - oy_ref)
         tf_lat_extra = (
-            _clamp((r_xy_ref - 40.0) / 25.0, 0.0, 5.5 if self.cfg.use_v82_mode else 12.0)
-            if r_xy_ref > 40.0
-            else 0.0
+            (_clamp((r_xy_ref - 15.0) / 12.0, 0.0, 7.5) if r_xy_ref > 15.0 else 0.0)
+            if self.cfg.use_v82_mode
+            else (_clamp((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) if r_xy_ref > 40.0 else 0.0)
         )
         u_dz = _clamp((dz - 30.0) / 45.0, 0.0, 1.0)
         w_hi_dz = u_dz * u_dz * (3.0 - 2.0 * u_dz)
@@ -847,7 +860,7 @@ class OnlineGfoldMpcAdmm3D:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
-            k_hi_v82 = 1.45
+            k_hi_v82 = 1.45 + 0.45 * _smoothstep((r_xy_ref - 12.0) / 24.0)
             tf_lat_eff = tf_lat_extra
             tf_span_min = 0.80
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin))
@@ -954,6 +967,23 @@ class OnlineGfoldMpcAdmm3D:
             n_try = 3
             for _, w_pen, tf_cl, p_p, v_p, n_p in ranked[:n_try]:
                 _try(tf_cl, p_p, v_p, n_p, w_pen, True)
+            if self.cfg.use_v82_mode and (best is None or best_xy_err > 0.35):
+                for _, w_pen, tf_cl, p_p, v_p, n_p in ranked[n_try:]:
+                    if best is not None and tf_cl <= best.flight_time_s + 0.25:
+                        continue
+                    _try(tf_cl, p_p, v_p, n_p, w_pen, True)
+                    if best is not None and best_xy_err <= 0.25:
+                        break
+                if (
+                    best is not None
+                    and best_xy_err > 0.50
+                    and tf_hi > best.flight_time_s + 0.40
+                ):
+                    _, p_hi, v_hi, n_hi = deck_probes[min(len(deck_probes), np_max) - 1]
+                    w_pen_hi = w_sync * (
+                        abs(float(v_hi[2])) + 2.5 * hypot(float(n_hi[0]), float(n_hi[1]))
+                    )
+                    _try(tf_hi, p_hi, v_hi, n_hi, w_pen_hi, True)
             if best is None:
                 _, w_pen, _, p_p, v_p, n_p = ranked[0]
                 _try(_clamp(t_kin, tf_lo, tf_hi), p_p, v_p, n_p, w_pen, True)
@@ -997,6 +1027,12 @@ class OnlineGfoldMpcAdmm3D:
                     )
                 if abs(tf_nbr - tf_c) > (0.15 if self.cfg.use_v82_mode else 0.10):
                     _try(tf_nbr, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
+                if self.cfg.use_v82_mode and best is not None and best_xy_err > 0.35:
+                    tf_esc = _clamp(tf_c + 1.25, tf_lo, tf_hi)
+                    if tf_esc > best.flight_time_s + 0.20:
+                        _try(tf_esc, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
+                    if best_xy_err > 0.45 and tf_hi > best.flight_time_s + 0.35:
+                        _try(tf_hi, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             else:
                 if self.cfg.use_v82_mode:
                     _try(t_nom_v82, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
@@ -1041,6 +1077,13 @@ class OnlineGfoldMpcAdmm3D:
                 0.0,
                 False,
             )
+            if (
+                self.cfg.use_v82_mode
+                and best is not None
+                and best_xy_err > 0.35
+                and tf_hi > best.flight_time_s + 0.35
+            ):
+                _try(tf_hi, p_target_enu_m, v_target_enu_m_s, n_target_enu, 0.0, False)
             if self.cfg.use_v82_mode and best is None:
                 _try(
                     t_nom_v82,

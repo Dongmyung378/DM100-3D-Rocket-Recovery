@@ -113,9 +113,9 @@ public:
         const double oy_ref = use_probes ? req.probe_deck_pos_enu[0][1] : 0.0;
         const double r_xy_ref = std::hypot(req.pos0_enu_m[0] - ox_ref, req.pos0_enu_m[1] - oy_ref);
         const double tf_lat_extra =
-            (r_xy_ref > 40.0)
-                ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, cfg.use_v82_mode ? 5.5 : 12.0)
-                : 0.0;
+            cfg.use_v82_mode
+                ? ((r_xy_ref > 15.0) ? clamp_val((r_xy_ref - 15.0) / 12.0, 0.0, 7.5) : 0.0)
+                : ((r_xy_ref > 40.0) ? clamp_val((r_xy_ref - 40.0) / 25.0, 0.0, 12.0) : 0.0);
         const double u_dz = clamp_val((dz - 30.0) / 45.0, 0.0, 1.0);
         const double w_hi_dz = u_dz * u_dz * (3.0 - 2.0 * u_dz);
         double tf_lo = 1.0;
@@ -125,7 +125,7 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
-            const double k_hi_v82 = 1.45;
+            const double k_hi_v82 = 1.45 + 0.45 * smoothstep((r_xy_ref - 12.0) / 24.0);
             const double tf_lat_eff = tf_lat_extra;
             const double tf_span_min = 0.80;
             tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
@@ -244,6 +244,36 @@ public:
                     pr.wave_pen
                 );
             }
+            if (cfg.use_v82_mode && ((!best.feasible) || best.term_pos_err_m > 0.35)) {
+                for (int r = n_try; r < np; ++r) {
+                    const auto& pr = ranked[static_cast<std::size_t>(r)];
+                    if (best.feasible && pr.tf <= best.flight_time_s + 0.25) continue;
+                    const auto pidx = static_cast<std::size_t>(pr.idx);
+                    try_tf(
+                        pr.tf,
+                        req.probe_deck_pos_enu[pidx],
+                        req.probe_deck_vel_enu[pidx],
+                        req.probe_deck_normal_enu[pidx],
+                        pr.wave_pen
+                    );
+                    if (best.feasible && best.term_pos_err_m <= 0.25) break;
+                }
+                if (best.feasible && best.term_pos_err_m > 0.50 &&
+                    tf_hi > best.flight_time_s + 0.40) {
+                    const auto pidx = static_cast<std::size_t>(np - 1);
+                    const Vec3& n_p = req.probe_deck_normal_enu[pidx];
+                    const Vec3& v_p = req.probe_deck_vel_enu[pidx];
+                    const double w_pen_hi =
+                        w_sync * (std::abs(v_p[2]) + 2.5 * std::hypot(n_p[0], n_p[1]));
+                    try_tf(
+                        tf_hi,
+                        req.probe_deck_pos_enu[pidx],
+                        v_p,
+                        n_p,
+                        w_pen_hi
+                    );
+                }
+            }
             if (!best.feasible) {
                 const auto pidx = static_cast<std::size_t>(ranked[0].idx);
                 try_tf(
@@ -312,6 +342,15 @@ public:
                     if (std::abs(tf_nbr - tf_c) > (cfg.use_v82_mode ? 0.15 : 0.10)) {
                         try_tf(tf_nbr, p_zero, v_zero, n_up, 0.0);
                     }
+                    if (cfg.use_v82_mode && best.term_pos_err_m > 0.35) {
+                        const double tf_esc = clamp_val(tf_c + 1.25, tf_lo, tf_hi);
+                        if (tf_esc > best.flight_time_s + 0.20) {
+                            try_tf(tf_esc, p_zero, v_zero, n_up, 0.0);
+                        }
+                        if (best.term_pos_err_m > 0.45 && tf_hi > best.flight_time_s + 0.35) {
+                            try_tf(tf_hi, p_zero, v_zero, n_up, 0.0);
+                        }
+                    }
                 } else {
                     if (cfg.use_v82_mode) {
                         try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0);
@@ -337,6 +376,10 @@ public:
                 try_tf(tf_0, p_zero, v_zero, n_up, 0.0);
                 const double tf_1 = tf_lo + (cfg.use_v82_mode ? 0.65 : 0.72) * (tf_hi - tf_lo);
                 try_tf(tf_1, p_zero, v_zero, n_up, 0.0);
+                if (cfg.use_v82_mode && best.feasible && best.term_pos_err_m > 0.35 &&
+                    tf_hi > best.flight_time_s + 0.35) {
+                    try_tf(tf_hi, p_zero, v_zero, n_up, 0.0);
+                }
                 if (cfg.use_v82_mode && (!best.feasible)) {
                     try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0, true);
                 }
@@ -662,9 +705,19 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 3.0) / 2.0) * smoothstep((alt_rel - 13.0) / 11.0))
                 : 0.0;
+        const double r_trk_rtls = std::hypot(
+            p0_rel[0] + 1.75 * v0[0], p0_rel[1] + 1.75 * v0[1]
+        );
+        const double u_rtls_trk =
+            (cfg.use_v82_mode && (!req.moving_deck))
+                ? (smoothstep((r_trk_rtls - 1.25) / 2.60) *
+                   smoothstep((alt_rel - 14.0) / 12.0))
+                : 0.0;
         const double th_kv_v82 =
-            (cfg.use_v82_mode && req.moving_deck)
-                ? (final_tilt_eff + 3.4 * u_asds_trk + 3.8 * u_v_emg_asds)
+            cfg.use_v82_mode
+                ? (req.moving_deck
+                       ? (final_tilt_eff + 3.4 * u_asds_trk + 3.8 * u_v_emg_asds)
+                       : (final_tilt_eff + 3.0 * u_rtls_trk))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
         const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);
@@ -714,7 +767,7 @@ private:
                 ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
-        const double cp_corr_gain = req.moving_deck ? 5'000.0 : 10'000.0;
+        const double cp_corr_gain = req.moving_deck ? 6'000.0 : 10'000.0;
         const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
