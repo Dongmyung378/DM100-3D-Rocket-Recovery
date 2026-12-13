@@ -660,7 +660,8 @@ private:
             base_max_tilt_deg +
             (cfg.use_v82_mode
                  ? ((req.moving_deck ? 3.2 : 2.5) *
-                    smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
+                        smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0) +
+                    (req.moving_deck ? (2.5 * smoothstep((r_xy_0 - 80.0) / 50.0)) : 0.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
@@ -710,7 +711,7 @@ private:
         );
         const double u_rtls_trk =
             (cfg.use_v82_mode && (!req.moving_deck))
-                ? (smoothstep((r_trk_rtls - 1.25) / 2.60) *
+                ? (smoothstep((r_trk_rtls - 3.20) / 2.20) *
                    smoothstep((alt_rel - 14.0) / 12.0))
                 : 0.0;
         const double th_kv_v82 =
@@ -754,7 +755,11 @@ private:
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
-        const double w_du_xy = (cfg.use_v82_mode && req.moving_deck) ? 6.5 : w_du_eff;
+        const double w_big_slew =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((r_xy_0 - 45.0) / 45.0) * smoothstep((alt_rel - 45.0) / 55.0))
+                : 0.0;
+        const double w_du_xy = w_du_eff + 3.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -769,9 +774,7 @@ private:
                              (req.moving_deck ? 24.0 : 26.0))
                 : 0.0;
         const double cp_corr_gain =
-            req.moving_deck
-                ? (6'000.0 * (1.0 - 0.85 * smoothstep((r_xy_0 - 30.0) / 45.0)))
-                : 10'000.0;
+            req.moving_deck ? (6'000.0 * (1.0 - 0.55 * w_big_slew)) : 10'000.0;
         const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;

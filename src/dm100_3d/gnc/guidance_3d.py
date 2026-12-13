@@ -4074,8 +4074,12 @@ class RtlsController3D:
                     p_rel_xy[1] + 2.0 * v_rel_xy[1],
                 )
                 if self.gnc_v2.use_v82_zerohover_glide:
-                    mpc_min_h = 14.0
-                    if h_vref <= 14.0:
+                    h_vb_lim_v82 = 14.0 - 5.0 * max(
+                        _smoothstep((r_xy_pre - 3.2) / 2.2),
+                        _smoothstep((v_xy_pre - 2.2) / 1.8),
+                    )
+                    mpc_min_h = h_vb_lim_v82
+                    if h_vref <= h_vb_lim_v82:
                         self._mpc_terminal_latched = True
                 elif self.vehicle.use_v50_full_thermo_tvc:
                     h_lat_v5 = 22.0 if self._asds_mode_active else 18.0
@@ -4314,8 +4318,12 @@ class RtlsController3D:
                 # keeps MPC smoothly active down to h=14 m whenever r_xy or stopping distance > 4 m.
                 tilt_now_deg = degrees(tilt_angle_rad(est.quat_wxyz))
                 if self.gnc_v2.use_v82_zerohover_glide:
+                    h_vb_lim_tr = 14.0 - 5.0 * max(
+                        _smoothstep((r_xy_now - 3.2) / 2.2),
+                        _smoothstep((v_xy_mag_now - 2.2) / 1.8),
+                    )
                     vb_trigger = (
-                        (h_vref <= 14.0)
+                        (h_vref <= h_vb_lim_tr)
                         or (
                             h_vref <= 18.0
                             and r_xy_now < 1.10
@@ -4632,7 +4640,11 @@ class RtlsController3D:
                 th_v_brake_v5 = np.zeros(2, dtype=np.float64)
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
-                    h_vin_lo = 4.8 if self.gnc_v2.use_v82_zerohover_glide else 1.5
+                    h_vin_lo = (
+                        (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
+                        if self.gnc_v2.use_v82_zerohover_glide
+                        else 1.5
+                    )
                     h_vin_sp = 2.8 if self.gnc_v2.use_v82_zerohover_glide else 2.5
                     if r_xy > 0.35 and h_vref > h_vin_lo:
                         v_in_cap = min(
@@ -5169,7 +5181,14 @@ class RtlsController3D:
                 )
             )
             mpc_tilt_lo_h = (
-                (13.0 if self._asds_mode_active else 14.0)
+                (
+                    (13.0 if self._asds_mode_active else 14.0)
+                    - 4.5
+                    * max(
+                        _smoothstep((r_xy_now - 3.2) / 2.2),
+                        _smoothstep((v_xy_mag_now - 2.2) / 1.8),
+                    )
+                )
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (
                     13.0
@@ -5216,7 +5235,15 @@ class RtlsController3D:
                 theta_wind_trim = (
                     min(radians(6.5), atan2(f_wind_lat, max(fz_req, 1.0))) * w_wt_h
                 )
-                max_tilt = min(radians(18.5), max_tilt + theta_wind_trim)
+                max_tilt_cap_deg = (
+                    18.5
+                    + 3.5
+                    * _smoothstep((r_xy_now - 75.0) / 45.0)
+                    * _smoothstep((h_vref - 150.0) / 80.0)
+                    if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                    else 18.5
+                )
+                max_tilt = min(radians(max_tilt_cap_deg), max_tilt + theta_wind_trim)
         else:
             prop_xy = a_xy_cmd - self._land_bxy_smooth - a_cor[0:2]
             if (
@@ -5709,9 +5736,9 @@ class RtlsController3D:
                     )
                     v_rtls_vb = hypot(v_rel_xy[0], v_rel_xy[1])
                     v_rec_floor = (
-                        0.20
+                        0.12
                         * _smoothstep((v_rtls_vb - 0.20) / 0.18)
-                        * _smoothstep((h_vref - 0.14) / 0.50)
+                        * _smoothstep((h_vref - 0.30) / 0.50)
                     )
                     land_rate_lim = max(land_rate_lim, tl_rec_floor, v_rec_floor)
                 if self.gnc_v2.use_block2_margin_hardening and h_vref < (

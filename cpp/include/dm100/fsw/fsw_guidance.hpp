@@ -5471,9 +5471,14 @@ private:
                 );
                 double mpc_min_h = 22.0;
                 if (gnc_v2.use_v82_zerohover_glide) {
-                    // v8.2: Continuous 5 Hz Bellman ADMM MPC down to h = 14.0 m soft-flare handoff
-                    mpc_min_h = 14.0;
-                    if (h_vref <= 14.0) {
+                    // v8.2: Continuous 5 Hz Bellman ADMM MPC down to h = 14.0 m (9.0 m on large-divert tail)
+                    const double h_vb_lim_v82 =
+                        14.0 - 5.0 * std::max(
+                                         smoothstep((r_xy_now - 3.2) / 2.2),
+                                         smoothstep((v_xy_pre - 2.2) / 1.8)
+                                     );
+                    mpc_min_h = h_vb_lim_v82;
+                    if (h_vref <= h_vb_lim_v82) {
                         mpc_terminal_latched_ = true;
                     }
                 } else if (vehicle.use_v50_full_thermo_tvc) {
@@ -5688,8 +5693,13 @@ private:
                 (!is_abort)) {
                 const double tilt_now_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 if (gnc_v2.use_v82_zerohover_glide) {
-                    // v8.2: Hand off cleanly from ADMM to monotonic vertical_body at h <= 14.0 m
-                    vb_trigger = (h_vref <= 14.0) ||
+                    // v8.2: Hand off cleanly from ADMM to monotonic vertical_body at h <= 14.0 m (9.0 m tail)
+                    const double h_vb_lim_tr =
+                        14.0 - 5.0 * std::max(
+                                         smoothstep((r_xy_now - 3.2) / 2.2),
+                                         smoothstep((v_xy_mag_now - 2.2) / 1.8)
+                                     );
+                    vb_trigger = (h_vref <= h_vb_lim_tr) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
                                   tilt_now_deg < 2.5) ||
                                  ((!mpc_ref.valid) && h_vref <= 22.0 && r_xy_now < 2.20 &&
@@ -5939,7 +5949,10 @@ private:
                 Vec2 th_v_brake_v5{0.0, 0.0};
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_err_v5 = v_xy;
-                    const double h_vin_lo = gnc_v2.use_v82_zerohover_glide ? 4.8 : 1.5;
+                    const double h_vin_lo =
+                        gnc_v2.use_v82_zerohover_glide
+                            ? (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25))
+                            : 1.5;
                     const double h_vin_sp = gnc_v2.use_v82_zerohover_glide ? 2.8 : 2.5;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
                         const double v_in_cap =
@@ -6436,7 +6449,11 @@ private:
                            : 9.5);
             const double mpc_tilt_lo_h =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 13.0 : 14.0)
+                    ? ((asds_mode_active_ ? 13.0 : 14.0) -
+                       4.5 * std::max(
+                                 smoothstep((r_xy_now - 3.2) / 2.2),
+                                 smoothstep((v_xy_mag_mpc - 2.2) / 1.8)
+                             ))
                     : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
             const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
             const double emg_mpc_h_ramp = gnc_v2.use_v82_zerohover_glide
@@ -6464,7 +6481,12 @@ private:
                         : smoothstep((h_vref - 16.0) / 18.0);
                 const double theta_wind_trim =
                     std::min(deg2rad(6.5), std::atan2(f_wind_lat, std::max(fz_req, 1.0))) * w_wt_h;
-                max_tilt = std::min(deg2rad(18.5), max_tilt + theta_wind_trim);
+                const double max_tilt_cap_deg =
+                    (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                        ? (18.5 + 3.5 * smoothstep((r_xy_now - 75.0) / 45.0) *
+                                      smoothstep((h_vref - 150.0) / 80.0))
+                        : 18.5;
+                max_tilt = std::min(deg2rad(max_tilt_cap_deg), max_tilt + theta_wind_trim);
             }
         } else {
             const Vec2 prop_xy{
@@ -6897,8 +6919,8 @@ private:
                         smoothstep((h_vref - 1.20) / 2.20);
                     const double v_rtls_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                     const double v_rec_floor =
-                        0.20 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
-                        smoothstep((h_vref - 0.14) / 0.50);
+                        0.12 * smoothstep((v_rtls_vb - 0.20) / 0.18) *
+                        smoothstep((h_vref - 0.30) / 0.50);
                     land_rate_lim = std::max({land_rate_lim, tl_rec_floor, v_rec_floor});
                 }
                 if (gnc_v2.use_block2_margin_hardening &&

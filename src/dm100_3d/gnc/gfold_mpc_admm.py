@@ -272,7 +272,10 @@ class OnlineGfoldMpcAdmm3D:
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            (3.2 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            (
+                (3.2 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+                + (2.5 * _smoothstep((r_xy_0 - 80.0) / 50.0) if moving_deck else 0.0)
+            )
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -332,7 +335,7 @@ class OnlineGfoldMpcAdmm3D:
             float(p0_rel[1]) + 1.75 * float(v0[1]),
         )
         u_rtls_trk = (
-            _smoothstep((r_trk_rtls - 1.25) / 2.60) * _smoothstep((alt_rel - 14.0) / 12.0)
+            _smoothstep((r_trk_rtls - 3.20) / 2.20) * _smoothstep((alt_rel - 14.0) / 12.0)
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )
@@ -366,7 +369,12 @@ class OnlineGfoldMpcAdmm3D:
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
-        w_du_xy = 6.5 if (self.cfg.use_v82_mode and moving_deck) else w_du_eff
+        w_big_slew = (
+            _smoothstep((r_xy_0 - 45.0) / 45.0) * _smoothstep((alt_rel - 45.0) / 55.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
+        w_du_xy = w_du_eff + 3.5 * w_big_slew
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
@@ -382,11 +390,7 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = (
-            6_000.0 * (1.0 - 0.85 * _smoothstep((r_xy_0 - 30.0) / 45.0))
-            if moving_deck
-            else 10_000.0
-        )
+        cp_corr_gain = (6_000.0 * (1.0 - 0.55 * w_big_slew)) if moving_deck else 10_000.0
         cv_corr_gain = 180.0 if moving_deck else 150.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
