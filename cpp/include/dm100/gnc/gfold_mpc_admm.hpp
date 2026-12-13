@@ -773,7 +773,7 @@ private:
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
                 : 0.0;
-        const double w_du_xy = w_du_eff + 1.8 * w_mid_slew + 4.5 * w_big_slew;
+        const double w_du_xy = w_du_eff + 1.6 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;

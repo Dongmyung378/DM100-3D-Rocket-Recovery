@@ -388,7 +388,7 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        w_du_xy = w_du_eff + 1.8 * w_mid_slew + 4.5 * w_big_slew
+        w_du_xy = w_du_eff + 1.6 * w_mid_slew + 4.5 * w_big_slew
         w_lat_eff = 0.30 if self.cfg.use_v82_mode else self.cfg.w_lat_u
         w_z_eff = 0.14 if self.cfg.use_v82_mode else self.cfg.w_z_quad
         w_fuel_eff = 0.02 if self.cfg.use_v82_mode else self.cfg.w_fuel_lin
