@@ -166,7 +166,7 @@ public:
 
         const double w_far_asds = std::max(
             smoothstep((r_xy_ref - 90.0) / 40.0),
-            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18)
+            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.15) / 0.10)
         );
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
@@ -781,9 +781,7 @@ private:
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
                 : 0.0;
-        const double w_du_xy =
-            w_du_eff + (1.1 + 0.65 * smoothstep((r_xy_0 - 6.5) / 3.5)) * w_mid_slew +
-            4.5 * w_big_slew;
+        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;

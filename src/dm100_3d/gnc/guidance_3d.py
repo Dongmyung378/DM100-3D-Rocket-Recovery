@@ -4232,7 +4232,7 @@ class RtlsController3D:
                         probes = []
                         w_far_asds = max(
                             _smoothstep((r_xy_pre - 90.0) / 40.0),
-                            _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.28) / 0.18),
+                            _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.15) / 0.10),
                         )
                         k_nom_asds = 1.14 + 0.22 * w_far_asds * _smoothstep((h_vref - 28.0) / 32.0)
                         t_kin_base_w = (
@@ -4508,7 +4508,7 @@ class RtlsController3D:
                     )
                 a_wind_xy = (bf0_w[0:2] + fa0_f_w[0:2]) / mass + self._land_bxy_smooth + a_cor[0:2]
                 raw_wt_cap = radians(
-                    2.55
+                    2.30
                     if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                     else (2.15 if self.vehicle.use_v50_full_thermo_tvc else 1.8)
                 )
@@ -4556,18 +4556,7 @@ class RtlsController3D:
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 4.20
                             )
-                            v_stop_eff = v_xy
-                            if self.gnc_v2.use_v82_zerohover_glide:
-                                wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                                tau_ps_ld = 0.78 * _smoothstep((h_vref - 0.50) / 1.35)
-                                v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
-                                    [
-                                        tilt_x - float(self._vb_wind_trim_xy[0]) * wt_ps_tp,
-                                        tilt_y - float(self._vb_wind_trim_xy[1]) * wt_ps_tp,
-                                    ],
-                                    dtype=np.float64,
-                                )
-                            p_stop_xy = p_xy * p_sc + k_v_stop * v_stop_eff
+                            p_stop_xy = p_xy * p_sc + k_v_stop * v_xy
                         else:
                             p_cap_mid = (
                                 (
@@ -4712,7 +4701,15 @@ class RtlsController3D:
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     if self._asds_mode_active and self.gnc_v2.use_v82_zerohover_glide:
                         wt_lead_taper = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                        tau_vb_lead = 1.05 * _smoothstep((h_vref - 0.50) / 1.35)
+                        r_stop_ld = hypot(
+                            float(p_xy[0]) + 1.8 * float(v_xy[0]),
+                            float(p_xy[1]) + 1.8 * float(v_xy[1]),
+                        )
+                        tau_vb_lead = (
+                            1.05
+                            * _smoothstep((h_vref - 0.50) / 1.35)
+                            * (1.0 - _smoothstep((r_stop_ld - 1.35) / 0.85))
+                        )
                         v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                             [
                                 tilt_x - float(self._vb_wind_trim_xy[0]) * wt_lead_taper,
