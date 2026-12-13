@@ -1991,7 +1991,8 @@ public:
                             : 0.0;
                     const double qa_num_v82 =
                         asds_mode_active_
-                            ? (90.0 + 14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
+                            ? (94.0 - 4.0 * smoothstep((q_pa - 8'500.0) / 1'500.0) +
+                               14.0 * w_div_v82 + 22.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 10'800.0) / 2'500.0) - 24.0 * w_sup)
                             : (90.0 - 10.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
@@ -2359,13 +2360,13 @@ public:
                     );
                     const double lo_h_sh_v82 =
                         asds_mode_active_
-                            ? (0.14 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
+                            ? (0.24 * roll_ok_v82 * smoothstep((4'600.0 - h) / 800.0) *
                                smoothstep((q_pa - 9'000.0) / 1'800.0))
                             : 0.0;
                     gl_acc_lim =
-                        std::max(0.36, gl_acc_lim - q_sh_v82 - 0.45 * lo_h_sh_v82);
+                        std::max(0.34, gl_acc_lim - q_sh_v82 - 0.50 * lo_h_sh_v82);
                     gl_acc_guard =
-                        std::max(0.56, gl_acc_guard - q_sh_v82 - lo_h_sh_v82);
+                        std::max(0.50, gl_acc_guard - q_sh_v82 - lo_h_sh_v82);
                 }
                 if (gnc_v2.use_v65_smooth_gnc && (!has_fj_gl) && est.engine_throttle > 0.005) {
                     gl_acc_lim = std::min(gl_acc_lim, 0.90);
@@ -5902,7 +5903,7 @@ private:
                 }
                 const double k_mid_deg =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? (1.45 + 0.50 * smoothstep((r_xy - 1.6) / 1.5))
+                        ? (1.45 + 0.70 * smoothstep((r_xy - 1.4) / 1.4))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
                     -deg2rad(k_mid_deg) * p_stop_xy[0] * vb_mid_env,
@@ -5922,7 +5923,7 @@ private:
                 Vec2 th_v_brake_v5{0.0, 0.0};
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_err_v5 = v_xy;
-                    const double h_vin_lo = gnc_v2.use_v82_zerohover_glide ? 3.8 : 1.5;
+                    const double h_vin_lo = gnc_v2.use_v82_zerohover_glide ? 4.8 : 1.5;
                     const double h_vin_sp = gnc_v2.use_v82_zerohover_glide ? 2.8 : 2.5;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
                         const double v_in_cap =

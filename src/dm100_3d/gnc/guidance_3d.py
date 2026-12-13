@@ -4604,7 +4604,7 @@ class RtlsController3D:
                         * _smoothstep((r_stop - 1.2) / 1.8)
                     )
                 k_mid_deg = (
-                    1.45 + 0.50 * _smoothstep((r_xy - 1.6) / 1.5)
+                    1.45 + 0.70 * _smoothstep((r_xy - 1.4) / 1.4)
                     if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                     else (1.05 if self.gnc_v2.use_block2_margin_hardening else 0.75)
                 )
@@ -4623,7 +4623,7 @@ class RtlsController3D:
                 th_v_brake_v5 = np.zeros(2, dtype=np.float64)
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
-                    h_vin_lo = 3.8 if self.gnc_v2.use_v82_zerohover_glide else 1.5
+                    h_vin_lo = 4.8 if self.gnc_v2.use_v82_zerohover_glide else 1.5
                     h_vin_sp = 2.8 if self.gnc_v2.use_v82_zerohover_glide else 2.5
                     if r_xy > 0.35 and h_vref > h_vin_lo:
                         v_in_cap = min(
@@ -7497,7 +7497,8 @@ class RtlsController3D:
                     )
                     qa_num_v82 = (
                         (
-                            90.0
+                            94.0
+                            - 4.0 * _smoothstep((q_pa - 8_500.0) / 1_500.0)
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
                             - 20.0 * _smoothstep((q_pa - 10_800.0) / 2_500.0)
@@ -7926,15 +7927,15 @@ class RtlsController3D:
                         + 0.30 * _smoothstep((q_pa - 10_500.0) / 3_500.0)
                     )
                     lo_h_sh_v82 = (
-                        0.14
+                        0.24
                         * roll_ok_v82
                         * _smoothstep((4_600.0 - h) / 800.0)
                         * _smoothstep((q_pa - 9_000.0) / 1_800.0)
                         if self._asds_mode_active
                         else 0.0
                     )
-                    gl_acc_lim = max(0.36, gl_acc_lim - q_sh_v82 - 0.45 * lo_h_sh_v82)
-                    gl_acc_guard = max(0.56, gl_acc_guard - q_sh_v82 - lo_h_sh_v82)
+                    gl_acc_lim = max(0.34, gl_acc_lim - q_sh_v82 - 0.50 * lo_h_sh_v82)
+                    gl_acc_guard = max(0.50, gl_acc_guard - q_sh_v82 - lo_h_sh_v82)
                 if (
                     self.gnc_v2.use_v65_smooth_gnc
                     and (not has_fj_gl)
