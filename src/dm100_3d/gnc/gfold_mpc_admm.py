@@ -272,7 +272,7 @@ class OnlineGfoldMpcAdmm3D:
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            (4.5 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -315,11 +315,11 @@ class OnlineGfoldMpcAdmm3D:
         )
         u_asds_trk = (
             _smoothstep((max(r_xy_0, r_stop_0) - 0.85) / 2.40)
-            * _smoothstep((alt_rel - 12.0) / 14.0)
+            * _smoothstep((alt_rel - 14.0) / 14.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        th_asds_kv = final_tilt_eff + 3.4 * u_asds_trk
+        th_asds_kv = final_tilt_eff + 2.8 * u_asds_trk
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
@@ -352,8 +352,8 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = 14_000.0 if moving_deck else 10_000.0
-        cv_corr_gain = 65.0 if moving_deck else 50.0
+        cp_corr_gain = 10_000.0
+        cv_corr_gain = 180.0 if moving_deck else 50.0
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
 
