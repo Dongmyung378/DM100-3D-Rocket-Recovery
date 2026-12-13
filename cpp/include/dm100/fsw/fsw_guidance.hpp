@@ -2011,6 +2011,16 @@ public:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82;
                     }
                     q_cap = std::min({hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0});
+                    if (asds_mode_active_ && q_pa > 9'200.0) {
+                        const double fin_xy_deg = rad2deg(std::hypot(
+                            0.5 * (est.fin_deflection_rad[0] + est.fin_deflection_rad[1]),
+                            0.5 * (est.fin_deflection_rad[2] + est.fin_deflection_rad[3])
+                        ));
+                        const double fin_sh_v82 =
+                            3.4 * smoothstep((fin_xy_deg - 11.5) / 2.4) *
+                            smoothstep((q_pa - 9'200.0) / 1'200.0);
+                        q_cap = std::max(3.5, q_cap - fin_sh_v82);
+                    }
                 } else if (gnc_v2.use_structural_filter) {
                     const double qcap_asds_base =
                         11.0 - 4.8 * smoothstep((q_pa - 3'200.0) / 4'300.0) -
@@ -5437,13 +5447,8 @@ private:
                     (gnc_v2.use_block2_margin_hardening || gnc_v2.use_v82_zerohover_glide)
                         ? (0.65 + 0.35 * smoothstep((v_xy_lead_now - 3.5) / 4.5))
                         : 0.65;
-                const double r_xy_lead_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
-                const double lead_base_mpc =
-                    gnc_v2.use_v82_zerohover_glide
-                        ? (1.05 + 1.10 * smoothstep((r_xy_lead_now - 25.0) / 35.0))
-                        : (gnc_v2.use_structural_filter ? 2.15 : 0.55);
                 double tau_lead_mpc =
-                    lead_base_mpc *
+                    (gnc_v2.use_structural_filter ? 2.15 : 0.55) *
                     clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0);
                 const double z_tgt_v82 = 0.0;
                 const double v_tgt_v82 = v_td;

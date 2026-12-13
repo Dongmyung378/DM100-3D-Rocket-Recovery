@@ -4033,13 +4033,7 @@ class RtlsController3D:
                     )
                     else 0.65
                 )
-                r_xy_lead_now = hypot(p_rel_xy[0], p_rel_xy[1])
-                lead_base_mpc = (
-                    (1.05 + 1.10 * _smoothstep((r_xy_lead_now - 25.0) / 35.0))
-                    if self.gnc_v2.use_v82_zerohover_glide
-                    else (2.15 if self.gnc_v2.use_structural_filter else 0.55)
-                )
-                tau_lead_mpc = lead_base_mpc * min(
+                tau_lead_mpc = (2.15 if self.gnc_v2.use_structural_filter else 0.55) * min(
                     1.0, max(lead_floor, (h_vref - 20.0) / 60.0)
                 )
                 z_tgt_v82 = 0.0
@@ -7601,6 +7595,27 @@ class RtlsController3D:
                     if alpha_env > 6.0:
                         alpha_env = 6.0 + (alpha_env - 6.0) * r_safe_v82
                     q_cap = min(hi_z_cap, alpha_env, alpha_qa, alpha_low_v82, 15.0)
+                    if self._asds_mode_active and q_pa > 9_200.0:
+                        fin_xy_deg = degrees(
+                            hypot(
+                                0.5
+                                * (
+                                    float(est.fin_deflection_rad[0])
+                                    + float(est.fin_deflection_rad[1])
+                                ),
+                                0.5
+                                * (
+                                    float(est.fin_deflection_rad[2])
+                                    + float(est.fin_deflection_rad[3])
+                                ),
+                            )
+                        )
+                        fin_sh_v82 = (
+                            3.4
+                            * _smoothstep((fin_xy_deg - 11.5) / 2.4)
+                            * _smoothstep((q_pa - 9_200.0) / 1_200.0)
+                        )
+                        q_cap = max(3.5, q_cap - fin_sh_v82)
                 elif self.gnc_v2.use_structural_filter:
                     qcap_asds_base = (
                         11.0

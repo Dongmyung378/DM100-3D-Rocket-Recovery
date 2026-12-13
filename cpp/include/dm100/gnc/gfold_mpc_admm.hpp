@@ -696,7 +696,7 @@ private:
         const double r_trk_asds = std::hypot(
             p0_rel[0] + 1.75 * (v0[0] - v_targ[0]), p0_rel[1] + 1.75 * (v0[1] - v_targ[1])
         );
-        const double w_lo_v82 = 1.0 - smoothstep((alt_rel - 28.0) / 18.0);
+        const double w_lo_v82 = 1.0 - smoothstep((alt_rel - 24.0) / 14.0);
         const double u_asds_trk =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_trk_asds - 0.85) / 2.40) *
@@ -704,7 +704,7 @@ private:
                 : 0.0;
         const double u_v_emg_asds =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((v_xy_0 - 3.0) / 2.0) * smoothstep((alt_rel - 8.0) / 8.0) * w_lo_v82)
+                ? (smoothstep((v_xy_0 - 3.0) / 2.0) * smoothstep((alt_rel - 7.0) / 6.0) * w_lo_v82)
                 : 0.0;
         const double r_trk_rtls = std::hypot(
             p0_rel[0] + 1.75 * v0[0], p0_rel[1] + 1.75 * v0[1]
@@ -761,7 +761,10 @@ private:
                 : 0.0;
         const double w_huge_slew =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((r_xy_0 - 52.0) / 28.0) * smoothstep((alt_rel - 35.0) / 30.0))
+                ? std::max(
+                      smoothstep((r_xy_0 - 52.0) / 28.0) * smoothstep((alt_rel - 35.0) / 30.0),
+                      smoothstep((v_xy_0 - 7.0) / 2.8) * smoothstep((alt_rel - 24.0) / 22.0)
+                  )
                 : 0.0;
         const double w_du_xy = w_du_eff + 4.5 * w_big_slew + 12.0 * w_huge_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
