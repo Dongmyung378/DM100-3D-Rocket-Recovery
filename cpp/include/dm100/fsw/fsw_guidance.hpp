@@ -5896,7 +5896,7 @@ private:
                                     std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
                                 const double tau_ps_ld =
                                     0.78 * smoothstep((h_vref - 0.50) / 1.35) *
-                                    (1.0 - smoothstep((r_xy - 1.10) / 0.65));
+                                    (1.0 - smoothstep((r_xy - 0.85) / 0.45));
                                 v_stop_eff = {
                                     v_xy[0] +
                                         tau_ps_ld * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_ps_tp),

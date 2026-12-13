@@ -4567,7 +4567,7 @@ class RtlsController3D:
                                 tau_ps_ld = (
                                     0.78
                                     * _smoothstep((h_vref - 0.50) / 1.35)
-                                    * (1.0 - _smoothstep((r_xy - 1.10) / 0.65))
+                                    * (1.0 - _smoothstep((r_xy - 0.85) / 0.45))
                                 )
                                 v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
                                     [
