@@ -915,9 +915,14 @@ class OnlineGfoldMpcAdmm3D:
                 az_e += w_ge * ground_effect_coeff * (t_min_n / m0) * exp(-max(h_est, 0.0) / 3.744)
             a_ext[k, 2] = az_e
 
+        a_wind_lat_m = hypot(float(a_aero_now_enu_m_s2[0]), float(a_aero_now_enu_m_s2[1]))
+        w_wind_asds = _smoothstep((a_wind_lat_m - 0.65) / 0.55) * (
+            1.0 - _smoothstep((dz - 140.0) / 80.0)
+        )
         w_far_asds = max(
             _smoothstep((r_xy_ref - 90.0) / 40.0),
             _smoothstep((r_xy_ref / max(dz, 30.0) - 0.28) / 0.18),
+            w_wind_asds,
         )
         k_nom_v82 = (
             (1.00 + 0.14 * w_hi_dz)

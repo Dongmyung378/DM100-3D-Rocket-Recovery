@@ -164,10 +164,16 @@ public:
             a_ext[static_cast<std::size_t>(k)] = {ax_e, ay_e, az_e};
         }
 
-        const double w_far_asds = std::max(
+        const double a_wind_lat_m =
+            std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
+        const double w_wind_asds =
+            smoothstep((a_wind_lat_m - 0.65) / 0.55) *
+            (1.0 - smoothstep((dz - 140.0) / 80.0));
+        const double w_far_asds = std::max({
             smoothstep((r_xy_ref - 90.0) / 40.0),
-            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18)
-        );
+            smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18),
+            w_wind_asds,
+        });
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)

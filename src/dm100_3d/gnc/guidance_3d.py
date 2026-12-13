@@ -4230,9 +4230,14 @@ class RtlsController3D:
                             )
                             tf_floor_w = 1.2
                         probes = []
+                        a_wind_lat_m = hypot(float(a_aero_est[0]), float(a_aero_est[1]))
+                        w_wind_asds = _smoothstep((a_wind_lat_m - 0.65) / 0.55) * (
+                            1.0 - _smoothstep((h_vref - 140.0) / 80.0)
+                        )
                         w_far_asds = max(
                             _smoothstep((r_xy_pre - 90.0) / 40.0),
                             _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.28) / 0.18),
+                            w_wind_asds,
                         )
                         k_nom_asds = 1.14 + 0.22 * w_far_asds * _smoothstep((h_vref - 28.0) / 32.0)
                         t_kin_base_w = (
@@ -4559,7 +4564,11 @@ class RtlsController3D:
                             v_stop_eff = v_xy
                             if self.gnc_v2.use_v82_zerohover_glide:
                                 wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                                tau_ps_ld = 0.65 * _smoothstep((h_vref - 0.50) / 1.35)
+                                tau_ps_ld = (
+                                    0.78
+                                    * _smoothstep((h_vref - 0.50) / 1.35)
+                                    * (1.0 - _smoothstep((r_xy - 1.10) / 0.65))
+                                )
                                 v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
                                     [
                                         tilt_x - float(self._vb_wind_trim_xy[0]) * wt_ps_tp,
@@ -4672,8 +4681,8 @@ class RtlsController3D:
                 )
                 th_vb_mid = -radians(k_mid_deg) * p_stop_xy * vb_mid_env
                 w_hi_ov_asds = (
-                    _smoothstep((max(r_stop, 1.8 * v_xy_mag_now) - 1.8) / 1.5)
-                    * _smoothstep((h_vref - 3.2) / 3.0)
+                    _smoothstep((v_xy_mag_now - 1.75) / 0.85)
+                    * _smoothstep((h_vref - 6.2) / 3.2)
                     if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                     else 0.0
                 )
@@ -4688,7 +4697,7 @@ class RtlsController3D:
                             1.25
                             * _smoothstep((hypot(float(v_xy[0]), float(v_xy[1])) - 1.6) / 1.0)
                             * _smoothstep((h_vref - 3.5) / 3.0)
-                            + 2.60 * w_hi_ov_asds
+                            + 1.80 * w_hi_ov_asds
                             if self._asds_mode_active
                             else 0.0
                         )
@@ -4777,7 +4786,7 @@ class RtlsController3D:
                     vb_brk_lim = radians(
                         vb_brk_base
                         + 0.85 * _smoothstep((h_vref - 2.5) / 4.0)
-                        + 2.60 * w_hi_ov_asds
+                        + 1.80 * w_hi_ov_asds
                     )
                     brk_nrm = float(np.linalg.norm(th_v_brake_v5))
                     if brk_nrm > vb_brk_lim and brk_nrm > 1e-12:
@@ -4905,7 +4914,7 @@ class RtlsController3D:
                             + 0.85 * _smoothstep((h_vref - 4.5) / 5.0)
                             + 0.95 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
                             + (
-                                1.50 * _smoothstep((h_vref - 1.6) / 2.6) + 3.40 * w_hi_ov_asds
+                                1.50 * _smoothstep((h_vref - 1.6) / 2.6) + 2.00 * w_hi_ov_asds
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 0.0
                             )
@@ -4940,7 +4949,7 @@ class RtlsController3D:
                     )
                     + vb_v_boost
                     + vb_r_resc
-                    + 3.40 * w_hi_ov_asds
+                    + 2.00 * w_hi_ov_asds
                 )
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
                 if vb_nrm > radians(vb_cap_deg) and vb_nrm > 1e-12:
