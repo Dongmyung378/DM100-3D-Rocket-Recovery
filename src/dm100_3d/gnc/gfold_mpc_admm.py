@@ -314,7 +314,8 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         u_asds_trk = (
-            _smoothstep((max(r_xy_0, r_stop_0) - 0.85) / 2.40) * _smoothstep((alt_rel - 12.0) / 14.0)
+            _smoothstep((max(r_xy_0, r_stop_0) - 0.85) / 2.40)
+            * _smoothstep((alt_rel - 12.0) / 14.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
