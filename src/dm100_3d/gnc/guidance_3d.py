@@ -4728,7 +4728,11 @@ class RtlsController3D:
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     if self._asds_mode_active and self.gnc_v2.use_v82_zerohover_glide:
                         wt_lead_taper = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                        tau_vb_lead = 1.05 * _smoothstep((h_vref - 0.50) / 1.35)
+                        tau_vb_lead = (
+                            1.05
+                            * _smoothstep((h_vref - 0.50) / 1.35)
+                            * (1.0 - 0.55 * _smoothstep((r_xy - 1.30) / 0.70))
+                        )
                         v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                             [
                                 tilt_x - float(self._vb_wind_trim_xy[0]) * wt_lead_taper,

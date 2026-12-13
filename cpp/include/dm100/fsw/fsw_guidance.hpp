@@ -6032,7 +6032,9 @@ private:
                     if (asds_mode_active_ && gnc_v2.use_v82_zerohover_glide) {
                         const double wt_lead_taper =
                             std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
-                        const double tau_vb_lead = 1.05 * smoothstep((h_vref - 0.50) / 1.35);
+                        const double tau_vb_lead =
+                            1.05 * smoothstep((h_vref - 0.50) / 1.35) *
+                            (1.0 - 0.55 * smoothstep((r_xy - 1.30) / 0.70));
                         v_err_v5[0] +=
                             tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
                         v_err_v5[1] +=
