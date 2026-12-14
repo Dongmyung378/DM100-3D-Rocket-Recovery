@@ -542,7 +542,12 @@ public:
             }
         }
 
-        Vec3 res_after_fin = req_guarded - fin_tau;
+        const Vec3 fin_tau_for_tvc =
+            ((!inp.allow_fin_allocation) && inp.use_v65_allocator && inp.has_fin_ref &&
+             inp.dynamic_pressure_pa > 2'000.0)
+                ? fin_tau_for_rcs
+                : fin_tau;
+        Vec3 res_after_fin = req_guarded - fin_tau_for_tvc;
 
         // --- Stage 1.5 (L9.3): Active Outer-Engine Differential Throttling ---
         bool has_diff_thr_7 = false;
