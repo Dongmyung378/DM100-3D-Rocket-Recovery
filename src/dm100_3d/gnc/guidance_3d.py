@@ -7494,6 +7494,14 @@ class RtlsController3D:
                 )
                 non_east_eb = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
+                eb_fault_active = self.fdir is not None and (
+                    any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
+                )
+                rtls_eb_off = (
+                    260.0
+                    if (self.gnc_v2.use_v82_zerohover_glide and (not eb_fault_active))
+                    else -150.0
+                )
                 if self._asds_mode_active:
                     asds_eb_bias = 165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
                     err_xy = np.array(
@@ -7505,12 +7513,14 @@ class RtlsController3D:
                 elif non_east_eb:
                     err_xy = np.array(
                         [
-                            self.cached_iip_xy_m[0] + 150.0 * sin(az_eb),
-                            self.cached_iip_xy_m[1] + 150.0 * cos(az_eb),
+                            self.cached_iip_xy_m[0] - rtls_eb_off * sin(az_eb),
+                            self.cached_iip_xy_m[1] - rtls_eb_off * cos(az_eb),
                         ]
                     )
                 else:
-                    err_xy = np.array([self.cached_iip_xy_m[0] + 150.0, self.cached_iip_xy_m[1]])
+                    err_xy = np.array(
+                        [self.cached_iip_xy_m[0] - rtls_eb_off, self.cached_iip_xy_m[1]]
+                    )
                 if m_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
                     raw_st = np.zeros(2, dtype=np.float64)
                     tau_eb_st = 0.70

@@ -1640,15 +1640,26 @@ public:
                         : ((q_pa < 14'000.0) ? 9.0 : ((q_pa < 24'000.0) ? 6.0 : 3.5));
                 const bool non_east_eb = (std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1.0);
                 const double az_eb = deg2rad(gnc_v2.launch_azimuth_deg);
+                bool eb_fault_active = false;
+                if (fdir_enabled) {
+                    for (bool ef : fdir.engine_failed) {
+                        if (ef) eb_fault_active = true;
+                    }
+                    for (bool fj : fdir.fin_jammed) {
+                        if (fj) eb_fault_active = true;
+                    }
+                }
+                const double rtls_eb_off =
+                    (gnc_v2.use_v82_zerohover_glide && (!eb_fault_active)) ? 260.0 : -150.0;
                 const double asds_eb_bias = vehicle.use_v50_full_thermo_tvc ? 165.0 : 0.0;
                 const Vec2 err_xy =
                     asds_mode_active_
                         ? Vec2{cached_iip_xy_m[0] - (asds_target_xy_[0] + asds_eb_bias),
                                cached_iip_xy_m[1] - asds_target_xy_[1]}
                         : (non_east_eb
-                               ? Vec2{cached_iip_xy_m[0] + 150.0 * std::sin(az_eb),
-                                      cached_iip_xy_m[1] + 150.0 * std::cos(az_eb)}
-                               : Vec2{cached_iip_xy_m[0] + 150.0, cached_iip_xy_m[1]});
+                               ? Vec2{cached_iip_xy_m[0] - rtls_eb_off * std::sin(az_eb),
+                                      cached_iip_xy_m[1] - rtls_eb_off * std::cos(az_eb)}
+                               : Vec2{cached_iip_xy_m[0] - rtls_eb_off, cached_iip_xy_m[1]});
                 Vec2 raw_st{0.0, 0.0};
                 double tau_eb_st = 0.70;
                 if (m_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
