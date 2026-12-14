@@ -1985,7 +1985,7 @@ public:
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 11'800.0) / 1'800.0)) *
+                               (1.0 - smoothstep((q_pa - 9'200.0) / 1'400.0)) *
                                smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
                             : (smoothstep((iip_err_v82 - 120.0) / 180.0) * (1.0 - w_sup) *
                                (1.0 - smoothstep((q_pa - 10'000.0) / 1'600.0)) *
@@ -2009,7 +2009,7 @@ public:
                         asds_mode_active_
                             ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
                                14.0 * w_big_div_v82 -
-                               22.0 * smoothstep((q_pa - 9'000.0) / 2'000.0) -
+                               20.0 * smoothstep((q_pa - 10'600.0) / 2'200.0) -
                                22.0 * smoothstep((h - 6'000.0) / 1'200.0) *
                                    smoothstep((q_pa - 9'600.0) / 1'400.0) -
                                24.0 * w_sup)
@@ -5497,7 +5497,7 @@ private:
                 (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
                 (gnc_v2.rl_mode != abi::RlModeId::PureRl);
             const double mpc_gate_h_min =
-                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 10.5 : 8.5) : 12.0;
+                gnc_v2.use_v82_zerohover_glide ? 8.5 : 12.0;
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > mpc_gate_h_min) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -5950,8 +5950,8 @@ private:
                                 const double wt_ps_tp =
                                     std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
                                 const double tau_ps_ld =
-                                    0.82 * smoothstep((h_vref - 0.50) / 1.35) *
-                                    (1.0 - smoothstep((r_xy - 1.00) / 0.50));
+                                    0.78 * smoothstep((h_vref - 0.50) / 1.35) *
+                                    (1.0 - smoothstep((r_xy - 0.85) / 0.45));
                                 v_stop_eff = {
                                     v_xy[0] +
                                         tau_ps_ld * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_ps_tp),
@@ -6128,14 +6128,14 @@ private:
                         const double v_rad_asds =
                             (p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / std::max(r_xy, 0.25);
                         const double r_in_tap =
-                            smoothstep((r_xy - 1.45) / 0.65) *
-                            (1.0 - smoothstep(v_rad_asds / 0.35));
+                            smoothstep((r_xy - 1.10) / 0.55) *
+                            (1.0 - smoothstep((v_rad_asds + 0.05) / 0.35));
                         const double asds_lead_base =
-                            1.12 + 0.35 * smoothstep((h_vref - 2.8) / 3.2);
+                            1.05 + 0.32 * smoothstep((h_vref - 2.8) / 3.2);
                         const double tau_vb_lead =
                             asds_mode_active_
                                 ? (asds_lead_base * smoothstep((h_vref - 0.50) / 1.35) *
-                                   (1.0 - 0.45 * r_in_tap))
+                                   (1.0 - 0.60 * r_in_tap))
                                 : (1.02 * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         v_err_v5[0] +=
@@ -7246,7 +7246,8 @@ private:
                 std::min(land_acc_lim, gnc_v2.use_block2_margin_hardening ? 0.55 : 0.65);
         }
         bool rtls_hiq_ign = false;
-        const double el_ig_lim = gnc_v2.use_v82_zerohover_glide ? 1.15 : 0.45;
+        const double el_ig_lim =
+            gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 1.15 : 0.80) : 0.45;
         if (((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) ||
              gnc_v2.use_v82_zerohover_glide) &&
             (!vertical_body) && (el_lb < el_ig_lim)) {
@@ -7257,25 +7258,27 @@ private:
             const double q_lb_ig = 0.5 * rho_ig * v2_ig;
             const double q_ig_thr =
                 gnc_v2.use_v82_zerohover_glide
-                    ? 6'000.0
+                    ? (asds_mode_active_ ? 5'500.0 : 6'000.0)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 6'500.0 : 7'500.0);
             if (q_lb_ig > q_ig_thr) {
                 const double q_ig_w = smoothstep((q_lb_ig - q_ig_thr) / 1'500.0);
                 const double t_ig_w =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (1.0 - smoothstep((el_lb - 0.85) / 0.30))
+                        ? (asds_mode_active_
+                               ? (1.0 - smoothstep((el_lb - 0.85) / 0.30))
+                               : (1.0 - smoothstep((el_lb - 0.55) / 0.25)))
                         : (gnc_v2.use_v70_ground_vortex_ff
                                ? (1.0 - smoothstep((el_lb - 0.30) / 0.20))
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? 0.12
+                        ? (asds_mode_active_ ? 0.08 : 0.12)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);
                 rtls_hiq_ign =
                     gnc_v2.use_v82_zerohover_glide
-                        ? ((el_lb < 1.05) && (q_lb_ig > 6'800.0))
+                        ? ((el_lb < (asds_mode_active_ ? 1.05 : 0.70)) && (q_lb_ig > 6'800.0))
                         : (gnc_v2.use_v70_ground_vortex_ff
                                ? ((el_lb < 0.45) && (q_lb_ig > 6'800.0))
                                : ((el_lb < 0.35) && (q_lb_ig > 8'000.0)));
