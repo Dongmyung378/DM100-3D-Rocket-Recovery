@@ -225,6 +225,7 @@ class CausalEstimator3D:
         self._rho_scale_est: float = 1.0
         self._has_mom_dob: bool = False
         self._l_hat_body: NDArray[np.float64] = np.zeros(3, dtype=np.float64)
+        self._prev_dob_tau: tuple[float, float, float] = (0.16, 0.16, 0.22)
         self._H_gps = np.zeros((6, 15), dtype=np.float64)
         self._H_gps[0:3, 0:3] = np.eye(3)
         self._H_gps[3:6, 3:6] = np.eye(3)
@@ -1852,9 +1853,15 @@ class CausalEstimator3D:
             u_q_gl_v82 = max(0.0, min(1.0, (float(ft.dynamic_pressure_pa) - 7_500.0) / 2_500.0))
             s_q_gl_v82 = u_q_gl_v82 * u_q_gl_v82 * (3.0 - 2.0 * u_q_gl_v82)
             tau_gl_v82 = 0.085 - 0.041 * s_q_gl_v82
+            v82_rtls_dob = self.gnc_v2.use_v82_zerohover_glide and (
+                not self.gnc_v2.use_asds_landing
+            )
             tau_xy_m = (
                 tau_gl_v82
-                if (self.gnc_v2.use_v82_zerohover_glide and is_glide_dob)
+                if (
+                    self.gnc_v2.use_v82_zerohover_glide
+                    and (is_glide_dob or (v82_rtls_dob and is_eb_idle_dob))
+                )
                 else (
                     max(tau_xy, 0.085)
                     if (is_glide_dob or is_eb_idle_dob)
@@ -1881,7 +1888,20 @@ class CausalEstimator3D:
                     ],
                     dtype=np.float64,
                 )
+                self._prev_dob_tau = tau_obs
                 self._has_mom_dob = True
+            elif self.gnc_v2.use_v82_zerohover_glide and float(ft.dynamic_pressure_pa) > 500.0:
+                for ax_i in range(3):
+                    if (
+                        abs(tau_obs[ax_i] - self._prev_dob_tau[ax_i]) > 1e-6
+                        and self._prev_dob_tau[ax_i] > 1e-6
+                    ):
+                        prev_l = float(prev[2][ax_i]) * float(prev[1][ax_i])
+                        ratio = tau_obs[ax_i] / self._prev_dob_tau[ax_i]
+                        self._l_hat_body[ax_i] = prev_l - ratio * (
+                            prev_l - float(self._l_hat_body[ax_i])
+                        )
+            self._prev_dob_tau = tau_obs
             gyro_v = (gyro_x, gyro_y, gyro_z)
             for ax_i in range(3):
                 self._l_hat_body[ax_i] = float(self._l_hat_body[ax_i]) + dt * (

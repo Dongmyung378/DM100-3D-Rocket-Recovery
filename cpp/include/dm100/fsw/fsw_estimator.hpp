@@ -972,7 +972,7 @@ private:
                 };
                 prev_dob_tau_ = tau_obs;
                 has_mom_dob_ = true;
-            } else if (v82_rtls_dob && ft.dynamic_pressure_pa > 500.0) {
+            } else if (gnc_v2.use_v82_zerohover_glide && ft.dynamic_pressure_pa > 500.0) {
                 // Bumpless tau_obs continuity ONLY when tau_obs changes (0-ULP bit-exact when constant)
                 for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {
                     if (std::abs(tau_obs[ax_i] - prev_dob_tau_[ax_i]) > 1e-6 &&
