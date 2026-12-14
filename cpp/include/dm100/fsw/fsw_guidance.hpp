@@ -5708,10 +5708,10 @@ private:
                                     : 0.0;
                             const double t_lb_proj =
                                 el_lb_now + (1.14 + 0.21 * w_far_asds) * t_kin_m + t_vb_est;
-                            const double w_lb_cap = smoothstep((t_lb_proj - 33.8) / 1.4);
+                            const double w_lb_cap = smoothstep((t_lb_proj - 33.2) / 1.4);
                             const double k_nom_asds =
                                 (1.14 + 0.21 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0)) *
-                                (1.0 - 0.12 * w_lb_cap);
+                                (1.0 - 0.17 * w_lb_cap);
                             const double pos_sc_v82 =
                                 std::max(sync_sc, smoothstep((h_vref - 14.0) / 22.0));
                             constexpr std::array<double, 9> kOffsetsV82 = {
@@ -5728,7 +5728,7 @@ private:
                                 );
                                 if (el_lb_now > 16.0) {
                                     const double tf_budget =
-                                        std::max(1.2, 34.5 - el_lb_now - t_vb_est);
+                                        std::max(1.2, 33.4 - el_lb_now - t_vb_est);
                                     tf_c = std::min(
                                         tf_c,
                                         tf_budget + 0.35 * std::max(0.0, kOffsetsV82[pi])
@@ -6575,23 +6575,32 @@ private:
                             (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 2.60 : 2.40)) /
                                               0.65));
                         if (w_vh_mod > 1e-4) {
-                            const double w_hi_h = smoothstep((h_vref - 1.00) / 0.32);
+                            const double w_hi_h = smoothstep((h_vref - 1.24) / 0.24);
+                            const double el_lb_vb =
+                                has_landing_started
+                                    ? std::max(0.0, est.time_s - landing_started_s)
+                                    : 0.0;
+                            const double w_lb_ok =
+                                asds_mode_active_
+                                    ? (1.0 - smoothstep((el_lb_vb - 34.3) / 1.0))
+                                    : (1.0 - smoothstep((el_lb_vb - 29.3) / 1.0));
                             const double w_fast_lo =
-                                smoothstep((v_rel_vb_h - 0.44) / 0.14) * (1.0 - w_hi_h);
+                                smoothstep((v_rel_vb_h - 0.42) / 0.14) * (1.0 - w_hi_h) * w_lb_ok;
                             const double vz_lo_tgt =
                                 asds_mode_active_ ? (-0.56 + 0.28 * w_fast_lo)
-                                                  : (-0.44 + 0.16 * w_fast_lo);
+                                                  : (-0.44 + 0.18 * w_fast_lo);
                             const double vz_hi_tgt = asds_mode_active_ ? -1.32 : -1.26;
                             const double vz_tgt_v82 =
                                 (1.0 - w_hi_h) * vz_lo_tgt + w_hi_h * vz_hi_tgt;
+                            const double k_az_vh = (w_fast_lo > 0.05) ? 4.2 : 2.6;
                             const double az_vh_v82 = clamp_val(
-                                2.6 * (vz_tgt_v82 - vz_eff),
+                                k_az_vh * (vz_tgt_v82 - vz_eff),
                                 std::max(-3.0, t_min_1 / mass - g_loc),
                                 a_max_1_net
                             );
                             az_net = (1.0 - w_vh_mod) * az_net + w_vh_mod * az_vh_v82;
                             if (w_fast_lo > 0.05) {
-                                vz_floor_v82 = std::min(vz_floor_v82, 0.24);
+                                vz_floor_v82 = std::min(vz_floor_v82, 0.22);
                             }
                         }
                     }
