@@ -540,17 +540,25 @@ public:
                             (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.35));
                         const bool sustained_roll_runaway =
                             (roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 6.5) ||
-                            (runaway_growing && (err_min > std::max(deg2rad(0.90), 1.50 * slew_step_j)) &&
-                             roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 4.5 &&
-                             roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 2.8) ||
+                            (runaway_growing && (err_min > std::max(deg2rad(0.85), 1.50 * slew_step_j)) &&
+                             roll_proj_1s > 0.0 &&
+                             std::abs(raw_om_z_acc_deg_s2) > (q_pa > 10'000.0 ? 2.4 : 4.5) &&
+                             roll_proj_2s > 0.0 &&
+                             std::abs(raw_om_z_acc_2step_deg_s2) > (q_pa > 10'000.0 ? 1.3 : 2.8)) ||
                             (roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 9.5 &&
                              (raw_om_z_acc_deg_s2 * prev_raw_acc_z > 0.0) &&
                              std::abs(prev_raw_acc_z) > 4.5);
+                        const bool hiq_immediate_runaway =
+                            (!already_jammed) && (q_pa > 11'000.0) &&
+                            (slew_step_j < deg2rad(0.80)) &&
+                            (err_min > std::max(deg2rad(0.75), 1.50 * slew_step_j)) &&
+                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 5.0);
                         const bool raw_fast_jam =
-                            (!already_jammed) &&
-                            (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
-                            ((err_signed_j * prev_err_j) > 0.0) &&
-                            sustained_roll_runaway;
+                            ((!already_jammed) &&
+                             (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
+                             ((err_signed_j * prev_err_j) > 0.0) &&
+                             sustained_roll_runaway) ||
+                            hiq_immediate_runaway;
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
                                       raw_fast_jam ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;

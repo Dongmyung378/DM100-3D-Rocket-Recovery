@@ -1566,15 +1566,8 @@ public:
                            ? std::min(s.entry_q_cutoff_pa, 17'000.0)
                            : std::min(s.entry_q_cutoff_pa, 18'000.0))
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
-                        est.main_propellant_kg >
-                            (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0))
-                           ? std::min(
-                                 s.entry_q_cutoff_pa,
-                                 (gnc_v2.use_v82_zerohover_glide &&
-                                  m_mode != abi::MissionModeId::DownrangeSplashdownAbort)
-                                     ? 15'500.0
-                                     : 19'000.0
-                             )
+                        est.main_propellant_kg > 5'000.0)
+                           ? std::min(s.entry_q_cutoff_pa, 19'000.0)
                            : s.entry_q_cutoff_pa);
             const bool eb_cut_cond =
                 (pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
@@ -7439,13 +7432,9 @@ private:
                     land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
                 }
             } else if (gnc_v2.use_structural_filter) {
-                const double v_rtls_vb_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-                const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.28) / 0.10);
-                const double h0_rtls_rl = 1.75 - 0.83 * w_hi_vh_rl;
-                const double sp_rtls_rl = 4.00 - 0.40 * w_hi_vh_rl;
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (0.06 + 5.94 * smoothstep((h_vref - h0_rtls_rl) / sp_rtls_rl))
+                        ? (0.06 + 5.94 * smoothstep((h_vref - 0.98) / 3.60))
                         : (0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50));
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double tl_rtls_vb = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
@@ -7474,15 +7463,15 @@ private:
                             1.10 * smoothstep((v_dot_a_r - 0.04) / 0.14) *
                             smoothstep((v_rtls_vb - 0.25) / 0.18) *
                             smoothstep((h_vref - 0.65) / 0.70) +
-                            0.75 * smoothstep((v_rtls_vb - 0.33) / 0.14) *
-                            smoothstep((h_vref - 0.65) / 0.55) *
+                            0.45 * smoothstep((v_rtls_vb - 0.38) / 0.18) *
+                            smoothstep((h_vref - 0.70) / 0.55) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
                             smoothstep((h_vref - 0.55) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
-                            2.40 * smoothstep((v_dot_t_r - 0.003) / 0.008) *
-                            smoothstep((v_rtls_vb - 0.33) / 0.12) *
-                            smoothstep((h_vref - 0.48) / 0.45);
+                            2.40 * smoothstep((v_dot_t_r - 0.008) / 0.014) *
+                            smoothstep((v_rtls_vb - 0.40) / 0.16) *
+                            smoothstep((h_vref - 0.35) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                 }
