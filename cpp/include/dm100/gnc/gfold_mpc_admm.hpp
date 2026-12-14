@@ -899,9 +899,10 @@ private:
         const double bz1 = vz_targ_abs - v_free[2][kN];
 
         // v8.2: Exact Woodbury 2x2 Schur complement for X and Y alignment at VB handoff node k_xy
-        // (finishes horizontal alignment BEFORE vertical_body takes over, eliminating low-alt overshoot!)
-        const std::size_t k_xy =
-            static_cast<std::size_t>((alt_rel >= 20.0) ? (kN - 2) : (kN - 1));
+        // on off-center/fast approaches (keeps centered flights untouched!)
+        const bool early_xy_handoff =
+            cfg.use_v82_mode && (alt_rel >= 20.0) && (r_xy_0 > 2.5 || v_xy_0 > 1.8);
+        const std::size_t k_xy = static_cast<std::size_t>(early_xy_handoff ? (kN - 2) : kN);
         const VecM& axy0 = Mp[k_xy];
         const VecM& axy1 = Mv[k_xy];
         VecM yxy0{}, yxy1{};
