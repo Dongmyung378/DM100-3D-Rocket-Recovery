@@ -5099,7 +5099,13 @@ class RtlsController3D:
                                     (h_vref - (4.0 if self._asds_mode_active else 3.8)) / 0.8
                                 )
                             )
-                            * (1.0 - _smoothstep((r_pred_1s - 1.75) / 0.55))
+                            * (
+                                1.0
+                                - _smoothstep(
+                                    (r_pred_1s - (1.75 if self._asds_mode_active else 2.40))
+                                    / (0.55 if self._asds_mode_active else 0.65)
+                                )
+                            )
                         )
                         if w_vh_mod > 1e-4:
                             w_hi_h = _smoothstep((h_vref - 1.15) / 0.45)
@@ -7551,26 +7557,36 @@ class RtlsController3D:
                         t0_eb = max(lo_eb, min(thr_eb_req, self._eb_tailoff_thr0))
                         thr_eb_req = t0_eb + (lo_eb - t0_eb) * w_tail_eb
                     throttle = self.vehicle.propulsion.quantize_throttle(thr_eb_req, eb_eng)
+                eb_acc_lim = 1.6
+                eb_acc_guard = (
+                    (
+                        1.80
+                        if (self._asds_mode_active and eb_el < 1.5)
+                        else (
+                            (2.2 - 0.65 * _smoothstep((q_pa - 16_000.0) / 9_000.0))
+                            if self.gnc_v2.use_v70_ground_vortex_ff
+                            else 2.2
+                        )
+                    )
+                    if self.gnc_v2.use_structural_filter
+                    else 3.5
+                )
+                if (
+                    self.gnc_v2.use_v82_zerohover_glide
+                    and self._asds_mode_active
+                    and q_pa > 12_000.0
+                ):
+                    eb_q_v82 = _smoothstep((q_pa - 12_000.0) / 7_000.0)
+                    eb_acc_lim = min(eb_acc_lim, 1.50 - 0.50 * eb_q_v82)
+                    eb_acc_guard = min(eb_acc_guard, 1.95 - 0.55 * eb_q_v82)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
                     throttle,
                     rate_limit_deg_s=6.5,
-                    accel_limit_deg_s2=1.6,
+                    accel_limit_deg_s2=eb_acc_lim,
                     allow_fin=True,
-                    accel_guard_deg_s2=(
-                        (
-                            1.80
-                            if (self._asds_mode_active and eb_el < 1.5)
-                            else (
-                                (2.2 - 0.65 * _smoothstep((q_pa - 16_000.0) / 9_000.0))
-                                if self.gnc_v2.use_v70_ground_vortex_ff
-                                else 2.2
-                            )
-                        )
-                        if self.gnc_v2.use_structural_filter
-                        else 3.5
-                    ),
+                    accel_guard_deg_s2=eb_acc_guard,
                     use_xy_torque_bias=(eb_el > 1.2),
                     engine_mask_7=eb_mask_7,
                 )
@@ -7812,7 +7828,7 @@ class RtlsController3D:
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 10_200.0) / 1_600.0))
+                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_800.0))
                         * _smoothstep((h - 2_600.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
@@ -7829,7 +7845,7 @@ class RtlsController3D:
                         * (1.0 - w_sup)
                         * _smoothstep((6_200.0 - h) / 1_200.0)
                         * _smoothstep((h - 2_800.0) / 1_000.0)
-                        * (1.0 - _smoothstep((q_pa - 10_000.0) / 1_400.0))
+                        * (1.0 - _smoothstep((q_pa - 10_600.0) / 1_400.0))
                         * r_safe_v82
                         if self._asds_mode_active
                         else (
@@ -7844,7 +7860,7 @@ class RtlsController3D:
                     w_sub_hi_v82 = (
                         _smoothstep((h - 3_000.0) / 1_200.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 10_200.0) / 1_400.0))
+                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_400.0))
                         * r_safe_v82
                         if self._asds_mode_active
                         else 0.0
@@ -7855,7 +7871,7 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
-                            - 22.0 * _smoothstep((q_pa - 9_600.0) / 2_000.0)
+                            - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_200.0)
                             - 24.0 * w_sup
                         )
                         if self._asds_mode_active
