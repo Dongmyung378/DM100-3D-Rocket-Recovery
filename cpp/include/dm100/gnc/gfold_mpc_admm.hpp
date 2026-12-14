@@ -177,9 +177,7 @@ public:
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)
-                : (1.14 + (use_probes
-                               ? (0.22 * w_far_asds * smoothstep((dz - 28.0) / 32.0))
-                               : 0.0));
+                : (1.14 + (use_probes ? 0.22 : 0.20) * w_far_asds * smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;

@@ -15,7 +15,7 @@ Solves B u = tau_des (B in R^{3x9}) in strict fuel-minimizing priority:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import asin, exp, hypot, radians, sin, sqrt
+from math import asin, exp, floor, hypot, log, radians, sin, sqrt
 
 import numpy as np
 
@@ -785,7 +785,7 @@ class PriorityControlAllocator3D:
                 roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
                 roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
                 vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
-                vac_bg_lim = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
+                vac_bg_lim = 5_000.0 if self.vehicle.use_v60_core_physics else 1_700.0
                 low_bank_roll_ok = (
                     (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
                     and (inp.sizing_thrust_n <= 1.0 or inp.fin_extension < 0.05)
@@ -833,7 +833,7 @@ class PriorityControlAllocator3D:
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
             vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
-            vac_bg_lim_end = 2_600.0 if self.vehicle.use_v60_core_physics else 1_700.0
+            vac_bg_lim_end = 5_000.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 inp.use_v65_allocator
                 and (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
@@ -842,6 +842,28 @@ class PriorityControlAllocator3D:
                 and abs(float(bg[2])) < vac_bg_lim_end
             ):
                 rcs_cmd[2] = max(-vac_roll_cap_end, min(vac_roll_cap_end, float(rcs_cmd[2])))
+                b_lo_p = 2_400.0 if self.vehicle.use_v60_core_physics else 1_500.0
+                au_z = abs(float(rcs_cmd[2]))
+                if (
+                    self.vehicle.use_v60_core_physics
+                    and au_z > 80.0
+                    and au_z <= b_lo_p
+                    and abs(float(bg[2])) < 350.0
+                ):
+                    e_per = 1.0 - exp(-0.020 / 0.025)
+                    k_on_z = floor(max(0.0, min(1.0, au_z / b_lo_p)) * 20.0 + 0.5)
+                    peak_z = b_lo_p * (1.0 - exp(-(0.001 * k_on_z) / 0.025)) / e_per
+                    max_peak_z = max(
+                        0.0,
+                        float(i_vec[2]) * min(guard_rad_s2 * 1.18, radians(4.35))
+                        - abs(float(bg[2])),
+                    )
+                    if peak_z > max_peak_z and peak_z > 1e-6:
+                        f_lim_z = max(0.0, min(0.999999, (max_peak_z / b_lo_p) * e_per))
+                        k_safe = max(0.0, floor(-25.0 * log(1.0 - f_lim_z)))
+                        u_safe = b_lo_p * (k_safe / 20.0)
+                        if au_z > u_safe:
+                            rcs_cmd[2] = u_safe if float(rcs_cmd[2]) >= 0.0 else -u_safe
             _ = axis_guard
 
         alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd

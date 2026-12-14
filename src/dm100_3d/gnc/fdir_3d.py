@@ -89,6 +89,7 @@ class CausalFdir3D:
         self._fin_steady_count = [0, 0, 0, 0]
         self._fin_prev_err_rad = [0.0, 0.0, 0.0, 0.0]
         self._prev_omega_z: float | None = None
+        self._prev_omega_xy: tuple[float, float] | None = None
 
         # Expected engine throttle & lagged chamber pressure model (7 engines)
         self._eng_thr_hat = np.zeros(7, dtype=np.float64)
@@ -439,6 +440,19 @@ class CausalFdir3D:
                 a_dist_mag = float(np.linalg.norm(accel_dist_world_m_s2))
                 tb_xy_mag = float(np.hypot(torque_bias_body_nm[0], torque_bias_body_nm[1]))
                 corroborated = (a_dist_mag > 0.30) or (tb_xy_mag > 8_000.0)
+                if self.vehicle.use_v60_core_physics and est_omega_body_rad_s is not None:
+                    om_xy_now = (float(est_omega_body_rad_s[0]), float(est_omega_body_rad_s[1]))
+                else:
+                    om_xy_now = (float(pkt.omega_body_rad_s[0]), float(pkt.omega_body_rad_s[1]))
+                inv_dt_deg = 57.29577951308232 / max(dt, 1e-3)
+                if self._prev_omega_xy is not None:
+                    om_xy_dot_deg_s2 = (
+                        (om_xy_now[0] - self._prev_omega_xy[0]) * inv_dt_deg,
+                        (om_xy_now[1] - self._prev_omega_xy[1]) * inv_dt_deg,
+                    )
+                else:
+                    om_xy_dot_deg_s2 = (0.0, 0.0)
+                self._prev_omega_xy = om_xy_now
 
                 for i in range(7):
                     if self.engine_failed[i]:
@@ -475,17 +489,21 @@ class CausalFdir3D:
                             2 if (in_early_ign or (len(active_p) >= 3 and ratio_med < 0.68)) else 3
                         )
                         imu_corrob_i = corroborated
-                        if (
-                            self.vehicle.use_v60_core_physics
-                            and i >= 1
-                            and tb_xy_mag > 8_000.0
-                            and a_dist_mag <= 0.30
-                        ):
+                        if self.vehicle.use_v60_core_physics and i >= 1:
                             nx_i, ny_i = ENGINE_NOZZLE_XY_M[i]
-                            proj = -ny_i * float(torque_bias_body_nm[0]) + nx_i * float(
+                            proj_tb = -ny_i * float(torque_bias_body_nm[0]) + nx_i * float(
                                 torque_bias_body_nm[1]
                             )
-                            imu_corrob_i = proj > 0.0
+                            proj_om_dot = (
+                                -ny_i * om_xy_dot_deg_s2[0] + nx_i * om_xy_dot_deg_s2[1]
+                            )
+                            if tb_xy_mag > 8_000.0 and a_dist_mag <= 0.30:
+                                imu_corrob_i = proj_tb > 0.0
+                            if in_steady and (not imu_corrob_i) and (
+                                proj_om_dot > 1.25
+                                or (deep_flameout and tb_xy_mag > 4_000.0 and proj_tb > 0.0)
+                            ):
+                                imu_corrob_i = True
                         trigger_eo = (
                             (low_p and imu_corrob_i)
                             if self.vehicle.use_v60_core_physics
@@ -746,14 +764,22 @@ class CausalFdir3D:
         alt_km = max(0.0, float(pos_enu_m[2]) / 1_000.0)
         n_healthy = max(1, 7 - sum(1 for f in self.engine_failed if f))
         loss_scale = (6.0 / float(n_healthy)) if self.vehicle.use_v60_core_physics else 1.0
-        dv_loss_6eng = 1_220.0 * loss_scale * max(0.0, 1.0 - alt_km / 48.0)
+        dv_loss_6eng = (
+            1_220.0
+            * loss_scale
+            * max(0.0, 1.0 - alt_km / (40.0 if self.vehicle.use_v60_core_physics else 48.0))
+        )
         dv_eff = dv_need + dv_loss_6eng
         isp_sl = (
             float(self.vehicle.propulsion.sea_level_isp_s)
             if self.vehicle.use_v60_core_physics
             else 325.0
         )
-        isp_eff = isp_sl + 30.0 * min(1.0, alt_km / 30.0)
+        isp_eff = (
+            (isp_sl + 36.0 * min(1.0, alt_km / 25.0))
+            if self.vehicle.use_v60_core_physics
+            else (isp_sl + 30.0 * min(1.0, alt_km / 30.0))
+        )
         m_burn_est = mass_kg * (1.0 - exp(-dv_eff / max(isp_eff * G0, 1.0)))
         m_rem_pred = pkt.main_propellant_kg - m_burn_est
         if self.vehicle.use_v60_core_physics and n_healthy <= 4:

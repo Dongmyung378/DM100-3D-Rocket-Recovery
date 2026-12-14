@@ -333,6 +333,48 @@ class AsdsWaveModel3D:
             self._a_yaw.append(config.rao_scale * 0.08 * ka * sin_rel_i * cos_rel_i * diff_heave)
             self._ph_yaw.append(ph + 0.25 * pi)
 
+        # v8.2 T1.1: Precompute exact cos/sin phasor tables mirroring C++20 `asds_wave.hpp`
+        self._act_omega: list[float] = []
+        self._act_omega2: list[float] = []
+        self._ac_surge: list[float] = []
+        self._as_surge: list[float] = []
+        self._ac_sway: list[float] = []
+        self._as_sway: list[float] = []
+        self._ac_heave: list[float] = []
+        self._as_heave: list[float] = []
+        self._ac_roll: list[float] = []
+        self._as_roll: list[float] = []
+        self._ac_pitch: list[float] = []
+        self._as_pitch: list[float] = []
+        self._ac_yaw: list[float] = []
+        self._as_yaw: list[float] = []
+        for i in range(self.NUM_COMP):
+            if not (
+                self.amp_wave[i] > 0.0
+                or self._a_surge[i] != 0.0
+                or self._a_sway[i] != 0.0
+                or self._a_heave[i] != 0.0
+                or self._a_roll[i] != 0.0
+                or self._a_pitch[i] != 0.0
+                or self._a_yaw[i] != 0.0
+            ):
+                continue
+            w_i = self.omega[i]
+            self._act_omega.append(w_i)
+            self._act_omega2.append(w_i * w_i)
+            self._ac_surge.append(self._a_surge[i] * cos(self._ph_surge[i]))
+            self._as_surge.append(self._a_surge[i] * sin(self._ph_surge[i]))
+            self._ac_sway.append(self._a_sway[i] * cos(self._ph_sway[i]))
+            self._as_sway.append(self._a_sway[i] * sin(self._ph_sway[i]))
+            self._ac_heave.append(self._a_heave[i] * cos(self._ph_heave[i]))
+            self._as_heave.append(self._a_heave[i] * sin(self._ph_heave[i]))
+            self._ac_roll.append(self._a_roll[i] * cos(self._ph_roll[i]))
+            self._as_roll.append(self._a_roll[i] * sin(self._ph_roll[i]))
+            self._ac_pitch.append(self._a_pitch[i] * cos(self._ph_pitch[i]))
+            self._as_pitch.append(self._a_pitch[i] * sin(self._ph_pitch[i]))
+            self._ac_yaw.append(self._a_yaw[i] * cos(self._ph_yaw[i]))
+            self._as_yaw.append(self._a_yaw[i] * sin(self._ph_yaw[i]))
+
     def wave_elevation_at(self, x_enu_m: float, y_enu_m: float, t_s: float) -> float:
         """Evaluate free-surface wave elevation [m] at (x, y, t)."""
         if self._cpp_model is not None and get_cpp_backend() is not None:
@@ -403,58 +445,47 @@ class AsdsWaveModel3D:
         th = th_d = th_dd = 0.0
         psi = psi_d = psi_dd = 0.0
 
-        for i in range(self.NUM_COMP):
-            w = self.omega[i]
-            w2 = w * w
+        for i in range(len(self._act_omega)):
+            w = self._act_omega[i]
+            w2 = self._act_omega2[i]
             wt = w * t
+            c_wt, s_wt = cos(wt), sin(wt)
 
-            a = self._a_surge[i]
-            if a != 0.0:
-                ang = wt + self._ph_surge[i]
-                c, s = cos(ang), sin(ang)
-                sx += a * c
-                sx_d -= a * w * s
-                sx_dd -= a * w2 * c
+            vx_c = self._ac_surge[i] * c_wt - self._as_surge[i] * s_wt
+            vx_s = self._as_surge[i] * c_wt + self._ac_surge[i] * s_wt
+            sx += vx_c
+            sx_d -= w * vx_s
+            sx_dd -= w2 * vx_c
 
-            a = self._a_sway[i]
-            if a != 0.0:
-                ang = wt + self._ph_sway[i]
-                c, s = cos(ang), sin(ang)
-                sy += a * c
-                sy_d -= a * w * s
-                sy_dd -= a * w2 * c
+            vy_c = self._ac_sway[i] * c_wt - self._as_sway[i] * s_wt
+            vy_s = self._as_sway[i] * c_wt + self._ac_sway[i] * s_wt
+            sy += vy_c
+            sy_d -= w * vy_s
+            sy_dd -= w2 * vy_c
 
-            a = self._a_heave[i]
-            if a != 0.0:
-                ang = wt + self._ph_heave[i]
-                c, s = cos(ang), sin(ang)
-                sz += a * c
-                sz_d -= a * w * s
-                sz_dd -= a * w2 * c
+            vz_c = self._ac_heave[i] * c_wt - self._as_heave[i] * s_wt
+            vz_s = self._as_heave[i] * c_wt + self._ac_heave[i] * s_wt
+            sz += vz_c
+            sz_d -= w * vz_s
+            sz_dd -= w2 * vz_c
 
-            a = self._a_roll[i]
-            if a != 0.0:
-                ang = wt + self._ph_roll[i]
-                c, s = cos(ang), sin(ang)
-                phi += a * c
-                phi_d -= a * w * s
-                phi_dd -= a * w2 * c
+            vr_c = self._ac_roll[i] * c_wt - self._as_roll[i] * s_wt
+            vr_s = self._as_roll[i] * c_wt + self._ac_roll[i] * s_wt
+            phi += vr_c
+            phi_d -= w * vr_s
+            phi_dd -= w2 * vr_c
 
-            a = self._a_pitch[i]
-            if a != 0.0:
-                ang = wt + self._ph_pitch[i]
-                c, s = cos(ang), sin(ang)
-                th += a * c
-                th_d -= a * w * s
-                th_dd -= a * w2 * c
+            vp_c = self._ac_pitch[i] * c_wt - self._as_pitch[i] * s_wt
+            vp_s = self._as_pitch[i] * c_wt + self._ac_pitch[i] * s_wt
+            th += vp_c
+            th_d -= w * vp_s
+            th_dd -= w2 * vp_c
 
-            a = self._a_yaw[i]
-            if a != 0.0:
-                ang = wt + self._ph_yaw[i]
-                c, s = cos(ang), sin(ang)
-                psi += a * c
-                psi_d -= a * w * s
-                psi_dd -= a * w2 * c
+            vw_c = self._ac_yaw[i] * c_wt - self._as_yaw[i] * s_wt
+            vw_s = self._as_yaw[i] * c_wt + self._ac_yaw[i] * s_wt
+            psi += vw_c
+            psi_d -= w * vw_s
+            psi_dd -= w2 * vw_c
 
         yaw_tot = radians(self.cfg.barge_heading_deg) + psi
         cy, syaw = cos(yaw_tot), sin(yaw_tot)

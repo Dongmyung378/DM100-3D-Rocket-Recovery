@@ -44,6 +44,8 @@ public:
     Vec4 fin_prev_err_rad_{0.0, 0.0, 0.0, 0.0};
     bool has_prev_omega_z_{false};
     double prev_omega_z_{0.0};
+    bool has_prev_omega_xy_{false};
+    Vec2 prev_omega_xy_{0.0, 0.0};
 
     std::array<double, 7> eng_thr_hat_{};
     std::array<double, 7> p_hat_{};
@@ -253,6 +255,20 @@ public:
                 const double a_dist_mag = norm3(accel_dist_world_m_s2);
                 const double tb_xy_mag = std::hypot(torque_bias_body_nm[0], torque_bias_body_nm[1]);
                 const bool corroborated = (a_dist_mag > 0.30) || (tb_xy_mag > 8000.0);
+                const Vec2 om_xy_now =
+                    (vehicle.use_v60_core_physics && est_omega_body_rad_s != nullptr)
+                        ? Vec2{(*est_omega_body_rad_s)[0], (*est_omega_body_rad_s)[1]}
+                        : Vec2{pkt.omega_body_rad_s[0], pkt.omega_body_rad_s[1]};
+                const double inv_dt_deg = 57.29577951308232 / std::max(dt, 1e-3);
+                const Vec2 om_xy_dot_deg_s2 =
+                    has_prev_omega_xy_
+                        ? Vec2{
+                              (om_xy_now[0] - prev_omega_xy_[0]) * inv_dt_deg,
+                              (om_xy_now[1] - prev_omega_xy_[1]) * inv_dt_deg,
+                          }
+                        : Vec2{0.0, 0.0};
+                has_prev_omega_xy_ = true;
+                prev_omega_xy_ = om_xy_now;
 
                 for (int i = 0; i < 7; ++i) {
                     if (engine_failed[i]) continue;
@@ -280,14 +296,25 @@ public:
                         const int req_count =
                             (in_early_ign || (n_act >= 3 && ratio_med < 0.68)) ? 2 : 3;
                         bool imu_corrob_i = corroborated;
-                        if (vehicle.use_v60_core_physics && i >= 1 && tb_xy_mag > 8000.0 &&
-                            a_dist_mag <= 0.30) {
-                            // L10.1: Nozzle lever-arm torque direction alignment for outer engine
+                        if (vehicle.use_v60_core_physics && i >= 1) {
                             const double nx_i = abi::kEngineNozzleXyM[i][0];
                             const double ny_i = abi::kEngineNozzleXyM[i][1];
-                            const double proj =
+                            const double proj_tb =
                                 (-ny_i * torque_bias_body_nm[0]) + (nx_i * torque_bias_body_nm[1]);
-                            imu_corrob_i = (proj > 0.0);
+                            const double proj_om_dot =
+                                (-ny_i * om_xy_dot_deg_s2[0]) + (nx_i * om_xy_dot_deg_s2[1]);
+                            if (tb_xy_mag > 8000.0 && a_dist_mag <= 0.30) {
+                                // L10.1: Nozzle lever-arm torque direction alignment for outer engine
+                                imu_corrob_i = (proj_tb > 0.0);
+                            }
+                            if (in_steady && !imu_corrob_i) {
+                                // Fast causal gyro-accel corroboration for outer-engine flameout
+                                // (pure Pc sensor dropout has ~0 angular accel -> zero false positives)
+                                if (proj_om_dot > 1.25 ||
+                                    (deep_flameout && tb_xy_mag > 4000.0 && proj_tb > 0.0)) {
+                                    imu_corrob_i = true;
+                                }
+                            }
                         }
                         const bool trigger_eo =
                             vehicle.use_v60_core_physics
@@ -922,10 +949,15 @@ private:
         const int n_healthy = std::max(1, 7 - engine_failed_count());
         const double loss_scale =
             vehicle.use_v60_core_physics ? (6.0 / static_cast<double>(n_healthy)) : 1.0;
-        const double dv_loss_6eng = 1220.0 * loss_scale * std::max(0.0, 1.0 - alt_km / 48.0);
+        const double dv_loss_6eng =
+            1220.0 * loss_scale *
+            std::max(0.0, 1.0 - alt_km / (vehicle.use_v60_core_physics ? 40.0 : 48.0));
         const double dv_eff = dv_need + dv_loss_6eng;
         const double isp_sl = vehicle.use_v60_core_physics ? vehicle.sea_level_isp_s : 325.0;
-        const double isp_eff = isp_sl + 30.0 * std::min(1.0, alt_km / 30.0);
+        const double isp_eff =
+            vehicle.use_v60_core_physics
+                ? (isp_sl + 36.0 * std::min(1.0, alt_km / 25.0))
+                : (isp_sl + 30.0 * std::min(1.0, alt_km / 30.0));
         const double m_burn_est = mass_kg * (1.0 - std::exp(-dv_eff / std::max(isp_eff * kG0, 1.0)));
         const double m_rem_pred = pkt.main_propellant_kg - m_burn_est;
         if (vehicle.use_v60_core_physics && n_healthy <= 4) {

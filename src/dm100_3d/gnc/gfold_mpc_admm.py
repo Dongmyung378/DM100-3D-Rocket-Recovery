@@ -929,11 +929,9 @@ class OnlineGfoldMpcAdmm3D:
             if z_target_m > 1.0
             else (
                 1.14
-                + (
-                    0.22 * w_far_asds * _smoothstep((dz - 28.0) / 32.0)
-                    if use_probes
-                    else 0.0
-                )
+                + (0.22 if use_probes else 0.20)
+                * w_far_asds
+                * _smoothstep((dz - 28.0) / 32.0)
             )
         )
         t_nom_v82 = _clamp(k_nom_v82 * t_kin, tf_lo, tf_hi)
