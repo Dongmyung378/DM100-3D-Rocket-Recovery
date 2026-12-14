@@ -1567,7 +1567,13 @@ public:
                            : std::min(s.entry_q_cutoff_pa, 18'000.0))
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
                         est.main_propellant_kg > 5'000.0)
-                           ? std::min(s.entry_q_cutoff_pa, 19'000.0)
+                           ? std::min(
+                                 s.entry_q_cutoff_pa,
+                                 (gnc_v2.use_v82_zerohover_glide &&
+                                  m_mode != abi::MissionModeId::DownrangeSplashdownAbort)
+                                     ? 15'500.0
+                                     : 19'000.0
+                             )
                            : s.entry_q_cutoff_pa);
             const bool eb_cut_cond =
                 (pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
@@ -3283,7 +3289,7 @@ private:
             opts.ign_roll_guard) {
             if (opts.ign_roll_guard && (!any_fj) && gnc_v2.use_v82_zerohover_glide &&
                 (!asds_mode_active_) && opts.allow_fin && q_pa > 4'000.0) {
-                tb[2] *= 0.65;
+                tb[2] *= 0.85;
             } else {
                 tb[2] = 0.0;
             }
