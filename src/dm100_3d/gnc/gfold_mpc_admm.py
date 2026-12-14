@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import atan2, cos, exp, hypot, isfinite, radians, sin, sqrt, tan
+from math import atan2, cos, degrees, exp, hypot, isfinite, radians, sin, sqrt, tan
 from time import perf_counter
 
 import numpy as np
@@ -217,6 +217,7 @@ class OnlineGfoldMpcAdmm3D:
         p_targ: tuple[float, float, float],
         v_targ: tuple[float, float, float],
         n_targ: tuple[float, float, float],
+        a_aero_now_enu_m_s2: tuple[float, float, float] = (0.0, 0.0, 0.0),
         relaxed: bool = False,
     ) -> tuple[GfoldAdmmSolution | None, int, float, NDArray[np.float64] | None, float]:
         if tf <= 0.4 or not isfinite(tf):
@@ -272,7 +273,25 @@ class OnlineGfoldMpcAdmm3D:
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
         eff_max_tilt_deg = base_max_tilt_deg + (
-            (3.2 if moving_deck else 2.5) * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            (
+                (
+                    3.2
+                    + 7.5
+                    * _smoothstep((r_xy_0 - 105.0) / 35.0)
+                    * _smoothstep((alt_rel - 80.0) / 60.0)
+                    + 8.4
+                    * _smoothstep((r_xy_0 - 135.0) / 30.0)
+                    * _smoothstep((alt_rel - 110.0) / 70.0)
+                )
+                if moving_deck
+                else (
+                    2.5
+                    + 5.0
+                    * _smoothstep((r_xy_0 - 45.0) / 35.0)
+                    * _smoothstep((alt_rel - 45.0) / 45.0)
+                )
+            )
+            * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -350,16 +369,53 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )
+        w_lo_rtls_v82 = 1.0 - _smoothstep((alt_rel - 34.0) / 16.0)
         u_v_emg_rtls = (
-            _smoothstep((v_xy_0 - 2.2) / 1.5) * _smoothstep((alt_rel - 9.5) / 10.0) * w_lo_v82
+            _smoothstep((v_xy_0 - 2.2) / 1.5) * _smoothstep((alt_rel - 9.5) / 10.0) * w_lo_rtls_v82
             if (self.cfg.use_v82_mode and (not moving_deck))
+            else 0.0
+        )
+        u_v_fast_asds = (
+            _smoothstep((v_xy_0 - 3.5) / 2.0) * _smoothstep((alt_rel - 8.0) / 5.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
+        u_v_fast_rtls = (
+            _smoothstep((v_xy_0 - 3.0) / 1.8) * _smoothstep((alt_rel - 8.0) / 5.0)
+            if (self.cfg.use_v82_mode and (not moving_deck))
+            else 0.0
+        )
+        a_wind_cone = hypot(float(a_aero_now_enu_m_s2[0]), float(a_aero_now_enu_m_s2[1]))
+        w_need_wind_pad = (
+            _smoothstep((v_xy_0 - 1.4) / 1.4)
+            if moving_deck
+            else max(_smoothstep((v_xy_0 - 2.0) / 1.5), _smoothstep((r_xy_0 - 3.0) / 2.5))
+        )
+        wind_cone_pad_deg = (
+            _clamp(degrees(atan2(a_wind_cone, max(gravity_m_s2, 1.0))), 0.0, 5.0)
+            * _smoothstep((alt_rel - 9.0) / 10.0)
+            * w_need_wind_pad
+            if self.cfg.use_v82_mode
             else 0.0
         )
         th_kv_v82 = (
             (
-                (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi + 4.5 * u_v_emg_asds)
+                (
+                    final_tilt_eff
+                    + 3.4 * u_asds_trk
+                    + 3.6 * u_asds_trk_hi
+                    + 4.5 * u_v_emg_asds
+                    + 2.8 * u_v_fast_asds
+                    + wind_cone_pad_deg
+                )
                 if moving_deck
-                else (final_tilt_eff + 5.2 * u_rtls_trk + 3.5 * u_v_emg_rtls)
+                else (
+                    final_tilt_eff
+                    + 6.8 * u_rtls_trk
+                    + 4.5 * u_v_emg_rtls
+                    + 3.5 * u_v_fast_rtls
+                    + wind_cone_pad_deg
+                )
             )
             if self.cfg.use_v82_mode
             else final_tilt_eff
@@ -385,13 +441,30 @@ class OnlineGfoldMpcAdmm3D:
 
         rho_u = _clamp(22.0 + 1.4 * tf, 22.0, 52.0) if self.cfg.use_v82_mode else self.cfg.rho_u
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
+        w_fast_asds = (
+            _smoothstep((v_xy_0 - 4.0) / 2.5) * (1.0 - _smoothstep((alt_rel - 85.0) / 25.0))
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
         w_big_slew = (
-            _smoothstep((r_xy_0 - 32.0) / 32.0) * _smoothstep((alt_rel - 30.0) / 35.0)
+            _smoothstep((r_xy_0 - 32.0) / 32.0)
+            * _smoothstep((alt_rel - 30.0) / 35.0)
+            * (1.0 - 0.70 * w_fast_asds)
+            * (
+                1.0
+                - 0.55 * _smoothstep((v_xy_0 - 7.5) / 2.5) * _smoothstep((48.0 - alt_rel) / 16.0)
+            )
+            * (
+                1.0
+                - 0.65 * _smoothstep((v_xy_0 - 9.5) / 2.5) * _smoothstep((95.0 - alt_rel) / 25.0)
+            )
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
         w_mid_slew = (
-            _smoothstep((alt_rel - 25.0) / 18.0) * (1.0 - _smoothstep((alt_rel - 70.0) / 30.0))
+            _smoothstep((alt_rel - 25.0) / 18.0)
+            * (1.0 - _smoothstep((alt_rel - 70.0) / 30.0))
+            * (1.0 - 0.55 * w_fast_asds)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -411,8 +484,28 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
-        cp_corr_gain = (6_000.0 * (1.0 - 0.35 * w_big_slew)) if moving_deck else 10_000.0
-        cv_corr_gain = 180.0 if moving_deck else 150.0
+        w_fast_rtls = (
+            _smoothstep((v_xy_0 - 4.2) / 2.8) * (1.0 - _smoothstep((alt_rel - 95.0) / 30.0))
+            if (not moving_deck)
+            else 0.0
+        )
+        w_drift_asds = (
+            _smoothstep((r_xy_0 - 2.5) / 2.0)
+            * (1.0 - _smoothstep((alt_rel - 55.0) / 20.0))
+            * (1.0 - w_fast_asds)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
+        cp_corr_gain = (
+            ((6_000.0 + 4_500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
+            if moving_deck
+            else (
+                10_000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - _smoothstep((r_xy_0 - 24.0) / 16.0)))
+            )
+        )
+        cv_corr_gain = (
+            (180.0 + 360.0 * w_fast_asds) if moving_deck else (150.0 + 420.0 * w_fast_rtls)
+        )
         w_cp_base = (w_corr_env * cp_corr_gain / (tf2 * tf2)) if w_corr_env > 1e-6 else 0.0
         w_cv_base = (w_corr_env * cv_corr_gain / tf2) if w_corr_env > 1e-6 else 0.0
 
@@ -482,19 +575,35 @@ class OnlineGfoldMpcAdmm3D:
         bz0 = z_targ_abs - float(p_free[2, n])
         bz1 = vz_targ_abs - float(v_free[2, n])
 
+        k_xy_int = n
+        if self.cfg.use_v82_mode and (not relaxed):
+            if not moving_deck:
+                if alt_rel >= 22.0 and r_xy_0 < 48.0 and v_xy_0 > 2.5:
+                    k_xy_int = n - 4
+                elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
+                    k_xy_int = n - 3
+            else:
+                if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
+                    k_xy_int = n - 4
+                elif 16.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
+                    k_xy_int = n - 3
+                elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
+                    k_xy_int = n - 2
+        axy0 = mp[k_xy_int, :].copy()
+        axy1 = mv[k_xy_int, :].copy()
         yxy0 = np.zeros(m, dtype=np.float64)
         yxy1 = np.zeros(m, dtype=np.float64)
         sxy_i00 = sxy_i01 = sxy_i11 = 0.0
         bxy0 = (0.0, 0.0)
         bxy1 = (0.0, 0.0)
         if self.cfg.use_v82_mode:
-            yxy0 = self._cholesky_solve(l_xy, az0)
-            yxy1 = self._cholesky_solve(l_xy, az1)
+            yxy0 = self._cholesky_solve(l_xy, axy0)
+            yxy1 = self._cholesky_solve(l_xy, axy1)
             reg_p = tf2 / (350.0 if relaxed else 950.0)
             reg_v = 0.012 if relaxed else 0.0020
-            sx00 = reg_p + float(np.dot(az0, yxy0))
-            sx01 = float(np.dot(az0, yxy1))
-            sx11 = reg_v + float(np.dot(az1, yxy1))
+            sx00 = reg_p + float(np.dot(axy0, yxy0))
+            sx01 = float(np.dot(axy0, yxy1))
+            sx11 = reg_v + float(np.dot(axy1, yxy1))
             det_xy = sx00 * sx11 - sx01 * sx01
             if abs(det_xy) < 1e-18 or not isfinite(det_xy):
                 return None, 0, 1e9, None, rho_u
@@ -502,8 +611,15 @@ class OnlineGfoldMpcAdmm3D:
             sxy_i00 = sx11 * inv_det_xy
             sxy_i01 = -sx01 * inv_det_xy
             sxy_i11 = sx00 * inv_det_xy
-            bxy0 = (-float(p_free[0, n]), -float(p_free[1, n]))
-            bxy1 = (float(v_targ[0]) - float(v_free[0, n]), float(v_targ[1]) - float(v_free[1, n]))
+            dt_rem_xy = float(n - k_xy_int) * dt
+            bxy0 = (
+                -float(v_targ[0]) * dt_rem_xy - float(p_free[0, k_xy_int]),
+                -float(v_targ[1]) * dt_rem_xy - float(p_free[1, k_xy_int]),
+            )
+            bxy1 = (
+                float(v_targ[0]) - float(v_free[0, k_xy_int]),
+                float(v_targ[1]) - float(v_free[1, k_xy_int]),
+            )
 
         lin_xy_base = np.zeros((2, m), dtype=np.float64)
         if not self.cfg.use_v82_mode:
@@ -654,8 +770,8 @@ class OnlineGfoldMpcAdmm3D:
                         )
                     if self.cfg.use_v82_mode:
                         u_unc_xy = self._cholesky_solve(l_xy, rhs)
-                        r0_xy = float(np.dot(az0, u_unc_xy)) - bxy0[ax]
-                        r1_xy = float(np.dot(az1, u_unc_xy)) - bxy1[ax]
+                        r0_xy = float(np.dot(axy0, u_unc_xy)) - bxy0[ax]
+                        r1_xy = float(np.dot(axy1, u_unc_xy)) - bxy1[ax]
                         nu0_xy = sxy_i00 * r0_xy + sxy_i01 * r1_xy
                         nu1_xy = sxy_i01 * r0_xy + sxy_i11 * r1_xy
                         u[ax, :] = u_unc_xy - nu0_xy * yxy0 - nu1_xy * yxy1
@@ -680,9 +796,16 @@ class OnlineGfoldMpcAdmm3D:
                 max_prim_u = 0.0
                 max_dual_u = 0.0
                 for k in range(m):
-                    ax_nx, ax_ny, ax_nz = (
-                        (nx_h, ny_h, nz_h) if (moving_deck and k >= k_vert) else (0.0, 0.0, 1.0)
+                    use_deck_axis = (
+                        moving_deck
+                        and (k >= k_vert)
+                        and (
+                            (not self.cfg.use_v82_mode)
+                            or alt_rel <= 12.0
+                            or (v_xy_0 < 2.2 and r_xy_0 < 4.0)
+                        )
                     )
+                    ax_nx, ax_ny, ax_nz = (nx_h, ny_h, nz_h) if use_deck_axis else (0.0, 0.0, 1.0)
                     uh0 = alpha_or * float(u[0, k]) + (1.0 - alpha_or) * float(w[0, k])
                     uh1 = alpha_or * float(u[1, k]) + (1.0 - alpha_or) * float(w[1, k])
                     uh2 = alpha_or * float(u[2, k]) + (1.0 - alpha_or) * float(w[2, k])
@@ -937,7 +1060,7 @@ class OnlineGfoldMpcAdmm3D:
             else (
                 1.14
                 + (
-                    (0.22 * w_far_asds)
+                    (0.21 * w_far_asds)
                     if use_probes
                     else (0.06 * w_far_asds + 0.16 * w_wind_asds)
                 )
@@ -981,6 +1104,7 @@ class OnlineGfoldMpcAdmm3D:
                 pt,
                 vt,
                 nt,
+                a_aero_now_enu_m_s2=a_aero_now_enu_m_s2,
                 relaxed=relaxed,
             )
             if it_i > max_it:

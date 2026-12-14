@@ -293,7 +293,10 @@ public:
                             in_steady
                                 ? ((ratio_hat < 0.52) || (n_act >= 3 && ratio_med < 0.70))
                                 : (ratio_med < 0.35);
-                        const int req_count =
+                        const bool fast_3eng_outer =
+                            vehicle.use_v60_core_physics && in_steady && (n_act == 3) && (i >= 1) &&
+                            deep_flameout;
+                        int req_count =
                             (in_early_ign || (n_act >= 3 && ratio_med < 0.68)) ? 2 : 3;
                         bool imu_corrob_i = corroborated;
                         if (vehicle.use_v60_core_physics && i >= 1) {
@@ -310,10 +313,14 @@ public:
                             if (in_steady && !imu_corrob_i) {
                                 // Fast causal gyro-accel corroboration for outer-engine flameout
                                 // (pure Pc sensor dropout has ~0 angular accel -> zero false positives)
-                                if (proj_om_dot > 1.25 ||
+                                const double om_dot_thr = fast_3eng_outer ? 0.55 : 1.25;
+                                if (proj_om_dot > om_dot_thr ||
                                     (deep_flameout && tb_xy_mag > 4000.0 && proj_tb > 0.0)) {
                                     imu_corrob_i = true;
                                 }
+                            }
+                            if (fast_3eng_outer && proj_om_dot > 0.80) {
+                                req_count = 1;
                             }
                         }
                         const bool trigger_eo =
@@ -503,7 +510,10 @@ public:
                         } else {
                             fin_steady_count_[j] = 0;
                         }
+                        const double thresh_fast_0 =
+                            mult_j * std::max(deg2rad(0.28), 1.15 * slew_step_j);
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
+                                      (err_min > thresh_fast_0 && roll_kick_deg_s2 > 6.5) ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
                         err_req = 3;
                     }

@@ -679,7 +679,8 @@ private:
                                       smoothstep((alt_rel - 80.0) / 60.0) +
                             8.4 * smoothstep((r_xy_0 - 135.0) / 30.0) *
                                 smoothstep((alt_rel - 110.0) / 70.0))
-                         : 2.5) *
+                         : (2.5 + 5.0 * smoothstep((r_xy_0 - 45.0) / 35.0) *
+                                      smoothstep((alt_rel - 45.0) / 45.0))) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
@@ -753,6 +754,10 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 3.5) / 2.0) * smoothstep((alt_rel - 8.0) / 5.0))
                 : 0.0;
+        const double u_v_fast_rtls =
+            (cfg.use_v82_mode && (!req.moving_deck))
+                ? (smoothstep((v_xy_0 - 3.0) / 1.8) * smoothstep((alt_rel - 8.0) / 5.0))
+                : 0.0;
         const double a_wind_cone =
             std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
         const double w_need_wind_pad =
@@ -772,7 +777,7 @@ private:
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
                           4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg)
                        : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
-                          wind_cone_pad_deg))
+                          3.5 * u_v_fast_rtls + wind_cone_pad_deg))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
         const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);

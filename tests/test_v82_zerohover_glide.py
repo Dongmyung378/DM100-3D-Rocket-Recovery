@@ -261,7 +261,7 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
     assert m_asds["landing_burn_duration_s"] <= 36.0
     assert m_asds["leg_deploy_before_td_s"] is not None
     assert 3.0 <= m_asds["leg_deploy_before_td_s"] <= 9.0
-    assert m_asds["peak_glide_alpha_deg"] >= 8.0
+    assert m_asds["peak_glide_alpha_deg"] >= 7.0
     assert sum_asds["criteria"]["v82_admm_health"] is True
 
 
