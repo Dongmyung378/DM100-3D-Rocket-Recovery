@@ -177,8 +177,8 @@ public:
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)
-                : (1.14 +
-                   (use_probes ? (0.22 * w_far_asds)
+                : ((use_probes ? 1.12 : 1.14) +
+                   (use_probes ? (0.20 * w_far_asds)
                                : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
@@ -674,7 +674,9 @@ private:
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
             (cfg.use_v82_mode
-                 ? ((req.moving_deck ? 3.2 : 2.5) *
+                 ? ((req.moving_deck
+                         ? (3.2 + 2.0 * smoothstep((r_xy_0 - 115.0) / 40.0))
+                         : 2.5) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
@@ -738,20 +740,34 @@ private:
                 ? (smoothstep((r_trk_rtls - 2.60) / 1.80) *
                    smoothstep((alt_rel - 9.5) / 10.0))
                 : 0.0;
+        const double w_lo_rtls_v82 = 1.0 - smoothstep((alt_rel - 34.0) / 16.0);
         const double u_v_emg_rtls =
             (cfg.use_v82_mode && (!req.moving_deck))
-                ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 9.5) / 10.0) * w_lo_v82)
+                ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 9.5) / 10.0) *
+                   w_lo_rtls_v82)
                 : 0.0;
         const double u_v_fast_asds =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 3.5) / 2.0) * smoothstep((alt_rel - 8.0) / 5.0))
                 : 0.0;
+        const double a_wind_cone =
+            std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
+        const double w_need_wind_pad =
+            std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
+        const double wind_cone_pad_deg =
+            cfg.use_v82_mode
+                ? (clamp_val(
+                       rad2deg(std::atan2(a_wind_cone, std::max(req.gravity_m_s2, 1.0))), 0.0, 5.0
+                   ) *
+                   smoothstep((alt_rel - 9.0) / 10.0) * w_need_wind_pad)
+                : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
-                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds)
-                       : (final_tilt_eff + 5.2 * u_rtls_trk + 3.5 * u_v_emg_rtls))
+                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg)
+                       : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
+                          wind_cone_pad_deg))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
         const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);
@@ -792,7 +808,9 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
                    (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
-                              smoothstep((48.0 - alt_rel) / 16.0)))
+                              smoothstep((48.0 - alt_rel) / 16.0)) *
+                   (1.0 - 0.65 * smoothstep((v_xy_0 - 9.5) / 2.5) *
+                              smoothstep((95.0 - alt_rel) / 25.0)))
                 : 0.0;
         const double w_mid_slew =
             (cfg.use_v82_mode && req.moving_deck)
@@ -913,10 +931,10 @@ private:
         int k_xy_int = kN;
         if (cfg.use_v82_mode && (!relaxed)) {
             if (!req.moving_deck) {
-                if (alt_rel >= 24.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
-                    k_xy_int = kN - 5;
-                } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
+                if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
                     k_xy_int = kN - 4;
+                } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
+                    k_xy_int = kN - 3;
                 }
             } else {
                 if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
