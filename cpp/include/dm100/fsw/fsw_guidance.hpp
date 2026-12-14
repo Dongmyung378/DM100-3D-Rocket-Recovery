@@ -1985,8 +1985,8 @@ public:
                     const double om_xy_gl0 =
                         rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
                     const double w_turb_gl_a = std::max(
-                        smoothstep((r_abs_gl0 - 0.35) / 0.45),
-                        smoothstep((om_xy_gl0 - 0.45) / 0.45)
+                        smoothstep((r_abs_gl0 - 0.40) / 0.45),
+                        smoothstep((om_xy_gl0 - 1.35) / 0.65)
                     );
                     const double w_div_v82 =
                         asds_mode_active_
@@ -2016,7 +2016,7 @@ public:
                             ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
                                14.0 * w_big_div_v82 -
                                20.0 * smoothstep((q_pa - 10'600.0) / 2'200.0) -
-                               22.0 * w_turb_gl_a * smoothstep((q_pa - 9'000.0) / 1'400.0) -
+                               22.0 * w_turb_gl_a * smoothstep((q_pa - 9'500.0) / 1'200.0) -
                                22.0 * smoothstep((h - 6'000.0) / 1'200.0) *
                                    smoothstep((q_pa - 9'600.0) / 1'400.0) -
                                24.0 * w_sup)
@@ -5249,7 +5249,7 @@ private:
                                                 : std::max(3.2, t_go - 2.8);
                 const double t_align =
                     (1.0 - w_v82_3eng) * t_align_base +
-                    w_v82_3eng * clamp_val(t_align_base, 4.5, asds_mode_active_ ? 7.8 : 8.5);
+                    w_v82_3eng * clamp_val(t_align_base, 4.5, asds_mode_active_ ? 6.5 : 7.2);
                 a_xy_cmd = {
                     -6.5 * p_lead[0] / (t_align * t_align) - 5.5 * v_lead[0] / t_align,
                     -6.5 * p_lead[1] / (t_align * t_align) - 5.5 * v_lead[1] / t_align,
@@ -5259,7 +5259,7 @@ private:
                 (vehicle.use_v50_full_thermo_tvc && active_engines == 2)
                     ? 2.5
                     : (gnc_v2.use_v82_zerohover_glide
-                           ? (7.5 + 2.5 * smoothstep((r_xy_now - 70.0) / 50.0))
+                           ? (7.5 + 5.0 * smoothstep((r_xy_now - 80.0) / 45.0))
                            : 7.5);
             const double a_xy_mag = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
             if (a_xy_mag > a_xy_lim_3) {
@@ -6044,7 +6044,7 @@ private:
                             ? (asds_mode_active_
                                    ? smoothstep(
                                          (h_vref -
-                                          (2.6 - 0.8 * smoothstep((r_xy - 1.85) / 0.70))) /
+                                          (2.6 - 1.1 * smoothstep((r_xy - 1.72) / 0.45))) /
                                          3.0
                                      )
                                    : smoothstep(
@@ -6080,7 +6080,8 @@ private:
                 const double k_mid_deg =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
-                               ? (1.55 + 1.15 * smoothstep((r_xy - 1.2) / 1.4))
+                               ? (1.55 + 1.15 * smoothstep((r_xy - 1.2) / 1.4) +
+                                  0.95 * smoothstep((r_xy - 1.72) / 0.50))
                                : (1.45 + 1.20 * smoothstep((r_xy - 1.4) / 1.3)))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
@@ -6124,7 +6125,7 @@ private:
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
-                                   ? (4.8 - 3.0 * smoothstep((r_xy - 1.85) / 0.75))
+                                   ? (4.8 - 3.2 * smoothstep((r_xy - 1.72) / 0.45))
                                    : (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25)))
                             : 1.5;
                     const double h_vin_sp =
@@ -6354,7 +6355,7 @@ private:
                         if (gnc_v2.use_v82_zerohover_glide) {
                             rel_cap = std::min(
                                 rel_cap,
-                                deg2rad(2.15 + 2.35 * smoothstep((h_vref - 0.70) / 1.35))
+                                deg2rad(2.28 + 2.35 * smoothstep((h_vref - 0.70) / 1.25))
                             );
                         }
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
@@ -6408,7 +6409,7 @@ private:
                         gnc_v2.use_v82_zerohover_glide
                             ? (0.05 +
                                (asds_mode_active_
-                                    ? (0.30 * smoothstep((r_xy - 1.85) / 0.55) *
+                                    ? (0.38 * smoothstep((r_xy - 1.72) / 0.45) *
                                        smoothstep((h_vref - 0.8) / 0.9))
                                     : 0.0) +
                                3.2 * smoothstep((h_vref - 1.8) / 2.4))
@@ -6439,6 +6440,10 @@ private:
                 const double k_vb =
                     gnc_v2.use_block2_margin_hardening
                         ? (((gnc_v2.use_v70_ground_vortex_ff && asds_mode_active_) ? 4.7 : 3.7) +
+                           ((gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                                ? (1.4 * smoothstep((v_xy_mag_now - 0.25) / 0.20) *
+                                   (1.0 - smoothstep((h_vref - 3.5) / 1.5)))
+                                : 0.0) +
                            0.9 * smoothstep((h_vref - 1.5) / 4.0))
                         : (3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0));
                 Vec2 v_xy_vb = v_xy;
@@ -6486,7 +6491,7 @@ private:
                         if (w_vh_mod > 1e-4) {
                             const double w_hi_h = smoothstep((h_vref - 1.15) / 0.45);
                             const double vz_tgt_v82 =
-                                asds_mode_active_ ? (-0.48 - 0.80 * w_hi_h)
+                                asds_mode_active_ ? (-0.56 - 0.76 * w_hi_h)
                                                   : (-0.46 - 0.60 * w_hi_h);
                             const double az_vh_v82 = clamp_val(
                                 2.4 * (vz_tgt_v82 - vz_eff),
@@ -6745,7 +6750,7 @@ private:
                     : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
             const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
             const double emg_mpc_h_ramp = gnc_v2.use_v82_zerohover_glide
-                                              ? (asds_mode_active_ ? 12.0 : 11.0)
+                                              ? (asds_mode_active_ ? 9.0 : 8.0)
                                               : (gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0);
             const double mpc_h_base = gnc_v2.use_v82_zerohover_glide ? 24.0 : 32.0;
             const double mpc_h_span = gnc_v2.use_v82_zerohover_glide ? 52.0 : 55.0;
