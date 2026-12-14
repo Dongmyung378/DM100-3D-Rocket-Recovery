@@ -6184,6 +6184,10 @@ private:
                             v_xy[1] - (-p_xy[1] / r_xy) * v_in_cap,
                         };
                     }
+                    const double w_v_emg_r =
+                        (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
+                            ? smoothstep((v_xy_mag_now - 0.46) / 0.16)
+                            : 0.0;
                     if (gnc_v2.use_v82_zerohover_glide) {
                         const double wt_fl_ld_r =
                             0.68 +
@@ -6208,7 +6212,8 @@ private:
                             asds_mode_active_
                                 ? (asds_lead_base * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.65 * r_in_tap))
-                                : (1.02 * smoothstep((h_vref - 0.50) / 1.35) *
+                                : (1.02 * (1.0 - 0.32 * w_v_emg_r) *
+                                   smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         v_err_v5[0] +=
                             tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
@@ -6225,10 +6230,6 @@ private:
                     const double w_v_hi =
                         asds_mode_active_ ? smoothstep((v_vb_nrm - 0.20) / 0.24)
                                           : smoothstep((v_vb_nrm - 0.18) / 0.25);
-                    const double w_v_emg_r =
-                        (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
-                            ? smoothstep((v_vb_nrm - 0.45) / 0.18)
-                            : 0.0;
                     const double k_v_brk_deg =
                         asds_mode_active_
                             ? (gnc_v2.use_v82_zerohover_glide
@@ -6429,7 +6430,7 @@ private:
                                     smoothstep((h_vref - 1.8) / 1.4);
                             rel_cap = std::min(
                                 rel_cap,
-                                deg2rad(1.95 + 2.65 * smoothstep((h_vref - 1.00) / 1.05) +
+                                deg2rad(1.85 + 2.75 * smoothstep((h_vref - 1.00) / 1.05) +
                                         rel_fast_emg)
                             );
                         }
@@ -7311,13 +7312,19 @@ private:
                         const double v_rel_r = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                         const double v_dot_t_a =
                             v_rel_xy[0] * tilt_x + v_rel_xy[1] * tilt_y;
+                        const double zdn_v =
+                            r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
+                        const double rel_tl_v = rad2deg(std::acos(clamp_val(zdn_v, -1.0, 1.0)));
                         land_fb_rate_lim +=
                             1.65 * smoothstep((v_dot_a - 0.03) / 0.12) *
                             smoothstep((v_rel_r - 0.22) / 0.18) *
                             smoothstep((h_vref - 0.50) / 0.65) +
                             2.60 * smoothstep((v_dot_t_a - 0.005) / 0.012) *
                             smoothstep((v_rel_r - 0.25) / 0.18) *
-                            smoothstep((h_vref - 0.45) / 0.70);
+                            smoothstep((h_vref - 0.45) / 0.70) +
+                            3.20 * smoothstep((v_rel_r - 0.45) / 0.25) *
+                            smoothstep((h_vref - 0.45) / 0.65) *
+                            (1.0 - smoothstep((rel_tl_v - 2.30) / 0.60));
                     }
                 } else {
                     land_rate_lim = 2.2 + 3.8 * smoothstep((h_vref - 2.00) / 4.50);
@@ -7359,8 +7366,8 @@ private:
                             0.45 * smoothstep((v_rtls_vb - 0.38) / 0.18) *
                             smoothstep((h_vref - 0.70) / 0.55) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
-                            0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
-                            smoothstep((h_vref - 0.55) / 0.50) *
+                            2.20 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
+                            smoothstep((h_vref - 0.40) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             2.40 * smoothstep((v_dot_t_r - 0.008) / 0.014) *
                             smoothstep((v_rtls_vb - 0.40) / 0.16) *
