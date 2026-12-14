@@ -675,7 +675,8 @@ private:
             base_max_tilt_deg +
             (cfg.use_v82_mode
                  ? ((req.moving_deck
-                         ? (3.2 + 2.0 * smoothstep((r_xy_0 - 115.0) / 40.0))
+                         ? (3.2 + 5.5 * smoothstep((r_xy_0 - 125.0) / 35.0) *
+                                      smoothstep((alt_rel - 120.0) / 80.0))
                          : 2.5) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));

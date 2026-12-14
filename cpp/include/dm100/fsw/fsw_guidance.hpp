@@ -1927,11 +1927,8 @@ public:
                           )
                         : 0.0;
                 const double pt_off_asds_v82 =
-                    580.0 -
-                    300.0 * smoothstep((iip_err_pre_v82 - 130.0) / 110.0) *
-                        smoothstep((5'500.0 - h) / 1'000.0) *
-                        (1.0 - smoothstep((r_abs_gl0 - 0.65) / 0.65)) *
-                        (has_fj_gl ? 0.0 : 1.0);
+                    580.0 - 110.0 * smoothstep((iip_err_pre_v82 - 260.0) / 160.0) *
+                                smoothstep((6'000.0 - h) / 1'000.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -2035,8 +2032,6 @@ public:
                         asds_mode_active_
                             ? ((6.4 - 2.3 * q_hi_lo_v82) +
                                (4.6 + 2.3 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
-                               2.6 * smoothstep((iip_err_v82 - 135.0) / 100.0) *
-                                   (1.0 - w_turb_gl_a) * r_safe_v82 +
                                4.0 * w_big_div_v82)
                             : 15.0;
                     if (alpha_env > 6.0) {
@@ -6052,7 +6047,7 @@ private:
                                    ? (1.50 - 1.05 * smoothstep((v_xy_spd - 0.25) / 0.25))
                                    : 1.50);
                     const double w_slow_in_asds =
-                        1.0 - smoothstep((v_xy_mag_now - 0.38) / 0.22);
+                        1.0 - smoothstep((v_xy_mag_now - 0.46) / 0.24);
                     const double h_mid_env =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
@@ -6093,12 +6088,12 @@ private:
                                  smoothstep((r_stop - 1.2) / 1.8);
                 }
                 const double w_slow_asds_vb =
-                    1.0 - smoothstep((v_xy_mag_now - 0.38) / 0.22);
+                    1.0 - smoothstep((v_xy_mag_now - 0.46) / 0.24);
                 const double k_mid_deg =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
                                ? (1.55 + 1.15 * smoothstep((r_xy - 1.2) / 1.4) +
-                                  2.15 * w_slow_asds_vb * smoothstep((r_xy - 1.70) / 0.45))
+                                  2.55 * w_slow_asds_vb * smoothstep((r_xy - 1.72) / 0.45))
                                : (1.45 + 1.20 * smoothstep((r_xy - 1.4) / 1.3)))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
@@ -6156,7 +6151,7 @@ private:
                             v_in_cap = std::min(
                                 v_in_cap,
                                 0.36 +
-                                    0.18 * w_slow_asds_vb * smoothstep((r_xy - 1.72) / 0.45) *
+                                    0.25 * w_slow_asds_vb * smoothstep((r_xy - 1.75) / 0.45) *
                                         smoothstep((h_vref - 1.2) / 0.8) +
                                     1.04 * smoothstep((h_vref - 1.2) / 2.2)
                             );
@@ -6773,7 +6768,8 @@ private:
                 gnc_v2.use_v82_zerohover_glide
                     ? (11.0 +
                        (asds_mode_active_
-                            ? (3.2 + 2.0 * smoothstep((r_err_mpc - 115.0) / 40.0))
+                            ? (3.2 + 5.5 * smoothstep((r_xy_now - 125.0) / 35.0) *
+                                         smoothstep((h_vref - 120.0) / 80.0))
                             : 2.5) *
                            smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
@@ -6815,7 +6811,12 @@ private:
                         : smoothstep((h_vref - 16.0) / 18.0);
                 const double theta_wind_trim =
                     std::min(deg2rad(6.5), std::atan2(f_wind_lat, std::max(fz_req, 1.0))) * w_wt_h;
-                max_tilt = std::min(deg2rad(18.5), max_tilt + theta_wind_trim);
+                const double max_tilt_ceil_deg =
+                    (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                        ? (18.5 + 4.5 * smoothstep((r_xy_now - 125.0) / 35.0) *
+                                      smoothstep((h_vref - 120.0) / 80.0))
+                        : 18.5;
+                max_tilt = std::min(deg2rad(max_tilt_ceil_deg), max_tilt + theta_wind_trim);
             }
         } else {
             const Vec2 prop_xy{
