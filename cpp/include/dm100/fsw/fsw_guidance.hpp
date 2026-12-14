@@ -5708,7 +5708,7 @@ private:
                                     : 0.0;
                             const double t_lb_proj =
                                 el_lb_now + (1.14 + 0.21 * w_far_asds) * t_kin_m + t_vb_est;
-                            const double w_lb_cap = smoothstep((t_lb_proj - 34.4) / 1.4);
+                            const double w_lb_cap = smoothstep((t_lb_proj - 33.8) / 1.4);
                             const double k_nom_asds =
                                 (1.14 + 0.21 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0)) *
                                 (1.0 - 0.12 * w_lb_cap);
@@ -5728,7 +5728,7 @@ private:
                                 );
                                 if (el_lb_now > 16.0) {
                                     const double tf_budget =
-                                        std::max(1.2, 35.1 - el_lb_now - t_vb_est);
+                                        std::max(1.2, 34.5 - el_lb_now - t_vb_est);
                                     tf_c = std::min(
                                         tf_c,
                                         tf_budget + 0.35 * std::max(0.0, kOffsetsV82[pi])
@@ -6563,6 +6563,7 @@ private:
                         std::max(-3.0, t_min_1 / mass - g_loc),
                         a_max_1_net
                     );
+                    double vz_floor_v82 = std::max(0.85 * v_td, 0.42);
                     if (h_vref > 0.15 && h_vref < (asds_mode_active_ ? 4.8 : 4.9) &&
                         est.main_propellant_kg > 1'500.0) {
                         const double v_rel_vb_h = std::hypot(v_xy[0], v_xy[1]);
@@ -6572,23 +6573,29 @@ private:
                             smoothstep((v_rel_vb_h - 0.36) / 0.16) *
                             (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 4.0 : 4.1)) / 0.8)) *
                             (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 2.60 : 2.40)) /
-                                              (asds_mode_active_ ? 0.65 : 0.65)));
+                                              0.65));
                         if (w_vh_mod > 1e-4) {
-                            const double w_hi_h = smoothstep((h_vref - 1.15) / 0.45);
-                            const double w_fast_vh = smoothstep((v_rel_vb_h - 0.46) / 0.16);
+                            const double w_hi_h = smoothstep((h_vref - 1.00) / 0.32);
+                            const double w_fast_lo =
+                                smoothstep((v_rel_vb_h - 0.44) / 0.14) * (1.0 - w_hi_h);
+                            const double vz_lo_tgt =
+                                asds_mode_active_ ? (-0.56 + 0.28 * w_fast_lo)
+                                                  : (-0.44 + 0.16 * w_fast_lo);
+                            const double vz_hi_tgt = asds_mode_active_ ? -1.32 : -1.26;
                             const double vz_tgt_v82 =
-                                asds_mode_active_
-                                    ? (-0.58 - (0.74 - 0.50 * w_fast_vh) * w_hi_h)
-                                    : (-0.56 - (0.55 - 0.35 * w_fast_vh) * w_hi_h);
+                                (1.0 - w_hi_h) * vz_lo_tgt + w_hi_h * vz_hi_tgt;
                             const double az_vh_v82 = clamp_val(
-                                2.4 * (vz_tgt_v82 - vz_eff),
+                                2.6 * (vz_tgt_v82 - vz_eff),
                                 std::max(-3.0, t_min_1 / mass - g_loc),
                                 a_max_1_net
                             );
                             az_net = (1.0 - w_vh_mod) * az_net + w_vh_mod * az_vh_v82;
+                            if (w_fast_lo > 0.05) {
+                                vz_floor_v82 = std::min(vz_floor_v82, 0.24);
+                            }
                         }
                     }
-                    if (vz_down <= std::max(0.85 * v_td, 0.42)) {
+                    if (vz_down <= vz_floor_v82) {
                         az_net = std::min(0.0, t_min_1 / mass - g_loc);
                     }
                 } else if (asds_mode_active_ && gnc_v2.use_v70_ground_vortex_ff && (!is_abort) &&
