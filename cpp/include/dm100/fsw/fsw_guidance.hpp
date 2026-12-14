@@ -2231,10 +2231,15 @@ public:
                     const double hi_q_w =
                         v82_rtls_fj ? smoothstep((q_pa - 7'500.0) / 6'500.0)
                                     : smoothstep((q_pa - 5'000.0) / 7'000.0);
+                    const double w_rcs_fj = smoothstep((est.rcs_propellant_kg - 65.0) / 45.0);
                     const double body_lim_deg =
-                        v82_rtls_fj ? (9.5 - 5.5 * hi_q_w) : (6.5 - 4.0 * hi_q_w);
+                        v82_rtls_fj
+                            ? ((5.0 - 2.5 * hi_q_w) + w_rcs_fj * (2.6 - 1.7 * hi_q_w))
+                            : (6.5 - 4.0 * hi_q_w);
                     const double corridor_half_deg =
-                        v82_rtls_fj ? (15.0 - 3.6 * hi_q_w) : (13.0 - 2.6 * hi_q_w);
+                        v82_rtls_fj
+                            ? (12.0 - 2.6 * hi_q_w + 1.4 * w_rcs_fj)
+                            : (13.0 - 2.6 * hi_q_w);
                     for (std::size_t j = 0; j < 4; ++j) {
                         if (fdir.fin_jammed[j]) {
                             const double d_jam_deg = rad2deg(fdir.fin_jam_angles_rad[j]);
@@ -2249,7 +2254,9 @@ public:
                         }
                     }
                     const double fj_cap =
-                        v82_rtls_fj ? (10.0 - 5.5 * hi_q_w) : (7.0 - 4.0 * hi_q_w);
+                        v82_rtls_fj
+                            ? ((5.2 - 2.5 * hi_q_w) + w_rcs_fj * (2.6 - 1.7 * hi_q_w))
+                            : (7.0 - 4.0 * hi_q_w);
                     const double a_fj_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
                     if (a_fj_nrm > fj_cap && a_fj_nrm > 1e-9) {
                         raw_a_xy[0] *= fj_cap / a_fj_nrm;
@@ -2274,8 +2281,11 @@ public:
                     const double hi_q_fj_c =
                         v82_rtls_fj_c ? smoothstep((q_pa - 7'500.0) / 6'500.0)
                                       : smoothstep((q_pa - 5'000.0) / 7'000.0);
+                    const double w_rcs_fj_c = smoothstep((est.rcs_propellant_kg - 65.0) / 45.0);
                     const double fj_snap_cap =
-                        v82_rtls_fj_c ? (10.0 - 5.5 * hi_q_fj_c) : (7.0 - 4.0 * hi_q_fj_c);
+                        v82_rtls_fj_c
+                            ? ((5.2 - 2.5 * hi_q_fj_c) + w_rcs_fj_c * (2.6 - 1.7 * hi_q_fj_c))
+                            : (7.0 - 4.0 * hi_q_fj_c);
                     const double g_nrm =
                         std::hypot(glide_alpha_xy_deg_[0], glide_alpha_xy_deg_[1]);
                     if (g_nrm > fj_snap_cap && g_nrm > 1e-9) {
@@ -3180,7 +3190,8 @@ private:
             const double roll_urge_ign = smoothstep((std::abs(rad2deg(err_vec[2])) - 1.5) / 1.5);
             const double ign_roll_cap =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && q_pa > 6'000.0)
-                    ? (0.65 + 1.50 * roll_urge_ign)
+                    ? (opts.allow_fin ? (1.80 + 1.20 * roll_urge_ign)
+                                      : (0.65 + 1.50 * roll_urge_ign))
                     : ((gnc_v2.use_v70_ground_vortex_ff && opts.allow_fin && q_pa > 2'500.0)
                            ? (1.80 + 1.20 * roll_urge_ign)
                            : (0.25 + 2.75 * roll_urge_ign));
@@ -3290,7 +3301,7 @@ private:
             opts.ign_roll_guard) {
             if (opts.ign_roll_guard && (!any_fj) && gnc_v2.use_v82_zerohover_glide &&
                 (!asds_mode_active_) && opts.allow_fin && q_pa > 4'000.0) {
-                tb[2] *= 0.85;
+                // Full smooth grid-fin roll DOB rejection during high-q ignition side-load pulse
             } else {
                 tb[2] = 0.0;
             }
