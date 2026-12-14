@@ -131,7 +131,7 @@ def main() -> None:
             [
                 sys.executable,
                 str(src_root / "scripts" / "build_web_dashboard_data.py"),
-                "--v70",
+                "--v82",
                 "--repo-ref",
                 REPO_REF[:7],
                 "--out",

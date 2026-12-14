@@ -6572,7 +6572,7 @@ private:
                         const double w_vh_mod =
                             smoothstep((v_rel_vb_h - 0.36) / 0.16) *
                             (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 4.0 : 4.1)) / 0.8)) *
-                            (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 2.60 : 2.40)) /
+                            (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 3.40 : 2.40)) /
                                               0.65));
                         if (w_vh_mod > 1e-4) {
                             const double w_hi_h = smoothstep((h_vref - 1.24) / 0.24);
