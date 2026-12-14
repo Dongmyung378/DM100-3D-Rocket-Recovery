@@ -784,11 +784,7 @@ class PriorityControlAllocator3D:
                 roll_lo = 2_350.0 if self.vehicle.use_v60_core_physics else 1_450.0
                 roll_up = 2_450.0 if self.vehicle.use_v60_core_physics else 1_550.0
                 roll_dn = 2_200.0 if self.vehicle.use_v60_core_physics else 1_350.0
-                vac_roll_cap = (
-                    min(2_380.0, float(i_vec[2]) * radians(3.85))
-                    if self.vehicle.use_v60_core_physics
-                    else 1_480.0
-                )
+                vac_roll_cap = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
                 vac_bg_lim = 5_000.0 if self.vehicle.use_v60_core_physics else 1_700.0
                 low_bank_roll_ok = (
                     (not inp.allow_fin_allocation or inp.dynamic_pressure_pa < 250.0)
@@ -836,11 +832,7 @@ class PriorityControlAllocator3D:
                 max_ax = 2 if (has_jam and abs(float(tot_acc[2])) <= guard_rad_s2) else 3
                 for ax_i in range(max_ax):
                     rcs_cmd[ax_i] = max(-lims[ax_i], min(lims[ax_i], float(rcs_scaled[ax_i])))
-            vac_roll_cap_end = (
-                min(2_380.0, float(i_vec[2]) * radians(3.85))
-                if self.vehicle.use_v60_core_physics
-                else 1_480.0
-            )
+            vac_roll_cap_end = 2_380.0 if self.vehicle.use_v60_core_physics else 1_480.0
             vac_bg_lim_end = 5_000.0 if self.vehicle.use_v60_core_physics else 1_700.0
             if (
                 inp.use_v65_allocator
@@ -856,21 +848,22 @@ class PriorityControlAllocator3D:
                     e_per = 1.0 - exp(-0.020 / 0.025)
                     k_on_z = floor(max(0.0, min(1.0, au_z / b_lo_p)) * 20.0 + 0.5)
                     peak_z = b_lo_p * (1.0 - exp(-(0.001 * k_on_z) / 0.025)) / e_per
-                    max_peak_z = (
-                        max(
+                    sgn_z = 1.0 if float(rcs_cmd[2]) >= 0.0 else -1.0
+                    max_peak_z = 1e18
+                    if abs(float(bg[2])) < 350.0:
+                        max_peak_z = max(
                             0.0,
                             float(i_vec[2]) * min(guard_rad_s2 * 1.18, radians(4.35))
                             - abs(float(bg[2])),
                         )
-                        if abs(float(bg[2])) < 350.0
-                        else (float(i_vec[2]) * radians(4.30))
-                    )
+                    elif au_z < 2_350.0 and (sgn_z * float(bg[2]) < 0.0):
+                        max_peak_z = abs(float(bg[2])) + float(i_vec[2]) * radians(4.30)
                     if peak_z > max_peak_z and peak_z > 1e-6:
                         f_lim_z = max(0.0, min(0.999999, (max_peak_z / b_lo_p) * e_per))
                         k_safe = max(0.0, floor(-25.0 * log(1.0 - f_lim_z)))
                         u_safe = b_lo_p * (k_safe / 20.0)
                         if au_z > u_safe:
-                            rcs_cmd[2] = u_safe if float(rcs_cmd[2]) >= 0.0 else -u_safe
+                            rcs_cmd[2] = sgn_z * u_safe
             _ = axis_guard
 
         alloc_tau = fin_tau + diff_tau + tvc_tau + rcs_cmd

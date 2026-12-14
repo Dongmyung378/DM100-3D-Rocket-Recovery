@@ -762,10 +762,7 @@ public:
                 const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
                 const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
                 const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap =
-                    vehicle.use_v60_core_physics
-                        ? std::min(2'380.0, i_vec[2] * deg2rad(3.85))
-                        : 1'480.0;
+                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 5'000.0 : 1'700.0;
                 const bool low_bank_roll_ok =
                     ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
@@ -825,10 +822,7 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end =
-                vehicle.use_v60_core_physics
-                    ? std::min(2'380.0, i_vec[2] * deg2rad(3.85))
-                    : 1'480.0;
+            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 5'000.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
@@ -843,11 +837,15 @@ public:
                     const double k_on_z = std::floor(clamp_val(au_z / b_lo_p, 0.0, 1.0) * 20.0 + 0.5);
                     const double peak_z =
                         b_lo_p * (1.0 - std::exp(-(0.001 * k_on_z) / 0.025)) / e_per;
-                    const double max_peak_z =
-                        (std::abs(bg[2]) < 350.0)
-                            ? std::max(0.0, i_vec[2] * std::min(guard_rad_s2 * 1.18, deg2rad(4.35)) -
-                                                std::abs(bg[2]))
-                            : (i_vec[2] * deg2rad(4.30));
+                    const double sgn_z = (rcs_cmd[2] >= 0.0) ? 1.0 : -1.0;
+                    double max_peak_z = 1e18;
+                    if (std::abs(bg[2]) < 350.0) {
+                        max_peak_z =
+                            std::max(0.0, i_vec[2] * std::min(guard_rad_s2 * 1.18, deg2rad(4.35)) -
+                                              std::abs(bg[2]));
+                    } else if (au_z < 2'350.0 && (sgn_z * bg[2] < 0.0)) {
+                        max_peak_z = std::abs(bg[2]) + i_vec[2] * deg2rad(4.30);
+                    }
                     if (peak_z > max_peak_z && peak_z > 1e-6) {
                         const double f_lim_z =
                             clamp_val((max_peak_z / b_lo_p) * e_per, 0.0, 0.999999);
@@ -855,7 +853,7 @@ public:
                             std::max(0.0, std::floor(-25.0 * std::log(1.0 - f_lim_z)));
                         const double u_safe = b_lo_p * (k_safe / 20.0);
                         if (au_z > u_safe) {
-                            rcs_cmd[2] = (rcs_cmd[2] >= 0.0) ? u_safe : -u_safe;
+                            rcs_cmd[2] = sgn_z * u_safe;
                         }
                     }
                 }
