@@ -844,7 +844,7 @@ public:
                             std::max(0.0, i_vec[2] * std::min(guard_rad_s2 * 1.18, deg2rad(4.35)) -
                                               std::abs(bg[2]));
                     } else if (au_z < 2'350.0 && (sgn_z * bg[2] < 0.0)) {
-                        max_peak_z = std::abs(bg[2]) + i_vec[2] * deg2rad(4.30);
+                        max_peak_z = 0.55 * std::abs(bg[2]) + i_vec[2] * deg2rad(4.20);
                     }
                     if (peak_z > max_peak_z && peak_z > 1e-6) {
                         const double f_lim_z =

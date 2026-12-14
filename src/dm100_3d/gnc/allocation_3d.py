@@ -857,7 +857,7 @@ class PriorityControlAllocator3D:
                             - abs(float(bg[2])),
                         )
                     elif au_z < 2_350.0 and (sgn_z * float(bg[2]) < 0.0):
-                        max_peak_z = abs(float(bg[2])) + float(i_vec[2]) * radians(4.30)
+                        max_peak_z = 0.55 * abs(float(bg[2])) + float(i_vec[2]) * radians(4.20)
                     if peak_z > max_peak_z and peak_z > 1e-6:
                         f_lim_z = max(0.0, min(0.999999, (max_peak_z / b_lo_p) * e_per))
                         k_safe = max(0.0, floor(-25.0 * log(1.0 - f_lim_z)))
