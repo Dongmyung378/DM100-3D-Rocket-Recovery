@@ -2129,10 +2129,13 @@ public:
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
                     (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
                     // Falcon 9 ASDS safe-miss water-offset: aim 260 m uprange of barge above
-                    // 5.8 km on centered approaches, then pull ~8.5-10 deg subsonic glide.
+                    // 5.8 km on calm centered approaches, then pull ~8.5-10 deg subsonic glide.
+                    const Vec3 w_fc_sm = forecast_wind->at(150.0, est.time_s);
+                    const double w_fc_sm_spd = std::hypot(w_fc_sm[0], w_fc_sm[1]);
                     const double w_sm_asds =
                         smoothstep((h - 5'800.0) / 1'400.0) *
-                        (1.0 - smoothstep((iip_err_pre_v82 - 180.0) / 180.0));
+                        (1.0 - smoothstep((iip_err_pre_v82 - 120.0) / 100.0)) *
+                        (1.0 - smoothstep((w_fc_sm_spd - 4.0) / 4.0));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
                     glide_target_xy[0] -= 260.0 * w_sm_asds * std::sin(az_sm);
                     glide_target_xy[1] -= 260.0 * w_sm_asds * std::cos(az_sm);
@@ -6111,14 +6114,26 @@ private:
                                        smoothstep((v_xy_mag_now - 0.18) / 0.25),
                                        smoothstep((r_xy - 0.85) / 0.65)
                                    );
+                        const double v_dot_wt_ld =
+                            v_xy[0] * vb_wind_trim_xy_[0] + v_xy[1] * vb_wind_trim_xy_[1];
+                        const double w_wt_over_ld =
+                            (!asds_mode_active_)
+                                ? (smoothstep((v_dot_wt_ld - 0.005) / 0.015) *
+                                   smoothstep((v_xy_mag_now - 0.34) / 0.18))
+                                : 0.0;
                         const double wt_lead_taper =
                             asds_mode_active_
                                 ? std::max(0.92, smoothstep((h_vref - 12.0) / 10.0))
-                                : std::max(wt_fl_ld_r, smoothstep((h_vref - 6.8) / 8.5));
+                                : (std::max(wt_fl_ld_r, smoothstep((h_vref - 6.8) / 8.5)) *
+                                   (1.0 - 0.70 * w_wt_over_ld));
+                        const double rtls_lead_sc =
+                            (!asds_mode_active_)
+                                ? (1.0 - 0.55 * smoothstep((v_xy_mag_now - 0.40) / 0.25))
+                                : 1.0;
                         const double tau_vb_lead =
                             (asds_mode_active_
                                  ? (1.05 + 0.45 * smoothstep((h_vref - 3.5) / 3.5))
-                                 : 1.02) *
+                                 : (1.02 * rtls_lead_sc)) *
                             smoothstep((h_vref - 0.50) / 1.35) *
                             (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60));
                         v_err_v5[0] +=
@@ -6189,6 +6204,14 @@ private:
                                               smoothstep((r_xy - 0.85) / 0.65)
                                           ));
                         wt_taper = std::max(wt_floor, wt_taper);
+                        if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) {
+                            const double v_dot_wt_r =
+                                v_xy[0] * vb_wind_trim_xy_[0] + v_xy[1] * vb_wind_trim_xy_[1];
+                            const double w_wt_over_r =
+                                smoothstep((v_dot_wt_r - 0.005) / 0.015) *
+                                smoothstep((v_xy_mag_now - 0.34) / 0.18);
+                            wt_taper *= (1.0 - 0.70 * w_wt_over_r);
+                        }
                     }
                     const double arm_cp = vehicle.pressure_center_descent_m - vehicle.gear_foot_station_m;
                     const double k_rot = std::max(
@@ -7060,11 +7083,11 @@ private:
             est.engine_throttle < (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185)) {
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 3.30 : 4.10)
+                    ? (asds_mode_active_ ? 3.85 : 4.10)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.24 : 0.35)
+                    ? (asds_mode_active_ ? 0.31 : 0.35)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double kick_thr =
                 std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));

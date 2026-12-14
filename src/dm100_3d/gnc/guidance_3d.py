@@ -4766,16 +4766,33 @@ class RtlsController3D:
                             _smoothstep((v_xy_mag_now - 0.18) / 0.25),
                             _smoothstep((r_xy - 0.85) / 0.65),
                         )
+                        v_dot_wt_ld = float(
+                            v_xy[0] * self._vb_wind_trim_xy[0] + v_xy[1] * self._vb_wind_trim_xy[1]
+                        )
+                        w_wt_over_ld = (
+                            _smoothstep((v_dot_wt_ld - 0.005) / 0.015)
+                            * _smoothstep((v_xy_mag_now - 0.34) / 0.18)
+                            if (not self._asds_mode_active)
+                            else 0.0
+                        )
                         wt_lead_taper = (
                             max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
                             if self._asds_mode_active
-                            else max(wt_fl_ld_r, _smoothstep((h_vref - 6.8) / 8.5))
+                            else (
+                                max(wt_fl_ld_r, _smoothstep((h_vref - 6.8) / 8.5))
+                                * (1.0 - 0.70 * w_wt_over_ld)
+                            )
+                        )
+                        rtls_lead_sc = (
+                            1.0 - 0.55 * _smoothstep((v_xy_mag_now - 0.40) / 0.25)
+                            if (not self._asds_mode_active)
+                            else 1.0
                         )
                         tau_vb_lead = (
                             (
                                 (1.05 + 0.45 * _smoothstep((h_vref - 3.5) / 3.5))
                                 if self._asds_mode_active
-                                else 1.02
+                                else (1.02 * rtls_lead_sc)
                             )
                             * _smoothstep((h_vref - 0.50) / 1.35)
                             * (1.0 - 0.40 * _smoothstep((r_xy - 1.65) / 0.60))
@@ -4875,6 +4892,15 @@ class RtlsController3D:
                             )
                         )
                         wt_taper = max(wt_floor, wt_taper)
+                        if self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active):
+                            v_dot_wt_r = float(
+                                v_xy[0] * self._vb_wind_trim_xy[0]
+                                + v_xy[1] * self._vb_wind_trim_xy[1]
+                            )
+                            w_wt_over_r = _smoothstep((v_dot_wt_r - 0.005) / 0.015) * _smoothstep(
+                                (v_xy_mag_now - 0.34) / 0.18
+                            )
+                            wt_taper *= 1.0 - 0.70 * w_wt_over_r
                     gear = self.vehicle.landing_gear
                     arm_cp = (
                         self.vehicle.aerodynamics.pressure_center_descent_m - gear.foot_station_m
@@ -5879,12 +5905,12 @@ class RtlsController3D:
             and est.engine_throttle < (0.220 if self.gnc_v2.use_v70_ground_vortex_ff else 0.185)
         ):
             kick_g_lb = (
-                (3.30 if self._asds_mode_active else 4.10)
+                (3.85 if self._asds_mode_active else 4.10)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (4.10 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90)
             )
             kick_cap = (
-                (0.24 if self._asds_mode_active else 0.35)
+                (0.31 if self._asds_mode_active else 0.35)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.32)
             )
@@ -8036,8 +8062,12 @@ class RtlsController3D:
                     and (not has_eo_gl)
                     and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                 ):
-                    w_sm_asds = _smoothstep((h - 5_800.0) / 1_400.0) * (
-                        1.0 - _smoothstep((iip_err_pre_v82 - 180.0) / 180.0)
+                    w_fc_sm = self.forecast_wind.at(150.0, est.time_s)
+                    w_fc_sm_spd = hypot(float(w_fc_sm[0]), float(w_fc_sm[1]))
+                    w_sm_asds = (
+                        _smoothstep((h - 5_800.0) / 1_400.0)
+                        * (1.0 - _smoothstep((iip_err_pre_v82 - 120.0) / 100.0))
+                        * (1.0 - _smoothstep((w_fc_sm_spd - 4.0) / 4.0))
                     )
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
                     glide_target_xy[0] -= 260.0 * w_sm_asds * sin(az_sm)
