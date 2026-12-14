@@ -6582,10 +6582,15 @@ private:
                                     : 0.0;
                             const double w_lb_ok =
                                 asds_mode_active_
-                                    ? (1.0 - smoothstep((el_lb_vb - 34.5) / 0.8))
+                                    ? (1.0 - smoothstep((el_lb_vb - 33.1) / 0.8))
                                     : (1.0 - smoothstep((el_lb_vb - 29.5) / 0.8));
+                            const double v_fast_thr =
+                                asds_mode_active_
+                                    ? (0.31 + 0.09 * smoothstep((el_lb_vb - 32.0) / 1.0))
+                                    : 0.40;
                             const double w_fast_lo =
-                                smoothstep((v_rel_vb_h - 0.40) / 0.12) * (1.0 - w_hi_h) * w_lb_ok;
+                                smoothstep((v_rel_vb_h - v_fast_thr) / 0.11) * (1.0 - w_hi_h) *
+                                w_lb_ok;
                             const double vz_lo_tgt =
                                 asds_mode_active_ ? (-0.56 + 0.34 * w_fast_lo)
                                                   : (-0.44 + 0.22 * w_fast_lo);
