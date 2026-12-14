@@ -6572,7 +6572,7 @@ private:
                         const double w_vh_mod =
                             smoothstep((v_rel_vb_h - 0.36) / 0.16) *
                             (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 4.0 : 4.1)) / 0.8)) *
-                            (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 3.40 : 2.40)) /
+                            (1.0 - smoothstep((r_pred_1s - (asds_mode_active_ ? 2.60 : 2.40)) /
                                               0.65));
                         if (w_vh_mod > 1e-4) {
                             const double w_hi_h = smoothstep((h_vref - 1.24) / 0.24);
@@ -6582,7 +6582,7 @@ private:
                                     : 0.0;
                             const double w_lb_ok =
                                 asds_mode_active_
-                                    ? (1.0 - smoothstep((el_lb_vb - 33.75) / 0.65))
+                                    ? (1.0 - smoothstep((el_lb_vb - 33.65) / 0.65))
                                     : (1.0 - smoothstep((el_lb_vb - 29.5) / 0.8));
                             const double v_fast_thr =
                                 asds_mode_active_
@@ -7326,7 +7326,7 @@ private:
                                 smoothstep((h_vref - 0.50) / 0.90);
                         }
                     }
-                    if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.45) {
+                    if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.25) {
                         const double wt_rec_tp =
                             std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
                         const double ax_rec = a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_rec_tp);
@@ -7336,9 +7336,9 @@ private:
                         const double v_dot_t_a =
                             v_rel_xy[0] * tilt_x + v_rel_xy[1] * tilt_y;
                         land_fb_rate_lim +=
-                            1.65 * smoothstep((v_dot_a - 0.03) / 0.12) *
-                            smoothstep((v_rel_r - 0.22) / 0.18) *
-                            smoothstep((h_vref - 0.50) / 0.65) +
+                            2.80 * smoothstep((v_dot_a - 0.025) / 0.09) *
+                            smoothstep((v_rel_r - 0.10) / 0.14) *
+                            smoothstep((h_vref - 0.30) / 0.45) +
                             2.60 * smoothstep((v_dot_t_a - 0.005) / 0.012) *
                             smoothstep((v_rel_r - 0.25) / 0.18) *
                             smoothstep((h_vref - 0.45) / 0.70);
