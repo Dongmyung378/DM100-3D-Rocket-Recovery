@@ -953,7 +953,9 @@ private:
                     k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 16.0 && alt_rel <= 55.0 && v_xy_0 > 5.8) {
+                if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
+                    k_xy_int = kN - 4;
+                } else if (alt_rel >= 16.0 && alt_rel <= 55.0 && v_xy_0 > 4.2) {
                     k_xy_int = kN - 3;
                 } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
