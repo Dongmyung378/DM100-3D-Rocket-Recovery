@@ -739,6 +739,9 @@ public:
             for (int ax_i = 0; ax_i < 3; ++ax_i) {
                 double val = res_after_tvc[ax_i];
                 double db_i = eff_deadband * std::min(1.0, i_vec[ax_i] / i_ref);
+                if (hiq_ign_xy_mute && ax_i == 2) {
+                    db_i = std::min(db_i, 80.0);
+                }
                 if (ax_i == 2 && inp.has_nominal_fin_deflection && !has_jam) {
                     db_i *= 0.35;
                 }
