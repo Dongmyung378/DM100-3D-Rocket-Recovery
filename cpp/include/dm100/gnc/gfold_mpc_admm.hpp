@@ -742,11 +742,15 @@ private:
             (cfg.use_v82_mode && (!req.moving_deck))
                 ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 9.5) / 10.0) * w_lo_v82)
                 : 0.0;
+        const double u_v_fast_asds =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((v_xy_0 - 3.5) / 2.0) * smoothstep((alt_rel - 8.0) / 5.0))
+                : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
-                          4.5 * u_v_emg_asds)
+                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds)
                        : (final_tilt_eff + 5.2 * u_rtls_trk + 3.5 * u_v_emg_rtls))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
@@ -786,16 +790,16 @@ private:
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 48.0) / 35.0) *
+                ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
                    (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
-                              smoothstep((60.0 - alt_rel) / 20.0)))
+                              smoothstep((48.0 - alt_rel) / 16.0)))
                 : 0.0;
         const double w_mid_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
                 : 0.0;
-        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 1.6 * w_big_slew;
+        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -811,13 +815,13 @@ private:
                 : 0.0;
         const double w_fast_rtls =
             (!req.moving_deck)
-                ? (smoothstep((v_xy_0 - 4.5) / 3.0) * (1.0 - smoothstep((alt_rel - 65.0) / 25.0)))
+                ? (smoothstep((v_xy_0 - 4.2) / 2.8) * (1.0 - smoothstep((alt_rel - 95.0) / 30.0)))
                 : 0.0;
         const double cp_corr_gain =
             req.moving_deck
                 ? (6'000.0 * (1.0 - 0.35 * w_big_slew))
-                : (10'000.0 * (1.0 - 0.50 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 20.0) / 15.0))));
-        const double cv_corr_gain = req.moving_deck ? 180.0 : (150.0 + 220.0 * w_fast_rtls);
+                : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
+        const double cv_corr_gain = req.moving_deck ? 180.0 : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
@@ -907,17 +911,15 @@ private:
         // v8.2: Exact Woodbury 2x2 Schur complement for X and Y alignment at VB handoff node k_xy
         // on off-center/fast approaches (keeps centered flights untouched!)
         int k_xy_int = kN;
-        if (cfg.use_v82_mode && (!relaxed) && (alt_rel >= 22.0)) {
+        if (cfg.use_v82_mode && (!relaxed)) {
             if (!req.moving_deck) {
-                if (alt_rel >= 24.0 && r_xy_0 < 38.0 && v_xy_0 > 3.0) {
+                if (alt_rel >= 24.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
+                    k_xy_int = kN - 5;
+                } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
                     k_xy_int = kN - 4;
-                } else if (r_xy_0 > 2.5 || v_xy_0 > 1.8) {
-                    k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 24.0 && r_xy_0 < 45.0 && v_xy_0 > 3.2) {
-                    k_xy_int = kN - 3;
-                } else if (r_xy_0 > 2.5 || v_xy_0 > 1.8) {
+                if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
                 }
             }
@@ -1173,7 +1175,10 @@ private:
                         uh1 + lam_u[1][ks],
                         uh2 + lam_u[2][ks],
                     };
-                    const Vec3& axis_k = (req.moving_deck && k >= k_vert) ? n_hat : z_up;
+                    const bool use_deck_axis =
+                        req.moving_deck && (k >= k_vert) &&
+                        ((!cfg.use_v82_mode) || alt_rel <= 12.0 || (v_xy_0 < 2.2 && r_xy_0 < 4.0));
+                    const Vec3& axis_k = use_deck_axis ? n_hat : z_up;
                     const Vec3 w_new = project_thrust_cone(
                         v_in, a_min_k[ks], a_max_k[ks], theta_lim_rad[ks], axis_k
                     );
