@@ -677,7 +677,7 @@ private:
                  ? ((req.moving_deck
                          ? (3.2 + 7.5 * smoothstep((r_xy_0 - 105.0) / 35.0) *
                                       smoothstep((alt_rel - 80.0) / 60.0) +
-                            3.2 * smoothstep((r_xy_0 - 135.0) / 30.0) *
+                            4.8 * smoothstep((r_xy_0 - 135.0) / 30.0) *
                                 smoothstep((alt_rel - 110.0) / 70.0))
                          : 2.5) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
@@ -942,9 +942,7 @@ private:
                     k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 16.0 && alt_rel <= 55.0 && v_xy_0 > 5.8) {
-                    k_xy_int = kN - 3;
-                } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
+                if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
                 }
             }
