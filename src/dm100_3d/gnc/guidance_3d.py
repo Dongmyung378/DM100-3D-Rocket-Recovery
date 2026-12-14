@@ -769,11 +769,20 @@ class RtlsController3D:
             )
             if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
             else (
-                min(self.settings.entry_q_cutoff_pa, 19_000.0)
+                min(
+                    self.settings.entry_q_cutoff_pa,
+                    16_500.0
+                    if (
+                        self.gnc_v2.use_v82_zerohover_glide
+                        and self._effective_mission_mode() != "DOWNRANGE_SPLASHDOWN_ABORT"
+                    )
+                    else 19_000.0,
+                )
                 if (
                     self.vehicle.use_v50_full_thermo_tvc
                     and (not self._asds_mode_active)
-                    and est.main_propellant_kg > 5_000.0
+                    and est.main_propellant_kg
+                    > (3_800.0 if self.gnc_v2.use_v82_zerohover_glide else 5_000.0)
                 )
                 else self.settings.entry_q_cutoff_pa
             )
@@ -1218,7 +1227,7 @@ class RtlsController3D:
             )
         else:
             rtls_bb_off = (
-                520.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
+                560.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
             )
             if non_east_az:
                 target_xy = np.array(
@@ -5106,10 +5115,11 @@ class RtlsController3D:
                 if a_nrm > 3.5:
                     a_xy_cmd *= 3.5 / a_nrm
                 if self.gnc_v2.use_v82_zerohover_glide and (not is_abort):
-                    v_vb_ref = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vref)
+                    h_vb_flare = h_vref if self._asds_mode_active else max(0.0, h_vref - 0.16)
+                    v_vb_ref = sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vb_flare)
                     a_vb_req = max(
                         a_vb_nom_v82,
-                        (vz_down * vz_down - v_td * v_td) / (2.0 * max(h_vref, 0.25)),
+                        (vz_down * vz_down - v_td * v_td) / (2.0 * max(h_vb_flare, 0.25)),
                     )
                     az_net = max(
                         max(-3.0, t_min_1 / mass - g_loc),
@@ -7392,11 +7402,20 @@ class RtlsController3D:
                 )
                 if (self._asds_mode_active and est.main_propellant_kg > 3_800.0)
                 else (
-                    min(s.entry_q_cutoff_pa, 19_000.0)
+                    min(
+                        s.entry_q_cutoff_pa,
+                        16_500.0
+                        if (
+                            self.gnc_v2.use_v82_zerohover_glide
+                            and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                        )
+                        else 19_000.0,
+                    )
                     if (
                         self.vehicle.use_v50_full_thermo_tvc
                         and (not self._asds_mode_active)
-                        and est.main_propellant_kg > 5_000.0
+                        and est.main_propellant_kg
+                        > (3_800.0 if self.gnc_v2.use_v82_zerohover_glide else 5_000.0)
                     )
                     else s.entry_q_cutoff_pa
                 )

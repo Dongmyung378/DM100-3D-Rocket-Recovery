@@ -1566,8 +1566,15 @@ public:
                            ? std::min(s.entry_q_cutoff_pa, 17'000.0)
                            : std::min(s.entry_q_cutoff_pa, 18'000.0))
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
-                        est.main_propellant_kg > 5'000.0)
-                           ? std::min(s.entry_q_cutoff_pa, 19'000.0)
+                        est.main_propellant_kg >
+                            (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0))
+                           ? std::min(
+                                 s.entry_q_cutoff_pa,
+                                 (gnc_v2.use_v82_zerohover_glide &&
+                                  m_mode != abi::MissionModeId::DownrangeSplashdownAbort)
+                                     ? 16'500.0
+                                     : 19'000.0
+                             )
                            : s.entry_q_cutoff_pa);
             const bool eb_cut_cond =
                 (pq <= eff_entry_q_cutoff && pqd <= s.entry_heat_cutoff_w_m2) ||
@@ -2760,8 +2767,14 @@ private:
                 vehicle.use_v50_full_thermo_tvc ? 17'000.0 : 18'000.0
             );
         } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
-                   est.main_propellant_kg > 5'000.0) {
-            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, 19'000.0);
+                   est.main_propellant_kg >
+                       (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0)) {
+            const double q_rtls_iip =
+                (gnc_v2.use_v82_zerohover_glide &&
+                 effective_mission_mode() != abi::MissionModeId::DownrangeSplashdownAbort)
+                    ? 16'500.0
+                    : 19'000.0;
+            tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, q_rtls_iip);
         }
         if (asds_mode_active_ && phase == abi::PhaseId::EntryBurn) {
             tp_eff.entry_q_trigger_pa = tp_eff.entry_q_cutoff_pa;
@@ -2871,7 +2884,7 @@ private:
                 ? -550.0
                 : (vehicle.use_v50_full_thermo_tvc ? 165.0 : 0.0);
         const double rtls_bb_off =
-            (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active)) ? 520.0 : -150.0;
+            (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active)) ? 560.0 : -150.0;
         const Vec2 target_xy =
             asds_mode_active_
                 ? Vec2{
@@ -6625,10 +6638,14 @@ private:
                 }
                 if (gnc_v2.use_v82_zerohover_glide && (!is_abort)) {
                     // v8.2: Crisp monotonic terminal descent (h <= 8.0 m, zero hover / zero climb!)
-                    const double v_vb_ref = std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vref);
+                    // RTLS 0.16 m leg-radius flare datum matches 3.5 m * sin(2.5 deg) sloped-pad contact
+                    const double h_vb_flare =
+                        asds_mode_active_ ? h_vref : std::max(0.0, h_vref - 0.16);
+                    const double v_vb_ref =
+                        std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vb_flare);
                     const double a_vb_req = std::max(
                         a_vb_nom_v82,
-                        (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vref, 0.25))
+                        (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vb_flare, 0.25))
                     );
                     az_net = clamp_val(
                         a_vb_req + 2.2 * (vz_down - v_vb_ref),
