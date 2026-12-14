@@ -6092,11 +6092,6 @@ private:
                         h_mid_env *
                         smoothstep((r_vb_eff - r_vb_thr) / r_vb_sp) *
                         smoothstep((r_stop - r_stop_thr) / r_vb_sp);
-                    if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
-                        vb_mid_env *=
-                            1.0 - smoothstep((v_xy_mag_now - 0.55) / 0.35) *
-                                      (1.0 - smoothstep((h_vref - 3.5) / 2.0));
-                    }
                 } else {
                     p_stop_xy = {p_xy[0] + 0.95 * v_xy[0], p_xy[1] + 0.95 * v_xy[1]};
                     r_stop = std::hypot(p_stop_xy[0], p_stop_xy[1]);
@@ -6189,19 +6184,10 @@ private:
                                        smoothstep((v_xy_mag_now - 0.18) / 0.25),
                                        smoothstep((r_xy - 0.85) / 0.65)
                                    );
-                        double wt_lead_taper =
+                        const double wt_lead_taper =
                             asds_mode_active_
                                 ? std::max(0.92, smoothstep((h_vref - 12.0) / 10.0))
                                 : std::max(wt_fl_ld_r, smoothstep((h_vref - 6.8) / 8.5));
-                        if (asds_mode_active_) {
-                            const double wt_dot_v_ld =
-                                vb_wind_trim_xy_[0] * v_xy[0] + vb_wind_trim_xy_[1] * v_xy[1];
-                            if (wt_dot_v_ld > 0.005 && v_xy_mag_now > 0.35) {
-                                wt_lead_taper *=
-                                    1.0 - 0.85 * smoothstep((v_xy_mag_now - 0.35) / 0.35) *
-                                              smoothstep((wt_dot_v_ld - 0.005) / 0.015);
-                            }
-                        }
                         const double v_rad_asds =
                             (p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / std::max(r_xy, 0.25);
                         const double r_in_tap =
