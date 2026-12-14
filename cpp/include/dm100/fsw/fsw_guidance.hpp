@@ -1927,8 +1927,11 @@ public:
                           )
                         : 0.0;
                 const double pt_off_asds_v82 =
-                    580.0 - 110.0 * smoothstep((iip_err_pre_v82 - 260.0) / 160.0) *
-                                smoothstep((6'000.0 - h) / 1'000.0);
+                    580.0 -
+                    300.0 * smoothstep((iip_err_pre_v82 - 130.0) / 110.0) *
+                        smoothstep((5'500.0 - h) / 1'000.0) *
+                        (1.0 - smoothstep((r_abs_gl0 - 0.65) / 0.65)) *
+                        (has_fj_gl ? 0.0 : 1.0);
                 const double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -2032,6 +2035,8 @@ public:
                         asds_mode_active_
                             ? ((6.4 - 2.3 * q_hi_lo_v82) +
                                (4.6 + 2.3 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
+                               2.6 * smoothstep((iip_err_v82 - 135.0) / 100.0) *
+                                   (1.0 - w_turb_gl_a) * r_safe_v82 +
                                4.0 * w_big_div_v82)
                             : 15.0;
                     if (alpha_env > 6.0) {
@@ -5245,7 +5250,7 @@ private:
                 const double el_lb_3 =
                     est.time_s - (has_landing_started ? landing_started_s : est.time_s);
                 const double w_v82_3eng =
-                    (gnc_v2.use_v82_zerohover_glide && active_engines == 3)
+                    (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && active_engines == 3)
                         ? (smoothstep((r_xy_now - 60.0) / 40.0) *
                            smoothstep((el_lb_3 - 0.75) / 0.45))
                         : 0.0;
@@ -5254,7 +5259,7 @@ private:
                                                 : std::max(3.2, t_go - 2.8);
                 const double t_align =
                     (1.0 - w_v82_3eng) * t_align_base +
-                    w_v82_3eng * clamp_val(t_align_base, 4.5, asds_mode_active_ ? 6.5 : 7.2);
+                    w_v82_3eng * clamp_val(t_align_base, 4.5, 7.2);
                 a_xy_cmd = {
                     -6.5 * p_lead[0] / (t_align * t_align) - 5.5 * v_lead[0] / t_align,
                     -6.5 * p_lead[1] / (t_align * t_align) - 5.5 * v_lead[1] / t_align,
@@ -5263,7 +5268,7 @@ private:
             const double a_xy_lim_3 =
                 (vehicle.use_v50_full_thermo_tvc && active_engines == 2)
                     ? 2.5
-                    : (gnc_v2.use_v82_zerohover_glide
+                    : ((gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                            ? (7.5 + 5.0 * smoothstep((r_xy_now - 80.0) / 45.0))
                            : 7.5);
             const double a_xy_mag = std::hypot(a_xy_cmd[0], a_xy_cmd[1]);
