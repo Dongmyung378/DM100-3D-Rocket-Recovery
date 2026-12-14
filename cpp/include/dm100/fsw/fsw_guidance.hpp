@@ -5573,7 +5573,8 @@ private:
                         14.0 - 5.0 * std::max(
                                          smoothstep((r_xy_now - r_vb_gate) / 2.2),
                                          smoothstep((v_xy_pre - v_vb_gate) / 1.8)
-                                     );
+                                     ) -
+                        (asds_mode_active_ ? (2.0 * smoothstep((v_xy_pre - 4.0) / 1.5)) : 0.0);
                     mpc_min_h = h_vb_lim_v82;
                     if (h_vref <= h_vb_lim_v82) {
                         mpc_terminal_latched_ = true;
@@ -5807,7 +5808,8 @@ private:
                         14.0 - 5.0 * std::max(
                                          smoothstep((r_xy_now - r_vb_tr) / 2.2),
                                          smoothstep((v_xy_mag_now - v_vb_tr) / 1.8)
-                                     );
+                                     ) -
+                        (asds_mode_active_ ? (2.0 * smoothstep((v_xy_mag_now - 4.0) / 1.5)) : 0.0);
                     vb_trigger = (h_vref <= h_vb_lim_tr) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
                                   tilt_now_deg < 2.5) ||
@@ -6044,12 +6046,15 @@ private:
                             : (gnc_v2.use_block2_margin_hardening
                                    ? (1.50 - 1.05 * smoothstep((v_xy_spd - 0.25) / 0.25))
                                    : 1.50);
+                    const double w_slow_in_asds =
+                        1.0 - smoothstep((v_xy_mag_now - 0.38) / 0.22);
                     const double h_mid_env =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
                                    ? smoothstep(
                                          (h_vref -
-                                          (2.6 - 1.3 * smoothstep((r_xy - 1.70) / 0.42))) /
+                                          (2.6 - 1.3 * w_slow_in_asds *
+                                                     smoothstep((r_xy - 1.70) / 0.42))) /
                                          3.0
                                      )
                                    : smoothstep(
@@ -6082,11 +6087,13 @@ private:
                                  smoothstep((r_xy - 2.0) / 2.0) *
                                  smoothstep((r_stop - 1.2) / 1.8);
                 }
+                const double w_slow_asds_vb =
+                    1.0 - smoothstep((v_xy_mag_now - 0.38) / 0.22);
                 const double k_mid_deg =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
                                ? (1.55 + 1.15 * smoothstep((r_xy - 1.2) / 1.4) +
-                                  1.65 * smoothstep((r_xy - 1.70) / 0.45))
+                                  2.15 * w_slow_asds_vb * smoothstep((r_xy - 1.70) / 0.45))
                                : (1.45 + 1.20 * smoothstep((r_xy - 1.4) / 1.3)))
                         : (gnc_v2.use_block2_margin_hardening ? 1.05 : 0.75);
                 Vec2 th_vb_mid{
@@ -6130,7 +6137,8 @@ private:
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
-                                   ? (4.8 - 3.3 * smoothstep((r_xy - 1.70) / 0.42))
+                                   ? (4.8 - 3.3 * w_slow_asds_vb *
+                                                smoothstep((r_xy - 1.70) / 0.42))
                                    : (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25)))
                             : 1.5;
                     const double h_vin_sp =
@@ -6143,7 +6151,7 @@ private:
                             v_in_cap = std::min(
                                 v_in_cap,
                                 0.36 +
-                                    0.18 * smoothstep((r_xy - 1.72) / 0.45) *
+                                    0.18 * w_slow_asds_vb * smoothstep((r_xy - 1.72) / 0.45) *
                                         smoothstep((h_vref - 1.2) / 0.8) +
                                     1.04 * smoothstep((h_vref - 1.2) / 2.2)
                             );
@@ -6228,8 +6236,8 @@ private:
                                    : (1.45 + 1.00 * w_v_hi));
                     const double vb_fast_asds_boost =
                         (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                            ? (3.60 * smoothstep((v_xy_mag_now - 2.2) / 1.4) *
-                               smoothstep((h_vref - 2.4) / 2.0))
+                            ? (5.20 * smoothstep((v_xy_mag_now - 2.5) / 1.4) *
+                               smoothstep((h_vref - 2.2) / 1.8))
                             : 0.0;
                     const double vb_brk_lim = deg2rad(
                         vb_brk_base + 0.85 * smoothstep((h_vref - 2.5) / 4.0) +
@@ -6369,8 +6377,8 @@ private:
                         if (gnc_v2.use_v82_zerohover_glide) {
                             const double rel_fast_emg =
                                 3.00 * w_hi_ov_asds +
-                                3.60 * smoothstep((v_xy_mag_now - 2.2) / 1.4) *
-                                    smoothstep((h_vref - 2.4) / 2.0);
+                                5.20 * smoothstep((v_xy_mag_now - 2.5) / 1.4) *
+                                    smoothstep((h_vref - 2.2) / 1.8);
                             rel_cap = std::min(
                                 rel_cap,
                                 deg2rad(2.28 + 2.35 * smoothstep((h_vref - 0.70) / 1.25) +
@@ -6401,8 +6409,8 @@ private:
                         : 0.0;
                 const double vb_fast_cap =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? (3.60 * smoothstep((v_xy_mag_now - 2.2) / 1.4) *
-                           smoothstep((h_vref - 2.4) / 2.0))
+                        ? (5.20 * smoothstep((v_xy_mag_now - 2.5) / 1.4) *
+                           smoothstep((h_vref - 2.2) / 1.8))
                         : 0.0;
                 const double vb_cap_deg =
                     (asds_mode_active_ ? 2.65 : 2.55) +
@@ -6434,7 +6442,7 @@ private:
                         gnc_v2.use_v82_zerohover_glide
                             ? (0.05 +
                                (asds_mode_active_
-                                    ? (0.48 * smoothstep((r_xy - 1.70) / 0.42) *
+                                    ? (0.48 * w_slow_asds_vb * smoothstep((r_xy - 1.70) / 0.42) *
                                        smoothstep((h_vref - 0.7) / 0.8))
                                     : 0.0) +
                                3.2 * smoothstep((h_vref - 1.8) / 2.4))
@@ -6760,7 +6768,7 @@ private:
                 gnc_v2.use_v82_zerohover_glide
                     ? (11.0 +
                        (asds_mode_active_
-                            ? (3.2 + 3.5 * smoothstep((r_err_mpc - 105.0) / 35.0))
+                            ? (3.2 + 2.0 * smoothstep((r_err_mpc - 115.0) / 40.0))
                             : 2.5) *
                            smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
