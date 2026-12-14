@@ -1985,7 +1985,7 @@ public:
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 9'200.0) / 1'400.0)) *
+                               (1.0 - smoothstep((q_pa - 11'800.0) / 1'800.0)) *
                                smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
                             : (smoothstep((iip_err_v82 - 120.0) / 180.0) * (1.0 - w_sup) *
                                (1.0 - smoothstep((q_pa - 10'000.0) / 1'600.0)) *
@@ -2009,13 +2009,13 @@ public:
                         asds_mode_active_
                             ? (90.0 + 4.0 * w_sub_hi_v82 + 14.0 * w_div_v82 +
                                14.0 * w_big_div_v82 -
-                               20.0 * smoothstep((q_pa - 10'600.0) / 2'200.0) -
+                               22.0 * smoothstep((q_pa - 9'000.0) / 2'000.0) -
                                22.0 * smoothstep((h - 6'000.0) / 1'200.0) *
                                    smoothstep((q_pa - 9'600.0) / 1'400.0) -
                                24.0 * w_sup)
                             : (96.0 + 16.0 * w_div_v82 + 18.0 * w_big_div_v82 -
-                               18.0 * smoothstep((q_pa - 8'600.0) / 2'000.0) -
-                               14.0 * smoothstep((h - 6'500.0) / 1'200.0) *
+                               18.0 * smoothstep((q_pa - 9'600.0) / 2'200.0) -
+                               16.0 * smoothstep((h - 6'500.0) / 1'200.0) *
                                    smoothstep((q_pa - 8'500.0) / 1'400.0) -
                                22.0 * w_sup);
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
@@ -2136,7 +2136,7 @@ public:
                     const Vec3 w_fc_sm = forecast_wind->at(150.0, est.time_s);
                     const double w_fc_sm_spd = std::hypot(w_fc_sm[0], w_fc_sm[1]);
                     const double w_sm_asds =
-                        smoothstep((h - 5'800.0) / 1'400.0) *
+                        smoothstep((h - 4'500.0) / 1'400.0) *
                         (1.0 - smoothstep((iip_err_pre_v82 - 120.0) / 100.0)) *
                         (1.0 - smoothstep((w_fc_sm_spd - 4.0) / 4.0));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
@@ -5497,7 +5497,7 @@ private:
                 (gnc_v2.use_online_mpc || gnc_v2.use_native_cpp_mpc) &&
                 (gnc_v2.rl_mode != abi::RlModeId::PureRl);
             const double mpc_gate_h_min =
-                gnc_v2.use_v82_zerohover_glide ? 8.5 : 12.0;
+                gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 10.5 : 8.5) : 12.0;
             if (allow_online_mpc && mpc_solver != nullptr && (!in_vertical_body) &&
                 (!in_hover_capture) && (!is_abort) && h_vref > mpc_gate_h_min) {
                 const double v_xy_lead_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
@@ -5779,10 +5779,11 @@ private:
                     const double r_vb_tr = asds_mode_active_ ? 3.6 : 3.2;
                     const double v_vb_tr = asds_mode_active_ ? 3.0 : 2.2;
                     const double h_vb_lim_tr =
-                        14.0 - 5.0 * std::max(
-                                         smoothstep((r_xy_now - r_vb_tr) / 2.2),
-                                         smoothstep((v_xy_mag_now - v_vb_tr) / 1.8)
-                                     );
+                        14.0 - (asds_mode_active_ ? 3.5 : 5.0) *
+                                   std::max(
+                                       smoothstep((r_xy_now - r_vb_tr) / 2.2),
+                                       smoothstep((v_xy_mag_now - v_vb_tr) / 1.8)
+                                   );
                     vb_trigger = (h_vref <= h_vb_lim_tr) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
                                   tilt_now_deg < 2.5) ||
@@ -5949,9 +5950,11 @@ private:
                             if (gnc_v2.use_v82_zerohover_glide) {
                                 const double wt_ps_tp =
                                     std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
+                                const double w_hi_ps = smoothstep((v_xy_ks - 1.00) / 0.70);
                                 const double tau_ps_ld =
-                                    0.78 * smoothstep((h_vref - 0.50) / 1.35) *
-                                    (1.0 - smoothstep((r_xy - 0.85) / 0.45));
+                                    (0.85 + 0.45 * w_hi_ps) *
+                                    smoothstep((h_vref - 0.50) / 1.35) *
+                                    (1.0 - smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps));
                                 v_stop_eff = {
                                     v_xy[0] +
                                         tau_ps_ld * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_ps_tp),
@@ -6128,14 +6131,15 @@ private:
                         const double v_rad_asds =
                             (p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / std::max(r_xy, 0.25);
                         const double r_in_tap =
-                            smoothstep((r_xy - 1.10) / 0.55) *
-                            (1.0 - smoothstep((v_rad_asds + 0.05) / 0.35));
+                            smoothstep((r_xy - 1.15) / 0.55) *
+                            (1.0 - smoothstep((v_rad_asds + 0.05) / 0.35)) *
+                            (1.0 - smoothstep((v_xy_mag_now - 0.65) / 0.55));
                         const double asds_lead_base =
-                            1.05 + 0.32 * smoothstep((h_vref - 2.8) / 3.2);
+                            1.18 + 0.38 * smoothstep((h_vref - 2.8) / 3.2);
                         const double tau_vb_lead =
                             asds_mode_active_
                                 ? (asds_lead_base * smoothstep((h_vref - 0.50) / 1.35) *
-                                   (1.0 - 0.60 * r_in_tap))
+                                   (1.0 - 0.70 * r_in_tap))
                                 : (1.02 * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         v_err_v5[0] +=

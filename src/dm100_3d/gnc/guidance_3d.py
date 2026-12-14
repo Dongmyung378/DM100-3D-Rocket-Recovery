@@ -4027,7 +4027,11 @@ class RtlsController3D:
             p_lead_mpc = (est.pos_enu_m[0], est.pos_enu_m[1])
             v_lead_mpc = (est.vel_enu_m_s[0], est.vel_enu_m_s[1])
             allow_online_mpc = self.online_mpc is not None and self.gnc_v2.rl_mode != "pure_rl"
-            mpc_gate_h_min = 8.5 if self.gnc_v2.use_v82_zerohover_glide else 12.0
+            mpc_gate_h_min = (
+                (10.5 if self._asds_mode_active else 8.5)
+                if self.gnc_v2.use_v82_zerohover_glide
+                else 12.0
+            )
             if (
                 allow_online_mpc
                 and (not self.in_vertical_body)
@@ -4350,7 +4354,7 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide:
                     r_vb_tr = 3.6 if self._asds_mode_active else 3.2
                     v_vb_tr = 3.0 if self._asds_mode_active else 2.2
-                    h_vb_lim_tr = 14.0 - 5.0 * max(
+                    h_vb_lim_tr = 14.0 - (3.5 if self._asds_mode_active else 5.0) * max(
                         _smoothstep((r_xy_now - r_vb_tr) / 2.2),
                         _smoothstep((v_xy_mag_now - v_vb_tr) / 1.8),
                     )
@@ -4566,10 +4570,11 @@ class RtlsController3D:
                             v_stop_eff = v_xy
                             if self.gnc_v2.use_v82_zerohover_glide:
                                 wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
+                                w_hi_ps = _smoothstep((v_xy_ks - 1.00) / 0.70)
                                 tau_ps_ld = (
-                                    0.78
+                                    (0.85 + 0.45 * w_hi_ps)
                                     * _smoothstep((h_vref - 0.50) / 1.35)
-                                    * (1.0 - _smoothstep((r_xy - 0.85) / 0.45))
+                                    * (1.0 - _smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps))
                                 )
                                 v_stop_eff = v_xy + tau_ps_ld * a_t_sm * np.array(
                                     [
@@ -4770,14 +4775,16 @@ class RtlsController3D:
                         v_rad_asds = (
                             float(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / max(r_xy, 0.25)
                         )
-                        r_in_tap = _smoothstep((r_xy - 1.10) / 0.55) * (
-                            1.0 - _smoothstep((v_rad_asds + 0.05) / 0.35)
+                        r_in_tap = (
+                            _smoothstep((r_xy - 1.15) / 0.55)
+                            * (1.0 - _smoothstep((v_rad_asds + 0.05) / 0.35))
+                            * (1.0 - _smoothstep((v_xy_mag_now - 0.65) / 0.55))
                         )
-                        asds_lead_base = 1.05 + 0.32 * _smoothstep((h_vref - 2.8) / 3.2)
+                        asds_lead_base = 1.18 + 0.38 * _smoothstep((h_vref - 2.8) / 3.2)
                         tau_vb_lead = (
                             asds_lead_base
                             * _smoothstep((h_vref - 0.50) / 1.35)
-                            * (1.0 - 0.60 * r_in_tap)
+                            * (1.0 - 0.70 * r_in_tap)
                             if self._asds_mode_active
                             else (
                                 1.02
@@ -7877,7 +7884,7 @@ class RtlsController3D:
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
                         * (1.0 - w_sup)
-                        * (1.0 - _smoothstep((q_pa - 9_200.0) / 1_400.0))
+                        * (1.0 - _smoothstep((q_pa - 11_800.0) / 1_800.0))
                         * _smoothstep((h - 2_600.0) / 1_400.0)
                         * r_safe_v82
                         if self._asds_mode_active
@@ -7920,7 +7927,7 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 14.0 * w_big_div_v82
-                            - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_200.0)
+                            - 22.0 * _smoothstep((q_pa - 9_000.0) / 2_000.0)
                             - 22.0
                             * _smoothstep((h - 6_000.0) / 1_200.0)
                             * _smoothstep((q_pa - 9_600.0) / 1_400.0)
@@ -7931,8 +7938,8 @@ class RtlsController3D:
                             96.0
                             + 16.0 * w_div_v82
                             + 18.0 * w_big_div_v82
-                            - 18.0 * _smoothstep((q_pa - 8_600.0) / 2_000.0)
-                            - 14.0
+                            - 18.0 * _smoothstep((q_pa - 9_600.0) / 2_200.0)
+                            - 16.0
                             * _smoothstep((h - 6_500.0) / 1_200.0)
                             * _smoothstep((q_pa - 8_500.0) / 1_400.0)
                             - 22.0 * w_sup
@@ -8079,7 +8086,7 @@ class RtlsController3D:
                     w_fc_sm = self.forecast_wind.at(150.0, est.time_s)
                     w_fc_sm_spd = hypot(float(w_fc_sm[0]), float(w_fc_sm[1]))
                     w_sm_asds = (
-                        _smoothstep((h - 5_800.0) / 1_400.0)
+                        _smoothstep((h - 4_500.0) / 1_400.0)
                         * (1.0 - _smoothstep((iip_err_pre_v82 - 120.0) / 100.0))
                         * (1.0 - _smoothstep((w_fc_sm_spd - 4.0) / 4.0))
                     )
