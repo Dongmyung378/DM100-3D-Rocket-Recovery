@@ -2020,6 +2020,19 @@ class RtlsController3D:
                 if self.gnc_v2.use_block2_margin_hardening
                 else 0.55 * (1.0 - _smoothstep((q_pa - 12_000.0) / 3_000.0))
             )
+            if (
+                self.gnc_v2.use_v82_zerohover_glide
+                and self._asds_mode_active
+                and est.engine_throttle > 0.01
+            ):
+                lead_g = 0.0
+            elif (
+                self.gnc_v2.use_v82_zerohover_glide
+                and (not self._asds_mode_active)
+                and est.engine_throttle > 0.01
+                and q_pa > 17_000.0
+            ):
+                lead_g *= 1.0 - _smoothstep((q_pa - 17_000.0) / 4_000.0)
             fin_cmd_out = tuple(
                 max(
                     -f_lim_ld,
@@ -2712,13 +2725,16 @@ class RtlsController3D:
                 else 1.0
             )
             q_lo_asds_start = (
-                6_000.0 + 2_500.0 * w_tw_asds
+                6_000.0 + 1_400.0 * w_tw_asds
                 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                 else 7_500.0
             )
             if w_lo_alt > 1e-6 and q_pa > q_lo_asds_start:
                 tw_fl_asds = (
-                    1.85 * w_tw_asds * (1.0 - _smoothstep((degrees(flow_x) - 1.5) / 2.5))
+                    1.85
+                    * w_tw_asds
+                    * (1.0 - _smoothstep((degrees(flow_x) - 1.5) / 2.5))
+                    * (1.0 - _smoothstep((q_pa - 7_200.0) / 1_800.0))
                 )
                 asds_lo_floor = max(0.15 + 0.45 * w_cr_asds, tw_fl_asds)
                 ang_budget = max(
@@ -4276,17 +4292,53 @@ class RtlsController3D:
                             _smoothstep((r_xy_pre / max(h_vref, 30.0) - 0.28) / 0.18),
                             w_wind_asds,
                         )
-                        k_nom_asds = 1.14 + 0.22 * w_far_asds * _smoothstep((h_vref - 28.0) / 32.0)
+                        el_lb_now = (
+                            max(0.0, est.time_s - self.landing_started_s)
+                            if self.landing_started_s is not None
+                            else 0.0
+                        )
+                        t_lb_proj = el_lb_now + (1.14 + 0.21 * w_far_asds) * t_kin_m + t_vb_est
+                        w_lb_cap = _smoothstep((t_lb_proj - 32.6) / 1.4)
+                        k_nom_asds = (
+                            1.14 + 0.21 * w_far_asds * _smoothstep((h_vref - 28.0) / 32.0)
+                        ) * (1.0 - 0.14 * w_lb_cap)
                         t_kin_base_w = (
                             k_nom_asds * t_kin_m
                             if self.gnc_v2.use_v82_zerohover_glide
                             else t_kin_m
                         )
+                        dp_res_x, dp_res_y = 0.0, 0.0
+                        if (
+                            self.gnc_v2.use_v82_zerohover_glide
+                            and self.gnc_v2.use_v70_ground_vortex_ff
+                            and self._has_last_deck_om
+                        ):
+                            dt_dp_age = max(0.0, est.time_s - self._last_deck_om_t_s)
+                            if dt_dp_age < 1.5:
+                                dm_dp = self._current_deck_pred(self._last_deck_om_t_s)
+                                w_dp_r = exp(-dt_dp_age / 0.85)
+                                dp_res_x = w_dp_r * (
+                                    self._last_deck_pos_enu[0] - dm_dp.pos_enu_m[0]
+                                )
+                                dp_res_y = w_dp_r * (
+                                    self._last_deck_pos_enu[1] - dm_dp.pos_enu_m[1]
+                                )
                         for dt_off in offsets_w:
                             sc_pi = pos_sc_v82 if dt_off > 0.0 else sync_sc
                             tf_c = max(tf_floor_w, t_kin_base_w + sc_pi * dt_off)
+                            if self.gnc_v2.use_v82_zerohover_glide and el_lb_now > 16.0:
+                                tf_budget = max(1.2, 33.2 - el_lb_now - t_vb_est)
+                                tf_c = min(tf_c, tf_budget + 0.35 * max(0.0, dt_off))
                             pr_c = self.wave_predictor.predict(est.time_s + tf_c + t_vb_est)
-                            probes.append((tf_c, pr_c.pos_enu_m, pr_c.vel_enu_m_s, pr_c.normal_enu))
+                            dp_dec = (
+                                exp(-tf_c / 20.0) if self.gnc_v2.use_v82_zerohover_glide else 0.0
+                            )
+                            pr_pos = (
+                                pr_c.pos_enu_m[0] + dp_res_x * dp_dec,
+                                pr_c.pos_enu_m[1] + dp_res_y * dp_dec,
+                                pr_c.pos_enu_m[2],
+                            )
+                            probes.append((tf_c, pr_pos, pr_c.vel_enu_m_s, pr_c.normal_enu))
                         asds_tmin_pad = (
                             1.05 * (1.0 - _smoothstep((r_xy_pre - 15.0) / 30.0))
                             if self.gnc_v2.use_block2_margin_hardening
@@ -4681,12 +4733,34 @@ class RtlsController3D:
                             else 1.50
                         )
                     )
+                    w_slow_in_asds = 1.0 - _smoothstep((v_xy_mag_now - 0.46) / 0.24)
                     h_mid_env = (
                         (
-                            _smoothstep((h_vref - 2.6) / 3.2)
+                            _smoothstep(
+                                (
+                                    h_vref
+                                    - (
+                                        2.6
+                                        - 2.0
+                                        * w_slow_in_asds
+                                        * _smoothstep((r_xy - 1.40) / 0.40)
+                                    )
+                                )
+                                / 2.8
+                            )
                             if self._asds_mode_active
                             else _smoothstep(
-                                (h_vref - (3.8 - 1.0 * _smoothstep((r_xy - 1.4) / 1.2))) / 3.4
+                                (
+                                    h_vref
+                                    - (
+                                        3.8
+                                        - 1.0 * _smoothstep((r_xy - 1.4) / 1.2)
+                                        - 1.4
+                                        * w_slow_in_asds
+                                        * _smoothstep((r_xy - 2.0) / 1.0)
+                                    )
+                                )
+                                / 3.4
                             )
                         )
                         if self.gnc_v2.use_v82_zerohover_glide
@@ -5221,6 +5295,22 @@ class RtlsController3D:
                             float(p_xy[0]) + 1.0 * float(v_xy[0]),
                             float(p_xy[1]) + 1.0 * float(v_xy[1]),
                         )
+                        p_dot_v_vb = float(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1])
+                        r_p1_thr = (
+                            2.60
+                            if self._asds_mode_active
+                            else (1.75 if p_dot_v_vb > 0.05 else 2.40)
+                        )
+                        el_lb_vb = (
+                            max(0.0, est.time_s - self.landing_started_s)
+                            if self.landing_started_s is not None
+                            else 0.0
+                        )
+                        w_lb_ok = (
+                            1.0 - _smoothstep((el_lb_vb - 32.40) / 0.80)
+                            if self._asds_mode_active
+                            else (1.0 - _smoothstep((el_lb_vb - 29.5) / 0.8))
+                        )
                         w_vh_mod = (
                             _smoothstep(
                                 (v_rel_vb_h - (0.30 if self._asds_mode_active else 0.36)) / 0.16
@@ -5231,27 +5321,13 @@ class RtlsController3D:
                                     (h_vref - (4.0 if self._asds_mode_active else 4.1)) / 0.8
                                 )
                             )
-                            * (
-                                1.0
-                                - _smoothstep(
-                                    (r_pred_1s - (2.60 if self._asds_mode_active else 2.40)) / 0.65
-                                )
-                            )
+                            * (1.0 - _smoothstep((r_pred_1s - r_p1_thr) / 0.65))
+                            * (w_lb_ok if self._asds_mode_active else 1.0)
                         )
                         if w_vh_mod > 1e-4:
                             w_hi_h = _smoothstep((h_vref - 1.24) / 0.24)
-                            el_lb_vb = (
-                                max(0.0, est.time_s - self.landing_started_s)
-                                if self.landing_started_s is not None
-                                else 0.0
-                            )
-                            w_lb_ok = (
-                                1.0 - _smoothstep((el_lb_vb - 33.75) / 0.65)
-                                if self._asds_mode_active
-                                else (1.0 - _smoothstep((el_lb_vb - 29.5) / 0.8))
-                            )
                             v_fast_thr = (
-                                0.31 + 0.09 * _smoothstep((el_lb_vb - 32.0) / 1.0)
+                                0.31 + 0.09 * _smoothstep((el_lb_vb - 31.2) / 1.0)
                                 if self._asds_mode_active
                                 else 0.40
                             )
@@ -5473,11 +5549,16 @@ class RtlsController3D:
             p_err_xy = p_ref[0:2] - np.array([p_lead_mpc[0], p_lead_mpc[1]], dtype=np.float64)
             v_err_xy = v_ref[0:2] - np.array([v_lead_mpc[0], v_lead_mpc[1]], dtype=np.float64)
             kp_mpc_xy = 0.35 + (
-                (1.00 if self._asds_mode_active else 0.65) * _smoothstep((r_xy_now - 1.5) / 2.0)
+                (0.80 if self._asds_mode_active else 0.65) * _smoothstep((r_xy_now - 1.5) / 2.0)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 0.0
             )
-            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + 1.30 * v_err_xy
+            kd_mpc_xy = 1.30 + (
+                0.45 * _smoothstep((r_xy_now - 1.5) / 2.0)
+                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                else 0.0
+            )
+            a_xy_mpc = a_ref[0:2] + kp_mpc_xy * p_err_xy + kd_mpc_xy * v_err_xy
             prop_xy_mpc = a_xy_mpc - self._land_bxy_smooth - a_cor[0:2]
             f_xy_req = mass * prop_xy_mpc - aero_f[0:2]
             u_z_mpc = (
@@ -6018,8 +6099,18 @@ class RtlsController3D:
             and el_lb < 0.45
             and est.engine_throttle < (0.220 if self.gnc_v2.use_v70_ground_vortex_ff else 0.185)
         ):
+            _, _, rho_k_lb = self.forecast_atmo.at(est.pos_enu_m[2])
+            q_k_lb = 0.5 * rho_k_lb * (
+                float(est.vel_enu_m_s[0]) ** 2
+                + float(est.vel_enu_m_s[1]) ** 2
+                + float(est.vel_enu_m_s[2]) ** 2
+            )
             kick_g_lb = (
-                (3.30 if self._asds_mode_active else 4.10)
+                (
+                    (3.30 - 0.55 * _smoothstep((q_k_lb - 8_500.0) / 1_800.0))
+                    if self._asds_mode_active
+                    else (4.10 - 0.65 * _smoothstep((q_k_lb - 6_800.0) / 2_000.0))
+                )
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (4.10 if self.gnc_v2.use_v70_ground_vortex_ff else 3.90)
             )
@@ -6054,8 +6145,8 @@ class RtlsController3D:
                     v_fb_gain = 0.20 if self.gnc_v2.use_v82_zerohover_glide else 0.32
                     v_fb_h0 = 0.18 if self.gnc_v2.use_v82_zerohover_glide else 0.10
                     fb_amp_asds = 5.15 if self.gnc_v2.use_v82_zerohover_glide else 3.95
-                    fb_h0_asds = 1.45 if self.gnc_v2.use_v82_zerohover_glide else 1.35
-                    fb_sp_asds = 3.60 if self.gnc_v2.use_v82_zerohover_glide else 3.80
+                    fb_h0_asds = 1.10 if self.gnc_v2.use_v82_zerohover_glide else 1.35
+                    fb_sp_asds = 3.40 if self.gnc_v2.use_v82_zerohover_glide else 3.80
                     land_fb_rate_lim = (
                         (
                             0.05
@@ -6089,8 +6180,11 @@ class RtlsController3D:
                             )
                     if self.gnc_v2.use_v82_zerohover_glide and h_vref > 0.45:
                         wt_rec_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
-                        ax_rec = a_t_sm * (tilt_x - float(self._vb_wind_trim_xy[0]) * wt_rec_tp)
-                        ay_rec = a_t_sm * (tilt_y - float(self._vb_wind_trim_xy[1]) * wt_rec_tp)
+                        dtx_wt = tilt_x - float(self._vb_wind_trim_xy[0]) * wt_rec_tp
+                        dty_wt = tilt_y - float(self._vb_wind_trim_xy[1]) * wt_rec_tp
+                        e_wt_rad = hypot(dtx_wt, dty_wt)
+                        ax_rec = a_t_sm * dtx_wt
+                        ay_rec = a_t_sm * dty_wt
                         v_dot_a = float(v_rel_xy[0]) * ax_rec + float(v_rel_xy[1]) * ay_rec
                         v_rel_r = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                         v_dot_t_a = float(v_rel_xy[0]) * tilt_x + float(v_rel_xy[1]) * tilt_y
@@ -6103,6 +6197,12 @@ class RtlsController3D:
                             * _smoothstep((v_dot_t_a - 0.005) / 0.012)
                             * _smoothstep((v_rel_r - 0.25) / 0.18)
                             * _smoothstep((h_vref - 0.45) / 0.70)
+                            + 2.20
+                            * _smoothstep((e_wt_rad - radians(0.65)) / radians(0.75))
+                            * _smoothstep((h_vref - 0.50) / 0.60)
+                            + 1.20
+                            * _smoothstep((r_xy_now - 1.55) / 0.55)
+                            * _smoothstep((h_vref - 0.55) / 0.65)
                         )
                 else:
                     land_rate_lim = 2.2 + 3.8 * _smoothstep((h_vref - 2.00) / 4.50)
@@ -6229,7 +6329,7 @@ class RtlsController3D:
                     )
                 )
                 ig_q_base = (
-                    (0.08 if self._asds_mode_active else 0.12)
+                    (0.14 if self._asds_mode_active else 0.16)
                     if self.gnc_v2.use_v82_zerohover_glide
                     else (0.35 if self.gnc_v2.use_v70_ground_vortex_ff else 0.55)
                 )
@@ -6258,7 +6358,7 @@ class RtlsController3D:
             if self._se_started_s is not None and q_lb_now > 2_000.0:
                 dt_se = est.time_s - self._se_started_s
                 if 0.0 <= dt_se < 0.70:
-                    se_cap = 1.55 + 1.25 * _smoothstep((dt_se - 0.25) / 0.45)
+                    se_cap = 1.35 + 1.45 * _smoothstep((dt_se - 0.25) / 0.45)
                     land_acc_lim = min(land_acc_lim, se_cap)
         if (
             self.vehicle.use_v43_hoverslam_sep
@@ -6316,16 +6416,16 @@ class RtlsController3D:
             )
         has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
         fin_ho_thr = 0.215 if self.gnc_v2.use_v82_zerohover_glide else 0.18
+        fin_ho_el_max = 4.5 if self.gnc_v2.use_v82_zerohover_glide else 1.8
         block2_fin_handoff = (
             (not self.landing_single_engine)
-            and (el_lb < 1.8)
+            and (el_lb < fin_ho_el_max)
             and (
                 (est.engine_throttle < fin_ho_thr)
                 or (
-                    (not self.gnc_v2.use_v82_zerohover_glide)
-                    and self.vehicle.use_v50_full_thermo_tvc
+                    self.vehicle.use_v50_full_thermo_tvc
                     and (not self._asds_mode_active)
-                    and (el_lb < 0.85)
+                    and (el_lb < (0.55 if self.gnc_v2.use_v82_zerohover_glide else 0.85))
                 )
             )
         )
@@ -6343,7 +6443,12 @@ class RtlsController3D:
             and (not has_fj_land)
             and (
                 ((not self.landing_single_engine) and (el_lb <= 0.45))
-                or (self.gnc_v2.use_v82_zerohover_glide and rtls_hiq_ign and (el_lb <= 0.65))
+                or (
+                    self.gnc_v2.use_v82_zerohover_glide
+                    and (not self._asds_mode_active)
+                    and rtls_hiq_ign
+                    and (el_lb <= 0.65)
+                )
             )
         )
         vb_roll_rate_lim: float | None = None
@@ -6360,6 +6465,7 @@ class RtlsController3D:
             25_000.0
             if (
                 self.gnc_v2.use_v82_zerohover_glide
+                and (not self._asds_mode_active)
                 and rtls_hiq_ign
                 and (block2_fin_handoff or el_lb < 0.65)
                 and (not has_fj_land)
@@ -7445,7 +7551,22 @@ class RtlsController3D:
                     if self.gnc_v2.use_v70_ground_vortex_ff and q_pa < 250.0:
                         coast_alim = 1.50
                         coast_aguard = min(coast_aguard, 2.05)
-                        coast_roll_alim = 0.85
+                        tbz_cst = float(est.torque_bias_body_nm[2])
+                        omz_cst_deg = degrees(float(est.omega_body_rad_s[2]))
+                        w_cst_rp = (
+                            _smoothstep((abs(tbz_cst) - 240.0) / 180.0)
+                            if (
+                                self.gnc_v2.use_v82_zerohover_glide
+                                and (omz_cst_deg * tbz_cst > 0.0)
+                            )
+                            else 0.0
+                        )
+                        w_cst_om = (
+                            _smoothstep((abs(omz_cst_deg) - 2.8) / 0.8)
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else 0.0
+                        )
+                        coast_roll_alim = 0.85 + 2.15 * max(w_cst_rp, w_cst_om)
                 if use_mer_coast:
                     mer_gain = self._meridian_roll_gain(est.quat_wxyz)
                     coast_rlim = min(s.attitude_rate_limit_deg_s, 3.4 / max(0.35, mer_gain))
@@ -8060,12 +8181,12 @@ class RtlsController3D:
                     )
                     qa_num_v82 = (
                         (
-                            82.0
+                            88.0
                             + 4.0 * w_sub_hi_v82
-                            + 14.0 * w_div_v82
-                            + 14.0 * w_big_div_v82
-                            - 20.0 * _smoothstep((q_pa - 9_400.0) / 2_200.0)
-                            - 22.0 * w_turb_gl_a * _smoothstep((q_pa - 9_200.0) / 1_200.0)
+                            + 18.0 * w_div_v82
+                            + 18.0 * w_big_div_v82
+                            - 24.0 * _smoothstep((q_pa - 8_800.0) / 1_800.0)
+                            - 24.0 * w_turb_gl_a * _smoothstep((q_pa - 8_200.0) / 1_200.0)
                             - 22.0
                             * _smoothstep((h - 6_000.0) / 1_200.0)
                             * _smoothstep((q_pa - 9_600.0) / 1_400.0)
@@ -8077,6 +8198,7 @@ class RtlsController3D:
                             + 16.0 * w_div_v82
                             + 18.0 * w_big_div_v82
                             - 18.0 * _smoothstep((q_pa - 9_600.0) / 2_200.0)
+                            - 22.0 * w_turb_gl_a * _smoothstep((q_pa - 7_800.0) / 1_200.0)
                             - 28.0
                             * _smoothstep((h - 6_500.0) / 1_200.0)
                             * _smoothstep((q_pa - 8_500.0) / 1_400.0)
@@ -8408,9 +8530,13 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            1.18 - 0.30 * hi_q_gl
-                            if self.gnc_v2.use_block2_margin_hardening
-                            else 1.45 - 0.35 * hi_q_gl
+                            1.12 - 0.34 * hi_q_gl
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else (
+                                1.18 - 0.30 * hi_q_gl
+                                if self.gnc_v2.use_block2_margin_hardening
+                                else 1.45 - 0.35 * hi_q_gl
+                            )
                         )
                     )
                     if self.gnc_v2.use_structural_filter
@@ -8429,9 +8555,13 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            1.55 - 0.38 * hi_q_gl
-                            if self.gnc_v2.use_block2_margin_hardening
-                            else 1.85 - 0.45 * hi_q_gl
+                            1.45 - 0.42 * hi_q_gl
+                            if self.gnc_v2.use_v82_zerohover_glide
+                            else (
+                                1.55 - 0.38 * hi_q_gl
+                                if self.gnc_v2.use_block2_margin_hardening
+                                else 1.85 - 0.45 * hi_q_gl
+                            )
                         )
                     )
                     if self.gnc_v2.use_structural_filter
