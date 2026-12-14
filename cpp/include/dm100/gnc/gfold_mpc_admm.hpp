@@ -677,7 +677,7 @@ private:
                  ? ((req.moving_deck
                          ? (3.2 + 7.5 * smoothstep((r_xy_0 - 105.0) / 35.0) *
                                       smoothstep((alt_rel - 80.0) / 60.0) +
-                            7.8 * smoothstep((r_xy_0 - 135.0) / 30.0) *
+                            8.4 * smoothstep((r_xy_0 - 135.0) / 30.0) *
                                 smoothstep((alt_rel - 110.0) / 70.0))
                          : 2.5) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
