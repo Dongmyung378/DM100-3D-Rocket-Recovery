@@ -6582,7 +6582,7 @@ private:
                                     : 0.0;
                             const double w_lb_ok =
                                 asds_mode_active_
-                                    ? (1.0 - smoothstep((el_lb_vb - 33.1) / 0.8))
+                                    ? (1.0 - smoothstep((el_lb_vb - 33.75) / 0.65))
                                     : (1.0 - smoothstep((el_lb_vb - 29.5) / 0.8));
                             const double v_fast_thr =
                                 asds_mode_active_
