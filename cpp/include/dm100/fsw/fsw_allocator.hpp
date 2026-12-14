@@ -735,6 +735,7 @@ public:
                     ? 0.0
                     : (has_jam ? std::min(inp.rcs_deadband_nm, 3500.0) : inp.rcs_deadband_nm);
 
+            const bool hiq_ign_xy_mute = (inp.rcs_deadband_nm >= 20'000.0) && (!has_jam);
             for (int ax_i = 0; ax_i < 3; ++ax_i) {
                 double val = res_after_tvc[ax_i];
                 double db_i = eff_deadband * std::min(1.0, i_vec[ax_i] / i_ref);
@@ -748,6 +749,10 @@ public:
                     } else if (aval < 1.5 * db_i) {
                         val *= (aval - db_i) / (0.5 * db_i);
                     }
+                }
+                if (hiq_ign_xy_mute && ax_i < 2 && val == 0.0) {
+                    rcs_cmd[ax_i] = 0.0;
+                    continue;
                 }
                 const double g_tau_i = i_vec[ax_i] * guard_rad_s2;
                 const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
@@ -824,6 +829,9 @@ public:
                 const double sc_a = guard_rad_s2 / tot_acc_norm;
                 const int max_ax = (has_jam && std::abs(tot_acc[2]) <= guard_rad_s2) ? 2 : 3;
                 for (int ax_i = 0; ax_i < max_ax; ++ax_i) {
+                    if (hiq_ign_xy_mute && ax_i < 2 && rcs_cmd[ax_i] == 0.0) {
+                        continue;
+                    }
                     const double des_tot_i = tot_acc[ax_i] * sc_a * i_vec[ax_i];
                     const double rcs_s =
                         des_tot_i - (bg[ax_i] + fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i]);
