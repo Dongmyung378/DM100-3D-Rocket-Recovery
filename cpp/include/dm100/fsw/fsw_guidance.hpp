@@ -7441,7 +7441,7 @@ private:
             } else if (gnc_v2.use_structural_filter) {
                 const double v_rtls_vb_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                 const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.28) / 0.10);
-                const double h0_rtls_rl = 1.62 - 0.70 * w_hi_vh_rl;
+                const double h0_rtls_rl = 1.75 - 0.83 * w_hi_vh_rl;
                 const double sp_rtls_rl = 4.00 - 0.40 * w_hi_vh_rl;
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
@@ -7474,15 +7474,15 @@ private:
                             1.10 * smoothstep((v_dot_a_r - 0.04) / 0.14) *
                             smoothstep((v_rtls_vb - 0.25) / 0.18) *
                             smoothstep((h_vref - 0.65) / 0.70) +
-                            0.75 * smoothstep((v_rtls_vb - 0.32) / 0.16) *
+                            0.75 * smoothstep((v_rtls_vb - 0.33) / 0.14) *
                             smoothstep((h_vref - 0.65) / 0.55) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
                             smoothstep((h_vref - 0.55) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             2.40 * smoothstep((v_dot_t_r - 0.003) / 0.008) *
-                            smoothstep((v_rtls_vb - 0.26) / 0.14) *
-                            smoothstep((h_vref - 0.45) / 0.45);
+                            smoothstep((v_rtls_vb - 0.33) / 0.12) *
+                            smoothstep((h_vref - 0.48) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                 }
