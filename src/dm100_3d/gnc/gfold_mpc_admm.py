@@ -346,12 +346,12 @@ class OnlineGfoldMpcAdmm3D:
             1.75 * v_xy_0,
         )
         u_rtls_trk = (
-            _smoothstep((r_trk_rtls - 3.20) / 1.80) * _smoothstep((alt_rel - 11.0) / 10.0)
+            _smoothstep((r_trk_rtls - 2.60) / 1.80) * _smoothstep((alt_rel - 9.5) / 10.0)
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )
         u_v_emg_rtls = (
-            _smoothstep((v_xy_0 - 2.2) / 1.5) * _smoothstep((alt_rel - 11.0) / 10.0) * w_lo_v82
+            _smoothstep((v_xy_0 - 2.2) / 1.5) * _smoothstep((alt_rel - 9.5) / 10.0) * w_lo_v82
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )

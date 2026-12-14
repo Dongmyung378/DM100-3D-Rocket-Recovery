@@ -735,12 +735,12 @@ private:
         );
         const double u_rtls_trk =
             (cfg.use_v82_mode && (!req.moving_deck))
-                ? (smoothstep((r_trk_rtls - 3.20) / 1.80) *
-                   smoothstep((alt_rel - 11.0) / 10.0))
+                ? (smoothstep((r_trk_rtls - 2.60) / 1.80) *
+                   smoothstep((alt_rel - 9.5) / 10.0))
                 : 0.0;
         const double u_v_emg_rtls =
             (cfg.use_v82_mode && (!req.moving_deck))
-                ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 11.0) / 10.0) * w_lo_v82)
+                ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 9.5) / 10.0) * w_lo_v82)
                 : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode

@@ -1200,7 +1200,7 @@ class RtlsController3D:
         )
         if self._asds_mode_active:
             asds_bb_bias = (
-                -680.0
+                -320.0
                 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active))
                 else (165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0)
             )
@@ -4745,7 +4745,11 @@ class RtlsController3D:
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
                     h_vin_lo = (
-                        (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
+                        (
+                            (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
+                            if self._asds_mode_active
+                            else (5.2 - 1.6 * _smoothstep((r_xy - 2.00) / 1.25))
+                        )
                         if self.gnc_v2.use_v82_zerohover_glide
                         else 1.5
                     )
@@ -6151,7 +6155,9 @@ class RtlsController3D:
             )
         has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
         fin_ho_thr = (
-            0.10 if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active)) else 0.18
+            0.215
+            if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active))
+            else 0.18
         )
         block2_fin_handoff = (
             (not self.landing_single_engine)
@@ -7578,8 +7584,8 @@ class RtlsController3D:
                     and q_pa > 12_000.0
                 ):
                     eb_q_v82 = _smoothstep((q_pa - 12_000.0) / 7_000.0)
-                    eb_acc_lim = min(eb_acc_lim, 1.45 - 0.55 * eb_q_v82)
-                    eb_acc_guard = min(eb_acc_guard, 1.85 - 0.65 * eb_q_v82)
+                    eb_acc_lim = min(eb_acc_lim, 1.35 - 0.60 * eb_q_v82)
+                    eb_acc_guard = min(eb_acc_guard, 1.70 - 0.70 * eb_q_v82)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
@@ -7872,11 +7878,6 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
-                            + 12.0
-                            * _smoothstep((8_500.0 - q_pa) / 1_200.0)
-                            * _smoothstep((5_800.0 - h) / 1_200.0)
-                            * (1.0 - w_sup)
-                            * r_safe_v82
                             - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_200.0)
                             - 22.0
                             * _smoothstep((h - 6_000.0) / 1_200.0)
@@ -8344,7 +8345,7 @@ class RtlsController3D:
                         )
                     )
                     lo_h_sh_v82 = (
-                        0.44
+                        0.50
                         * roll_ok_v82
                         * _smoothstep((7_600.0 - h) / 1_000.0)
                         * _smoothstep((q_pa - 8_800.0) / 1_500.0)
