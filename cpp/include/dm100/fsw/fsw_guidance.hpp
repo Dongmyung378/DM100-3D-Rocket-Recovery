@@ -1761,7 +1761,7 @@ public:
                 opts.allow_fin =
                     !(gnc_v2.use_v82_zerohover_glide &&
                       m_mode == abi::MissionModeId::DownrangeSplashdownAbort &&
-                      q_pa > 19'000.0 && throttle > 0.10);
+                      q_pa > 19'000.0 && eb_eng > 0 && throttle > 0.04);
                 opts.accel_guard_deg_s2 =
                     gnc_v2.use_structural_filter
                         ? ((asds_mode_active_ && eb_el < 1.5)
@@ -1916,7 +1916,7 @@ public:
                                : 0.11);
                 const double k_gl_lo =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (has_fj_gl ? 0.135 : (asds_mode_active_ ? 0.172 : 0.148))
+                        ? (has_fj_gl ? 0.165 : (asds_mode_active_ ? 0.172 : 0.148))
                         : (vehicle.use_v50_full_thermo_tvc
                                ? (asds_mode_active_
                                       ? (0.07 + 0.130 * q_lift_w_asds)
@@ -2047,7 +2047,7 @@ public:
                             : 15.0;
                     const double a_fj_floor =
                         (has_fj_gl && (!asds_mode_active_))
-                            ? (6.0 + 2.5 * (1.0 - smoothstep((q_pa - 7'500.0) / 2'500.0)))
+                            ? (6.0 + 5.0 * (1.0 - smoothstep((q_pa - 7'500.0) / 2'500.0)))
                             : 6.0;
                     if (alpha_env > a_fj_floor) {
                         alpha_env = a_fj_floor + (alpha_env - a_fj_floor) * r_safe_v82;
@@ -6897,8 +6897,8 @@ private:
                                    smoothstep((h_vref - 110.0) / 70.0))
                             : (2.5 + 5.0 * smoothstep((r_xy_now - 45.0) / 35.0) *
                                          smoothstep((h_vref - 45.0) / 45.0) +
-                               8.4 * smoothstep((r_xy_now - 110.0) / 30.0) *
-                                   smoothstep((h_vref - 80.0) / 60.0))) *
+                               8.4 * smoothstep((r_xy_now - 75.0) / 30.0) *
+                                   smoothstep((h_vref - 55.0) / 45.0))) *
                            smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))

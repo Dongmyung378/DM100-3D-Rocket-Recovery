@@ -681,8 +681,8 @@ private:
                                 smoothstep((alt_rel - 110.0) / 70.0))
                          : (2.5 + 5.0 * smoothstep((r_xy_0 - 45.0) / 35.0) *
                                       smoothstep((alt_rel - 45.0) / 45.0) +
-                            8.4 * smoothstep((r_xy_0 - 110.0) / 30.0) *
-                                smoothstep((alt_rel - 80.0) / 60.0))) *
+                            8.4 * smoothstep((r_xy_0 - 75.0) / 30.0) *
+                                smoothstep((alt_rel - 55.0) / 45.0))) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);

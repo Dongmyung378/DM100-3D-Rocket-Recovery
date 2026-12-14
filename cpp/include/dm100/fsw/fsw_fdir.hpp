@@ -44,6 +44,7 @@ public:
     Vec4 fin_prev_err_rad_{0.0, 0.0, 0.0, 0.0};
     bool has_prev_omega_z_{false};
     double prev_omega_z_{0.0};
+    double prev_raw_omega_z_{0.0};
     bool has_prev_omega_xy_{false};
     Vec2 prev_omega_xy_{0.0, 0.0};
 
@@ -428,9 +429,15 @@ public:
                 has_prev_omega_z_
                     ? (om_z_now - prev_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3))
                     : 0.0;
+            const double om_z_raw = pkt.omega_body_rad_s[2];
+            const double raw_roll_kick_deg_s2 =
+                has_prev_omega_z_
+                    ? std::abs((om_z_raw - prev_raw_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3)))
+                    : 0.0;
             const double roll_kick_deg_s2 = std::abs(om_z_acc_deg_s2);
             has_prev_omega_z_ = true;
             prev_omega_z_ = om_z_now;
+            prev_raw_omega_z_ = om_z_raw;
 
             const bool is_powered = pkt.engine_throttle >= 0.02;
             const bool fin_monitor_active = !pkt.upper_attached && pkt.fin_extension >= 0.90 &&
@@ -510,14 +517,12 @@ public:
                         } else {
                             fin_steady_count_[j] = 0;
                         }
-                        const double thresh_fast_hi =
-                            std::max(deg2rad(0.35), 1.25 * slew_step_j);
-                        const bool runaway_kick =
-                            (!already_jammed) && (err_min > thresh_fast_hi) &&
-                            (std::abs(dm_j) > deg2rad(0.22)) && ((err_signed_j * dm_j) > 0.0) &&
-                            (roll_kick_deg_s2 > 7.5);
+                        const bool raw_fast_jam =
+                            (!already_jammed) &&
+                            (err_min > std::max(deg2rad(1.10), 1.60 * slew_step_j)) &&
+                            (raw_roll_kick_deg_s2 > 8.5);
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
-                                      runaway_kick ||
+                                      raw_fast_jam ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
                         err_req = 3;
                     }

@@ -290,8 +290,8 @@ class OnlineGfoldMpcAdmm3D:
                     * _smoothstep((r_xy_0 - 45.0) / 35.0)
                     * _smoothstep((alt_rel - 45.0) / 45.0)
                     + 8.4
-                    * _smoothstep((r_xy_0 - 110.0) / 30.0)
-                    * _smoothstep((alt_rel - 80.0) / 60.0)
+                    * _smoothstep((r_xy_0 - 75.0) / 30.0)
+                    * _smoothstep((alt_rel - 55.0) / 45.0)
                 )
             )
             * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
