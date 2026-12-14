@@ -1200,7 +1200,7 @@ class RtlsController3D:
         )
         if self._asds_mode_active:
             asds_bb_bias = (
-                -320.0
+                -550.0
                 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active))
                 else (165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0)
             )
@@ -4745,11 +4745,7 @@ class RtlsController3D:
                 if self.vehicle.use_v50_full_thermo_tvc and (not is_abort):
                     v_err_v5 = v_xy.copy()
                     h_vin_lo = (
-                        (
-                            (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
-                            if self._asds_mode_active
-                            else (5.2 - 1.6 * _smoothstep((r_xy - 2.00) / 1.25))
-                        )
+                        (4.8 - 2.6 * _smoothstep((r_xy - 1.75) / 1.25))
                         if self.gnc_v2.use_v82_zerohover_glide
                         else 1.5
                     )
@@ -4799,6 +4795,11 @@ class RtlsController3D:
                         if self._asds_mode_active
                         else _smoothstep((v_vb_nrm - 0.18) / 0.25)
                     )
+                    w_v_emg_r = (
+                        _smoothstep((v_vb_nrm - 0.42) / 0.22)
+                        if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active))
+                        else 0.0
+                    )
                     k_v_brk_deg = (
                         (
                             (4.20 + 3.10 * w_v_hi)
@@ -4811,7 +4812,7 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            (4.25 + 3.05 * w_v_hi)
+                            (4.25 + 3.05 * w_v_hi + 2.00 * w_v_emg_r)
                             if self.gnc_v2.use_v82_zerohover_glide
                             else (2.25 + 1.75 * w_v_hi)
                         )
@@ -4829,7 +4830,7 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            (2.85 + 2.35 * w_v_hi)
+                            (2.85 + 2.35 * w_v_hi + 1.35 * w_v_emg_r)
                             if self.gnc_v2.use_v82_zerohover_glide
                             else (1.45 + 1.00 * w_v_hi)
                         )
@@ -4968,9 +4969,9 @@ class RtlsController3D:
                             + (
                                 1.50 * _smoothstep((h_vref - 1.6) / 2.6)
                                 + 2.00 * w_hi_ov_asds
-                                + 0.45
-                                * _smoothstep((v_xy_mag_now - 0.42) / 0.22)
-                                * _smoothstep((h_vref - 1.10) / 1.30)
+                                + 0.55
+                                * _smoothstep((v_xy_mag_now - 0.40) / 0.22)
+                                * _smoothstep((h_vref - 1.00) / 1.30)
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 0.0
                             )
@@ -5991,6 +5992,10 @@ class RtlsController3D:
                             * _smoothstep((v_rtls_vb - 0.38) / 0.18)
                             * _smoothstep((h_vref - 0.70) / 0.55)
                             * (1.0 - _smoothstep((tl_rtls_vb - 2.35) / 0.55))
+                            + 0.50
+                            * _smoothstep((v_rtls_vb - 0.45) / 0.20)
+                            * _smoothstep((h_vref - 0.55) / 0.50)
+                            * (1.0 - _smoothstep((tl_rtls_vb - 2.35) / 0.55))
                         )
                     land_rate_lim = max(land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor)
                 if self.gnc_v2.use_block2_margin_hardening and h_vref < (
@@ -6154,11 +6159,7 @@ class RtlsController3D:
                 else 0.0,
             )
         has_fj_land = self.fdir is not None and any(self.fdir.fin_jammed)
-        fin_ho_thr = (
-            0.215
-            if (self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active))
-            else 0.18
-        )
+        fin_ho_thr = 0.215 if self.gnc_v2.use_v82_zerohover_glide else 0.18
         block2_fin_handoff = (
             (not self.landing_single_engine)
             and (el_lb < 1.8)
@@ -7584,8 +7585,8 @@ class RtlsController3D:
                     and q_pa > 12_000.0
                 ):
                     eb_q_v82 = _smoothstep((q_pa - 12_000.0) / 7_000.0)
-                    eb_acc_lim = min(eb_acc_lim, 1.35 - 0.60 * eb_q_v82)
-                    eb_acc_guard = min(eb_acc_guard, 1.70 - 0.70 * eb_q_v82)
+                    eb_acc_lim = min(eb_acc_lim, 1.28 - 0.62 * eb_q_v82)
+                    eb_acc_guard = min(eb_acc_guard, 1.60 - 0.72 * eb_q_v82)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,
@@ -8024,6 +8025,17 @@ class RtlsController3D:
                     if self._asds_mode_active
                     else np.zeros(2, dtype=np.float64)
                 )
+                if (
+                    self.gnc_v2.use_v82_zerohover_glide
+                    and self._asds_mode_active
+                    and (not has_fj_gl)
+                    and (not has_eo_gl)
+                    and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                ):
+                    w_sm_asds = _smoothstep((h - 5_200.0) / 1_400.0)
+                    az_sm = radians(self.gnc_v2.launch_azimuth_deg)
+                    glide_target_xy[0] -= 240.0 * w_sm_asds * sin(az_sm)
+                    glide_target_xy[1] -= 240.0 * w_sm_asds * cos(az_sm)
                 w_wl_gl = (
                     1.0 - _smoothstep((est.pos_enu_m[2] - 12_000.0) / 4_000.0)
                     if self.gnc_v2.use_v65_smooth_gnc

@@ -1770,9 +1770,9 @@ public:
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && q_pa > 12'000.0) {
                     const double eb_q_v82 = smoothstep((q_pa - 12'000.0) / 7'000.0);
                     opts.accel_limit_deg_s2 =
-                        std::min(opts.accel_limit_deg_s2, 1.35 - 0.60 * eb_q_v82);
+                        std::min(opts.accel_limit_deg_s2, 1.28 - 0.62 * eb_q_v82);
                     opts.accel_guard_deg_s2 =
-                        std::min(opts.accel_guard_deg_s2, 1.70 - 0.70 * eb_q_v82);
+                        std::min(opts.accel_guard_deg_s2, 1.60 - 0.72 * eb_q_v82);
                 }
                 opts.use_xy_torque_bias = (eb_el > 1.2);
                 opts.has_engine_mask_7 = has_eb_mask;
@@ -2126,6 +2126,15 @@ public:
                 const double max_a = q_cap * pre_taper;
 
                 Vec2 glide_target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{0.0, 0.0};
+                if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
+                    (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
+                    // Falcon 9 ASDS safe-miss water-offset: aim 240 m uprange of barge above
+                    // 5.2 km, then pull a clean ~9-11 deg subsonic lifting-body glide to deck.
+                    const double w_sm_asds = smoothstep((h - 5'200.0) / 1'400.0);
+                    const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
+                    glide_target_xy[0] -= 240.0 * w_sm_asds * std::sin(az_sm);
+                    glide_target_xy[1] -= 240.0 * w_sm_asds * std::cos(az_sm);
+                }
                 const double w_wl_gl =
                     gnc_v2.use_v65_smooth_gnc
                         ? (1.0 - smoothstep((est.pos_enu_m[2] - 12'000.0) / 4'000.0))
@@ -2802,7 +2811,7 @@ private:
         }
         const double asds_bb_bias =
             (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active))
-                ? -320.0
+                ? -550.0
                 : (vehicle.use_v50_full_thermo_tvc ? 165.0 : 0.0);
         const double rtls_bb_off =
             (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active)) ? 520.0 : -150.0;
@@ -6076,9 +6085,7 @@ private:
                     Vec2 v_err_v5 = v_xy;
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (asds_mode_active_
-                                   ? (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25))
-                                   : (5.2 - 1.6 * smoothstep((r_xy - 2.00) / 1.25)))
+                            ? (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25))
                             : 1.5;
                     const double h_vin_sp = gnc_v2.use_v82_zerohover_glide ? 2.8 : 2.5;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
@@ -6122,14 +6129,19 @@ private:
                     const double w_v_hi =
                         asds_mode_active_ ? smoothstep((v_vb_nrm - 0.20) / 0.24)
                                           : smoothstep((v_vb_nrm - 0.18) / 0.25);
+                    const double w_v_emg_r =
+                        (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
+                            ? smoothstep((v_vb_nrm - 0.42) / 0.22)
+                            : 0.0;
                     const double k_v_brk_deg =
                         asds_mode_active_
                             ? (gnc_v2.use_v82_zerohover_glide
                                    ? (4.20 + 3.10 * w_v_hi)
                                    : (gnc_v2.use_v70_ground_vortex_ff ? (4.20 + 2.50 * w_v_hi)
                                                                       : (3.20 + 2.05 * w_v_hi)))
-                            : (gnc_v2.use_v82_zerohover_glide ? (4.25 + 3.05 * w_v_hi)
-                                                              : (2.25 + 1.75 * w_v_hi));
+                            : (gnc_v2.use_v82_zerohover_glide
+                                   ? (4.25 + 3.05 * w_v_hi + 2.00 * w_v_emg_r)
+                                   : (2.25 + 1.75 * w_v_hi));
                     th_v_brake_v5 = {
                         -deg2rad(k_v_brk_deg) * v_err_v5[0] * w_v_brk,
                         -deg2rad(k_v_brk_deg) * v_err_v5[1] * w_v_brk,
@@ -6140,8 +6152,9 @@ private:
                                    ? (2.85 + 2.40 * w_v_hi)
                                    : (gnc_v2.use_v70_ground_vortex_ff ? (2.45 + 1.35 * w_v_hi)
                                                                       : (1.95 + 1.15 * w_v_hi)))
-                            : (gnc_v2.use_v82_zerohover_glide ? (2.85 + 2.35 * w_v_hi)
-                                                              : (1.45 + 1.00 * w_v_hi));
+                            : (gnc_v2.use_v82_zerohover_glide
+                                   ? (2.85 + 2.35 * w_v_hi + 1.35 * w_v_emg_r)
+                                   : (1.45 + 1.00 * w_v_hi));
                     const double vb_brk_lim = deg2rad(
                         vb_brk_base + 0.85 * smoothstep((h_vref - 2.5) / 4.0) +
                         1.80 * w_hi_ov_asds + 1.60 * w_hi_ov_rtls
@@ -6269,8 +6282,8 @@ private:
                             0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24) +
                             (gnc_v2.use_v82_zerohover_glide
                                  ? (1.50 * smoothstep((h_vref - 1.6) / 2.6) + 2.00 * w_hi_ov_asds +
-                                    0.45 * smoothstep((v_xy_mag_now - 0.42) / 0.22) *
-                                        smoothstep((h_vref - 1.10) / 1.30))
+                                    0.55 * smoothstep((v_xy_mag_now - 0.40) / 0.22) *
+                                        smoothstep((h_vref - 1.00) / 1.30))
                                  : 0.0)
                         );
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
@@ -7153,6 +7166,9 @@ private:
                             smoothstep((h_vref - 0.65) / 0.70) +
                             0.45 * smoothstep((v_rtls_vb - 0.38) / 0.18) *
                             smoothstep((h_vref - 0.70) / 0.55) *
+                            (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
+                            0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
+                            smoothstep((h_vref - 0.55) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55));
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
@@ -7279,8 +7295,7 @@ private:
         const bool has_fj_land =
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
-        const double fin_ho_thr =
-            (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) ? 0.215 : 0.18;
+        const double fin_ho_thr = gnc_v2.use_v82_zerohover_glide ? 0.215 : 0.18;
         const bool block2_fin_handoff =
             (!landing_single_engine) && (el_lb < 1.8) &&
             ((est.engine_throttle < fin_ho_thr) ||
