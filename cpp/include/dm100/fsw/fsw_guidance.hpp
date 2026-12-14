@@ -6031,7 +6031,7 @@ private:
                             ? (asds_mode_active_
                                    ? smoothstep(
                                          (h_vref -
-                                          (2.6 - 1.4 * smoothstep((r_xy - 1.55) / 0.85))) /
+                                          (2.6 - 0.8 * smoothstep((r_xy - 1.55) / 0.85))) /
                                          3.0
                                      )
                                    : smoothstep(
@@ -6111,7 +6111,7 @@ private:
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
-                                   ? (4.8 - 3.9 * smoothstep((r_xy - 1.45) / 0.95))
+                                   ? (4.8 - 3.0 * smoothstep((r_xy - 1.45) / 0.95))
                                    : (4.8 - 2.6 * smoothstep((r_xy - 1.75) / 1.25)))
                             : 1.5;
                     const double h_vin_sp =
@@ -6184,7 +6184,7 @@ private:
                             ? (gnc_v2.use_v82_zerohover_glide
                                    ? (4.20 + 3.10 * w_v_hi +
                                       1.10 * smoothstep((v_vb_nrm - 0.35) / 0.25) *
-                                          smoothstep((h_vref - 0.70) / 1.10))
+                                          smoothstep((h_vref - 0.90) / 1.10))
                                    : (gnc_v2.use_v70_ground_vortex_ff ? (4.20 + 2.50 * w_v_hi)
                                                                       : (3.20 + 2.05 * w_v_hi)))
                             : (gnc_v2.use_v82_zerohover_glide
@@ -6329,7 +6329,7 @@ private:
                             vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]
                         };
                         const double rel_nrm = std::hypot(rel_d[0], rel_d[1]);
-                        const double rel_cap = deg2rad(
+                        double rel_cap = deg2rad(
                             1.65 + 0.85 * smoothstep((h_vref - 4.5) / 5.0) +
                             0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24) +
                             (gnc_v2.use_v82_zerohover_glide
@@ -6338,6 +6338,12 @@ private:
                                         smoothstep((h_vref - 0.45) / 0.85))
                                  : 0.0)
                         );
+                        if (gnc_v2.use_v82_zerohover_glide) {
+                            rel_cap = std::min(
+                                rel_cap,
+                                deg2rad(2.35 + 2.15 * smoothstep((h_vref - 0.85) / 1.35))
+                            );
+                        }
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {
                             vb_dir_xy = {
                                 d_tilt_raw[0] + rel_d[0] * (rel_cap / rel_nrm),
@@ -7297,7 +7303,7 @@ private:
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (asds_mode_active_ ? 0.08 : 0.05)
+                        ? (asds_mode_active_ ? 0.08 : 0.00)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);

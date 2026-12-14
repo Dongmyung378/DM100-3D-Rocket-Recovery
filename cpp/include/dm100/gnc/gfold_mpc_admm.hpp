@@ -784,24 +784,16 @@ private:
         const double rho_u =
             cfg.use_v82_mode ? clamp_val(22.0 + 1.4 * tf, 22.0, 52.0) : cfg.rho_u;
         const double w_du_eff = cfg.use_v82_mode ? 0.50 : cfg.w_du;
-        const double v_close_0 =
-            -(p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1])) /
-            std::max(r_xy_0, 1.0);
-        const double w_ov_brake =
-            cfg.use_v82_mode
-                ? (smoothstep((v_close_0 - 3.5) / 2.5) *
-                   smoothstep((3.5 * v_close_0 - r_xy_0) / 8.0))
-                : 0.0;
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
-                   (1.0 - 0.65 * smoothstep((v_xy_0 - 6.5) / 3.0) *
-                              smoothstep((52.0 - alt_rel) / 18.0)))
+                   (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
+                              smoothstep((48.0 - alt_rel) / 16.0)))
                 : 0.0;
         const double w_mid_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
-                   (1.0 - smoothstep((alt_rel - 70.0) / 30.0)) * (1.0 - 0.55 * w_ov_brake))
+                   (1.0 - smoothstep((alt_rel - 70.0) / 30.0)))
                 : 0.0;
         const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
@@ -819,7 +811,7 @@ private:
                 : 0.0;
         const double cp_corr_gain =
             req.moving_deck ? (6'000.0 * (1.0 - 0.35 * w_big_slew)) : 10'000.0;
-        const double cv_corr_gain = (req.moving_deck ? 180.0 : 150.0) + 240.0 * w_ov_brake;
+        const double cv_corr_gain = req.moving_deck ? 180.0 : 150.0;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
@@ -906,22 +898,26 @@ private:
         const double bz0 = z_targ_abs - p_free[2][kN];
         const double bz1 = vz_targ_abs - v_free[2][kN];
 
-        // v8.2: Exact Woodbury 2x2 Schur complement for X and Y terminal penalty (shared L_xy!)
-        // Keeps cond(H_xy) ~ 15 AND guarantees non-empty feasibility under tight tilt cones!
+        // v8.2: Exact Woodbury 2x2 Schur complement for X and Y alignment at VB handoff node k_xy
+        // (finishes horizontal alignment BEFORE vertical_body takes over, eliminating low-alt overshoot!)
+        const std::size_t k_xy =
+            static_cast<std::size_t>((alt_rel >= 20.0) ? (kN - 2) : (kN - 1));
+        const VecM& axy0 = Mp[k_xy];
+        const VecM& axy1 = Mv[k_xy];
         VecM yxy0{}, yxy1{};
         double sxy_i00 = 0.0, sxy_i01 = 0.0, sxy_i11 = 0.0;
         double bxy0[2]{0.0, 0.0};
         double bxy1[2]{0.0, 0.0};
         if (cfg.use_v82_mode) {
-            cholesky_solve(L_xy, az0, yxy0);
-            cholesky_solve(L_xy, az1, yxy1);
+            cholesky_solve(L_xy, axy0, yxy0);
+            cholesky_solve(L_xy, axy1, yxy1);
             const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
             const double reg_v = relaxed ? 0.012 : 0.0020;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
-                sx00 += az0[i] * yxy0[i];
-                sx01 += az0[i] * yxy1[i];
-                sx11 += az1[i] * yxy1[i];
+                sx00 += axy0[i] * yxy0[i];
+                sx01 += axy0[i] * yxy1[i];
+                sx11 += axy1[i] * yxy1[i];
             }
             const double det_xy = sx00 * sx11 - sx01 * sx01;
             if (std::abs(det_xy) < 1e-18 || !std::isfinite(det_xy)) return res;
@@ -929,9 +925,11 @@ private:
             sxy_i00 = sx11 * inv_det_xy;
             sxy_i01 = -sx01 * inv_det_xy;
             sxy_i11 = sx00 * inv_det_xy;
+            const double dt_rem_xy = static_cast<double>(static_cast<std::size_t>(kN) - k_xy) * dt;
             for (std::size_t ax = 0; ax < 2; ++ax) {
-                bxy0[ax] = 0.0 - p_free[ax][kN];
-                bxy1[ax] = v_targ[ax] - v_free[ax][kN];
+                const double p_targ_kxy = -v_targ[ax] * dt_rem_xy;
+                bxy0[ax] = p_targ_kxy - p_free[ax][k_xy];
+                bxy1[ax] = v_targ[ax] - v_free[ax][k_xy];
             }
         }
 
@@ -1101,8 +1099,8 @@ private:
                         double r0 = -bxy0[ax];
                         double r1 = -bxy1[ax];
                         for (std::size_t i = 0; i < kMs; ++i) {
-                            r0 += az0[i] * u_unc[i];
-                            r1 += az1[i] * u_unc[i];
+                            r0 += axy0[i] * u_unc[i];
+                            r1 += axy1[i] * u_unc[i];
                         }
                         const double nu0 = sxy_i00 * r0 + sxy_i01 * r1;
                         const double nu1 = sxy_i01 * r0 + sxy_i11 * r1;
