@@ -195,6 +195,7 @@ public:
     double rho_scale_est_{1.0};
     bool has_mom_dob_{false};
     Vec3 l_hat_body_{0.0, 0.0, 0.0};
+    Vec3 prev_dob_tau_{0.16, 0.16, 0.22};
 
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
@@ -972,16 +973,20 @@ private:
                     prev.i_vec[1] * prev.om_b[1],
                     prev.i_vec[2] * prev.om_b[2],
                 };
+                prev_dob_tau_ = tau_obs;
                 has_mom_dob_ = true;
-            } else if (v82_rtls_dob) {
-                // Bumpless tau_obs continuity: prevent step-drop in torque_bias when tau_obs
-                // transitions across aero_glide <-> landing_burn ignition or q-scheduled bands.
+            } else if (v82_rtls_dob && ft.dynamic_pressure_pa > 500.0) {
+                // Bumpless tau_obs continuity ONLY when tau_obs changes (0-ULP bit-exact when constant)
                 for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {
-                    l_hat_body_[ax_i] =
-                        prev.i_vec[ax_i] * prev.om_b[ax_i] -
-                        tau_obs[ax_i] * torque_bias_body_nm[ax_i];
+                    if (std::abs(tau_obs[ax_i] - prev_dob_tau_[ax_i]) > 1e-6 &&
+                        prev_dob_tau_[ax_i] > 1e-6) {
+                        const double prev_l = prev.i_vec[ax_i] * prev.om_b[ax_i];
+                        const double ratio = tau_obs[ax_i] / prev_dob_tau_[ax_i];
+                        l_hat_body_[ax_i] = prev_l - ratio * (prev_l - l_hat_body_[ax_i]);
+                    }
                 }
             }
+            prev_dob_tau_ = tau_obs;
             const Vec3 gyro_v{gyro_x, gyro_y, gyro_z};
             for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {
                 l_hat_body_[ax_i] += dt * (tau_model[ax_i] - gyro_v[ax_i] + torque_bias_body_nm[ax_i]);
