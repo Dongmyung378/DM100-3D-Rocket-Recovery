@@ -764,10 +764,11 @@ class CausalFdir3D:
         alt_km = max(0.0, float(pos_enu_m[2]) / 1_000.0)
         n_healthy = max(1, 7 - sum(1 for f in self.engine_failed if f))
         loss_scale = (6.0 / float(n_healthy)) if self.vehicle.use_v60_core_physics else 1.0
+        is_v82_veh = (
+            self.vehicle.use_v60_core_physics and self.vehicle.fins.deflection_limit_deg >= 29.0
+        )
         dv_loss_6eng = (
-            1_220.0
-            * loss_scale
-            * max(0.0, 1.0 - alt_km / (40.0 if self.vehicle.use_v60_core_physics else 48.0))
+            1_220.0 * loss_scale * max(0.0, 1.0 - alt_km / (40.0 if is_v82_veh else 48.0))
         )
         dv_eff = dv_need + dv_loss_6eng
         isp_sl = (
@@ -777,7 +778,7 @@ class CausalFdir3D:
         )
         isp_eff = (
             (isp_sl + 36.0 * min(1.0, alt_km / 25.0))
-            if self.vehicle.use_v60_core_physics
+            if is_v82_veh
             else (isp_sl + 30.0 * min(1.0, alt_km / 30.0))
         )
         m_burn_est = mass_kg * (1.0 - exp(-dv_eff / max(isp_eff * G0, 1.0)))

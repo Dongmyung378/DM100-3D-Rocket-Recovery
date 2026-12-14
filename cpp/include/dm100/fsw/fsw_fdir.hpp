@@ -949,13 +949,15 @@ private:
         const int n_healthy = std::max(1, 7 - engine_failed_count());
         const double loss_scale =
             vehicle.use_v60_core_physics ? (6.0 / static_cast<double>(n_healthy)) : 1.0;
+        const bool is_v82_veh =
+            vehicle.use_v60_core_physics && (vehicle.fin_deflection_limit_deg >= 29.0);
         const double dv_loss_6eng =
             1220.0 * loss_scale *
-            std::max(0.0, 1.0 - alt_km / (vehicle.use_v60_core_physics ? 40.0 : 48.0));
+            std::max(0.0, 1.0 - alt_km / (is_v82_veh ? 40.0 : 48.0));
         const double dv_eff = dv_need + dv_loss_6eng;
         const double isp_sl = vehicle.use_v60_core_physics ? vehicle.sea_level_isp_s : 325.0;
         const double isp_eff =
-            vehicle.use_v60_core_physics
+            is_v82_veh
                 ? (isp_sl + 36.0 * std::min(1.0, alt_km / 25.0))
                 : (isp_sl + 30.0 * std::min(1.0, alt_km / 30.0));
         const double m_burn_est = mass_kg * (1.0 - std::exp(-dv_eff / std::max(isp_eff * kG0, 1.0)));
