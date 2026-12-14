@@ -272,36 +272,50 @@ class OnlineGfoldMpcAdmm3D:
         )
         alt_rel = float(pos0[2]) - oz_d
         base_max_tilt_deg = 12.0 if self.cfg.use_v82_mode else self.cfg.max_tilt_deg
+        r_brk_rtls = max(r_xy_0, 7.5 * v_xy_0)
         eff_max_tilt_deg = base_max_tilt_deg + (
             (
                 (
-                    3.2
-                    + 7.5
-                    * _smoothstep((r_xy_0 - 105.0) / 35.0)
-                    * _smoothstep((alt_rel - 80.0) / 60.0)
-                    + 8.4
-                    * _smoothstep((r_xy_0 - 135.0) / 30.0)
-                    * _smoothstep((alt_rel - 110.0) / 70.0)
+                    (
+                        3.2
+                        + 7.5
+                        * _smoothstep((r_xy_0 - 105.0) / 35.0)
+                        * _smoothstep((alt_rel - 80.0) / 60.0)
+                        + 8.4
+                        * _smoothstep((r_xy_0 - 135.0) / 30.0)
+                        * _smoothstep((alt_rel - 110.0) / 70.0)
+                    )
+                    * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
                 )
                 if moving_deck
                 else (
-                    2.5
-                    + 5.0
-                    * _smoothstep((r_xy_0 - 45.0) / 35.0)
-                    * _smoothstep((alt_rel - 45.0) / 45.0)
-                    + 8.4
-                    * _smoothstep((r_xy_0 - 75.0) / 30.0)
-                    * _smoothstep((alt_rel - 55.0) / 45.0)
+                    (
+                        2.5
+                        + 5.0
+                        * _smoothstep((r_brk_rtls - 45.0) / 35.0)
+                        * _smoothstep((alt_rel - 32.0) / 40.0)
+                        + 8.4
+                        * _smoothstep((r_brk_rtls - 75.0) / 30.0)
+                        * _smoothstep((alt_rel - 42.0) / 42.0)
+                    )
+                    * _smoothstep((max(r_xy_0, r_stop_0, r_brk_rtls) - 55.0) / 65.0)
                 )
             )
-            * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
         u_emg = _clamp((max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0)
         emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg)
+        emg_amp_v82 = (
+            5.5
+            + 6.5
+            * _smoothstep((v_xy_0 - 4.5) / 3.5)
+            * _smoothstep((alt_rel - 20.0) / 20.0)
+            if not moving_deck
+            else 5.5
+        )
         emg_floor = (
-            2.5 + 5.5 * emg_s * _clamp((alt_rel - 18.0) / 22.0, 0.0, 1.0)
+            2.5 + emg_amp_v82 * emg_s * _clamp((alt_rel - 18.0) / 22.0, 0.0, 1.0)
             if self.cfg.use_v82_mode
             else 3.0 + 7.0 * emg_s * _clamp((alt_rel - 14.0) / 18.0, 0.0, 1.0)
         )

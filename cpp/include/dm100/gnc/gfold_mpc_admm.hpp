@@ -671,25 +671,31 @@ private:
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
         const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
+        const double r_brk_rtls = std::max(r_xy_0, 7.5 * v_xy_0);
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
             (cfg.use_v82_mode
-                 ? ((req.moving_deck
-                         ? (3.2 + 7.5 * smoothstep((r_xy_0 - 105.0) / 35.0) *
+                 ? (req.moving_deck
+                        ? ((3.2 + 7.5 * smoothstep((r_xy_0 - 105.0) / 35.0) *
                                       smoothstep((alt_rel - 80.0) / 60.0) +
                             8.4 * smoothstep((r_xy_0 - 135.0) / 30.0) *
-                                smoothstep((alt_rel - 110.0) / 70.0))
-                         : (2.5 + 5.0 * smoothstep((r_xy_0 - 45.0) / 35.0) *
-                                      smoothstep((alt_rel - 45.0) / 45.0) +
-                            8.4 * smoothstep((r_xy_0 - 75.0) / 30.0) *
-                                smoothstep((alt_rel - 55.0) / 45.0))) *
-                    smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
+                                smoothstep((alt_rel - 110.0) / 70.0)) *
+                           smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
+                        : ((2.5 + 5.0 * smoothstep((r_brk_rtls - 45.0) / 35.0) *
+                                      smoothstep((alt_rel - 32.0) / 40.0) +
+                            8.4 * smoothstep((r_brk_rtls - 75.0) / 30.0) *
+                                smoothstep((alt_rel - 42.0) / 42.0)) *
+                           smoothstep((std::max({r_xy_0, r_stop_0, r_brk_rtls}) - 55.0) / 65.0)))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
+        const double emg_amp_v82 =
+            (!req.moving_deck)
+                ? (5.5 + 6.5 * smoothstep((v_xy_0 - 4.5) / 3.5) * smoothstep((alt_rel - 20.0) / 20.0))
+                : 5.5;
         const double emg_floor =
             cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0))
+                ? (2.5 + emg_amp_v82 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0))
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode

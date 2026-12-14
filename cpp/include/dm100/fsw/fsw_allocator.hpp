@@ -511,7 +511,6 @@ public:
                 fin_tau = tau0 + mul_bfin(fin_cmd);
             }
             fin_tau_for_rcs = fin_tau;
-            Vec3 fin_tau_for_tvc_hiq = fin_tau;
             if (inp.has_nominal_fin_deflection &&
                 (inp.allow_fin_allocation ||
                  (inp.use_v65_allocator && inp.has_fin_ref && inp.dynamic_pressure_pa > 2'000.0))) {
@@ -526,26 +525,20 @@ public:
                 }
                 if (inp.use_v65_allocator && inp.has_fin_ref) {
                     const Vec4 du_mid = u_mid - inp.fin_ref_deflection_rad;
-                    const Vec3 tau_mid_3 = inp.fin_ref_torque_body_nm + mul_bfin(du_mid);
-                    if (inp.dynamic_pressure_pa > 2'000.0) {
-                        fin_tau_for_tvc_hiq = tau_mid_3;
-                    }
                     if (!inp.allow_fin_allocation) {
                         // High-q fin feather handoff: account for real fin actuator lag on all 3 axes
                         // so RCS never double-fires on top of still-unfeathered physical fins.
-                        fin_tau_for_rcs = tau_mid_3;
+                        fin_tau_for_rcs = inp.fin_ref_torque_body_nm + mul_bfin(du_mid);
                     } else {
-                        fin_tau_for_rcs[2] = tau_mid_3[2];
+                        fin_tau_for_rcs[2] =
+                            inp.fin_ref_torque_body_nm[2] + b_fin[8] * du_mid[0] + b_fin[9] * du_mid[1] +
+                            b_fin[10] * du_mid[2] + b_fin[11] * du_mid[3];
                     }
                 } else {
                     fin_tau_for_rcs[2] =
                         tau0[2] + b_fin[8] * u_mid[0] + b_fin[9] * u_mid[1] +
                         b_fin[10] * u_mid[2] + b_fin[11] * u_mid[3];
                 }
-            }
-            if (inp.use_v65_allocator && inp.has_fin_ref && inp.has_nominal_fin_deflection &&
-                inp.dynamic_pressure_pa > 2'000.0 && inp.sizing_thrust_n > 1.0) {
-                fin_tau = fin_tau_for_tvc_hiq;
             }
         }
 

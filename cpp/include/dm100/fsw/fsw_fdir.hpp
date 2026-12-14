@@ -43,8 +43,11 @@ public:
     std::array<int, 4> fin_steady_count_{0, 0, 0, 0};
     Vec4 fin_prev_err_rad_{0.0, 0.0, 0.0, 0.0};
     bool has_prev_omega_z_{false};
+    bool has_prev2_raw_omega_z_{false};
     double prev_omega_z_{0.0};
     double prev_raw_omega_z_{0.0};
+    double prev2_raw_omega_z_{0.0};
+    double prev_raw_roll_acc_deg_s2_{0.0};
     bool has_prev_omega_xy_{false};
     Vec2 prev_omega_xy_{0.0, 0.0};
 
@@ -430,14 +433,24 @@ public:
                     ? (om_z_now - prev_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3))
                     : 0.0;
             const double om_z_raw = pkt.omega_body_rad_s[2];
-            const double raw_roll_kick_deg_s2 =
+            const double raw_om_z_acc_deg_s2 =
                 has_prev_omega_z_
-                    ? std::abs((om_z_raw - prev_raw_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3)))
+                    ? (om_z_raw - prev_raw_omega_z_) * (57.29577951308232 / std::max(dt, 1e-3))
                     : 0.0;
+            const double raw_om_z_acc_2step_deg_s2 =
+                has_prev2_raw_omega_z_
+                    ? (om_z_raw - prev2_raw_omega_z_) * (57.29577951308232 / std::max(2.0 * dt, 2e-3))
+                    : raw_om_z_acc_deg_s2;
+            const double prev_raw_acc_z = prev_raw_roll_acc_deg_s2_;
             const double roll_kick_deg_s2 = std::abs(om_z_acc_deg_s2);
+            if (has_prev_omega_z_) {
+                prev2_raw_omega_z_ = prev_raw_omega_z_;
+                has_prev2_raw_omega_z_ = true;
+            }
             has_prev_omega_z_ = true;
             prev_omega_z_ = om_z_now;
             prev_raw_omega_z_ = om_z_raw;
+            prev_raw_roll_acc_deg_s2_ = raw_om_z_acc_deg_s2;
 
             const bool is_powered = pkt.engine_throttle >= 0.02;
             const bool fin_monitor_active = !pkt.upper_attached && pkt.fin_extension >= 0.90 &&
@@ -517,10 +530,21 @@ public:
                         } else {
                             fin_steady_count_[j] = 0;
                         }
+                        constexpr double kFinRollSign[4] = {1.0, -1.0, -1.0, 1.0};
+                        const double roll_proj_2s =
+                            kFinRollSign[j] * err_signed_j * raw_om_z_acc_2step_deg_s2;
+                        const double roll_proj_1s =
+                            kFinRollSign[j] * err_signed_j * raw_om_z_acc_deg_s2;
+                        const bool sustained_roll_runaway =
+                            (roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 6.5) ||
+                            (roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 9.5 &&
+                             (raw_om_z_acc_deg_s2 * prev_raw_acc_z > 0.0) &&
+                             std::abs(prev_raw_acc_z) > 4.5);
                         const bool raw_fast_jam =
                             (!already_jammed) &&
-                            (err_min > std::max(deg2rad(1.10), 1.60 * slew_step_j)) &&
-                            (raw_roll_kick_deg_s2 > 8.5);
+                            (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
+                            ((err_signed_j * prev_err_j) > 0.0) &&
+                            sustained_roll_runaway;
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
                                       raw_fast_jam ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
