@@ -7440,10 +7440,9 @@ private:
                 }
             } else if (gnc_v2.use_structural_filter) {
                 const double v_rtls_vb_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-                const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.22) / 0.14);
-                const double h0_tgo_rl = clamp_val(1.90 * vz_down, 0.90, 1.90);
-                const double h0_rtls_rl = h0_tgo_rl - (h0_tgo_rl - 0.85) * w_hi_vh_rl;
-                const double sp_rtls_rl = 3.60 + 0.40 * (1.0 - w_hi_vh_rl);
+                const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.28) / 0.10);
+                const double h0_rtls_rl = 1.62 - 0.70 * w_hi_vh_rl;
+                const double sp_rtls_rl = 4.00 - 0.40 * w_hi_vh_rl;
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
                         ? (0.06 + 5.94 * smoothstep((h_vref - h0_rtls_rl) / sp_rtls_rl))
@@ -7475,15 +7474,15 @@ private:
                             1.10 * smoothstep((v_dot_a_r - 0.04) / 0.14) *
                             smoothstep((v_rtls_vb - 0.25) / 0.18) *
                             smoothstep((h_vref - 0.65) / 0.70) +
-                            0.45 * smoothstep((v_rtls_vb - 0.38) / 0.18) *
-                            smoothstep((h_vref - 0.70) / 0.55) *
+                            0.75 * smoothstep((v_rtls_vb - 0.32) / 0.16) *
+                            smoothstep((h_vref - 0.65) / 0.55) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
                             smoothstep((h_vref - 0.55) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
-                            2.40 * smoothstep((v_dot_t_r - 0.008) / 0.014) *
-                            smoothstep((v_rtls_vb - 0.40) / 0.16) *
-                            smoothstep((h_vref - 0.35) / 0.45);
+                            2.40 * smoothstep((v_dot_t_r - 0.003) / 0.008) *
+                            smoothstep((v_rtls_vb - 0.26) / 0.14) *
+                            smoothstep((h_vref - 0.45) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                 }
