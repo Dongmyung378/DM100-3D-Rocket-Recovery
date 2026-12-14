@@ -6378,13 +6378,13 @@ private:
                         const double wt_dot_v =
                             vb_wind_trim_xy_[0] * v_xy[0] + vb_wind_trim_xy_[1] * v_xy[1];
                         const double p_dot_v_wt = p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1];
-                        if (wt_dot_v > 0.005 && v_xy_mag_now > 0.35 &&
-                            (p_dot_v_wt > 0.05 || (v_xy_mag_now > 1.25 && h_vref > 3.5))) {
-                            const double w_out_gate = std::max(
+                        if (wt_dot_v > 0.005 && v_xy_mag_now > 0.35) {
+                            const double w_out_gate = std::max({
                                 smoothstep((p_dot_v_wt - 0.05) / 0.25),
+                                1.0 - smoothstep((r_xy - 0.85) / 0.35),
                                 smoothstep((v_xy_mag_now - 1.25) / 0.55) *
-                                    smoothstep((h_vref - 3.5) / 1.5)
-                            );
+                                    smoothstep((h_vref - 3.5) / 1.5),
+                            });
                             wt_taper_asds *=
                                 1.0 - 0.85 * w_out_gate *
                                           smoothstep((v_xy_mag_now - 0.35) / 0.35) *
