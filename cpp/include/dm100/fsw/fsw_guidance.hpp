@@ -6377,9 +6377,10 @@ private:
                     if (gnc_v2.use_v82_zerohover_glide) {
                         const double wt_dot_v =
                             vb_wind_trim_xy_[0] * v_xy[0] + vb_wind_trim_xy_[1] * v_xy[1];
-                        if (wt_dot_v > 0.005 && v_xy_mag_now > 0.35) {
+                        if (wt_dot_v > 0.005 && v_xy_mag_now > 1.25 && h_vref > 3.5) {
                             wt_taper_asds *=
-                                1.0 - 0.85 * smoothstep((v_xy_mag_now - 0.35) / 0.35) *
+                                1.0 - 0.85 * smoothstep((v_xy_mag_now - 1.25) / 0.55) *
+                                          smoothstep((h_vref - 3.5) / 1.5) *
                                           smoothstep((wt_dot_v - 0.005) / 0.015);
                         }
                     }
@@ -6582,7 +6583,7 @@ private:
                                     : 0.0;
                             const double w_lb_ok =
                                 asds_mode_active_
-                                    ? (1.0 - smoothstep((el_lb_vb - 33.65) / 0.65))
+                                    ? (1.0 - smoothstep((el_lb_vb - 33.75) / 0.65))
                                     : (1.0 - smoothstep((el_lb_vb - 29.5) / 0.8));
                             const double v_fast_thr =
                                 asds_mode_active_
@@ -7326,7 +7327,7 @@ private:
                                 smoothstep((h_vref - 0.50) / 0.90);
                         }
                     }
-                    if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.25) {
+                    if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.45) {
                         const double wt_rec_tp =
                             std::max(0.92, smoothstep((h_vref - 12.0) / 10.0));
                         const double ax_rec = a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_rec_tp);
@@ -7336,9 +7337,9 @@ private:
                         const double v_dot_t_a =
                             v_rel_xy[0] * tilt_x + v_rel_xy[1] * tilt_y;
                         land_fb_rate_lim +=
-                            2.80 * smoothstep((v_dot_a - 0.025) / 0.09) *
-                            smoothstep((v_rel_r - 0.10) / 0.14) *
-                            smoothstep((h_vref - 0.30) / 0.45) +
+                            1.65 * smoothstep((v_dot_a - 0.03) / 0.12) *
+                            smoothstep((v_rel_r - 0.22) / 0.18) *
+                            smoothstep((h_vref - 0.50) / 0.65) +
                             2.60 * smoothstep((v_dot_t_a - 0.005) / 0.012) *
                             smoothstep((v_rel_r - 0.25) / 0.18) *
                             smoothstep((h_vref - 0.45) / 0.70);
