@@ -510,7 +510,11 @@ public:
                         } else {
                             fin_steady_count_[j] = 0;
                         }
+                        const double thresh_fast_hi =
+                            std::max(deg2rad(0.42), 1.30 * slew_step_j);
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
+                                      ((!already_jammed) && err_min > thresh_fast_hi &&
+                                       roll_kick_deg_s2 > 12.5) ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
                         err_req = 3;
                     }
