@@ -179,7 +179,7 @@ public:
                 ? (1.00 + 0.14 * w_hi_dz)
                 : (1.14 +
                    (use_probes ? (0.21 * w_far_asds)
-                               : (0.18 * w_far_asds + 0.16 * w_wind_asds)) *
+                               : (0.10 * w_far_asds + 0.16 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};

@@ -1079,7 +1079,7 @@ class OnlineGfoldMpcAdmm3D:
                 + (
                     (0.21 * w_far_asds)
                     if use_probes
-                    else (0.18 * w_far_asds + 0.16 * w_wind_asds)
+                    else (0.10 * w_far_asds + 0.16 * w_wind_asds)
                 )
                 * _smoothstep((dz - 28.0) / 32.0)
             )

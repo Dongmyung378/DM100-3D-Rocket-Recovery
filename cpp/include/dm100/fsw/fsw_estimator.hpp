@@ -950,12 +950,18 @@ private:
             const double u_q_gl_v82 = clamp_val((ft.dynamic_pressure_pa - 7'500.0) / 2'500.0, 0.0, 1.0);
             const double s_q_gl_v82 = u_q_gl_v82 * u_q_gl_v82 * (3.0 - 2.0 * u_q_gl_v82);
             const double tau_gl_v82 = 0.085 - 0.041 * s_q_gl_v82;
+            const bool v82_rtls_dob =
+                gnc_v2.use_v82_zerohover_glide && (!gnc_v2.use_asds_landing);
             const double tau_xy_m =
-                (gnc_v2.use_v82_zerohover_glide && is_glide_dob)
+                (gnc_v2.use_v82_zerohover_glide &&
+                 (is_glide_dob || (v82_rtls_dob && is_eb_idle_dob)))
                     ? tau_gl_v82
                     : ((is_glide_dob || is_eb_idle_dob)
                            ? std::max(tau_xy, 0.085)
-                           : (is_land_lowq_dob ? std::max(tau_xy, 0.095) : std::max(tau_xy, 0.16)));
+                           : ((v82_rtls_dob && block2_ign_dob)
+                                  ? 0.085
+                                  : (is_land_lowq_dob ? std::max(tau_xy, 0.095)
+                                                      : std::max(tau_xy, 0.16))));
             const double tau_z_m = is_vac_coast_dob ? 0.10 : 0.22;
             const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
             const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};
@@ -966,6 +972,14 @@ private:
                     prev.i_vec[2] * prev.om_b[2],
                 };
                 has_mom_dob_ = true;
+            } else if (v82_rtls_dob) {
+                // Bumpless tau_obs continuity: prevent step-drop in torque_bias when tau_obs
+                // transitions across aero_glide <-> landing_burn ignition or q-scheduled bands.
+                for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {
+                    l_hat_body_[ax_i] =
+                        prev.i_vec[ax_i] * prev.om_b[ax_i] -
+                        tau_obs[ax_i] * torque_bias_body_nm[ax_i];
+                }
             }
             const Vec3 gyro_v{gyro_x, gyro_y, gyro_z};
             for (std::size_t ax_i = 0; ax_i < 3; ++ax_i) {

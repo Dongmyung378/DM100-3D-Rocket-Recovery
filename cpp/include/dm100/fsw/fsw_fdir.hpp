@@ -535,8 +535,14 @@ public:
                             kFinRollSign[j] * err_signed_j * raw_om_z_acc_2step_deg_s2;
                         const double roll_proj_1s =
                             kFinRollSign[j] * err_signed_j * raw_om_z_acc_deg_s2;
+                        const bool runaway_growing =
+                            ((err_signed_j * prev_err_j) > 0.0) &&
+                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.35));
                         const bool sustained_roll_runaway =
                             (roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 6.5) ||
+                            (runaway_growing && (err_min > std::max(deg2rad(0.90), 1.50 * slew_step_j)) &&
+                             roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 4.5 &&
+                             roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 2.8) ||
                             (roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 9.5 &&
                              (raw_om_z_acc_deg_s2 * prev_raw_acc_z > 0.0) &&
                              std::abs(prev_raw_acc_z) > 4.5);

@@ -2219,9 +2219,15 @@ public:
                 }
 
                 if (has_fj_gl && q_pa >= 400.0) {
-                    const double hi_q_w = smoothstep((q_pa - 5'000.0) / 7'000.0);
-                    const double body_lim_deg = 6.5 - 4.0 * hi_q_w;
-                    const double corridor_half_deg = 13.0 - 2.6 * hi_q_w;
+                    const bool v82_rtls_fj =
+                        gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_);
+                    const double hi_q_w =
+                        v82_rtls_fj ? smoothstep((q_pa - 7'500.0) / 6'500.0)
+                                    : smoothstep((q_pa - 5'000.0) / 7'000.0);
+                    const double body_lim_deg =
+                        v82_rtls_fj ? (9.5 - 5.5 * hi_q_w) : (6.5 - 4.0 * hi_q_w);
+                    const double corridor_half_deg =
+                        v82_rtls_fj ? (15.0 - 3.6 * hi_q_w) : (13.0 - 2.6 * hi_q_w);
                     for (std::size_t j = 0; j < 4; ++j) {
                         if (fdir.fin_jammed[j]) {
                             const double d_jam_deg = rad2deg(fdir.fin_jam_angles_rad[j]);
@@ -2235,7 +2241,8 @@ public:
                             raw_a_xy[ax_j] = clamp_val(raw_a_xy[ax_j], lo_c, hi_c);
                         }
                     }
-                    const double fj_cap = 7.0 - 4.0 * hi_q_w;
+                    const double fj_cap =
+                        v82_rtls_fj ? (10.0 - 5.5 * hi_q_w) : (7.0 - 4.0 * hi_q_w);
                     const double a_fj_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
                     if (a_fj_nrm > fj_cap && a_fj_nrm > 1e-9) {
                         raw_a_xy[0] *= fj_cap / a_fj_nrm;
@@ -2255,8 +2262,13 @@ public:
                 glide_alpha_xy_deg_[0] += a_gl * (raw_a_xy[0] - glide_alpha_xy_deg_[0]);
                 glide_alpha_xy_deg_[1] += a_gl * (raw_a_xy[1] - glide_alpha_xy_deg_[1]);
                 if (has_fj_gl && vehicle.use_v50_full_thermo_tvc && q_pa >= 400.0) {
-                    const double hi_q_fj_c = smoothstep((q_pa - 5'000.0) / 7'000.0);
-                    const double fj_snap_cap = 7.0 - 4.0 * hi_q_fj_c;
+                    const bool v82_rtls_fj_c =
+                        gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_);
+                    const double hi_q_fj_c =
+                        v82_rtls_fj_c ? smoothstep((q_pa - 7'500.0) / 6'500.0)
+                                      : smoothstep((q_pa - 5'000.0) / 7'000.0);
+                    const double fj_snap_cap =
+                        v82_rtls_fj_c ? (10.0 - 5.5 * hi_q_fj_c) : (7.0 - 4.0 * hi_q_fj_c);
                     const double g_nrm =
                         std::hypot(glide_alpha_xy_deg_[0], glide_alpha_xy_deg_[1]);
                     if (g_nrm > fj_snap_cap && g_nrm > 1e-9) {
