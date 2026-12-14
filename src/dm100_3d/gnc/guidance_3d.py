@@ -7494,14 +7494,6 @@ class RtlsController3D:
                 )
                 non_east_eb = abs(self.gnc_v2.launch_azimuth_deg - 90.0) > 1.0
                 az_eb = radians(self.gnc_v2.launch_azimuth_deg)
-                eb_fault_active = self.fdir is not None and (
-                    any(self.fdir.engine_failed) or any(self.fdir.fin_jammed)
-                )
-                rtls_eb_off = (
-                    260.0
-                    if (self.gnc_v2.use_v82_zerohover_glide and (not eb_fault_active))
-                    else -150.0
-                )
                 if self._asds_mode_active:
                     asds_eb_bias = 165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0
                     err_xy = np.array(
@@ -7513,14 +7505,12 @@ class RtlsController3D:
                 elif non_east_eb:
                     err_xy = np.array(
                         [
-                            self.cached_iip_xy_m[0] - rtls_eb_off * sin(az_eb),
-                            self.cached_iip_xy_m[1] - rtls_eb_off * cos(az_eb),
+                            self.cached_iip_xy_m[0] + 150.0 * sin(az_eb),
+                            self.cached_iip_xy_m[1] + 150.0 * cos(az_eb),
                         ]
                     )
                 else:
-                    err_xy = np.array(
-                        [self.cached_iip_xy_m[0] - rtls_eb_off, self.cached_iip_xy_m[1]]
-                    )
+                    err_xy = np.array([self.cached_iip_xy_m[0] + 150.0, self.cached_iip_xy_m[1]])
                 if m_mode == "DOWNRANGE_SPLASHDOWN_ABORT":
                     raw_st = np.zeros(2, dtype=np.float64)
                     tau_eb_st = 0.70
@@ -8122,6 +8112,23 @@ class RtlsController3D:
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
                     glide_target_xy[0] -= 260.0 * w_sm_asds * sin(az_sm)
                     glide_target_xy[1] -= 260.0 * w_sm_asds * cos(az_sm)
+                elif (
+                    self.gnc_v2.use_v82_zerohover_glide
+                    and (not self._asds_mode_active)
+                    and (not has_fj_gl)
+                    and (not has_eo_gl)
+                    and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
+                ):
+                    w_fc_sm = self.forecast_wind.at(150.0, est.time_s)
+                    w_fc_sm_spd = hypot(float(w_fc_sm[0]), float(w_fc_sm[1]))
+                    w_sm_rtls = (
+                        _smoothstep((h - 5_200.0) / 1_400.0)
+                        * (1.0 - _smoothstep((iip_err_pre_v82 - 360.0) / 140.0))
+                        * (1.0 - _smoothstep((w_fc_sm_spd - 2.5) / 2.5))
+                    )
+                    az_sm = radians(self.gnc_v2.launch_azimuth_deg)
+                    glide_target_xy[0] += 340.0 * w_sm_rtls * sin(az_sm)
+                    glide_target_xy[1] += 340.0 * w_sm_rtls * cos(az_sm)
                 w_wl_gl = (
                     1.0 - _smoothstep((est.pos_enu_m[2] - 12_000.0) / 4_000.0)
                     if self.gnc_v2.use_v65_smooth_gnc
