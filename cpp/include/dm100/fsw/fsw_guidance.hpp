@@ -3776,7 +3776,7 @@ private:
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
             const double h_sh_nom = asds_mode_active_ ? 600.0 : 540.0;
             h_shape = (1.0 - wd) * h_sh_nom + wd * 660.0;
-            ign_margin = (asds_mode_active_ ? 82.0 : 80.0) + (asds_mode_active_ ? 25.0 : 30.0) * wd;
+            ign_margin = (asds_mode_active_ ? 95.0 : 80.0) + (asds_mode_active_ ? 24.0 : 30.0) * wd;
             v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
             const double v_sw_nom = asds_mode_active_ ? 82.0 : 80.0;
             v_sw = std::min(s.landing_v_switch_m_s, std::max(v_sw_nom, 0.92 * v_top));
@@ -4884,9 +4884,13 @@ private:
             a_max_1_net - 2.0,
             std::max(a_lo_safe + 2.0, a_min_1_chk + 0.58 * (a_max_1_net - a_min_1_chk))
         );
+        const double el_lb_td =
+            has_landing_started ? std::max(0.0, est.time_s - landing_started_s) : 0.0;
         const double v_td =
             gnc_v2.use_v82_zerohover_glide
-                ? (asds_mode_active_ ? 0.50 : 0.48)
+                ? (asds_mode_active_
+                       ? (0.50 + 0.22 * smoothstep((el_lb_td - 29.0) / 3.0))
+                       : 0.48)
                 : (asds_mode_active_
                        ? (vehicle.use_v50_full_thermo_tvc
                               ? (hc_rescue_latched_
@@ -5702,7 +5706,7 @@ private:
                                 w_wind_asds,
                             });
                             const double k_nom_asds =
-                                1.12 + 0.20 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0);
+                                1.14 + 0.21 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0);
                             const double pos_sc_v82 =
                                 std::max(sync_sc, smoothstep((h_vref - 14.0) / 22.0));
                             constexpr std::array<double, 9> kOffsetsV82 = {
@@ -6754,8 +6758,11 @@ private:
             });
             const double mpc_tilt_span_deg =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (11.0 + (asds_mode_active_ ? 3.2 : 2.5) *
-                                  smoothstep((r_err_mpc - 55.0) / 65.0))
+                    ? (11.0 +
+                       (asds_mode_active_
+                            ? (3.2 + 3.5 * smoothstep((r_err_mpc - 105.0) / 35.0))
+                            : 2.5) *
+                           smoothstep((r_err_mpc - 55.0) / 65.0))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
                            : 9.5);

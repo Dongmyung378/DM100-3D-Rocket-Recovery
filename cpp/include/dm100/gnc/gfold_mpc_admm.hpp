@@ -177,8 +177,8 @@ public:
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)
-                : ((use_probes ? 1.12 : 1.14) +
-                   (use_probes ? (0.20 * w_far_asds)
+                : (1.14 +
+                   (use_probes ? (0.21 * w_far_asds)
                                : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
@@ -675,7 +675,7 @@ private:
             base_max_tilt_deg +
             (cfg.use_v82_mode
                  ? ((req.moving_deck
-                         ? (3.2 + 2.0 * smoothstep((r_xy_0 - 115.0) / 40.0))
+                         ? (3.2 + 3.5 * smoothstep((r_xy_0 - 105.0) / 35.0))
                          : 2.5) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 65.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
@@ -753,7 +753,9 @@ private:
         const double a_wind_cone =
             std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
         const double w_need_wind_pad =
-            std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
+            req.moving_deck
+                ? smoothstep((v_xy_0 - 3.8) / 1.8)
+                : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
                 ? (clamp_val(
