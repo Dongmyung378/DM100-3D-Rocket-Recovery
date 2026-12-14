@@ -929,7 +929,7 @@ class OnlineGfoldMpcAdmm3D:
             if z_target_m > 1.0
             else (
                 1.14
-                + (0.22 if use_probes else 0.20)
+                + (0.22 if use_probes else 0.06)
                 * w_far_asds
                 * _smoothstep((dz - 28.0) / 32.0)
             )
