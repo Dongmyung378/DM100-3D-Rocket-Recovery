@@ -2128,12 +2128,14 @@ public:
                 Vec2 glide_target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{0.0, 0.0};
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
                     (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
-                    // Falcon 9 ASDS safe-miss water-offset: aim 240 m uprange of barge above
-                    // 5.2 km, then pull a clean ~9-11 deg subsonic lifting-body glide to deck.
-                    const double w_sm_asds = smoothstep((h - 5'200.0) / 1'400.0);
+                    // Falcon 9 ASDS safe-miss water-offset: aim 260 m uprange of barge above
+                    // 5.8 km on centered approaches, then pull ~8.5-10 deg subsonic glide.
+                    const double w_sm_asds =
+                        smoothstep((h - 5'800.0) / 1'400.0) *
+                        (1.0 - smoothstep((iip_err_pre_v82 - 180.0) / 180.0));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
-                    glide_target_xy[0] -= 240.0 * w_sm_asds * std::sin(az_sm);
-                    glide_target_xy[1] -= 240.0 * w_sm_asds * std::cos(az_sm);
+                    glide_target_xy[0] -= 260.0 * w_sm_asds * std::sin(az_sm);
+                    glide_target_xy[1] -= 260.0 * w_sm_asds * std::cos(az_sm);
                 }
                 const double w_wl_gl =
                     gnc_v2.use_v65_smooth_gnc
@@ -6089,9 +6091,14 @@ private:
                             : 1.5;
                     const double h_vin_sp = gnc_v2.use_v82_zerohover_glide ? 2.8 : 2.5;
                     if (r_xy > 0.35 && h_vref > h_vin_lo) {
-                        const double v_in_cap =
+                        double v_in_cap =
                             std::min({0.50 * r_xy, 0.35 + 0.25 * std::max(t_rem - 1.0, 0.0), 1.40}) *
                             smoothstep((h_vref - h_vin_lo) / h_vin_sp);
+                        if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) {
+                            v_in_cap = std::min(
+                                v_in_cap, 0.38 + 0.85 * smoothstep((h_vref - 3.6) / 3.0)
+                            );
+                        }
                         v_err_v5 = {
                             v_xy[0] - (-p_xy[0] / r_xy) * v_in_cap,
                             v_xy[1] - (-p_xy[1] / r_xy) * v_in_cap,
@@ -6282,8 +6289,8 @@ private:
                             0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24) +
                             (gnc_v2.use_v82_zerohover_glide
                                  ? (1.50 * smoothstep((h_vref - 1.6) / 2.6) + 2.00 * w_hi_ov_asds +
-                                    0.55 * smoothstep((v_xy_mag_now - 0.40) / 0.22) *
-                                        smoothstep((h_vref - 1.00) / 1.30))
+                                    0.45 * smoothstep((v_xy_mag_now - 0.42) / 0.22) *
+                                        smoothstep((h_vref - 1.10) / 1.30))
                                  : 0.0)
                         );
                         if (rel_nrm > rel_cap && rel_nrm > 1e-12) {

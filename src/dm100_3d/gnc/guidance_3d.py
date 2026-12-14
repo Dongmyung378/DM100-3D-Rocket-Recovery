@@ -4756,6 +4756,10 @@ class RtlsController3D:
                             0.35 + 0.25 * max(t_rem - 1.0, 0.0),
                             1.40,
                         ) * _smoothstep((h_vref - h_vin_lo) / h_vin_sp)
+                        if self.gnc_v2.use_v82_zerohover_glide and (not self._asds_mode_active):
+                            v_in_cap = min(
+                                v_in_cap, 0.38 + 0.85 * _smoothstep((h_vref - 3.6) / 3.0)
+                            )
                         v_err_v5 = v_xy - (-p_xy / r_xy) * v_in_cap
                     if self.gnc_v2.use_v82_zerohover_glide:
                         wt_fl_ld_r = 0.68 + 0.24 * max(
@@ -4969,9 +4973,9 @@ class RtlsController3D:
                             + (
                                 1.50 * _smoothstep((h_vref - 1.6) / 2.6)
                                 + 2.00 * w_hi_ov_asds
-                                + 0.55
-                                * _smoothstep((v_xy_mag_now - 0.40) / 0.22)
-                                * _smoothstep((h_vref - 1.00) / 1.30)
+                                + 0.45
+                                * _smoothstep((v_xy_mag_now - 0.42) / 0.22)
+                                * _smoothstep((h_vref - 1.10) / 1.30)
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 0.0
                             )
@@ -8032,10 +8036,12 @@ class RtlsController3D:
                     and (not has_eo_gl)
                     and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                 ):
-                    w_sm_asds = _smoothstep((h - 5_200.0) / 1_400.0)
+                    w_sm_asds = _smoothstep((h - 5_800.0) / 1_400.0) * (
+                        1.0 - _smoothstep((iip_err_pre_v82 - 180.0) / 180.0)
+                    )
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
-                    glide_target_xy[0] -= 240.0 * w_sm_asds * sin(az_sm)
-                    glide_target_xy[1] -= 240.0 * w_sm_asds * cos(az_sm)
+                    glide_target_xy[0] -= 260.0 * w_sm_asds * sin(az_sm)
+                    glide_target_xy[1] -= 260.0 * w_sm_asds * cos(az_sm)
                 w_wl_gl = (
                     1.0 - _smoothstep((est.pos_enu_m[2] - 12_000.0) / 4_000.0)
                     if self.gnc_v2.use_v65_smooth_gnc
