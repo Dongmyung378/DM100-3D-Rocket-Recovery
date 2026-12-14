@@ -1771,10 +1771,16 @@ public:
                     (asds_mode_active_ || m_mode == abi::MissionModeId::DownrangeSplashdownAbort) &&
                     q_pa > 12'000.0) {
                     const double eb_q_v82 = smoothstep((q_pa - 12'000.0) / 7'000.0);
-                    opts.accel_limit_deg_s2 =
-                        std::min(opts.accel_limit_deg_s2, 1.28 - 0.62 * eb_q_v82);
-                    opts.accel_guard_deg_s2 =
-                        std::min(opts.accel_guard_deg_s2, 1.60 - 0.72 * eb_q_v82);
+                    const bool is_abort_eb =
+                        (m_mode == abi::MissionModeId::DownrangeSplashdownAbort);
+                    opts.accel_limit_deg_s2 = std::min(
+                        opts.accel_limit_deg_s2,
+                        (is_abort_eb ? 1.08 : 1.28) - 0.62 * eb_q_v82
+                    );
+                    opts.accel_guard_deg_s2 = std::min(
+                        opts.accel_guard_deg_s2,
+                        (is_abort_eb ? 1.38 : 1.60) - 0.72 * eb_q_v82
+                    );
                 }
                 opts.use_xy_torque_bias = (eb_el > 1.2);
                 opts.has_engine_mask_7 = has_eb_mask;
@@ -7472,7 +7478,7 @@ private:
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (asds_mode_active_ ? 0.14 : 0.12)
+                        ? (asds_mode_active_ ? 0.14 : 0.17)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);
