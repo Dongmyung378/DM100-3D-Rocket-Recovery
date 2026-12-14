@@ -963,8 +963,7 @@ private:
                            ? std::max(tau_xy, 0.085)
                            : (is_land_lowq_dob ? std::max(tau_xy, 0.095)
                                                : std::max(tau_xy, 0.16)));
-            const double tau_z_m =
-                is_vac_coast_dob ? 0.10 : ((v82_rtls_dob && is_block2_ign_dob) ? 0.11 : 0.22);
+            const double tau_z_m = is_vac_coast_dob ? 0.10 : 0.22;
             const Vec3 tau_obs{tau_xy_m, tau_xy_m, tau_z_m};
             const Vec3 l_meas{i_vec[0] * om_b[0], i_vec[1] * om_b[1], i_vec[2] * om_b[2]};
             if (!has_mom_dob_) {

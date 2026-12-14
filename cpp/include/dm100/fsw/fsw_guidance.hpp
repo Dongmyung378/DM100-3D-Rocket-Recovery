@@ -3298,12 +3298,7 @@ private:
         if ((fdir_enabled && any_fj && fdir.has_fj_time &&
              (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
             opts.ign_roll_guard) {
-            if (opts.ign_roll_guard && (!any_fj) && gnc_v2.use_v82_zerohover_glide &&
-                (!asds_mode_active_) && opts.allow_fin && q_pa > 4'000.0) {
-                tb[2] *= 0.85;
-            } else {
-                tb[2] = 0.0;
-            }
+            tb[2] = 0.0;
         }
         if (fdir_enabled && any_eo && fdir.has_eo_time &&
             (est.time_s - fdir.engine_out_detected_time_s) <= 0.40) {
