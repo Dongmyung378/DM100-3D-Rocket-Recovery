@@ -7440,9 +7440,10 @@ private:
                 }
             } else if (gnc_v2.use_structural_filter) {
                 const double v_rtls_vb_pre = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-                const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.28) / 0.10);
-                const double h0_rtls_rl = 1.55 - 0.63 * w_hi_vh_rl;
-                const double sp_rtls_rl = 4.00 - 0.40 * w_hi_vh_rl;
+                const double w_hi_vh_rl = smoothstep((v_rtls_vb_pre - 0.22) / 0.14);
+                const double h0_tgo_rl = clamp_val(1.90 * vz_down, 0.90, 1.90);
+                const double h0_rtls_rl = h0_tgo_rl - (h0_tgo_rl - 0.85) * w_hi_vh_rl;
+                const double sp_rtls_rl = 3.60 + 0.40 * (1.0 - w_hi_vh_rl);
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
                         ? (0.06 + 5.94 * smoothstep((h_vref - h0_rtls_rl) / sp_rtls_rl))
