@@ -304,7 +304,7 @@ public:
                         double u_cmd_j = u_sol[j];
                         if (el_j <= 0.90 && std::abs(df_lead) > deg2rad(0.10)) {
                             const double lead_taper = clamp_val((0.90 - el_j) / 0.22, 0.0, 1.0);
-                            const double lead_k = (vehicle.per_fin_area_m2 > 1.05) ? 0.85 : 1.20;
+                            const double lead_k = (vehicle.fin_per_area_m2 > 1.05) ? 0.85 : 1.20;
                             const double lead_gain = 1.0 + lead_k * lead_taper;
                             u_cmd_j = clamp_val(cur_j + lead_gain * df_lead, lo_j, hi_j);
                             fin_cmd[j] = u_cmd_j;
@@ -729,7 +729,7 @@ public:
                 vehicle.use_v50_full_thermo_tvc
                     ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
                     : vehicle.rcs_roll_torque_limit_nm;
-            if (has_jam && vehicle.per_fin_area_m2 > 1.05 && inp.has_fin_jam_elapsed &&
+            if (has_jam && vehicle.fin_per_area_m2 > 1.05 && inp.has_fin_jam_elapsed &&
                 inp.fin_jam_elapsed_s < 0.30) {
                 eff_rcs_z = std::min(eff_rcs_z, 7'500.0);
             }
