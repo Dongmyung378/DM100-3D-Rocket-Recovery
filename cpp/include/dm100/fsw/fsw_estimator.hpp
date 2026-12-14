@@ -893,7 +893,6 @@ private:
         double tau_xy = 0.0, tau_z = 0.0;
         bool is_glide_dob = false;
         bool is_eb_idle_dob = false;
-        bool is_block2_ign_dob = false;
         bool is_land_lowq_dob = false;
         bool is_vac_coast_dob = false;
         Vec3 bounds{};
@@ -913,7 +912,6 @@ private:
             const bool block2_ign_dob =
                 gnc_v2.use_block2_margin_hardening && (!pkt.upper_attached) &&
                 (pkt.engine_throttle >= 0.01) && (ft.dynamic_pressure_pa > 3'500.0);
-            is_block2_ign_dob = block2_ign_dob;
             const bool land_low_q_dob =
                 gnc_v2.use_v70_ground_vortex_ff && (!pkt.upper_attached) &&
                 (pkt.engine_throttle >= 0.01) && (p[2] < 3'500.0) &&
