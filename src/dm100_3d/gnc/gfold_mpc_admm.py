@@ -338,13 +338,20 @@ class OnlineGfoldMpcAdmm3D:
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
-        r_trk_rtls = hypot(
-            float(p0_rel[0]) + 1.75 * float(v0[0]),
-            float(p0_rel[1]) + 1.75 * float(v0[1]),
+        r_trk_rtls = max(
+            hypot(
+                float(p0_rel[0]) + 1.75 * float(v0[0]),
+                float(p0_rel[1]) + 1.75 * float(v0[1]),
+            ),
+            1.75 * v_xy_0,
         )
         u_rtls_trk = (
-            _smoothstep((r_trk_rtls - 3.20) / 1.80)
-            * _smoothstep((alt_rel - 11.0) / 10.0)
+            _smoothstep((r_trk_rtls - 3.20) / 1.80) * _smoothstep((alt_rel - 11.0) / 10.0)
+            if (self.cfg.use_v82_mode and (not moving_deck))
+            else 0.0
+        )
+        u_v_emg_rtls = (
+            _smoothstep((v_xy_0 - 2.2) / 1.5) * _smoothstep((alt_rel - 11.0) / 10.0) * w_lo_v82
             if (self.cfg.use_v82_mode and (not moving_deck))
             else 0.0
         )
@@ -352,7 +359,7 @@ class OnlineGfoldMpcAdmm3D:
             (
                 (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi + 4.5 * u_v_emg_asds)
                 if moving_deck
-                else (final_tilt_eff + 5.2 * u_rtls_trk)
+                else (final_tilt_eff + 5.2 * u_rtls_trk + 3.5 * u_v_emg_rtls)
             )
             if self.cfg.use_v82_mode
             else final_tilt_eff

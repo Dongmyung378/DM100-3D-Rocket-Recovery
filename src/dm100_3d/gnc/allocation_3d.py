@@ -526,11 +526,18 @@ class PriorityControlAllocator3D:
             if not inp.use_v65_allocator:
                 fin_tau = tau0 + b_mat[:, 0:4] @ np.asarray(fin_cmd, dtype=np.float64)
             fin_tau_for_rcs = fin_tau.copy()
-            if inp.allow_fin_allocation and inp.nominal_fin_deflection_rad is not None:
-                # Account for 1st-order fin actuator lag (tau=0.08 s) on the low-inertia roll axis
-                # using noise-free causal commanded-fin state so zero-lag RCS seamlessly fills fast
-                # roll transients (roll pulses / slosh-CG spikes) with zero steady-state RCS use
-                # and zero fin-resolver noise injection.
+            if inp.nominal_fin_deflection_rad is not None and (
+                inp.allow_fin_allocation
+                or (
+                    inp.use_v65_allocator
+                    and inp.fin_ref_deflection_rad is not None
+                    and inp.fin_ref_torque_body_nm is not None
+                    and inp.dynamic_pressure_pa > 2_000.0
+                )
+            ):
+                # Account for 1st-order fin actuator lag on the low-inertia roll axis during
+                # active fin control, and on all 3 axes during high-q fin feather handoff so
+                # RCS never double-fires on top of still-unfeathered physical fins.
                 f_rate = radians(fins.deflection_rate_deg_s)
                 f_tau_act = fins.actuator_time_constant_s
                 alpha_mid = 1.0 - exp(-0.5 * inp.control_dt_s / f_tau_act)
@@ -546,9 +553,15 @@ class PriorityControlAllocator3D:
                     and inp.fin_ref_torque_body_nm is not None
                 ):
                     du_mid = u_mid - np.asarray(inp.fin_ref_deflection_rad, dtype=np.float64)
-                    fin_tau_for_rcs[2] = float(
-                        inp.fin_ref_torque_body_nm[2] + b_mat[2, 0:4] @ du_mid
-                    )
+                    if not inp.allow_fin_allocation:
+                        fin_tau_for_rcs = (
+                            np.asarray(inp.fin_ref_torque_body_nm, dtype=np.float64)
+                            + b_mat[:, 0:4] @ du_mid
+                        )
+                    else:
+                        fin_tau_for_rcs[2] = float(
+                            inp.fin_ref_torque_body_nm[2] + b_mat[2, 0:4] @ du_mid
+                        )
                 else:
                     fin_tau_for_rcs[2] = float(tau0[2] + b_mat[2, 0:4] @ u_mid)
 

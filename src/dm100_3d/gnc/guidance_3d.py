@@ -1200,7 +1200,7 @@ class RtlsController3D:
         )
         if self._asds_mode_active:
             asds_bb_bias = (
-                -550.0
+                -680.0
                 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active))
                 else (165.0 if self.vehicle.use_v50_full_thermo_tvc else 0.0)
             )
@@ -4571,7 +4571,7 @@ class RtlsController3D:
                             if self.gnc_v2.use_v82_zerohover_glide:
                                 wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
                                 tau_ps_ld = (
-                                    0.78
+                                    (0.78 + 0.40 * _smoothstep((h_vref - 3.5) / 3.5))
                                     * _smoothstep((h_vref - 0.50) / 1.35)
                                     * (1.0 - _smoothstep((r_xy - 0.85) / 0.45))
                                 )
@@ -4653,7 +4653,9 @@ class RtlsController3D:
                         (
                             _smoothstep((h_vref - 2.6) / 3.2)
                             if self._asds_mode_active
-                            else _smoothstep((h_vref - 2.8) / 3.2)
+                            else _smoothstep(
+                                (h_vref - (3.8 - 1.0 * _smoothstep((r_xy - 1.4) / 1.2))) / 3.4
+                            )
                         )
                         if self.gnc_v2.use_v82_zerohover_glide
                         else (
@@ -4667,7 +4669,7 @@ class RtlsController3D:
                         )
                     )
                     r_vb_thr = (
-                        (0.55 if self._asds_mode_active else 0.85)
+                        (0.55 if self._asds_mode_active else 1.15)
                         if self.gnc_v2.use_v82_zerohover_glide
                         else (
                             1.5
@@ -4766,7 +4768,11 @@ class RtlsController3D:
                             else max(wt_fl_ld_r, _smoothstep((h_vref - 6.8) / 8.5))
                         )
                         tau_vb_lead = (
-                            (1.05 if self._asds_mode_active else 1.02)
+                            (
+                                (1.05 + 0.45 * _smoothstep((h_vref - 3.5) / 3.5))
+                                if self._asds_mode_active
+                                else 1.02
+                            )
                             * _smoothstep((h_vref - 0.50) / 1.35)
                             * (1.0 - 0.40 * _smoothstep((r_xy - 1.65) / 0.60))
                         )
@@ -4801,7 +4807,7 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            (4.45 + 3.30 * w_v_hi)
+                            (4.25 + 3.05 * w_v_hi)
                             if self.gnc_v2.use_v82_zerohover_glide
                             else (2.25 + 1.75 * w_v_hi)
                         )
@@ -4819,7 +4825,7 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active
                         else (
-                            (3.05 + 2.55 * w_v_hi)
+                            (2.85 + 2.35 * w_v_hi)
                             if self.gnc_v2.use_v82_zerohover_glide
                             else (1.45 + 1.00 * w_v_hi)
                         )
@@ -4956,7 +4962,11 @@ class RtlsController3D:
                             + 0.85 * _smoothstep((h_vref - 4.5) / 5.0)
                             + 0.95 * _smoothstep((v_xy_mag_now - 0.18) / 0.24)
                             + (
-                                1.50 * _smoothstep((h_vref - 1.6) / 2.6) + 2.00 * w_hi_ov_asds
+                                1.50 * _smoothstep((h_vref - 1.6) / 2.6)
+                                + 2.00 * w_hi_ov_asds
+                                + 0.45
+                                * _smoothstep((v_xy_mag_now - 0.42) / 0.22)
+                                * _smoothstep((h_vref - 1.10) / 1.30)
                                 if self.gnc_v2.use_v82_zerohover_glide
                                 else 0.0
                             )
@@ -7862,7 +7872,15 @@ class RtlsController3D:
                             + 4.0 * w_sub_hi_v82
                             + 14.0 * w_div_v82
                             + 22.0 * w_big_div_v82
+                            + 12.0
+                            * _smoothstep((8_500.0 - q_pa) / 1_200.0)
+                            * _smoothstep((5_800.0 - h) / 1_200.0)
+                            * (1.0 - w_sup)
+                            * r_safe_v82
                             - 20.0 * _smoothstep((q_pa - 10_600.0) / 2_200.0)
+                            - 22.0
+                            * _smoothstep((h - 6_000.0) / 1_200.0)
+                            * _smoothstep((q_pa - 9_600.0) / 1_400.0)
                             - 24.0 * w_sup
                         )
                         if self._asds_mode_active
@@ -8326,10 +8344,10 @@ class RtlsController3D:
                         )
                     )
                     lo_h_sh_v82 = (
-                        0.42
+                        0.44
                         * roll_ok_v82
-                        * _smoothstep((7_200.0 - h) / 1_000.0)
-                        * _smoothstep((q_pa - 9_000.0) / 1_600.0)
+                        * _smoothstep((7_600.0 - h) / 1_000.0)
+                        * _smoothstep((q_pa - 8_800.0) / 1_500.0)
                         if self._asds_mode_active
                         else 0.0
                     )

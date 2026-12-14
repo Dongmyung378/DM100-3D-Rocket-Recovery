@@ -729,20 +729,25 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 1.8) / 1.4) * smoothstep((alt_rel - 8.0) / 6.0) * w_lo_v82)
                 : 0.0;
-        const double r_trk_rtls = std::hypot(
-            p0_rel[0] + 1.75 * v0[0], p0_rel[1] + 1.75 * v0[1]
+        const double r_trk_rtls = std::max(
+            std::hypot(p0_rel[0] + 1.75 * v0[0], p0_rel[1] + 1.75 * v0[1]),
+            1.75 * v_xy_0
         );
         const double u_rtls_trk =
             (cfg.use_v82_mode && (!req.moving_deck))
                 ? (smoothstep((r_trk_rtls - 3.20) / 1.80) *
                    smoothstep((alt_rel - 11.0) / 10.0))
                 : 0.0;
+        const double u_v_emg_rtls =
+            (cfg.use_v82_mode && (!req.moving_deck))
+                ? (smoothstep((v_xy_0 - 2.2) / 1.5) * smoothstep((alt_rel - 11.0) / 10.0) * w_lo_v82)
+                : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
                           4.5 * u_v_emg_asds)
-                       : (final_tilt_eff + 5.2 * u_rtls_trk))
+                       : (final_tilt_eff + 5.2 * u_rtls_trk + 3.5 * u_v_emg_rtls))
                 : final_tilt_eff;
         const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
         const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);
