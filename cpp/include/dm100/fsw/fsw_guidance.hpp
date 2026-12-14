@@ -2407,7 +2407,7 @@ public:
                          0.30 * smoothstep((q_pa - 10'500.0) / 3'500.0));
                     const double lo_h_sh_v82 =
                         asds_mode_active_
-                            ? (0.50 * roll_ok_v82 * smoothstep((7'600.0 - h) / 1'000.0) *
+                            ? (0.54 * roll_ok_v82 * smoothstep((7'600.0 - h) / 1'000.0) *
                                smoothstep((q_pa - 8'800.0) / 1'500.0))
                             : 0.0;
                     gl_acc_lim =
@@ -6114,26 +6114,14 @@ private:
                                        smoothstep((v_xy_mag_now - 0.18) / 0.25),
                                        smoothstep((r_xy - 0.85) / 0.65)
                                    );
-                        const double v_dot_wt_ld =
-                            v_xy[0] * vb_wind_trim_xy_[0] + v_xy[1] * vb_wind_trim_xy_[1];
-                        const double w_wt_over_ld =
-                            (!asds_mode_active_)
-                                ? (smoothstep((v_dot_wt_ld - 0.005) / 0.015) *
-                                   smoothstep((v_xy_mag_now - 0.34) / 0.18))
-                                : 0.0;
                         const double wt_lead_taper =
                             asds_mode_active_
                                 ? std::max(0.92, smoothstep((h_vref - 12.0) / 10.0))
-                                : (std::max(wt_fl_ld_r, smoothstep((h_vref - 6.8) / 8.5)) *
-                                   (1.0 - 0.70 * w_wt_over_ld));
-                        const double rtls_lead_sc =
-                            (!asds_mode_active_)
-                                ? (1.0 - 0.55 * smoothstep((v_xy_mag_now - 0.40) / 0.25))
-                                : 1.0;
+                                : std::max(wt_fl_ld_r, smoothstep((h_vref - 6.8) / 8.5));
                         const double tau_vb_lead =
                             (asds_mode_active_
                                  ? (1.05 + 0.45 * smoothstep((h_vref - 3.5) / 3.5))
-                                 : (1.02 * rtls_lead_sc)) *
+                                 : 1.02) *
                             smoothstep((h_vref - 0.50) / 1.35) *
                             (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60));
                         v_err_v5[0] +=
@@ -6204,14 +6192,6 @@ private:
                                               smoothstep((r_xy - 0.85) / 0.65)
                                           ));
                         wt_taper = std::max(wt_floor, wt_taper);
-                        if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) {
-                            const double v_dot_wt_r =
-                                v_xy[0] * vb_wind_trim_xy_[0] + v_xy[1] * vb_wind_trim_xy_[1];
-                            const double w_wt_over_r =
-                                smoothstep((v_dot_wt_r - 0.005) / 0.015) *
-                                smoothstep((v_xy_mag_now - 0.34) / 0.18);
-                            wt_taper *= (1.0 - 0.70 * w_wt_over_r);
-                        }
                     }
                     const double arm_cp = vehicle.pressure_center_descent_m - vehicle.gear_foot_station_m;
                     const double k_rot = std::max(
@@ -7083,11 +7063,11 @@ private:
             est.engine_throttle < (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185)) {
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 3.85 : 4.10)
+                    ? (asds_mode_active_ ? 3.30 : 4.10)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.31 : 0.35)
+                    ? (asds_mode_active_ ? 0.24 : 0.35)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double kick_thr =
                 std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));
@@ -7178,7 +7158,7 @@ private:
                         0.16 * smoothstep((v_rtls_vb - 0.22) / 0.18) *
                         smoothstep((h_vref - 0.35) / 0.50);
                     double ww_rtls_boost = 0.0;
-                    if (h_vref > 0.65) {
+                    if (h_vref > 0.35) {
                         const double wt_fl_rec_r =
                             0.68 +
                             0.24 * std::max(
@@ -7190,6 +7170,7 @@ private:
                         const double ax_rec_r = a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_rec_r);
                         const double ay_rec_r = a_t_sm * (tilt_y - vb_wind_trim_xy_[1] * wt_rec_r);
                         const double v_dot_a_r = v_rel_xy[0] * ax_rec_r + v_rel_xy[1] * ay_rec_r;
+                        const double v_dot_t_r = v_rel_xy[0] * tilt_x + v_rel_xy[1] * tilt_y;
                         ww_rtls_boost =
                             1.10 * smoothstep((v_dot_a_r - 0.04) / 0.14) *
                             smoothstep((v_rtls_vb - 0.25) / 0.18) *
@@ -7199,7 +7180,10 @@ private:
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             0.50 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
                             smoothstep((h_vref - 0.55) / 0.50) *
-                            (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55));
+                            (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
+                            2.40 * smoothstep((v_dot_t_r - 0.008) / 0.014) *
+                            smoothstep((v_rtls_vb - 0.48) / 0.18) *
+                            smoothstep((h_vref - 0.35) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                 }
@@ -7259,7 +7243,7 @@ private:
                                : (1.0 - smoothstep((el_lb - 0.18) / 0.27)));
                 const double ig_q_base =
                     gnc_v2.use_v82_zerohover_glide
-                        ? 0.25
+                        ? (asds_mode_active_ ? 0.12 : 0.25)
                         : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.55);
                 const double ig_q_cap = ig_q_base + (1.0 - q_ig_w * t_ig_w) * (2.80 - ig_q_base);
                 land_acc_lim = std::min(land_acc_lim, ig_q_cap);
