@@ -1227,7 +1227,7 @@ class RtlsController3D:
             )
         else:
             rtls_bb_off = (
-                560.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
+                520.0 if (self.gnc_v2.use_v82_zerohover_glide and (not bb_fault_active)) else -150.0
             )
             if non_east_az:
                 target_xy = np.array(
@@ -8120,11 +8120,15 @@ class RtlsController3D:
                     and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                 ):
                     w_fc_sm = self.forecast_wind.at(150.0, est.time_s)
-                    w_fc_sm_spd = hypot(float(w_fc_sm[0]), float(w_fc_sm[1]))
+                    w_fc_hi = self.forecast_wind.at(10_000.0, est.time_s)
+                    w_fc_sm_max = max(
+                        hypot(float(w_fc_sm[0]), float(w_fc_sm[1])),
+                        hypot(float(w_fc_hi[0]), float(w_fc_hi[1])),
+                    )
                     w_sm_rtls = (
                         _smoothstep((h - 5_200.0) / 1_400.0)
                         * (1.0 - _smoothstep((iip_err_pre_v82 - 360.0) / 140.0))
-                        * (1.0 - _smoothstep((w_fc_sm_spd - 2.5) / 2.5))
+                        * (1.0 - _smoothstep((w_fc_sm_max - 0.5) / 0.7))
                     )
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
                     glide_target_xy[0] += 340.0 * w_sm_rtls * sin(az_sm)

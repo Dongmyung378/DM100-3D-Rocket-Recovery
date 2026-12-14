@@ -2173,14 +2173,18 @@ public:
                     glide_target_xy[1] -= 260.0 * w_sm_asds * std::cos(az_sm);
                 } else if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && (!has_fj_gl) &&
                            (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
-                    // Falcon 9 RTLS offshore safe-miss: aim 340 m offshore above 5.2 km on calm
+                    // Falcon 9 RTLS offshore safe-miss: aim 340 m offshore above 5.2 km on dead-calm
                     // centered approaches, then pull ~10-12 deg subsonic lifting-body glide to pad.
                     const Vec3 w_fc_sm = forecast_wind->at(150.0, est.time_s);
-                    const double w_fc_sm_spd = std::hypot(w_fc_sm[0], w_fc_sm[1]);
+                    const Vec3 w_fc_hi = forecast_wind->at(10'000.0, est.time_s);
+                    const double w_fc_sm_max = std::max(
+                        std::hypot(w_fc_sm[0], w_fc_sm[1]),
+                        std::hypot(w_fc_hi[0], w_fc_hi[1])
+                    );
                     const double w_sm_rtls =
                         smoothstep((h - 5'200.0) / 1'400.0) *
                         (1.0 - smoothstep((iip_err_pre_v82 - 360.0) / 140.0)) *
-                        (1.0 - smoothstep((w_fc_sm_spd - 2.5) / 2.5));
+                        (1.0 - smoothstep((w_fc_sm_max - 0.5) / 0.7));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
                     glide_target_xy[0] += 340.0 * w_sm_rtls * std::sin(az_sm);
                     glide_target_xy[1] += 340.0 * w_sm_rtls * std::cos(az_sm);
@@ -2897,7 +2901,7 @@ private:
                 ? -550.0
                 : (vehicle.use_v50_full_thermo_tvc ? 165.0 : 0.0);
         const double rtls_bb_off =
-            (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active)) ? 560.0 : -150.0;
+            (gnc_v2.use_v82_zerohover_glide && (!bb_fault_active)) ? 520.0 : -150.0;
         const Vec2 target_xy =
             asds_mode_active_
                 ? Vec2{
