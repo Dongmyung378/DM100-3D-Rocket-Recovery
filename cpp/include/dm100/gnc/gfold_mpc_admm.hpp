@@ -179,7 +179,7 @@ public:
                 ? (1.00 + 0.14 * w_hi_dz)
                 : (1.14 +
                    (use_probes ? (0.21 * w_far_asds)
-                               : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
+                               : (0.05 * w_far_asds + 0.04 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
@@ -780,7 +780,7 @@ private:
             std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
         const double a_tail_0 =
             ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
-        const double a_brk_eff = clamp_val(1.70 - 1.25 * a_tail_0, 0.80, 2.35);
+        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_0, 0.68, 2.35);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =

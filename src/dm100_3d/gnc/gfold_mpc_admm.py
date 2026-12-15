@@ -409,7 +409,7 @@ class OnlineGfoldMpcAdmm3D:
         a_tail_0 = ux_to_pad * float(a_aero_now_enu_m_s2[0]) + uy_to_pad * float(
             a_aero_now_enu_m_s2[1]
         )
-        a_brk_eff = _clamp(1.70 - 1.25 * a_tail_0, 0.80, 2.35)
+        a_brk_eff = _clamp(1.68 - 1.35 * a_tail_0, 0.68, 2.35)
         v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
         brk_ratio_0 = (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * max(r_xy_0, 5.0))
         w_v_early = (
@@ -1090,7 +1090,7 @@ class OnlineGfoldMpcAdmm3D:
                 + (
                     (0.21 * w_far_asds)
                     if use_probes
-                    else (0.06 * w_far_asds + 0.16 * w_wind_asds)
+                    else (0.05 * w_far_asds + 0.04 * w_wind_asds)
                 )
                 * _smoothstep((dz - 28.0) / 32.0)
             )

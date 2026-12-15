@@ -5546,7 +5546,7 @@ class RtlsController3D:
                             )
                             w_slingshot = (
                                 _smoothstep((v_dot_a_sl - 0.04) / 0.12)
-                                * (1.0 - _smoothstep((h_vref - 1.15) / 0.40))
+                                * (1.0 - _smoothstep((h_vref - 0.55) / 0.35))
                                 if self._asds_mode_active
                                 else 0.0
                             )
@@ -6191,9 +6191,20 @@ class RtlsController3D:
             )
             v_rel_vb_lat = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
             r_rel_vb_lat = hypot(float(p_rel_xy[0]), float(p_rel_xy[1]))
-            w_rcs_v82 = max(
-                _smoothstep((v_rel_vb_lat - 0.12) / 0.18),
-                _smoothstep((r_rel_vb_lat - 1.40) / 0.45),
+            om_err_deg_lat = (
+                degrees(hypot(float(om_w[0] - om_d_w[0]), float(om_w[1] - om_d_w[1])))
+                if self._asds_mode_active
+                else 0.0
+            )
+            w_cr_rcs_guard = 1.0 - _smoothstep((om_err_deg_lat - 0.30) / 0.16) * (
+                1.0 - _smoothstep((h_vref - 0.70) / 0.60)
+            )
+            w_rcs_v82 = (
+                max(
+                    _smoothstep((v_rel_vb_lat - 0.12) / 0.18),
+                    _smoothstep((r_rel_vb_lat - 1.40) / 0.45),
+                )
+                * w_cr_rcs_guard
             )
             rcs_xy_cap_v82 = (
                 55_000.0 + 38_000.0 * w_rcs_v82 * (1.0 - _smoothstep((h_vref - 3.2) / 1.8))
@@ -6214,6 +6225,8 @@ class RtlsController3D:
                     if self.gnc_v2.use_v70_ground_vortex_ff
                     else _smoothstep((v_rel_vb - 0.22) / 0.16)
                 )
+                if self.gnc_v2.use_v82_zerohover_glide:
+                    w_vh_keep = max(w_vh_keep, _smoothstep((r_rel_vb_lat - 1.45) / 0.45))
                 om_lat_start = 0.12 if self.vehicle.use_v43_hoverslam_sep else 0.20
                 om_lat_span = 0.22 if self.vehicle.use_v43_hoverslam_sep else 0.25
                 om_lat_cut = 0.65 if self.vehicle.use_v43_hoverslam_sep else 0.50
@@ -6245,6 +6258,7 @@ class RtlsController3D:
                             _smoothstep((om_err_deg - 0.28) / 0.16)
                             * (1.0 - _smoothstep((h_vref - 0.55) / 0.95))
                             * (1.0 - _smoothstep((v_rel_vb - 0.22) / 0.10))
+                            * (1.0 - _smoothstep((r_rel_vb_lat - 1.55) / 0.40))
                         )
                         lat_frac = min(lat_frac, 0.86 - 0.45 * w_cr_guard)
             elif self.vehicle.use_v50_full_thermo_tvc and (not self._asds_mode_active):
@@ -6437,9 +6451,7 @@ class RtlsController3D:
         elif self.gnc_v2.use_structural_filter and el_lb < 0.90:
             # Smoothly blend out of retrograde over 0.55 s so 3-engine divert step does not
             # stack on top of the 0.15 s atmospheric ignition nozzle side-load pulse!
-            b_ign_t0 = (
-                0.35 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active) else 0.20
-            )
+            b_ign_t0 = 0.35 if self.gnc_v2.use_v82_zerohover_glide else 0.20
             b_ign = _smoothstep((el_lb - b_ign_t0) / 0.55)
             d_u = dir_des / max(float(np.linalg.norm(dir_des)), 1e-9)
             q_des = pointing_dir_to_quat_wxyz((1.0 - b_ign) * d_ret_lb + b_ign * d_u)
@@ -6497,8 +6509,24 @@ class RtlsController3D:
                         dtx_wt = tilt_x - float(self._vb_wind_trim_xy[0]) * wt_rec_tp
                         dty_wt = tilt_y - float(self._vb_wind_trim_xy[1]) * wt_rec_tp
                         e_wt_rad = hypot(dtx_wt, dty_wt)
-                        ax_rec = a_t_sm * dtx_wt
-                        ay_rec = a_t_sm * dty_wt
+                        ax_rec = a_t_sm * tilt_x + max(
+                            -2.2,
+                            min(
+                                2.2,
+                                float(aero_f[0]) / mass
+                                + float(self._land_bxy_smooth[0])
+                                + float(a_cor[0]),
+                            ),
+                        )
+                        ay_rec = a_t_sm * tilt_y + max(
+                            -2.2,
+                            min(
+                                2.2,
+                                float(aero_f[1]) / mass
+                                + float(self._land_bxy_smooth[1])
+                                + float(a_cor[1]),
+                            ),
+                        )
                         v_dot_a = float(v_rel_xy[0]) * ax_rec + float(v_rel_xy[1]) * ay_rec
                         v_rel_r = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                         v_dot_t_a = float(v_rel_xy[0]) * tilt_x + float(v_rel_xy[1]) * tilt_y
@@ -6672,6 +6700,8 @@ class RtlsController3D:
                 + float(est.vel_enu_m_s[2]) ** 2
             )
             q_lb_now = 0.5 * rho_lb_q * v2_lb_q
+            if self._asds_mode_active and h_vref < 25.0:
+                land_acc_lim = min(land_acc_lim, 2.35)
             if q_lb_now > 2_000.0:
                 q_mid_cap = (
                     (
@@ -8758,13 +8788,13 @@ class RtlsController3D:
                         hypot(float(w_fc_hi[0]), float(w_fc_hi[1])),
                     )
                     w_sm_asds = (
-                        _smoothstep((h - 4_100.0) / 750.0)
-                        * (1.0 - _smoothstep((iip_err_pre_v82 - 900.0) / 250.0))
+                        _smoothstep((h - 4_700.0) / 850.0)
+                        * (1.0 - _smoothstep((iip_err_pre_v82 - 720.0) / 220.0))
                         * (1.0 - _smoothstep((w_fc_sm_max - 0.5) / 0.8))
                     )
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
-                    glide_target_xy[0] -= 780.0 * w_sm_asds * sin(az_sm)
-                    glide_target_xy[1] -= 780.0 * w_sm_asds * cos(az_sm)
+                    glide_target_xy[0] -= 540.0 * w_sm_asds * sin(az_sm)
+                    glide_target_xy[1] -= 540.0 * w_sm_asds * cos(az_sm)
                 elif (
                     self.gnc_v2.use_v82_zerohover_glide
                     and (not self._asds_mode_active)

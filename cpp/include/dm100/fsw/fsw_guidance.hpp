@@ -2212,12 +2212,12 @@ public:
                         std::hypot(w_fc_hi[0], w_fc_hi[1])
                     );
                     const double w_sm_asds =
-                        smoothstep((h - 4'100.0) / 750.0) *
-                        (1.0 - smoothstep((iip_err_pre_v82 - 900.0) / 250.0)) *
+                        smoothstep((h - 4'700.0) / 850.0) *
+                        (1.0 - smoothstep((iip_err_pre_v82 - 720.0) / 220.0)) *
                         (1.0 - smoothstep((w_fc_sm_max - 0.5) / 0.8));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
-                    glide_target_xy[0] -= 780.0 * w_sm_asds * std::sin(az_sm);
-                    glide_target_xy[1] -= 780.0 * w_sm_asds * std::cos(az_sm);
+                    glide_target_xy[0] -= 540.0 * w_sm_asds * std::sin(az_sm);
+                    glide_target_xy[1] -= 540.0 * w_sm_asds * std::cos(az_sm);
                 } else if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && (!has_fj_gl) &&
                            (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
                     // Falcon 9 RTLS offshore safe-miss: aim 340 m offshore above 5.2 km on dead-calm
@@ -6864,7 +6864,7 @@ private:
                             const double w_slingshot =
                                 asds_mode_active_
                                     ? (smoothstep((v_dot_a_sl - 0.04) / 0.12) *
-                                       (1.0 - smoothstep((h_vref - 1.15) / 0.40)))
+                                       (1.0 - smoothstep((h_vref - 0.55) / 0.35)))
                                     : 0.0;
                             const double w_fast_lo =
                                 smoothstep((v_rel_vb_h - v_fast_thr) / 0.11) * (1.0 - w_hi_h) *
@@ -7391,10 +7391,19 @@ private:
                     : 1.0;
             const double v_rel_vb_lat = std::hypot(v_rel_xy[0], v_rel_xy[1]);
             const double r_rel_vb_lat = std::hypot(p_rel_xy[0], p_rel_xy[1]);
-            const double w_rcs_v82 = std::max(
-                smoothstep((v_rel_vb_lat - 0.12) / 0.18),
-                smoothstep((r_rel_vb_lat - 1.40) / 0.45)
-            );
+            const double om_err_deg_lat =
+                asds_mode_active_
+                    ? rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]))
+                    : 0.0;
+            const double w_cr_rcs_guard =
+                1.0 - smoothstep((om_err_deg_lat - 0.30) / 0.16) *
+                          (1.0 - smoothstep((h_vref - 0.70) / 0.60));
+            const double w_rcs_v82 =
+                std::max(
+                    smoothstep((v_rel_vb_lat - 0.12) / 0.18),
+                    smoothstep((r_rel_vb_lat - 1.40) / 0.45)
+                ) *
+                w_cr_rcs_guard;
             const double rcs_xy_cap_v82 =
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                     ? (55'000.0 + 38'000.0 * w_rcs_v82 * (1.0 - smoothstep((h_vref - 3.2) / 1.8)))
@@ -7408,9 +7417,12 @@ private:
                 const double om_err_deg =
                     rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]));
                 const double v_rel_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-                const double w_vh_keep = gnc_v2.use_v70_ground_vortex_ff
-                                             ? smoothstep((v_rel_vb - 0.12) / 0.12)
-                                             : smoothstep((v_rel_vb - 0.22) / 0.16);
+                double w_vh_keep = gnc_v2.use_v70_ground_vortex_ff
+                                       ? smoothstep((v_rel_vb - 0.12) / 0.12)
+                                       : smoothstep((v_rel_vb - 0.22) / 0.16);
+                if (gnc_v2.use_v82_zerohover_glide) {
+                    w_vh_keep = std::max(w_vh_keep, smoothstep((r_rel_vb_lat - 1.45) / 0.45));
+                }
                 const double om_lat_start = vehicle.use_v43_hoverslam_sep ? 0.12 : 0.20;
                 const double om_lat_span = vehicle.use_v43_hoverslam_sep ? 0.22 : 0.25;
                 const double om_lat_cut = vehicle.use_v43_hoverslam_sep ? 0.65 : 0.50;
@@ -7431,7 +7443,8 @@ private:
                         const double w_cr_guard =
                             smoothstep((om_err_deg - 0.28) / 0.16) *
                             (1.0 - smoothstep((h_vref - 0.55) / 0.95)) *
-                            (1.0 - smoothstep((v_rel_vb - 0.22) / 0.10));
+                            (1.0 - smoothstep((v_rel_vb - 0.22) / 0.10)) *
+                            (1.0 - smoothstep((r_rel_vb_lat - 1.55) / 0.40));
                         lat_frac = std::min(lat_frac, 0.86 - 0.45 * w_cr_guard);
                     }
                 }
@@ -7597,8 +7610,7 @@ private:
         if (est.engine_throttle < lit_thr) {
             q_des = coords::pointing_dir_to_quat_wxyz(d_ret_lb);
         } else if (gnc_v2.use_structural_filter && el_lb < 0.90) {
-            const double b_ign_t0 =
-                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 0.35 : 0.20;
+            const double b_ign_t0 = gnc_v2.use_v82_zerohover_glide ? 0.35 : 0.20;
             const double b_ign = smoothstep((el_lb - b_ign_t0) / 0.55);
             const double du_n = std::max(norm3(dir_des), 1e-9);
             const Vec3 d_u{dir_des[0] / du_n, dir_des[1] / du_n, dir_des[2] / du_n};
@@ -7661,8 +7673,12 @@ private:
                         const double dtx_wt = tilt_x - vb_wind_trim_xy_[0] * wt_rec_tp;
                         const double dty_wt = tilt_y - vb_wind_trim_xy_[1] * wt_rec_tp;
                         const double e_wt_rad = std::hypot(dtx_wt, dty_wt);
-                        const double ax_rec = a_t_sm * dtx_wt;
-                        const double ay_rec = a_t_sm * dty_wt;
+                        const double ax_rec =
+                            a_t_sm * tilt_x +
+                            clamp_val(aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0], -2.2, 2.2);
+                        const double ay_rec =
+                            a_t_sm * tilt_y +
+                            clamp_val(aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1], -2.2, 2.2);
                         const double v_dot_a = v_rel_xy[0] * ax_rec + v_rel_xy[1] * ay_rec;
                         const double v_rel_r = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                         const double v_dot_t_a =
@@ -7807,6 +7823,9 @@ private:
                                    est.vel_enu_m_s[1] * est.vel_enu_m_s[1] +
                                    est.vel_enu_m_s[2] * est.vel_enu_m_s[2];
             const double q_lb_now = 0.5 * rho_lb_q * v2_lb_q;
+            if (asds_mode_active_ && h_vref < 25.0) {
+                land_acc_lim = std::min(land_acc_lim, 2.35);
+            }
             if (q_lb_now > 2'000.0) {
                 const double q_mid_cap =
                     asds_mode_active_
