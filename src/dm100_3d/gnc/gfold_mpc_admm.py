@@ -387,14 +387,16 @@ class OnlineGfoldMpcAdmm3D:
         )
         a_wind_cone = hypot(float(a_aero_now_enu_m_s2[0]), float(a_aero_now_enu_m_s2[1]))
         w_need_wind_pad = (
-            _smoothstep((v_xy_0 - 1.4) / 1.4)
+            max(_smoothstep((v_xy_0 - 1.4) / 1.4), _smoothstep((r_xy_0 - 2.2) / 2.2))
             if moving_deck
             else max(_smoothstep((v_xy_0 - 2.0) / 1.5), _smoothstep((r_xy_0 - 3.0) / 2.5))
         )
         wind_cone_cap_deg = 6.5 if moving_deck else 5.0
         wind_cone_pad_deg = (
             _clamp(degrees(atan2(a_wind_cone, max(gravity_m_s2, 1.0))), 0.0, wind_cone_cap_deg)
-            * _smoothstep((alt_rel - 9.0) / 10.0)
+            * _smoothstep(
+                (alt_rel - (6.0 if moving_deck else 9.0)) / (8.0 if moving_deck else 10.0)
+            )
             * w_need_wind_pad
             if self.cfg.use_v82_mode
             else 0.0
@@ -409,7 +411,7 @@ class OnlineGfoldMpcAdmm3D:
         a_tail_0 = ux_to_pad * float(a_aero_now_enu_m_s2[0]) + uy_to_pad * float(
             a_aero_now_enu_m_s2[1]
         )
-        a_brk_eff = _clamp(1.68 - 1.35 * a_tail_0, 0.68, 2.35)
+        a_brk_eff = _clamp(1.68 - 1.35 * a_tail_0, 0.68, 3.30)
         v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
         brk_ratio_0 = (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * max(r_xy_0, 5.0))
         w_v_early = (
