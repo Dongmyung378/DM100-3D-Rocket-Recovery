@@ -2022,10 +2022,10 @@ public:
                     const double w_div_v82 =
                         asds_mode_active_
                             ? (smoothstep((iip_err_v82 - 140.0) / 220.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 8'800.0) / 1'400.0)) *
+                               (1.0 - smoothstep((q_pa - 9'200.0) / 1'400.0)) *
                                smoothstep((h - 2'600.0) / 1'400.0) * r_safe_v82)
                             : (smoothstep((iip_err_v82 - 70.0) / 150.0) * (1.0 - w_sup) *
-                               (1.0 - smoothstep((q_pa - 9'000.0) / 1'400.0)) *
+                               (1.0 - smoothstep((q_pa - 9'600.0) / 1'500.0)) *
                                smoothstep((h - 2'000.0) / 1'000.0) * r_safe_v82);
                     const double w_big_div_v82 =
                         asds_mode_active_
@@ -2046,14 +2046,14 @@ public:
                         asds_mode_active_
                             ? (88.0 + 4.0 * w_sub_hi_v82 + 18.0 * w_div_v82 +
                                18.0 * w_big_div_v82 -
-                               30.0 * smoothstep((q_pa - 7'600.0) / 1'600.0) -
-                               28.0 * w_turb_gl_a * smoothstep((q_pa - 7'200.0) / 1'200.0) -
+                               28.0 * smoothstep((q_pa - 8'000.0) / 1'700.0) -
+                               26.0 * w_turb_gl_a * smoothstep((q_pa - 7'500.0) / 1'200.0) -
                                22.0 * smoothstep((h - 6'000.0) / 1'200.0) *
                                    smoothstep((q_pa - 9'600.0) / 1'400.0) -
                                24.0 * w_sup)
                             : (96.0 + 16.0 * w_div_v82 + 18.0 * w_big_div_v82 -
-                               26.0 * smoothstep((q_pa - 7'800.0) / 1'600.0) -
-                               30.0 * w_turb_gl_a * smoothstep((q_pa - 6'800.0) / 1'400.0) -
+                               24.0 * smoothstep((q_pa - 8'000.0) / 1'700.0) -
+                               28.0 * w_turb_gl_a * smoothstep((q_pa - 7'000.0) / 1'400.0) -
                                28.0 * smoothstep((h - 6'500.0) / 1'200.0) *
                                    smoothstep((q_pa - 8'500.0) / 1'400.0) -
                                22.0 * w_sup);
@@ -2061,8 +2061,8 @@ public:
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
                     const double alpha_low_v82 =
                         asds_mode_active_
-                            ? ((6.4 - 2.3 * q_hi_lo_v82) +
-                               (4.6 + 2.3 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
+                            ? ((6.0 - 2.6 * q_hi_lo_v82) +
+                               (5.0 + 2.6 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
                                4.0 * w_big_div_v82)
                             : 15.0;
                     const double a_fj_floor =
@@ -4873,7 +4873,9 @@ private:
         double vz_eff = est.vel_enu_m_s[2];
         if (asds_mode_active_) {
             const DeckPredictionCpp deck_now = current_deck_pred(est.time_s);
-            const double om_lead_s = gnc_v2.use_block2_margin_hardening ? 0.38 : 0.58;
+            const double om_lead_s = gnc_v2.use_v82_zerohover_glide
+                                         ? 0.56
+                                         : (gnc_v2.use_block2_margin_hardening ? 0.38 : 0.58);
             const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + om_lead_s);
             p_d = deck_now.pos_enu_m;
             v_d = deck_now.vel_enu_m_s;
@@ -6361,7 +6363,7 @@ private:
                             (1.0 - smoothstep((v_xy_mag_now - 0.65) / 0.55)) *
                             smoothstep((h_vref - 1.10) / 1.40);
                         const double asds_lead_base =
-                            0.95 + 0.30 * smoothstep((h_vref - 2.8) / 3.2);
+                            1.42 + 0.42 * smoothstep((h_vref - 2.8) / 3.2);
                         const double tau_vb_lead =
                             asds_mode_active_
                                 ? (asds_lead_base * smoothstep((h_vref - 0.50) / 1.35) *
@@ -6751,7 +6753,7 @@ private:
                         const double r_p1_thr =
                             asds_mode_active_
                                 ? 2.60
-                                : ((p_dot_v_vb > 0.05) ? 2.05 : 2.40);
+                                : ((p_dot_v_vb > 0.05) ? 1.55 : 2.40);
                         const double el_lb_vb =
                             has_landing_started
                                 ? std::max(0.0, est.time_s - landing_started_s)
@@ -6760,10 +6762,15 @@ private:
                             asds_mode_active_
                                 ? (1.0 - smoothstep((el_lb_vb - 32.40) / 0.80))
                                 : (1.0 - smoothstep((el_lb_vb - 29.5) / 0.8));
+                        const double w_out_td_stop =
+                            smoothstep((r_xy - 1.40) / 0.35) *
+                            smoothstep((p_dot_v_vb - 0.05) / 0.25) *
+                            (1.0 - smoothstep((h_vref - 0.55) / 0.55));
                         const double w_vh_mod =
                             smoothstep((v_rel_vb_h - (asds_mode_active_ ? 0.30 : 0.36)) / 0.16) *
                             (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 4.0 : 4.1)) / 0.8)) *
                             (1.0 - smoothstep((r_pred_1s - r_p1_thr) / 0.65)) *
+                            (1.0 - w_out_td_stop) *
                             (asds_mode_active_ ? w_lb_ok : 1.0);
                         if (w_vh_mod > 1e-4) {
                             const double w_hi_h = smoothstep((h_vref - 1.24) / 0.24);
@@ -7325,6 +7332,13 @@ private:
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                     lat_frac *= 1.0 - 0.45 * smoothstep((tilt_err_vb_deg - 1.0) / 1.0) *
                                           smoothstep((h_vref - 1.6) / 1.0);
+                    if (h_vref < 1.5) {
+                        const double w_cr_guard =
+                            smoothstep((om_err_deg - 0.30) / 0.18) *
+                            (1.0 - smoothstep((h_vref - 0.55) / 0.95)) *
+                            (1.0 - smoothstep((v_rel_vb - 0.32) / 0.14));
+                        lat_frac = std::min(lat_frac, 0.82 - 0.42 * w_cr_guard);
+                    }
                 }
             } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) {
                 const double om_xy_vb_deg =
@@ -7507,7 +7521,13 @@ private:
                     const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.20 : 0.32;
                     const double v_fb_h0 = gnc_v2.use_v82_zerohover_glide ? 0.18 : 0.10;
                     const double fb_amp_asds = gnc_v2.use_v82_zerohover_glide ? 5.15 : 3.95;
-                    const double fb_h0_asds = gnc_v2.use_v82_zerohover_glide ? 1.10 : 1.35;
+                    const double fb_h0_asds =
+                        gnc_v2.use_v82_zerohover_glide
+                            ? (1.10 + 0.25 * (1.0 - smoothstep((r_xy_now - 0.70) / 0.45)) *
+                                          (1.0 - smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) -
+                                                             0.18) /
+                                                            0.14)))
+                            : 1.35;
                     const double fb_sp_asds = gnc_v2.use_v82_zerohover_glide ? 3.40 : 3.80;
                     land_fb_rate_lim =
                         vehicle.use_v50_full_thermo_tvc
@@ -7605,10 +7625,7 @@ private:
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             2.40 * smoothstep((v_dot_t_r - 0.008) / 0.014) *
                             smoothstep((v_rtls_vb - 0.40) / 0.16) *
-                            smoothstep((h_vref - 0.35) / 0.45) +
-                            0.85 * smoothstep((v_rtls_vb - 0.34) / 0.16) *
-                            smoothstep((h_vref - 0.45) / 0.45) *
-                            (1.0 - smoothstep((tl_rtls_vb - 2.10) / 0.55));
+                            smoothstep((h_vref - 0.35) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                 }
@@ -7743,9 +7760,13 @@ private:
             ((est.engine_throttle < fin_ho_thr) ||
              (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
               (el_lb < (gnc_v2.use_v82_zerohover_glide ? 0.55 : 0.85))));
+        const bool v82_se_fin_ho =
+            gnc_v2.use_v82_zerohover_glide && has_se_started_ &&
+            ((est.time_s - se_started_s_) >= 0.0) && ((est.time_s - se_started_s_) < 0.70) &&
+            (q_lb_now_v82 > 1'200.0);
         const bool block2_1eng_fin_trim =
             landing_single_engine && (!vertical_body) &&
-            ((!gnc_v2.use_v65_smooth_gnc) ||
+            ((!gnc_v2.use_v65_smooth_gnc) || v82_se_fin_ho ||
              h_vref > (gnc_v2.use_v82_zerohover_glide ? 1'200.0 : 650.0));
         opts.allow_fin = gnc_v2.use_block2_margin_hardening
                              ? ((block2_fin_handoff || block2_1eng_fin_trim || has_fj_land) &&
@@ -7754,19 +7775,13 @@ private:
         opts.has_thrust_tilt = has_thrust_tilt;
         opts.thrust_tilt_cmd_body_xy = thrust_tilt_body_xy;
         opts.high_q_guard = pre_ign || rtls_hiq_ign;
-        const bool v82_se_rcs_guard =
-            gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && has_se_started_ &&
-            (!vertical_body) && (!has_fj_land) && (q_lb_now_v82 > 1'500.0) &&
-            ((est.time_s - se_started_s_) >= 0.0) && ((est.time_s - se_started_s_) < 0.45);
         const double rcs_db_raw =
             (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && rtls_hiq_ign &&
              (block2_fin_handoff || el_lb < 0.65) && (!has_fj_land) && (el_lb < 0.85))
                 ? 25'000.0
-                : (v82_se_rcs_guard
-                       ? 14'000.0
-                       : ((pre_ign || (gnc_v2.use_block2_margin_hardening && block2_fin_handoff))
-                              ? 5'000.0
-                              : 0.0));
+                : ((pre_ign || (gnc_v2.use_block2_margin_hardening && block2_fin_handoff))
+                       ? 5'000.0
+                       : 0.0);
         if (gnc_v2.use_v65_smooth_gnc) {
             if (rcs_db_raw > land_rcs_db_filt_) {
                 land_rcs_db_filt_ = rcs_db_raw;
@@ -7805,7 +7820,7 @@ private:
         if (asds_mode_active_ && vertical_body) {
             const double w_om_ff =
                 gnc_v2.use_v82_zerohover_glide
-                    ? smoothstep((4.5 - h_vref) / 2.5)
+                    ? smoothstep((3.5 - h_vref) / 2.2)
                     : (vehicle.use_v50_full_thermo_tvc
                            ? smoothstep((10.0 - h_vref) / 6.0)
                            : smoothstep((26.0 - h_vref) / 14.0));
