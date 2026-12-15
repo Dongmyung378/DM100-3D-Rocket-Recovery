@@ -277,11 +277,11 @@ class OnlineGfoldMpcAdmm3D:
                 (
                     3.2
                     + 7.5
-                    * _smoothstep((r_xy_0 - 55.0) / 35.0)
-                    * _smoothstep((alt_rel - 65.0) / 55.0)
+                    * _smoothstep((r_xy_0 - 105.0) / 35.0)
+                    * _smoothstep((alt_rel - 80.0) / 60.0)
                     + 8.4
-                    * _smoothstep((r_xy_0 - 115.0) / 30.0)
-                    * _smoothstep((alt_rel - 105.0) / 65.0)
+                    * _smoothstep((r_xy_0 - 135.0) / 30.0)
+                    * _smoothstep((alt_rel - 110.0) / 70.0)
                 )
                 if moving_deck
                 else (
@@ -291,10 +291,7 @@ class OnlineGfoldMpcAdmm3D:
                     * _smoothstep((alt_rel - 45.0) / 45.0)
                 )
             )
-            * _smoothstep(
-                (max(r_xy_0, r_stop_0) - (45.0 if moving_deck else 55.0))
-                / (45.0 if moving_deck else 65.0)
-            )
+            * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -615,7 +612,7 @@ class OnlineGfoldMpcAdmm3D:
                 elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
                     k_xy_int = n - 3
             else:
-                if 22.0 <= alt_rel <= 75.0 and v_xy_0 > 6.0 and r_xy_0 < 32.0:
+                if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
                     k_xy_int = n - 4
                 elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
                     k_xy_int = n - 3
@@ -1051,9 +1048,7 @@ class OnlineGfoldMpcAdmm3D:
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
             asds_crawl_guard = use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
             tf_hi_crawl = (
-                (sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65
-                if asds_crawl_guard
-                else 34.0
+                (sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65 if asds_crawl_guard else 34.0
             )
             k_hi_v82 = 1.45 + 0.45 * _smoothstep((r_xy_ref - 12.0) / 24.0)
             tf_lat_eff = tf_lat_extra
