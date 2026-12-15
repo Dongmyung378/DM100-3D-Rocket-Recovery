@@ -859,8 +859,13 @@ private:
             req.moving_deck
                 ? ((6'000.0 + 4'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
+        const double w_v_early =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((v_xy_0 - 4.5) / 3.0) * smoothstep((alt_rel - 24.0) / 24.0))
+                : 0.0;
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds) : (150.0 + 420.0 * w_fast_rtls);
+            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 160.0 * w_v_early)
+                            : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
@@ -883,7 +888,8 @@ private:
                         const auto kcs = static_cast<std::size_t>(kc);
                         const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                         const double wp_k = w_cp_base * (fk * fk * fk);
-                        const double wv_k = w_cv_base * (fk * fk);
+                        const double wv_k =
+                            w_cv_base * (0.18 * w_v_early + (1.0 - 0.18 * w_v_early) * fk * fk);
                         corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
                                      wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
@@ -1015,7 +1021,8 @@ private:
                     const auto kcs = static_cast<std::size_t>(kc);
                     const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                     const double wp_k = w_cp_base * (fk * fk * fk);
-                    const double wv_k = w_cv_base * (fk * fk);
+                    const double wv_k =
+                        w_cv_base * (0.18 * w_v_early + (1.0 - 0.18 * w_v_early) * fk * fk);
                     const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
                     const double ec = p_targ_kc - p_free[ax][kcs];
                     const double evc = v_targ[ax] - v_free[ax][kcs];
