@@ -4330,11 +4330,15 @@ private:
                 (gnc_v2.use_block2_margin_hardening && asds_mode_active_)
                     ? (1.0 - smoothstep((est.pos_enu_m[2] - 2'350.0) / 550.0))
                     : 0.0;
+            const double asds_lo_slope =
+                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                    ? (13.5 + 1.30 * w_lo_alt)
+                    : 13.5;
             double ang_budget =
                 (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
                     ? (16.0 - (gnc_v2.use_v70_ground_vortex_ff ? 14.6 : 14.3) *
                                   smoothstep((q_pa - 2'500.0) / 5'500.0))
-                    : (16.0 - 13.5 * smoothstep((q_pa - 2'500.0) / 5'500.0));
+                    : (16.0 - asds_lo_slope * smoothstep((q_pa - 2'500.0) / 5'500.0));
             const double fy_deg_abs = std::abs(rad2deg(flow_y));
             const double w_cr_asds =
                 (gnc_v2.use_block2_margin_hardening && asds_mode_active_)
@@ -7669,12 +7673,12 @@ private:
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
                     ? (asds_mode_active_
-                           ? (5.25 + 0.20 * smoothstep((q_k_lb - 8'500.0) / 1'500.0))
+                           ? (5.65 + 0.20 * smoothstep((q_k_lb - 8'500.0) / 1'500.0))
                            : 4.85)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.37 : 0.35)
+                    ? (asds_mode_active_ ? 0.39 : 0.35)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double kick_thr =
                 std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));
@@ -7907,7 +7911,10 @@ private:
                                    est.vel_enu_m_s[2] * est.vel_enu_m_s[2];
             const double q_lb_now = 0.5 * rho_lb_q * v2_lb_q;
             if (asds_mode_active_ && h_vref < 25.0) {
-                land_acc_lim = std::min(land_acc_lim, 2.15);
+                land_acc_lim = std::min(land_acc_lim, 1.98);
+            }
+            if (asds_mode_active_ && est.gear_extension > 0.05 && est.gear_extension < 0.95) {
+                land_acc_lim = std::min(land_acc_lim, 2.25);
             }
             if (q_lb_now > 2'000.0) {
                 const double q_mid_cap =
