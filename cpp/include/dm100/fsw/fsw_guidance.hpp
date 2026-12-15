@@ -231,7 +231,6 @@ struct AttAllocOpts {
     bool force_passive_fins{false};
     bool has_roll_accel_limit{false};
     double roll_accel_limit_deg_s2{3.0};
-    Vec3 extra_bg_torque_body_nm{0.0, 0.0, 0.0};
 };
 
 class RtlsController3DCpp {
@@ -3407,7 +3406,6 @@ private:
             btau_b[0] += lev_j * cur_t * gx_j * sm_j;
             btau_b[1] += -lev_j * cur_t * gy_j * sm_j;
         }
-        btau_b = v3_add(btau_b, opts.extra_bg_torque_body_nm);
 
         const Vec3 req_tau{
             i_low[0] * des_alpha[0] + gyro_ff[0] - btau_b[0] - tb[0],
@@ -6901,9 +6899,9 @@ private:
                                        v_xy[1] * a_t_sm * (tilt_y - vb_wind_trim_xy_[1] * 0.92));
                             const double v_dot_a_sl_eff =
                                 v_dot_a_sl -
-                                0.36 * v_rel_vb_h *
-                                    (1.0 - smoothstep((std::hypot(tilt_x, tilt_y) - deg2rad(0.9)) /
-                                                      deg2rad(0.7)));
+                                0.38 * v_rel_vb_h *
+                                    (1.0 - smoothstep((std::hypot(tilt_x, tilt_y) - deg2rad(1.4)) /
+                                                      deg2rad(0.8)));
                             const double w_slingshot =
                                 asds_mode_active_
                                     ? (smoothstep((v_dot_a_sl_eff - 0.04) / 0.12) *
@@ -7282,7 +7280,6 @@ private:
         }
 
         // v7.0.0 B15: Strictly causal ground-vortex mean feedforward (h < 15 m, forecast wind only)
-        Vec3 tau_vort_ff_b{0.0, 0.0, 0.0};
         if (gnc_v2.use_v70_ground_vortex_ff && landing_single_engine && h < 15.0) {
             const double h_noz_v = h + (vehicle.nozzle_station_m - vehicle.gear_foot_station_m);
             const Vec3 w_fc =
@@ -7293,15 +7290,6 @@ private:
             f_xy_req[0] -= 0.85 * f_vort_nom[0];
             f_xy_req[1] -= 0.85 * f_vort_nom[1];
             fz_req = std::max(t_min * 0.9, fz_req - 0.85 * f_vort_nom[2]);
-            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
-                const Vec3 f_vort_b = m3_tmul_v3(r_wb, f_vort_nom);
-                const double r_vz = (vehicle.nozzle_station_m + 0.8) - cg;
-                tau_vort_ff_b = {
-                    -0.85 * r_vz * f_vort_b[1],
-                    0.85 * r_vz * f_vort_b[0],
-                    0.0,
-                };
-            }
         }
 
         // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled)
@@ -8065,7 +8053,6 @@ private:
                     : 0.0,
             };
         }
-        opts.extra_bg_torque_body_nm = tau_vort_ff_b;
         auto att = attitude_allocate_3d(est, q_des, throttle, opts);
         if (est.engine_throttle < lit_thr) {
             att.gimbal_rad = {0.0, 0.0};
