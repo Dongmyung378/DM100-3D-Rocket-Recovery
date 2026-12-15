@@ -762,7 +762,7 @@ private:
             std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
         const double w_need_wind_pad =
             req.moving_deck
-                ? smoothstep((v_xy_0 - 1.4) / 1.4)
+                ? std::max(smoothstep((v_xy_0 - 1.4) / 1.4), smoothstep((r_xy_0 - 2.4) / 2.2))
                 : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
@@ -832,7 +832,7 @@ private:
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 70.0) / 30.0)) * (1.0 - 0.55 * w_fast_asds))
                 : 0.0;
-        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
+        const double w_du_xy = w_du_eff + 0.65 * w_mid_slew + 2.4 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -852,12 +852,12 @@ private:
                 : 0.0;
         const double w_drift_asds =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((r_xy_0 - 2.5) / 2.0) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
+                ? (smoothstep((r_xy_0 - 2.0) / 2.0) * (1.0 - smoothstep((alt_rel - 80.0) / 25.0)) *
                    (1.0 - w_fast_asds))
                 : 0.0;
         const double cp_corr_gain =
             req.moving_deck
-                ? ((6'000.0 + 4'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
+                ? ((6'000.0 + 7'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
             req.moving_deck ? (180.0 + 360.0 * w_fast_asds) : (150.0 + 420.0 * w_fast_rtls);
