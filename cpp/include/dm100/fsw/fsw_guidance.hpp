@@ -6430,8 +6430,11 @@ private:
                                 : (1.02 * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         if (asds_mode_active_) {
-                            v_err_v5[0] += tau_vb_lead * a_pred_xy[0];
-                            v_err_v5[1] += tau_vb_lead * a_pred_xy[1];
+                            const double j_lead_w =
+                                0.42 * tau_vb_lead * tau_vb_lead * a_t_sm *
+                                smoothstep((h_vref - 0.55) / 1.25);
+                            v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx;
+                            v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty;
                         } else {
                             v_err_v5[0] +=
                                 tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
@@ -6675,8 +6678,6 @@ private:
                             0.95 * smoothstep((v_xy_mag_now - 0.18) / 0.24) +
                             (gnc_v2.use_v82_zerohover_glide
                                  ? (2.00 * smoothstep((h_vref - 0.90) / 1.20) + 2.00 * w_hi_ov_asds +
-                                    4.00 * smoothstep((v_xy_mag_now - 1.6) / 1.1) *
-                                        smoothstep((h_vref - 1.8) / 1.4) +
                                     0.90 * smoothstep((v_xy_mag_now - 0.28) / 0.20) *
                                         smoothstep((h_vref - 0.45) / 0.85))
                                  : 0.0)
@@ -7417,10 +7418,21 @@ private:
                     : 1.0;
             const double v_rel_vb_lat = std::hypot(v_rel_xy[0], v_rel_xy[1]);
             const double r_rel_vb_lat = std::hypot(p_rel_xy[0], p_rel_xy[1]);
-            const double w_rcs_v82 = std::max(
-                smoothstep((v_rel_vb_lat - 0.12) / 0.18),
-                smoothstep((r_rel_vb_lat - 1.40) / 0.45)
-            );
+            const double zdn_vb_lat =
+                r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
+            const double rel_tl_vb_lat = rad2deg(std::acos(clamp_val(zdn_vb_lat, -1.0, 1.0)));
+            const double w_tl_rcs_free =
+                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                    ? (smoothstep((rel_tl_vb_lat - 2.45) / 0.55) *
+                       (1.0 - smoothstep((v_rel_vb_lat - 0.36) / 0.14)) *
+                       (1.0 - smoothstep((r_rel_vb_lat - 1.35) / 0.35)))
+                    : 0.0;
+            const double w_rcs_v82 =
+                std::max(
+                    smoothstep((v_rel_vb_lat - 0.12) / 0.18),
+                    smoothstep((r_rel_vb_lat - 1.40) / 0.45)
+                ) *
+                (1.0 - w_tl_rcs_free);
             const double rcs_xy_cap_v82 =
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                     ? (55'000.0 + 38'000.0 * w_rcs_v82 * (1.0 - smoothstep((h_vref - 3.2) / 1.8)))
@@ -7454,8 +7466,9 @@ private:
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double tilt_err_vb_deg =
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
-                    lat_frac *= 1.0 - 0.45 * smoothstep((tilt_err_vb_deg - 1.0) / 1.0) *
-                                          smoothstep((h_vref - 1.6) / 1.0);
+                    lat_frac *= (1.0 - 0.45 * smoothstep((tilt_err_vb_deg - 1.0) / 1.0) *
+                                           smoothstep((h_vref - 1.6) / 1.0)) *
+                                (1.0 - 0.50 * w_tl_rcs_free);
                     if (h_vref < 1.5) {
                         const double w_cr_guard =
                             smoothstep((om_err_deg - 0.28) / 0.16) *
@@ -7700,7 +7713,6 @@ private:
                         const double v_rel_r = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                         const double v_dot_t_a =
                             v_rel_xy[0] * tilt_x + v_rel_xy[1] * tilt_y;
-                        const double a_pred_rec_mag = std::hypot(ax_rec, ay_rec);
                         land_fb_rate_lim +=
                             1.65 * smoothstep((v_dot_a - 0.03) / 0.12) *
                             smoothstep((v_rel_r - 0.22) / 0.18) *
@@ -7708,8 +7720,6 @@ private:
                             2.60 * smoothstep((v_dot_t_a - 0.005) / 0.012) *
                             smoothstep((v_rel_r - 0.22) / 0.16) *
                             smoothstep((h_vref - 0.22) / 0.55) +
-                            2.40 * smoothstep((a_pred_rec_mag - 0.26) / 0.24) *
-                            smoothstep((h_vref - 0.32) / 0.55) +
                             1.10 * smoothstep((e_wt_rad - deg2rad(0.85)) / deg2rad(0.75)) *
                             smoothstep((h_vref - 1.15) / 0.70) +
                             1.00 * smoothstep((r_xy_now - 1.65) / 0.55) *

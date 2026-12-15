@@ -5036,7 +5036,18 @@ class RtlsController3D:
                             )
                         )
                         if self._asds_mode_active:
-                            v_err_v5 = v_err_v5 + tau_vb_lead * a_pred_xy
+                            j_lead_w = (
+                                0.42
+                                * tau_vb_lead
+                                * tau_vb_lead
+                                * a_t_sm
+                                * _smoothstep((h_vref - 0.55) / 1.25)
+                            )
+                            v_err_v5 = (
+                                v_err_v5
+                                + tau_vb_lead * a_pred_xy
+                                + j_lead_w * np.array([rate_tx, rate_ty], dtype=np.float64)
+                            )
                         else:
                             v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
                                 [
@@ -5323,9 +5334,6 @@ class RtlsController3D:
                             + (
                                 2.00 * _smoothstep((h_vref - 0.90) / 1.20)
                                 + 2.00 * w_hi_ov_asds
-                                + 4.00
-                                * _smoothstep((v_xy_mag_now - 1.6) / 1.1)
-                                * _smoothstep((h_vref - 1.8) / 1.4)
                                 + 0.90
                                 * _smoothstep((v_xy_mag_now - 0.28) / 0.20)
                                 * _smoothstep((h_vref - 0.45) / 0.85)
@@ -6235,10 +6243,18 @@ class RtlsController3D:
             )
             v_rel_vb_lat = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
             r_rel_vb_lat = hypot(float(p_rel_xy[0]), float(p_rel_xy[1]))
+            rel_tl_vb_lat = degrees(acos(max(-1.0, min(1.0, float(r_wb[:, 2] @ n_d)))))
+            w_tl_rcs_free = (
+                _smoothstep((rel_tl_vb_lat - 2.45) / 0.55)
+                * (1.0 - _smoothstep((v_rel_vb_lat - 0.36) / 0.14))
+                * (1.0 - _smoothstep((r_rel_vb_lat - 1.35) / 0.35))
+                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                else 0.0
+            )
             w_rcs_v82 = max(
                 _smoothstep((v_rel_vb_lat - 0.12) / 0.18),
                 _smoothstep((r_rel_vb_lat - 1.40) / 0.45),
-            )
+            ) * (1.0 - w_tl_rcs_free)
             rcs_xy_cap_v82 = (
                 55_000.0 + 38_000.0 * w_rcs_v82 * (1.0 - _smoothstep((h_vref - 3.2) / 1.8))
                 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
@@ -6285,7 +6301,7 @@ class RtlsController3D:
                         - 0.45
                         * _smoothstep((tilt_err_vb_deg - 1.0) / 1.0)
                         * _smoothstep((h_vref - 1.6) / 1.0)
-                    )
+                    ) * (1.0 - 0.50 * w_tl_rcs_free)
                     if h_vref < 1.5:
                         w_cr_guard = (
                             _smoothstep((om_err_deg - 0.28) / 0.16)
@@ -6563,7 +6579,6 @@ class RtlsController3D:
                         v_dot_a = float(v_rel_xy[0]) * ax_rec + float(v_rel_xy[1]) * ay_rec
                         v_rel_r = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                         v_dot_t_a = float(v_rel_xy[0]) * tilt_x + float(v_rel_xy[1]) * tilt_y
-                        a_pred_rec_mag = hypot(ax_rec, ay_rec)
                         land_fb_rate_lim += (
                             1.65
                             * _smoothstep((v_dot_a - 0.03) / 0.12)
@@ -6573,9 +6588,6 @@ class RtlsController3D:
                             * _smoothstep((v_dot_t_a - 0.005) / 0.012)
                             * _smoothstep((v_rel_r - 0.22) / 0.16)
                             * _smoothstep((h_vref - 0.22) / 0.55)
-                            + 2.40
-                            * _smoothstep((a_pred_rec_mag - 0.26) / 0.24)
-                            * _smoothstep((h_vref - 0.32) / 0.55)
                             + 1.10
                             * _smoothstep((e_wt_rad - radians(0.85)) / radians(0.75))
                             * _smoothstep((h_vref - 1.15) / 0.70)

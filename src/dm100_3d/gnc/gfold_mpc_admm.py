@@ -475,7 +475,7 @@ class OnlineGfoldMpcAdmm3D:
             _smoothstep((r_xy_0 - 32.0) / 32.0)
             * _smoothstep((alt_rel - 30.0) / 35.0)
             * (1.0 - 0.70 * w_fast_asds)
-            * (1.0 - 0.95 * w_v_early)
+            * (1.0 - 0.75 * w_v_early)
             * (
                 1.0
                 - 0.55 * _smoothstep((v_xy_0 - 7.5) / 2.5) * _smoothstep((48.0 - alt_rel) / 16.0)
@@ -491,7 +491,6 @@ class OnlineGfoldMpcAdmm3D:
             _smoothstep((alt_rel - 25.0) / 18.0)
             * (1.0 - _smoothstep((alt_rel - 70.0) / 30.0))
             * (1.0 - 0.55 * w_fast_asds)
-            * (1.0 - 0.80 * w_v_early)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -506,7 +505,7 @@ class OnlineGfoldMpcAdmm3D:
 
         w_corr_env = (
             _smoothstep(
-                (alt_rel - (12.0 if moving_deck else 28.0)) / (22.0 if moving_deck else 26.0)
+                (alt_rel - (18.0 if moving_deck else 28.0)) / (24.0 if moving_deck else 26.0)
             )
             if self.cfg.use_v82_mode
             else 0.0
@@ -531,7 +530,7 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         cv_corr_gain = (
-            (180.0 + 360.0 * w_fast_asds + 580.0 * w_v_early)
+            (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
             if moving_deck
             else (150.0 + 420.0 * w_fast_rtls)
         )
@@ -612,9 +611,16 @@ class OnlineGfoldMpcAdmm3D:
                 elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
                     k_xy_int = n - 3
             else:
-                if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
+                if (
+                    24.0 <= alt_rel <= 90.0
+                    and v_xy_0 > 7.5
+                    and v_app_0 > 6.5
+                    and r_xy_0 < 0.55 * v_app_0 * tf
+                ):
+                    k_xy_int = n - 5
+                elif 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
                     k_xy_int = n - 4
-                elif 16.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
+                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
                     k_xy_int = n - 3
                 elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
                     k_xy_int = n - 2
