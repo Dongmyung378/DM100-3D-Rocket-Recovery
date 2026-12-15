@@ -2767,6 +2767,12 @@ class RtlsController3D:
             vz_fb = est.vel_enu_m_s[2]
             t_imp_fb = (vz_fb + sqrt(max(0.0, vz_fb * vz_fb + 2.0 * G0 * z_fb))) / G0
             abs_iip_cr = abs(p_cr_b + v_in_cr * t_imp_fb)
+            if self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active:
+                w_cr_safe = 1.0 - _smoothstep((abs_iip_cr - 22_000.0) / 6_000.0)
+                hiq_cap_safe = 16.0 - 14.55 * _smoothstep((q_pa - 2_500.0) / 5_500.0)
+                ang_budget = min(
+                    ang_budget, (1.0 - w_cr_safe) * ang_budget + w_cr_safe * hiq_cap_safe
+                )
             w_fts_emg_b = (
                 _smoothstep((abs_iip_cr - 10_000.0) / 6_000.0)
                 if (self.gnc_v2.use_block2_margin_hardening and (not self._asds_mode_active))
@@ -2825,14 +2831,6 @@ class RtlsController3D:
                         ang_budget = max(
                             ang_budget, 2.90 if self.gnc_v2.use_v82_zerohover_glide else 3.55
                         )
-            if (
-                self.gnc_v2.use_v82_zerohover_glide
-                and self._asds_mode_active
-                and q_pa >= 9_500.0
-                and abs_iip_cr < 14_000.0
-                and est.pos_enu_m[2] <= 13_000.0
-            ):
-                ang_budget = min(ang_budget, 1.90)
             flow_x_eff = flow_x
             flow_y_eff = flow_y
             lr_q_min = (
@@ -4174,8 +4172,24 @@ class RtlsController3D:
                     t_go_lead_v82 = 2.0 * max(h_vref, 1.0) / max(vz_down + v_td, 1.0)
                     tau_lead_mpc = min(tau_lead_mpc, 0.55 * t_go_lead_v82)
                     if self._asds_mode_active:
+                        r_xy_lead_now = hypot(p_rel_xy[0], p_rel_xy[1])
+                        w_near_lead = 1.0 - _smoothstep((r_xy_lead_now - 7.5) / 6.5)
+                        r_proj_short = (
+                            (
+                                p_rel_xy[0] * (p_rel_xy[0] + 2.2 * v_rel_xy[0])
+                                + p_rel_xy[1] * (p_rel_xy[1] + 2.2 * v_rel_xy[1])
+                            )
+                            / r_xy_lead_now
+                            if r_xy_lead_now > 1e-3
+                            else 0.0
+                        )
+                        w_short_lead = _smoothstep((r_proj_short - 2.5) / 3.0) * (
+                            1.0 - _smoothstep((h_vref - 32.0) / 14.0)
+                        )
+                        w_lim_lead = max(w_near_lead, w_short_lead)
                         tau_near_lim = 0.85 + 1.30 * _smoothstep((h_vref - 15.0) / 18.0)
-                        tau_lead_mpc = min(tau_lead_mpc, tau_near_lim)
+                        tau_asds_cap = (1.0 - w_lim_lead) * tau_lead_mpc + w_lim_lead * tau_near_lim
+                        tau_lead_mpc = min(tau_lead_mpc, tau_asds_cap)
                 # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
                 # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
                 dt_mid = min(0.70, 0.40 * tau_lead_mpc)
@@ -8830,7 +8844,15 @@ class RtlsController3D:
                             * _smoothstep((q_pa - 8_200.0) / 800.0)
                         )
                         qa_num_v82 = (1.0 - w_lo_hiq_w) * qa_num_v82 + w_lo_hiq_w * min(
-                            qa_num_v82, 66.0
+                            qa_num_v82, 60.0
+                        )
+                        w_mid_hiq_w = (
+                            (1.0 - w_calm_asds_gl)
+                            * (1.0 - _smoothstep((h - 6_800.0) / 800.0))
+                            * _smoothstep((q_pa - 8_400.0) / 700.0)
+                        )
+                        qa_num_v82 = (1.0 - w_mid_hiq_w) * qa_num_v82 + w_mid_hiq_w * min(
+                            qa_num_v82, 74.0
                         )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     q_hi_lo_v82 = _smoothstep((q_pa - 8_800.0) / 1_000.0)
@@ -9437,7 +9459,7 @@ class RtlsController3D:
                     and q_pa > 7_500.0
                 ):
                     gl_roll_err_now = abs(degrees(roll_angle_rad(est.quat_wxyz)))
-                    gl_roll_acc_lim = 1.25 + 1.15 * _smoothstep((gl_roll_err_now - 1.5) / 1.0)
+                    gl_roll_acc_lim = 0.95 + 1.45 * _smoothstep((gl_roll_err_now - 1.5) / 1.0)
                 gim, rcs, fins = self._attitude_allocate_3d(
                     est,
                     q_des,

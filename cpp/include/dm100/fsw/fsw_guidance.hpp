@@ -2082,7 +2082,12 @@ public:
                             (1.0 - w_calm_asds_gl) * (1.0 - smoothstep((h - 4'400.0) / 800.0)) *
                             smoothstep((q_pa - 8'200.0) / 800.0);
                         qa_num_v82 = (1.0 - w_lo_hiq_w) * qa_num_v82 +
-                                     w_lo_hiq_w * std::min(qa_num_v82, 66.0);
+                                     w_lo_hiq_w * std::min(qa_num_v82, 60.0);
+                        const double w_mid_hiq_w =
+                            (1.0 - w_calm_asds_gl) * (1.0 - smoothstep((h - 6'800.0) / 800.0)) *
+                            smoothstep((q_pa - 8'400.0) / 700.0);
+                        qa_num_v82 = (1.0 - w_mid_hiq_w) * qa_num_v82 +
+                                     w_mid_hiq_w * std::min(qa_num_v82, 74.0);
                     }
                     const double alpha_qa = qa_num_v82 / std::max(q_pa * 1e-3, 1.0);
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
@@ -2576,7 +2581,7 @@ public:
                     q_pa > 7'500.0) {
                     opts.has_roll_accel_limit = true;
                     opts.roll_accel_limit_deg_s2 =
-                        1.25 + 1.15 * smoothstep((roll_err_gl - 1.5) / 1.0);
+                        0.95 + 1.45 * smoothstep((roll_err_gl - 1.5) / 1.0);
                 }
                 opts.allow_fin = true;
                 opts.rcs_deadband_nm = rcs_db_gl;
@@ -4381,6 +4386,13 @@ private:
             const double t_imp_fb =
                 (vz_fb + std::sqrt(std::max(0.0, vz_fb * vz_fb + 2.0 * kG0 * z_fb))) / kG0;
             const double abs_iip_cr = std::abs(p_cr_b + v_in_cr * t_imp_fb);
+            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
+                const double w_cr_safe = 1.0 - smoothstep((abs_iip_cr - 22'000.0) / 6'000.0);
+                const double hiq_cap_safe = 16.0 - 14.55 * smoothstep((q_pa - 2'500.0) / 5'500.0);
+                ang_budget = std::min(
+                    ang_budget, (1.0 - w_cr_safe) * ang_budget + w_cr_safe * hiq_cap_safe
+                );
+            }
             const double w_fts_emg_b =
                 (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
                     ? smoothstep((abs_iip_cr - 10'000.0) / 6'000.0)
@@ -4433,10 +4445,6 @@ private:
                         ang_budget = std::max(ang_budget, gnc_v2.use_v82_zerohover_glide ? 2.90 : 3.55);
                     }
                 }
-            }
-            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && q_pa >= 9'500.0 &&
-                abs_iip_cr < 14'000.0 && est.pos_enu_m[2] <= 13'000.0) {
-                ang_budget = std::min(ang_budget, 1.90);
             }
             double flow_x_eff = flow_x;
             double flow_y_eff = flow_y;
@@ -5733,9 +5741,23 @@ private:
                         2.0 * std::max(h_vref, 1.0) / std::max(vz_down + v_td, 1.0);
                     tau_lead_mpc = std::min(tau_lead_mpc, 0.55 * t_go_lead_v82);
                     if (asds_mode_active_) {
+                        const double r_xy_lead_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
+                        const double w_near_lead = 1.0 - smoothstep((r_xy_lead_now - 7.5) / 6.5);
+                        const double r_proj_short =
+                            (r_xy_lead_now > 1e-3)
+                                ? ((p_rel_xy[0] * (p_rel_xy[0] + 2.2 * v_rel_xy[0]) +
+                                    p_rel_xy[1] * (p_rel_xy[1] + 2.2 * v_rel_xy[1])) /
+                                   r_xy_lead_now)
+                                : 0.0;
+                        const double w_short_lead =
+                            smoothstep((r_proj_short - 2.5) / 3.0) *
+                            (1.0 - smoothstep((h_vref - 32.0) / 14.0));
+                        const double w_lim_lead = std::max(w_near_lead, w_short_lead);
                         const double tau_near_lim =
                             0.85 + 1.30 * smoothstep((h_vref - 15.0) / 18.0);
-                        tau_lead_mpc = std::min(tau_lead_mpc, tau_near_lim);
+                        const double tau_asds_cap =
+                            (1.0 - w_lim_lead) * tau_lead_mpc + w_lim_lead * tau_near_lim;
+                        tau_lead_mpc = std::min(tau_lead_mpc, tau_asds_cap);
                     }
                 }
                 const double dt_mid = std::min(0.70, 0.40 * tau_lead_mpc);
