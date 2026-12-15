@@ -770,7 +770,7 @@ private:
             std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
         const double w_need_wind_pad =
             req.moving_deck
-                ? std::max(smoothstep((v_xy_0 - 1.4) / 1.4), smoothstep((r_xy_0 - 2.2) / 2.2))
+                ? std::max(smoothstep((v_xy_0 - 1.4) / 1.4), smoothstep((r_xy_0 - 3.0) / 2.5))
                 : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
         const double wind_cone_cap_deg = req.moving_deck ? 6.5 : 5.0;
         const double wind_cone_pad_deg =
@@ -780,9 +780,7 @@ private:
                        0.0,
                        wind_cone_cap_deg
                    ) *
-                   smoothstep((alt_rel - (req.moving_deck ? 6.0 : 9.0)) /
-                              (req.moving_deck ? 8.0 : 10.0)) *
-                   w_need_wind_pad)
+                   smoothstep((alt_rel - 9.0) / 10.0) * w_need_wind_pad)
                 : 0.0;
         const double ux_to_pad = -p0_rel[0] / std::max(r_xy_0, 1.0);
         const double uy_to_pad = -p0_rel[1] / std::max(r_xy_0, 1.0);
@@ -790,7 +788,7 @@ private:
             std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
         const double a_tail_0 =
             ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
-        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_0, 0.68, 3.30);
+        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_0, 0.68, 2.35);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =
@@ -997,9 +995,9 @@ private:
             } else {
                 if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
                     k_xy_int = kN - 4;
-                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 4.2) {
+                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 3.2) {
                     k_xy_int = kN - 3;
-                } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
+                } else if (alt_rel >= 10.5 && (r_xy_0 > 2.2 || v_xy_0 > 1.6)) {
                     k_xy_int = kN - 2;
                 }
             }

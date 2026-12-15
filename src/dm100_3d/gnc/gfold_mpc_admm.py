@@ -387,16 +387,14 @@ class OnlineGfoldMpcAdmm3D:
         )
         a_wind_cone = hypot(float(a_aero_now_enu_m_s2[0]), float(a_aero_now_enu_m_s2[1]))
         w_need_wind_pad = (
-            max(_smoothstep((v_xy_0 - 1.4) / 1.4), _smoothstep((r_xy_0 - 2.2) / 2.2))
+            max(_smoothstep((v_xy_0 - 1.4) / 1.4), _smoothstep((r_xy_0 - 3.0) / 2.5))
             if moving_deck
             else max(_smoothstep((v_xy_0 - 2.0) / 1.5), _smoothstep((r_xy_0 - 3.0) / 2.5))
         )
         wind_cone_cap_deg = 6.5 if moving_deck else 5.0
         wind_cone_pad_deg = (
             _clamp(degrees(atan2(a_wind_cone, max(gravity_m_s2, 1.0))), 0.0, wind_cone_cap_deg)
-            * _smoothstep(
-                (alt_rel - (6.0 if moving_deck else 9.0)) / (8.0 if moving_deck else 10.0)
-            )
+            * _smoothstep((alt_rel - 9.0) / 10.0)
             * w_need_wind_pad
             if self.cfg.use_v82_mode
             else 0.0
@@ -411,7 +409,7 @@ class OnlineGfoldMpcAdmm3D:
         a_tail_0 = ux_to_pad * float(a_aero_now_enu_m_s2[0]) + uy_to_pad * float(
             a_aero_now_enu_m_s2[1]
         )
-        a_brk_eff = _clamp(1.68 - 1.35 * a_tail_0, 0.68, 3.30)
+        a_brk_eff = _clamp(1.68 - 1.35 * a_tail_0, 0.68, 2.35)
         v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
         brk_ratio_0 = (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * max(r_xy_0, 5.0))
         w_v_early = (
@@ -616,9 +614,9 @@ class OnlineGfoldMpcAdmm3D:
             else:
                 if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
                     k_xy_int = n - 4
-                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
+                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 3.2:
                     k_xy_int = n - 3
-                elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
+                elif alt_rel >= 10.5 and (r_xy_0 > 2.2 or v_xy_0 > 1.6):
                     k_xy_int = n - 2
         axy0 = mp[k_xy_int, :].copy()
         axy1 = mv[k_xy_int, :].copy()
@@ -1048,15 +1046,21 @@ class OnlineGfoldMpcAdmm3D:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
-            asds_crawl_guard = use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
+            asds_crawl_guard = (
+                use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
+            )
             tf_hi_crawl = (
-                (sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65 if asds_crawl_guard else 34.0
+                ((sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65)
+                if asds_crawl_guard
+                else 34.0
             )
             k_hi_v82 = 1.45 + 0.45 * _smoothstep((r_xy_ref - 12.0) / 24.0)
             tf_lat_eff = tf_lat_extra
             tf_span_min = 0.80
             t_kin_lo = (
-                min(t_kin, tf_hi_crawl) if (asds_crawl_guard and a_min_z_net < -0.1) else t_kin
+                min(t_kin, tf_hi_crawl)
+                if (asds_crawl_guard and a_min_z_net < -0.1)
+                else t_kin
             )
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin_lo))
             tf_hi = max(
