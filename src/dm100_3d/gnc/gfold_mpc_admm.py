@@ -475,7 +475,7 @@ class OnlineGfoldMpcAdmm3D:
             _smoothstep((r_xy_0 - 32.0) / 32.0)
             * _smoothstep((alt_rel - 30.0) / 35.0)
             * (1.0 - 0.70 * w_fast_asds)
-            * (1.0 - 0.75 * w_v_early)
+            * (1.0 - 0.95 * w_v_early)
             * (
                 1.0
                 - 0.55 * _smoothstep((v_xy_0 - 7.5) / 2.5) * _smoothstep((48.0 - alt_rel) / 16.0)
@@ -491,6 +491,7 @@ class OnlineGfoldMpcAdmm3D:
             _smoothstep((alt_rel - 25.0) / 18.0)
             * (1.0 - _smoothstep((alt_rel - 70.0) / 30.0))
             * (1.0 - 0.55 * w_fast_asds)
+            * (1.0 - 0.80 * w_v_early)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -530,7 +531,7 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         cv_corr_gain = (
-            (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
+            (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
             if moving_deck
             else (150.0 + 420.0 * w_fast_rtls)
         )

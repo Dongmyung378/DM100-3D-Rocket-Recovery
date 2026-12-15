@@ -845,7 +845,7 @@ private:
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
-                   (1.0 - 0.70 * w_fast_asds) * (1.0 - 0.75 * w_v_early) *
+                   (1.0 - 0.70 * w_fast_asds) * (1.0 - 0.95 * w_v_early) *
                    (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
                               smoothstep((48.0 - alt_rel) / 16.0)) *
                    (1.0 - 0.65 * smoothstep((v_xy_0 - 9.5) / 2.5) *
@@ -854,7 +854,8 @@ private:
         const double w_mid_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((alt_rel - 25.0) / 18.0) *
-                   (1.0 - smoothstep((alt_rel - 70.0) / 30.0)) * (1.0 - 0.55 * w_fast_asds))
+                   (1.0 - smoothstep((alt_rel - 70.0) / 30.0)) * (1.0 - 0.55 * w_fast_asds) *
+                   (1.0 - 0.80 * w_v_early))
                 : 0.0;
         const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + 4.5 * w_big_slew;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
@@ -884,7 +885,7 @@ private:
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
+            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                             : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;

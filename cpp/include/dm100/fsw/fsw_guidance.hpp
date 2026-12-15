@@ -6197,9 +6197,12 @@ private:
                                     (0.95 + 0.45 * w_hi_ps) *
                                     smoothstep((h_vref - 0.50) / 1.35) *
                                     (1.0 - smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps));
+                                const double j_ps_w =
+                                    0.30 * tau_ps_ld * tau_ps_ld * a_t_sm *
+                                    (1.0 - smoothstep((h_vref - 5.5) / 3.5));
                                 v_stop_eff = {
-                                    v_xy[0] + tau_ps_ld * a_pred_xy[0],
-                                    v_xy[1] + tau_ps_ld * a_pred_xy[1],
+                                    v_xy[0] + tau_ps_ld * a_pred_xy[0] + j_ps_w * rate_tx,
+                                    v_xy[1] + tau_ps_ld * a_pred_xy[1] + j_ps_w * rate_ty,
                                 };
                             }
                             p_stop_xy = {
@@ -6431,8 +6434,9 @@ private:
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         if (asds_mode_active_) {
                             const double j_lead_w =
-                                0.42 * tau_vb_lead * tau_vb_lead * a_t_sm *
-                                smoothstep((h_vref - 0.55) / 1.25);
+                                0.56 * tau_vb_lead * tau_vb_lead * a_t_sm *
+                                smoothstep((h_vref - 0.55) / 1.25) *
+                                (1.0 - smoothstep((h_vref - 5.5) / 3.5));
                             v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx;
                             v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty;
                         } else {
@@ -7796,7 +7800,7 @@ private:
                 : 1.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                ? (2.00 + 0.35 * vb_blend + 0.45 * (1.0 - smoothstep((h_vref - 5.5) / 4.0)))
+                ? (1.80 + 0.30 * vb_blend + 0.70 * (1.0 - smoothstep((h_vref - 5.0) / 4.0)))
                 : (2.30 + 0.50 * vb_blend);
         double land_acc_lim = 3.05;
         if (vertical_body) {
@@ -7859,7 +7863,7 @@ private:
                                    est.vel_enu_m_s[2] * est.vel_enu_m_s[2];
             const double q_lb_now = 0.5 * rho_lb_q * v2_lb_q;
             if (asds_mode_active_ && h_vref < 25.0) {
-                land_acc_lim = std::min(land_acc_lim, 2.35);
+                land_acc_lim = std::min(land_acc_lim, 2.15);
             }
             if (q_lb_now > 2'000.0) {
                 const double q_mid_cap =

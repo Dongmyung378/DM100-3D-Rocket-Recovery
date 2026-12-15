@@ -4749,7 +4749,18 @@ class RtlsController3D:
                                     * _smoothstep((h_vref - 0.50) / 1.35)
                                     * (1.0 - _smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps))
                                 )
-                                v_stop_eff = v_xy + tau_ps_ld * a_pred_xy
+                                j_ps_w = (
+                                    0.30
+                                    * tau_ps_ld
+                                    * tau_ps_ld
+                                    * a_t_sm
+                                    * (1.0 - _smoothstep((h_vref - 5.5) / 3.5))
+                                )
+                                v_stop_eff = (
+                                    v_xy
+                                    + tau_ps_ld * a_pred_xy
+                                    + j_ps_w * np.array([rate_tx, rate_ty], dtype=np.float64)
+                                )
                             p_stop_xy = p_xy * p_sc + k_v_stop * v_stop_eff
                         else:
                             p_cap_mid = (
@@ -5037,11 +5048,12 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active:
                             j_lead_w = (
-                                0.42
+                                0.56
                                 * tau_vb_lead
                                 * tau_vb_lead
                                 * a_t_sm
                                 * _smoothstep((h_vref - 0.55) / 1.25)
+                                * (1.0 - _smoothstep((h_vref - 5.5) / 3.5))
                             )
                             v_err_v5 = (
                                 v_err_v5
@@ -6670,7 +6682,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (2.00 + 0.35 * vb_blend + 0.45 * (1.0 - _smoothstep((h_vref - 5.5) / 4.0)))
+            (1.80 + 0.30 * vb_blend + 0.70 * (1.0 - _smoothstep((h_vref - 5.0) / 4.0)))
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
@@ -6757,7 +6769,7 @@ class RtlsController3D:
             )
             q_lb_now = 0.5 * rho_lb_q * v2_lb_q
             if self._asds_mode_active and h_vref < 25.0:
-                land_acc_lim = min(land_acc_lim, 2.35)
+                land_acc_lim = min(land_acc_lim, 2.15)
             if q_lb_now > 2_000.0:
                 q_mid_cap = (
                     (
