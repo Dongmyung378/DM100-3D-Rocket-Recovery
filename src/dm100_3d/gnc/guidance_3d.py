@@ -5237,7 +5237,16 @@ class RtlsController3D:
                         if self.gnc_v2.use_v82_zerohover_glide and (
                             float(d_tilt[0] * v_xy[0] + d_tilt[1] * v_xy[1]) > 0.0
                         ):
-                            w_n_align *= 1.0 - _smoothstep((v_dn_spd - 0.14) / 0.16)
+                            w_n_align *= (
+                                1.0
+                                - (
+                                    1.0
+                                    - 0.80
+                                    * steep_wave_rel
+                                    * (1.0 - _smoothstep((v_dn_spd - 0.28) / 0.14))
+                                )
+                                * _smoothstep((v_dn_spd - 0.14) / 0.16)
+                            )
                         wt_nrm_al = float(np.linalg.norm(self._vb_wind_trim_xy))
                         if wt_nrm_al > radians(0.6) and (
                             float(
@@ -5314,6 +5323,9 @@ class RtlsController3D:
                             + (
                                 2.00 * _smoothstep((h_vref - 0.90) / 1.20)
                                 + 2.00 * w_hi_ov_asds
+                                + 4.00
+                                * _smoothstep((v_xy_mag_now - 1.6) / 1.1)
+                                * _smoothstep((h_vref - 1.8) / 1.4)
                                 + 0.90
                                 * _smoothstep((v_xy_mag_now - 0.28) / 0.20)
                                 * _smoothstep((h_vref - 0.45) / 0.85)
@@ -5920,21 +5932,13 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 7.5
             )
-            emg_fast_asds_deg = (
-                4.2
-                * _smoothstep((v_xy_mag_now - 3.2) / 1.8)
-                * _smoothstep((h_vref - 8.0) / 5.5)
-                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
-                else 0.0
-            )
             max_tilt = max(
                 radians(2.0)
                 + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 radians(2.0)
                 + radians(emg_mpc_span_deg)
                 * _smoothstep((r_err_mpc - r_emg_0) / r_emg_sp)
-                * _smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp)
-                + radians(emg_fast_asds_deg),
+                * _smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp),
             )
             if self.gnc_v2.use_block2_margin_hardening:
                 f_wind_lat = hypot(
@@ -6559,6 +6563,7 @@ class RtlsController3D:
                         v_dot_a = float(v_rel_xy[0]) * ax_rec + float(v_rel_xy[1]) * ay_rec
                         v_rel_r = hypot(float(v_rel_xy[0]), float(v_rel_xy[1]))
                         v_dot_t_a = float(v_rel_xy[0]) * tilt_x + float(v_rel_xy[1]) * tilt_y
+                        a_pred_rec_mag = hypot(ax_rec, ay_rec)
                         land_fb_rate_lim += (
                             1.65
                             * _smoothstep((v_dot_a - 0.03) / 0.12)
@@ -6568,6 +6573,9 @@ class RtlsController3D:
                             * _smoothstep((v_dot_t_a - 0.005) / 0.012)
                             * _smoothstep((v_rel_r - 0.22) / 0.16)
                             * _smoothstep((h_vref - 0.22) / 0.55)
+                            + 2.40
+                            * _smoothstep((a_pred_rec_mag - 0.26) / 0.24)
+                            * _smoothstep((h_vref - 0.32) / 0.55)
                             + 1.10
                             * _smoothstep((e_wt_rad - radians(0.85)) / radians(0.75))
                             * _smoothstep((h_vref - 1.15) / 0.70)
@@ -6650,7 +6658,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (1.95 + 0.85 * vb_blend)
+            (2.00 + 0.35 * vb_blend + 0.45 * (1.0 - _smoothstep((h_vref - 5.5) / 4.0)))
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
