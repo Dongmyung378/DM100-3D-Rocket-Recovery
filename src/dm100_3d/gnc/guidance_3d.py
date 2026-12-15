@@ -2853,25 +2853,13 @@ class RtlsController3D:
                     else -float(tb_w[0])
                 )
                 tb_db = 2_000.0 + 2_000.0 * w_cr_asds if self._asds_mode_active else 4_000.0
-                tb_xy_lr = hypot(tb_dr, tb_cr)
-                w_emg_lo_lr = (
-                    _smoothstep((q_pa - 7_800.0) / 1_200.0)
-                    * (1.0 - _smoothstep((est.pos_enu_m[2] - 1_450.0) / 350.0))
-                    * _smoothstep((tb_xy_lr - 7_500.0) / 4_500.0)
-                    if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
-                    else 0.0
-                )
                 lr_cap_deg = (
-                    (4.4 if self.gnc_v2.use_v82_zerohover_glide else 4.0)
-                    - 0.8 * w_cr_asds
-                    + 0.9 * w_emg_lo_lr
+                    (4.4 if self.gnc_v2.use_v82_zerohover_glide else 4.0) - 0.8 * w_cr_asds
                     if self._asds_mode_active
                     else 3.2
                 )
                 lr_gain_deg = (
-                    (4.7 if self.gnc_v2.use_v82_zerohover_glide else 4.2)
-                    - 0.4 * w_cr_asds
-                    + 1.8 * w_emg_lo_lr
+                    (4.7 if self.gnc_v2.use_v82_zerohover_glide else 4.2) - 0.4 * w_cr_asds
                     if self._asds_mode_active
                     else 3.8
                 )
@@ -3007,18 +2995,7 @@ class RtlsController3D:
                 self._asc_pitch_filt_xy = [pitch_x, pitch_y]
                 self._has_asc_pitch_filt = True
             else:
-                tb_xy_pf = hypot(
-                    float(est.torque_bias_body_nm[0]), float(est.torque_bias_body_nm[1])
-                )
-                w_emg_pf = (
-                    _smoothstep((q_pa - 7_500.0) / 1_500.0)
-                    * (1.0 - _smoothstep((est.pos_enu_m[2] - 1_500.0) / 450.0))
-                    * _smoothstep((tb_xy_pf - 6_000.0) / 4_000.0)
-                    if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
-                    else 0.0
-                )
-                tau_pf = 0.35 - 0.25 * w_emg_pf
-                a_pf = 1.0 - exp(-s.control_dt_s / tau_pf)
+                a_pf = 1.0 - exp(-s.control_dt_s / 0.35)
                 dpx = a_pf * (pitch_x - self._asc_pitch_filt_xy[0])
                 dpy = a_pf * (pitch_y - self._asc_pitch_filt_xy[1])
                 max_dp = radians(4.5) * s.control_dt_s
@@ -5960,12 +5937,13 @@ class RtlsController3D:
                     (
                         3.2
                         + 7.5
-                        * _smoothstep((r_xy_now - 105.0) / 35.0)
-                        * _smoothstep((h_vref - 80.0) / 60.0)
+                        * _smoothstep((r_xy_now - 42.0) / 38.0)
+                        * _smoothstep((h_vref - 50.0) / 55.0)
                         + 8.4
                         * _smoothstep((r_xy_now - 135.0) / 30.0)
                         * _smoothstep((h_vref - 110.0) / 70.0)
                     )
+                    * _smoothstep((r_err_mpc - 32.0) / 45.0)
                     if self._asds_mode_active
                     else (
                         2.5
@@ -5973,8 +5951,8 @@ class RtlsController3D:
                         * _smoothstep((r_xy_now - 45.0) / 35.0)
                         * _smoothstep((h_vref - 45.0) / 45.0)
                     )
+                    * _smoothstep((r_err_mpc - 55.0) / 65.0)
                 )
-                * _smoothstep((r_err_mpc - 55.0) / 65.0)
                 if self.gnc_v2.use_v82_zerohover_glide
                 else (
                     11.5 + 1.8 * _smoothstep((r_err_mpc - 80.0) / 80.0)
@@ -6050,8 +6028,8 @@ class RtlsController3D:
                 max_tilt_ceil_deg = (
                     18.5
                     + 6.0
-                    * _smoothstep((r_xy_now - 105.0) / 35.0)
-                    * _smoothstep((h_vref - 80.0) / 60.0)
+                    * _smoothstep((r_xy_now - 42.0) / 38.0)
+                    * _smoothstep((h_vref - 50.0) / 55.0)
                     + 7.8
                     * _smoothstep((r_xy_now - 135.0) / 30.0)
                     * _smoothstep((h_vref - 110.0) / 70.0)
