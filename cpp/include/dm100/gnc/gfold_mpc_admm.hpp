@@ -125,12 +125,19 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
+            const double tf_hi_crawl =
+                (req.moving_deck && dz > 14.0)
+                    ? ((std::sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65 +
+                       0.15 * clamp_val(r_xy_ref - 15.0, 0.0, 20.0))
+                    : 34.0;
             const double k_hi_v82 = 1.45 + 0.45 * smoothstep((r_xy_ref - 12.0) / 24.0);
             const double tf_lat_eff = tf_lat_extra;
             const double tf_span_min = 0.80;
-            tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
+            const double t_kin_lo =
+                (req.moving_deck && a_min_z_net < -0.1) ? std::min(t_kin, tf_hi_crawl) : t_kin;
+            tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin_lo));
             const double tf_hi_phys = std::min(
-                {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
+                {34.0, tf_hi_crawl, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
             );
             tf_hi = std::max(tf_lo + tf_span_min, tf_hi_phys);
         } else {
@@ -985,14 +992,15 @@ private:
                     k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 24.0 && alt_rel <= 90.0 && v_xy_0 > 7.5 && v_app_0 > 6.5 &&
-                    r_xy_0 < 0.55 * v_app_0 * tf) {
-                    k_xy_int = kN - 5;
-                } else if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
+                if (alt_rel >= 24.0 && alt_rel <= 70.0 && v_app_0 > 6.8 && brk_ratio_0 > 0.95 &&
+                    r_xy_0 < 0.42 * v_app_0 * tf) {
                     k_xy_int = kN - 4;
-                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 4.2) {
+                } else if (alt_rel >= 18.0 && alt_rel <= 65.0 && v_xy_0 > 5.5 &&
+                           (brk_ratio_0 > 0.72 || r_xy_0 < 18.0)) {
                     k_xy_int = kN - 3;
-                } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
+                } else if ((alt_rel >= 12.0 && alt_rel <= 55.0 &&
+                            (v_xy_0 > 3.8 || (r_xy_0 > 3.0 && alt_rel <= 30.0))) ||
+                           (alt_rel >= 18.0 && (r_xy_0 > 2.2 || v_xy_0 > 1.6))) {
                     k_xy_int = kN - 2;
                 }
             }
