@@ -254,6 +254,10 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
     )
     assert sum_asds["requirements_passed"] is True, (
         f"v8.2 ASDS failed criteria: {sum_asds['failed_criteria']} "
+        f"pos={sum_asds.get('position_error_m')} vh={sum_asds.get('horizontal_foot_speed_m_s')} "
+        f"vz={sum_asds.get('vertical_foot_speed_m_s')} tl={sum_asds.get('tilt_deg')} "
+        f"cr={sum_asds.get('contact_rate_deg_s')} "
+        f"aa={sum_asds.get('peak_angular_acceleration_deg_s2')} "
         f"metrics={sum_asds.get('v82_zerohover_glide_metrics')} "
         f"mpc={sum_asds.get('mpc_metrics')}"
     )

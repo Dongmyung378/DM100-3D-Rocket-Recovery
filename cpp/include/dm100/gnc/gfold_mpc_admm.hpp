@@ -179,7 +179,7 @@ public:
                 ? (1.00 + 0.14 * w_hi_dz)
                 : (1.14 +
                    (use_probes ? (0.21 * w_far_asds)
-                               : (0.05 * w_far_asds + 0.04 * w_wind_asds)) *
+                               : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0));
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
@@ -788,7 +788,7 @@ private:
         const double w_v_early =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((brk_ratio_0 - 0.54) / 0.24) * smoothstep((v_brk_0 - 3.6) / 2.2) *
-                   smoothstep((alt_rel - 20.0) / 16.0))
+                   smoothstep((alt_rel - 14.0) / 14.0))
                 : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
@@ -798,12 +798,12 @@ private:
                        : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
                           3.5 * u_v_fast_rtls + wind_cone_pad_deg))
                 : final_tilt_eff;
-        const double w_early_cone = w_v_early * smoothstep((alt_rel - 28.0) / 20.0);
+        const double w_early_cone = w_v_early * smoothstep((alt_rel - 18.0) / 18.0);
         const double wind_early_pad = req.moving_deck ? (wind_cone_pad_deg * w_early_cone) : 0.0;
         const double top_tilt_eff =
             std::max(top_tilt_deg + 4.5 * w_early_cone + wind_early_pad, th_kv_v82);
         const double mid_tilt_eff = std::min(
-            std::max(mid_tilt_deg + 3.5 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
+            std::max(mid_tilt_deg + 4.2 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
         );
 
         VecM theta_lim_rad{};

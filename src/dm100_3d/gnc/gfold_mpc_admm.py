@@ -415,7 +415,7 @@ class OnlineGfoldMpcAdmm3D:
         w_v_early = (
             _smoothstep((brk_ratio_0 - 0.54) / 0.24)
             * _smoothstep((v_brk_0 - 3.6) / 2.2)
-            * _smoothstep((alt_rel - 20.0) / 16.0)
+            * _smoothstep((alt_rel - 14.0) / 14.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -441,11 +441,11 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else final_tilt_eff
         )
-        w_early_cone = w_v_early * _smoothstep((alt_rel - 28.0) / 20.0)
+        w_early_cone = w_v_early * _smoothstep((alt_rel - 18.0) / 18.0)
         wind_early_pad = (wind_cone_pad_deg * w_early_cone) if moving_deck else 0.0
         top_tilt_eff = max(top_tilt_deg + 4.5 * w_early_cone + wind_early_pad, th_kv_v82)
         mid_tilt_eff = min(
-            max(mid_tilt_deg + 3.5 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
+            max(mid_tilt_deg + 4.2 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
         )
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
@@ -1090,7 +1090,7 @@ class OnlineGfoldMpcAdmm3D:
                 + (
                     (0.21 * w_far_asds)
                     if use_probes
-                    else (0.05 * w_far_asds + 0.04 * w_wind_asds)
+                    else (0.06 * w_far_asds + 0.16 * w_wind_asds)
                 )
                 * _smoothstep((dz - 28.0) / 32.0)
             )
