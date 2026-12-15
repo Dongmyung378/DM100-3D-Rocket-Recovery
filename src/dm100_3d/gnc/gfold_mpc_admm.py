@@ -1057,16 +1057,18 @@ class OnlineGfoldMpcAdmm3D:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
+            asds_crawl_guard = use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
             tf_hi_crawl = (
                 (sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65
-                + 0.15 * _clamp(r_xy_ref - 15.0, 0.0, 20.0)
-                if (use_probes and dz > 14.0)
+                if asds_crawl_guard
                 else 34.0
             )
             k_hi_v82 = 1.45 + 0.45 * _smoothstep((r_xy_ref - 12.0) / 24.0)
             tf_lat_eff = tf_lat_extra
             tf_span_min = 0.80
-            t_kin_lo = min(t_kin, tf_hi_crawl) if (use_probes and a_min_z_net < -0.1) else t_kin
+            t_kin_lo = (
+                min(t_kin, tf_hi_crawl) if (asds_crawl_guard and a_min_z_net < -0.1) else t_kin
+            )
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin_lo))
             tf_hi = max(
                 tf_lo + tf_span_min,

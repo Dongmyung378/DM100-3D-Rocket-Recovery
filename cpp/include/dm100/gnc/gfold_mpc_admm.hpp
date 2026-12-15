@@ -125,16 +125,17 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
+            const bool asds_crawl_guard =
+                req.moving_deck && dz > 14.0 && vz_down < 4.5 && r_xy_ref < 14.0;
             const double tf_hi_crawl =
-                (req.moving_deck && dz > 14.0)
-                    ? ((std::sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65 +
-                       0.15 * clamp_val(r_xy_ref - 15.0, 0.0, 20.0))
+                asds_crawl_guard
+                    ? ((std::sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65)
                     : 34.0;
             const double k_hi_v82 = 1.45 + 0.45 * smoothstep((r_xy_ref - 12.0) / 24.0);
             const double tf_lat_eff = tf_lat_extra;
             const double tf_span_min = 0.80;
             const double t_kin_lo =
-                (req.moving_deck && a_min_z_net < -0.1) ? std::min(t_kin, tf_hi_crawl) : t_kin;
+                (asds_crawl_guard && a_min_z_net < -0.1) ? std::min(t_kin, tf_hi_crawl) : t_kin;
             tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin_lo));
             const double tf_hi_phys = std::min(
                 {34.0, tf_hi_crawl, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
