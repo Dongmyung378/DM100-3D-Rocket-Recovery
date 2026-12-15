@@ -612,11 +612,18 @@ class OnlineGfoldMpcAdmm3D:
                 elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
                     k_xy_int = n - 3
             else:
-                if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
+                if (
+                    24.0 <= alt_rel <= 90.0
+                    and v_xy_0 > 7.5
+                    and v_app_0 > 6.5
+                    and r_xy_0 < 0.55 * v_app_0 * tf
+                ):
+                    k_xy_int = n - 5
+                elif 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
                     k_xy_int = n - 4
-                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 3.2:
+                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
                     k_xy_int = n - 3
-                elif alt_rel >= 10.5 and (r_xy_0 > 2.2 or v_xy_0 > 1.6):
+                elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
                     k_xy_int = n - 2
         axy0 = mp[k_xy_int, :].copy()
         axy1 = mv[k_xy_int, :].copy()

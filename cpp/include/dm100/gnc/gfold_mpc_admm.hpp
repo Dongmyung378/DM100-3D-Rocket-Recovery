@@ -993,11 +993,14 @@ private:
                     k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
+                if (alt_rel >= 24.0 && alt_rel <= 90.0 && v_xy_0 > 7.5 && v_app_0 > 6.5 &&
+                    r_xy_0 < 0.55 * v_app_0 * tf) {
+                    k_xy_int = kN - 5;
+                } else if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
                     k_xy_int = kN - 4;
-                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 3.2) {
+                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 4.2) {
                     k_xy_int = kN - 3;
-                } else if (alt_rel >= 10.5 && (r_xy_0 > 2.2 || v_xy_0 > 1.6)) {
+                } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
                 }
             }
