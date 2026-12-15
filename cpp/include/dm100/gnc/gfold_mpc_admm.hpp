@@ -786,13 +786,14 @@ private:
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
-                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg +
-                          4.5 * w_v_early * smoothstep((alt_rel - 22.0) / 18.0))
+                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg)
                        : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
                           3.5 * u_v_fast_rtls + wind_cone_pad_deg))
                 : final_tilt_eff;
-        const double top_tilt_eff = std::max(top_tilt_deg, th_kv_v82);
-        const double mid_tilt_eff = std::min(std::max(mid_tilt_deg, th_kv_v82), top_tilt_eff);
+        const double w_early_cone = w_v_early * smoothstep((alt_rel - 28.0) / 20.0);
+        const double top_tilt_eff = std::max(top_tilt_deg + 4.5 * w_early_cone, th_kv_v82);
+        const double mid_tilt_eff =
+            std::min(std::max(mid_tilt_deg + 3.5 * w_early_cone, th_kv_v82), top_tilt_eff);
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -872,7 +873,7 @@ private:
                 ? ((6'000.0 + 4'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 480.0 * w_v_early)
+            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
                             : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
@@ -897,7 +898,7 @@ private:
                         const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                         const double wp_k = w_cp_base * (fk * fk * fk);
                         const double wv_k =
-                            w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * fk * fk);
+                            w_cv_base * (0.44 * w_v_early + (1.0 - 0.44 * w_v_early) * fk * fk);
                         corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
                                      wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
@@ -1030,7 +1031,7 @@ private:
                     const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                     const double wp_k = w_cp_base * (fk * fk * fk);
                     const double wv_k =
-                        w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * fk * fk);
+                        w_cv_base * (0.44 * w_v_early + (1.0 - 0.44 * w_v_early) * fk * fk);
                     const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
                     const double ec = p_targ_kc - p_free[ax][kcs];
                     const double evc = v_targ[ax] - v_free[ax][kcs];
