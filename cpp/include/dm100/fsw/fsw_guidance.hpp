@@ -2046,7 +2046,7 @@ public:
                         asds_mode_active_
                             ? (88.0 + 4.0 * w_sub_hi_v82 + 18.0 * w_div_v82 +
                                18.0 * w_big_div_v82 -
-                               28.0 * smoothstep((q_pa - 8'000.0) / 1'700.0) -
+                               30.0 * smoothstep((q_pa - 8'000.0) / 1'500.0) -
                                26.0 * w_turb_gl_a * smoothstep((q_pa - 7'500.0) / 1'200.0) -
                                22.0 * smoothstep((h - 6'000.0) / 1'200.0) *
                                    smoothstep((q_pa - 9'600.0) / 1'400.0) -
@@ -2061,8 +2061,8 @@ public:
                     const double q_hi_lo_v82 = smoothstep((q_pa - 8'800.0) / 1'000.0);
                     const double alpha_low_v82 =
                         asds_mode_active_
-                            ? ((6.0 - 2.6 * q_hi_lo_v82) +
-                               (5.0 + 2.6 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
+                            ? ((6.0 - 3.2 * q_hi_lo_v82) +
+                               (5.0 + 3.2 * q_hi_lo_v82) * smoothstep((h - 2'550.0) / 1'200.0) +
                                4.0 * w_big_div_v82)
                             : 15.0;
                     const double a_fj_floor =
@@ -4874,7 +4874,7 @@ private:
         if (asds_mode_active_) {
             const DeckPredictionCpp deck_now = current_deck_pred(est.time_s);
             const double om_lead_s = gnc_v2.use_v82_zerohover_glide
-                                         ? 0.56
+                                         ? 0.30
                                          : (gnc_v2.use_block2_margin_hardening ? 0.38 : 0.58);
             const DeckPredictionCpp deck_lead_om = current_deck_pred(est.time_s + om_lead_s);
             p_d = deck_now.pos_enu_m;
@@ -6368,7 +6368,7 @@ private:
                             asds_mode_active_
                                 ? (asds_lead_base * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.65 * r_in_tap))
-                                : (1.02 * smoothstep((h_vref - 0.50) / 1.35) *
+                                : (1.28 * smoothstep((h_vref - 0.50) / 1.35) *
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         v_err_v5[0] +=
                             tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
@@ -6752,7 +6752,7 @@ private:
                         const double p_dot_v_vb = p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1];
                         const double r_p1_thr =
                             asds_mode_active_
-                                ? 2.60
+                                ? ((p_dot_v_vb > 0.05) ? 1.55 : 2.50)
                                 : ((p_dot_v_vb > 0.05) ? 1.55 : 2.40);
                         const double el_lb_vb =
                             has_landing_started
@@ -6765,7 +6765,7 @@ private:
                         const double w_out_td_stop =
                             smoothstep((r_xy - 1.40) / 0.35) *
                             smoothstep((p_dot_v_vb - 0.05) / 0.25) *
-                            (1.0 - smoothstep((h_vref - 0.55) / 0.55));
+                            (1.0 - smoothstep((h_vref - 1.05) / 0.65));
                         const double w_vh_mod =
                             smoothstep((v_rel_vb_h - (asds_mode_active_ ? 0.30 : 0.36)) / 0.16) *
                             (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 4.0 : 4.1)) / 0.8)) *
@@ -7059,10 +7059,7 @@ private:
                                  smoothstep((v_xy_mag_mpc - v_lo_gate) / 1.8)
                              ))
                     : (gnc_v2.use_block2_margin_hardening ? 13.0 : (asds_mode_active_ ? 16.0 : 22.0));
-            const double emg_mpc_span_deg =
-                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                    ? 10.5
-                    : (gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5);
+            const double emg_mpc_span_deg = gnc_v2.use_block2_margin_hardening ? 8.5 : 5.5;
             const double emg_mpc_h_ramp = gnc_v2.use_v82_zerohover_glide
                                               ? (asds_mode_active_ ? 9.0 : 8.0)
                                               : (gnc_v2.use_block2_margin_hardening ? 18.0 : 25.0);
@@ -7334,10 +7331,10 @@ private:
                                           smoothstep((h_vref - 1.6) / 1.0);
                     if (h_vref < 1.5) {
                         const double w_cr_guard =
-                            smoothstep((om_err_deg - 0.30) / 0.18) *
+                            smoothstep((om_err_deg - 0.22) / 0.16) *
                             (1.0 - smoothstep((h_vref - 0.55) / 0.95)) *
                             (1.0 - smoothstep((v_rel_vb - 0.32) / 0.14));
-                        lat_frac = std::min(lat_frac, 0.82 - 0.42 * w_cr_guard);
+                        lat_frac = std::min(lat_frac, 0.82 - 0.55 * w_cr_guard);
                     }
                 }
             } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_)) {
@@ -7754,7 +7751,7 @@ private:
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
         const double fin_ho_thr = gnc_v2.use_v82_zerohover_glide ? 0.215 : 0.18;
-        const double fin_ho_el_max = gnc_v2.use_v82_zerohover_glide ? 4.5 : 1.8;
+        const double fin_ho_el_max = gnc_v2.use_v82_zerohover_glide ? 8.0 : 1.8;
         const bool block2_fin_handoff =
             (!landing_single_engine) && (el_lb < fin_ho_el_max) &&
             ((est.engine_throttle < fin_ho_thr) ||

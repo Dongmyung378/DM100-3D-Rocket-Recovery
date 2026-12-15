@@ -387,7 +387,7 @@ class OnlineGfoldMpcAdmm3D:
         )
         a_wind_cone = hypot(float(a_aero_now_enu_m_s2[0]), float(a_aero_now_enu_m_s2[1]))
         w_need_wind_pad = (
-            max(_smoothstep((v_xy_0 - 1.4) / 1.4), _smoothstep((r_xy_0 - 2.4) / 2.2))
+            _smoothstep((v_xy_0 - 1.4) / 1.4)
             if moving_deck
             else max(_smoothstep((v_xy_0 - 2.0) / 1.5), _smoothstep((r_xy_0 - 3.0) / 2.5))
         )

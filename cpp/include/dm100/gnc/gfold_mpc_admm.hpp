@@ -762,7 +762,7 @@ private:
             std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
         const double w_need_wind_pad =
             req.moving_deck
-                ? std::max(smoothstep((v_xy_0 - 1.4) / 1.4), smoothstep((r_xy_0 - 2.4) / 2.2))
+                ? smoothstep((v_xy_0 - 1.4) / 1.4)
                 : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
