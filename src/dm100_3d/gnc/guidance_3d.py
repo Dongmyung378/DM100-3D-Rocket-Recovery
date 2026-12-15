@@ -4154,6 +4154,14 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide:
                     t_go_lead_v82 = 2.0 * max(h_vref, 1.0) / max(vz_down + v_td, 1.0)
                     tau_lead_mpc = min(tau_lead_mpc, 0.55 * t_go_lead_v82)
+                    if self._asds_mode_active:
+                        r_xy_lead_now = hypot(p_rel_xy[0], p_rel_xy[1])
+                        w_near_lead = 1.0 - _smoothstep((r_xy_lead_now - 7.5) / 6.5)
+                        tau_near_lim = 0.85 + 1.30 * _smoothstep((h_vref - 15.0) / 18.0)
+                        tau_asds_cap = (
+                            1.0 - w_near_lead
+                        ) * tau_lead_mpc + w_near_lead * tau_near_lim
+                        tau_lead_mpc = min(tau_lead_mpc, tau_asds_cap)
                 # Include mid-horizon angular-rate projection (capped +/-20 deg) so CSI attitude
                 # inertia during large landing-burn EO / blackout diverts unwinds without overshoot.
                 dt_mid = min(0.70, 0.40 * tau_lead_mpc)
@@ -5346,7 +5354,8 @@ class RtlsController3D:
                         vb_cap_deg,
                         2.55
                         + 1.50 * _smoothstep((h_vref - 0.50) / 0.90)
-                        + 3.50 * _smoothstep((h_vref - 1.60) / 1.80)
+                        + 2.00 * w_hi_ov_asds
+                        + 1.50 * _smoothstep((h_vref - 2.60) / 2.20)
                         + vb_fast_cap,
                     )
                 vb_nrm = float(np.linalg.norm(vb_dir_xy))
@@ -6427,8 +6436,8 @@ class RtlsController3D:
                                 * _smoothstep((h_vref - 1.15) / 1.15)
                             )
                         if self.gnc_v2.use_v82_zerohover_glide and rel_tl_now > 2.35:
-                            h_tl_lo = 0.25 if rel_tl_now > 2.65 else 0.50
-                            h_tl_sp = 0.70 if rel_tl_now > 2.65 else 0.90
+                            h_tl_lo = 0.45 if rel_tl_now > 2.65 else 0.50
+                            h_tl_sp = 0.65 if rel_tl_now > 2.65 else 0.90
                             land_fb_rate_lim += (
                                 2.40
                                 * _smoothstep((rel_tl_now - 2.35) / 0.85)
@@ -6614,15 +6623,15 @@ class RtlsController3D:
                 + float(est.vel_enu_m_s[2]) ** 2
             )
             q_lb_now = 0.5 * rho_lb_q * v2_lb_q
-            if q_lb_now > 2_200.0:
+            if q_lb_now > 2_000.0:
                 q_mid_cap = (
-                    2.45
-                    - 0.95 * _smoothstep((q_lb_now - 2_200.0) / 2_200.0)
-                    - (
-                        0.45 * _smoothstep((q_lb_now - 6_500.0) / 2_500.0)
-                        if self._asds_mode_active
-                        else 0.0
+                    (
+                        2.25
+                        - 0.85 * _smoothstep((q_lb_now - 2_000.0) / 2_000.0)
+                        - 0.45 * _smoothstep((q_lb_now - 6_500.0) / 2_500.0)
                     )
+                    if self._asds_mode_active
+                    else (2.45 - 0.95 * _smoothstep((q_lb_now - 2_200.0) / 2_200.0))
                 )
                 land_acc_lim = min(land_acc_lim, q_mid_cap)
             if self._se_started_s is not None and q_lb_now > 2_000.0:
@@ -8431,7 +8440,9 @@ class RtlsController3D:
                         _smoothstep((r_abs_gl0 - 0.35) / 0.45),
                         _smoothstep((om_xy_gl0 - 0.45) / 0.45)
                         * (1.0 - _smoothstep((iip_err_v82 - 120.0) / 100.0)),
-                        _smoothstep((om_xy_gl0 - 0.75) / 0.45),
+                        _smoothstep((om_xy_gl0 - 0.55) / 0.35)
+                        if self._asds_mode_active
+                        else _smoothstep((om_xy_gl0 - 0.75) / 0.45),
                     )
                     w_div_v82 = (
                         _smoothstep((iip_err_v82 - 140.0) / 220.0)
@@ -8480,7 +8491,7 @@ class RtlsController3D:
                             + 18.0 * w_div_v82
                             + 18.0 * w_big_div_v82
                             - 26.0 * _smoothstep((q_pa - 8_200.0) / 1_800.0)
-                            - 26.0 * w_turb_gl_a * _smoothstep((q_pa - 7_600.0) / 1_200.0)
+                            - 34.0 * w_turb_gl_a * _smoothstep((q_pa - 7_600.0) / 1_000.0)
                             - 22.0
                             * _smoothstep((h - 6_000.0) / 1_200.0)
                             * _smoothstep((q_pa - 9_600.0) / 1_400.0)
@@ -8501,15 +8512,15 @@ class RtlsController3D:
                     )
                     alpha_qa = qa_num_v82 / max(q_pa * 1e-3, 1.0)
                     q_hi_lo_v82 = _smoothstep((q_pa - 8_800.0) / 1_000.0)
-                    q_hi2_lo_v82 = _smoothstep((q_pa - 8_100.0) / 650.0)
+                    q_hi2_lo_v82 = _smoothstep((q_pa - 9_300.0) / 600.0)
                     alpha_low_base_v82 = (
                         (6.4 - 2.3 * q_hi_lo_v82)
                         + (4.6 + 2.3 * q_hi_lo_v82) * _smoothstep((h - 2_550.0) / 1_200.0)
                         + 4.0 * w_big_div_v82
                     )
                     alpha_low_hiq_v82 = (
-                        (5.2 - 3.2 * q_hi_lo_v82)
-                        + (5.8 + 3.2 * q_hi_lo_v82) * _smoothstep((h - 3_800.0) / 1_200.0)
+                        (6.0 - 3.2 * q_hi_lo_v82)
+                        + (5.0 + 3.2 * q_hi_lo_v82) * _smoothstep((h - 3_050.0) / 1_200.0)
                         + 4.0 * w_big_div_v82
                     )
                     alpha_low_v82 = (
