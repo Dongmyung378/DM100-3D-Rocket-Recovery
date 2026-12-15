@@ -123,6 +123,8 @@ public:
     bool kin_xy_valid_{false};
     // v8.2: Causal 2.4 s weighted quadratic short-horizon deck angular-rate model [om_x, om_y]
     std::array<std::array<double, 3>, 2> kin_om_{};
+    double t_ref_om_{0.0};
+    double last_fit_om_t_{-1e9};
     bool kin_om_valid_{false};
     double fit_rms_z_{0.15};
     double fit_rms_vz_{0.15};
@@ -164,10 +166,14 @@ public:
             last_buf_t_ = t_meas_s;
         }
 
-        const double refit_dt = use_v82_kinematic_xy ? kSampleIntervalS : kRefitPeriodS;
-        if (buf_count_ >= 20 && (t_meas_s >= last_fit_t_ + refit_dt - 1e-6 || !fit_valid_)) {
+        if (buf_count_ >= 20 && (t_meas_s >= last_fit_t_ + kRefitPeriodS - 1e-6 || !fit_valid_)) {
             refit_harmonics();
             last_fit_t_ = t_meas_s;
+        }
+        if (use_v82_kinematic_xy && buf_count_ >= 6 &&
+            (t_meas_s >= last_fit_om_t_ + kSampleIntervalS - 1e-6 || !kin_om_valid_)) {
+            refit_kin_om();
+            last_fit_om_t_ = t_meas_s;
         }
     }
 
@@ -269,15 +275,18 @@ public:
         // Approximate deck world angular rate from dn/dt = omega x n (for small yaw rate)
         // omega_x ≈ -dny / nz, omega_y ≈ +dnx / nz
         Vec3 om_hat{-dny / nz, dnx / nz, latest_.omega[2] * env};
-        if (use_v82_kinematic_xy && kin_om_valid_ && tau >= -0.60 && tau <= 1.20) {
-            const double om_k0 =
-                kin_om_[0][0] + kin_om_[0][1] * tau + 0.5 * kin_om_[0][2] * tau * tau;
-            const double om_k1 =
-                kin_om_[1][0] + kin_om_[1][1] * tau + 0.5 * kin_om_[1][2] * tau * tau;
-            const double u_ko = clamp_val((tau - 0.60) / 0.60, 0.0, 1.0);
-            const double w_ko = 1.0 - u_ko * u_ko * (3.0 - 2.0 * u_ko);
-            om_hat[0] = w_ko * om_k0 + (1.0 - w_ko) * om_hat[0];
-            om_hat[1] = w_ko * om_k1 + (1.0 - w_ko) * om_hat[1];
+        if (use_v82_kinematic_xy && kin_om_valid_) {
+            const double tau_om = target_time_s - t_ref_om_;
+            if (tau_om >= -0.60 && tau_om <= 1.20) {
+                const double om_k0 =
+                    kin_om_[0][0] + kin_om_[0][1] * tau_om + 0.5 * kin_om_[0][2] * tau_om * tau_om;
+                const double om_k1 =
+                    kin_om_[1][0] + kin_om_[1][1] * tau_om + 0.5 * kin_om_[1][2] * tau_om * tau_om;
+                const double u_ko = clamp_val((tau_om - 0.60) / 0.60, 0.0, 1.0);
+                const double w_ko = 1.0 - u_ko * u_ko * (3.0 - 2.0 * u_ko);
+                om_hat[0] = w_ko * om_k0 + (1.0 - w_ko) * om_hat[0];
+                om_hat[1] = w_ko * om_k1 + (1.0 - w_ko) * om_hat[1];
+            }
         }
 
         out.pos_enu_m = {anchor_xy_m[0] + dx, anchor_xy_m[1] + dy, deck_mean_z_m + dz};
@@ -499,41 +508,6 @@ private:
             } else {
                 kin_xy_valid_ = false;
             }
-            // Causal 2.4 s weighted quadratic fit to deck angular rate [om_x, om_y]
-            std::array<std::array<double, 3>, 3> ata_o{};
-            std::array<std::array<double, 3>, 2> atb_o{};
-            int n_win_o = 0;
-            for (std::size_t i = 0; i < n; ++i) {
-                const auto& s = buf_[(buf_head_ + i) % kBufCap];
-                const double ts = s.t - t_ref_;
-                if (ts < -2.45) continue;
-                ++n_win_o;
-                const double w = std::exp(ts / 1.2);
-                const std::array<double, 3> ao{1.0, ts, 0.5 * ts * ts};
-                for (std::size_t r = 0; r < 3; ++r) {
-                    const double wo = w * ao[r];
-                    atb_o[0][r] += wo * s.omega[0];
-                    atb_o[1][r] += wo * s.omega[1];
-                    for (std::size_t c = 0; c < 3; ++c) {
-                        ata_o[r][c] += wo * ao[c];
-                    }
-                }
-            }
-            if (n_win_o >= 6) {
-                ata_o[0][0] += 1e-6;
-                ata_o[1][1] += 1e-4;
-                ata_o[2][2] += 1e-2;
-                bool ok_o = true;
-                for (std::size_t ch = 0; ch < 2; ++ch) {
-                    ok_o = ok_o && solve_small_linear<3>(ata_o, atb_o[ch], kin_om_[ch]);
-                    if (ok_o) {
-                        kin_om_[ch][2] = clamp_val(kin_om_[ch][2], -0.12, 0.12);
-                    }
-                }
-                kin_om_valid_ = ok_o;
-            } else {
-                kin_om_valid_ = false;
-            }
         }
         fit_valid_ = ok;
 
@@ -558,6 +532,49 @@ private:
             }
             fit_rms_z_ = std::max(0.03, std::sqrt(se_z / static_cast<double>(n)));
             fit_rms_vz_ = std::max(0.03, std::sqrt(se_vz / static_cast<double>(n)));
+        }
+    }
+
+    void refit_kin_om() noexcept {
+        const std::size_t n = buf_count_;
+        if (n < 6) {
+            kin_om_valid_ = false;
+            return;
+        }
+        t_ref_om_ = buf_[(buf_head_ + n - 1) % kBufCap].t;
+        std::array<std::array<double, 3>, 3> ata_o{};
+        std::array<std::array<double, 3>, 2> atb_o{};
+        int n_win_o = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& s = buf_[(buf_head_ + i) % kBufCap];
+            const double ts = s.t - t_ref_om_;
+            if (ts < -2.45) continue;
+            ++n_win_o;
+            const double w = std::exp(ts / 1.2);
+            const std::array<double, 3> ao{1.0, ts, 0.5 * ts * ts};
+            for (std::size_t r = 0; r < 3; ++r) {
+                const double wo = w * ao[r];
+                atb_o[0][r] += wo * s.omega[0];
+                atb_o[1][r] += wo * s.omega[1];
+                for (std::size_t c = 0; c < 3; ++c) {
+                    ata_o[r][c] += wo * ao[c];
+                }
+            }
+        }
+        if (n_win_o >= 6) {
+            ata_o[0][0] += 1e-6;
+            ata_o[1][1] += 1e-4;
+            ata_o[2][2] += 1e-2;
+            bool ok_o = true;
+            for (std::size_t ch = 0; ch < 2; ++ch) {
+                ok_o = ok_o && solve_small_linear<3>(ata_o, atb_o[ch], kin_om_[ch]);
+                if (ok_o) {
+                    kin_om_[ch][2] = clamp_val(kin_om_[ch][2], -0.12, 0.12);
+                }
+            }
+            kin_om_valid_ = ok_o;
+        } else {
+            kin_om_valid_ = false;
         }
     }
 };

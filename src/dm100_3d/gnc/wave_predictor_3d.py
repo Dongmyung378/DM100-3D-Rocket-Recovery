@@ -75,6 +75,8 @@ class CausalWavePredictor3D:
         self._kin_xy: np.ndarray = np.zeros((2, 3), dtype=np.float64)
         self._kin_xy_valid: bool = False
         self._kin_om: np.ndarray = np.zeros((2, 3), dtype=np.float64)
+        self._t_ref_om: float = 0.0
+        self._last_fit_om_t: float = -1e9
         self._kin_om_valid: bool = False
         self._fit_rms_z: float = 0.15
         self._fit_rms_vz: float = 0.15
@@ -111,6 +113,8 @@ class CausalWavePredictor3D:
         self._kin_xy[:] = 0.0
         self._kin_xy_valid = False
         self._kin_om[:] = 0.0
+        self._t_ref_om = 0.0
+        self._last_fit_om_t = -1e9
         self._kin_om_valid = False
         self._fit_rms_z = 0.15
         self._fit_rms_vz = 0.15
@@ -140,12 +144,18 @@ class CausalWavePredictor3D:
         if not self._buf or t >= self._last_buf_t + self.SAMPLE_INTERVAL_S - 1e-6:
             self._buf.append(smp)
             self._last_buf_t = t
-        refit_dt = self.SAMPLE_INTERVAL_S if self.use_v82_kinematic_xy else self.REFIT_PERIOD_S
         if len(self._buf) >= 20 and (
-            t >= self._last_fit_t + refit_dt - 1e-6 or not self._fit_valid
+            t >= self._last_fit_t + self.REFIT_PERIOD_S - 1e-6 or not self._fit_valid
         ):
             self._refit_harmonics()
             self._last_fit_t = t
+        if (
+            self.use_v82_kinematic_xy
+            and len(self._buf) >= 6
+            and (t >= self._last_fit_om_t + self.SAMPLE_INTERVAL_S - 1e-6 or not self._kin_om_valid)
+        ):
+            self._refit_kin_om()
+            self._last_fit_om_t = t
 
     def _eval_basis(self, tau: float) -> tuple[np.ndarray, np.ndarray]:
         phi = np.empty(7, dtype=np.float64)
@@ -284,34 +294,6 @@ class CausalWavePredictor3D:
                         self._kin_xy_valid = False
                 else:
                     self._kin_xy_valid = False
-                ata_o = np.zeros((3, 3), dtype=np.float64)
-                atb_o = np.zeros((2, 3), dtype=np.float64)
-                n_win_o = 0
-                for s in self._buf:
-                    ts = s[0] - self._t_ref
-                    if ts < -2.45:
-                        continue
-                    n_win_o += 1
-                    w_o = exp(ts / 1.2)
-                    ao = np.array([1.0, ts, 0.5 * ts * ts], dtype=np.float64)
-                    om = s[4]
-                    atb_o[0] += w_o * ao * om[0]
-                    atb_o[1] += w_o * ao * om[1]
-                    ata_o += w_o * np.outer(ao, ao)
-                if n_win_o >= 6:
-                    ata_o[0, 0] += 1e-6
-                    ata_o[1, 1] += 1e-4
-                    ata_o[2, 2] += 1e-2
-                    try:
-                        for ch in range(2):
-                            co = np.linalg.solve(ata_o, atb_o[ch])
-                            co[2] = max(-0.12, min(0.12, float(co[2])))
-                            self._kin_om[ch] = co
-                        self._kin_om_valid = True
-                    except np.linalg.LinAlgError:
-                        self._kin_om_valid = False
-                else:
-                    self._kin_om_valid = False
             self._fit_valid = True
         except np.linalg.LinAlgError:
             self._fit_valid = False
@@ -329,6 +311,40 @@ class CausalWavePredictor3D:
             se_vz += evz * evz
         self._fit_rms_z = max(0.03, sqrt(se_z / float(n)))
         self._fit_rms_vz = max(0.03, sqrt(se_vz / float(n)))
+
+    def _refit_kin_om(self) -> None:
+        if len(self._buf) < 6:
+            self._kin_om_valid = False
+            return
+        self._t_ref_om = self._buf[-1][0]
+        ata_o = np.zeros((3, 3), dtype=np.float64)
+        atb_o = np.zeros((2, 3), dtype=np.float64)
+        n_win_o = 0
+        for s in self._buf:
+            ts = s[0] - self._t_ref_om
+            if ts < -2.45:
+                continue
+            n_win_o += 1
+            w_o = exp(ts / 1.2)
+            ao = np.array([1.0, ts, 0.5 * ts * ts], dtype=np.float64)
+            om = s[4]
+            atb_o[0] += w_o * ao * om[0]
+            atb_o[1] += w_o * ao * om[1]
+            ata_o += w_o * np.outer(ao, ao)
+        if n_win_o >= 6:
+            ata_o[0, 0] += 1e-6
+            ata_o[1, 1] += 1e-4
+            ata_o[2, 2] += 1e-2
+            try:
+                for ch in range(2):
+                    co = np.linalg.solve(ata_o, atb_o[ch])
+                    co[2] = max(-0.12, min(0.12, float(co[2])))
+                    self._kin_om[ch] = co
+                self._kin_om_valid = True
+            except np.linalg.LinAlgError:
+                self._kin_om_valid = False
+        else:
+            self._kin_om_valid = False
 
     def predict(self, target_time_s: float) -> DeckPrediction3D:
         t = float(target_time_s)
@@ -415,17 +431,23 @@ class CausalWavePredictor3D:
             ny *= sc
         nz = sqrt(max(1e-6, 1.0 - nx * nx - ny * ny))
         om_x, om_y, om_z = -dny / nz, dnx / nz, float(om_l[2]) * env
-        if self.use_v82_kinematic_xy and self._kin_om_valid and -0.60 <= tau <= 1.20:
-            om_k0 = float(
-                self._kin_om[0, 0] + self._kin_om[0, 1] * tau + 0.5 * self._kin_om[0, 2] * tau * tau
-            )
-            om_k1 = float(
-                self._kin_om[1, 0] + self._kin_om[1, 1] * tau + 0.5 * self._kin_om[1, 2] * tau * tau
-            )
-            u_ko = max(0.0, min(1.0, (tau - 0.60) / 0.60))
-            w_ko = 1.0 - u_ko * u_ko * (3.0 - 2.0 * u_ko)
-            om_x = w_ko * om_k0 + (1.0 - w_ko) * om_x
-            om_y = w_ko * om_k1 + (1.0 - w_ko) * om_y
+        if self.use_v82_kinematic_xy and self._kin_om_valid:
+            tau_om = t - self._t_ref_om
+            if -0.60 <= tau_om <= 1.20:
+                om_k0 = float(
+                    self._kin_om[0, 0]
+                    + self._kin_om[0, 1] * tau_om
+                    + 0.5 * self._kin_om[0, 2] * tau_om * tau_om
+                )
+                om_k1 = float(
+                    self._kin_om[1, 0]
+                    + self._kin_om[1, 1] * tau_om
+                    + 0.5 * self._kin_om[1, 2] * tau_om * tau_om
+                )
+                u_ko = max(0.0, min(1.0, (tau_om - 0.60) / 0.60))
+                w_ko = 1.0 - u_ko * u_ko * (3.0 - 2.0 * u_ko)
+                om_x = w_ko * om_k0 + (1.0 - w_ko) * om_x
+                om_y = w_ko * om_k1 + (1.0 - w_ko) * om_y
         om_hat = (om_x, om_y, om_z)
         h_pos = max(0.0, tau_l)
         sig_z = sqrt(self._fit_rms_z**2 + (0.06 * self._fit_rms_vz * h_pos) ** 2)
