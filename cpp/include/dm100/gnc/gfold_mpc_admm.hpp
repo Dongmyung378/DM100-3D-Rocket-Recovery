@@ -868,8 +868,8 @@ private:
 
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - (req.moving_deck ? 18.0 : 28.0)) /
-                             (req.moving_deck ? 24.0 : 26.0))
+                ? smoothstep((alt_rel - (req.moving_deck ? 12.0 : 28.0)) /
+                             (req.moving_deck ? 22.0 : 26.0))
                 : 0.0;
         const double w_fast_rtls =
             (!req.moving_deck)

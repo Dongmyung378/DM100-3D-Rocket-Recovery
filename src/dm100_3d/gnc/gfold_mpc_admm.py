@@ -506,7 +506,7 @@ class OnlineGfoldMpcAdmm3D:
 
         w_corr_env = (
             _smoothstep(
-                (alt_rel - (18.0 if moving_deck else 28.0)) / (24.0 if moving_deck else 26.0)
+                (alt_rel - (12.0 if moving_deck else 28.0)) / (22.0 if moving_deck else 26.0)
             )
             if self.cfg.use_v82_mode
             else 0.0

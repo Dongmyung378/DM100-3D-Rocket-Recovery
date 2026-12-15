@@ -4750,11 +4750,11 @@ class RtlsController3D:
                                     * (1.0 - _smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps))
                                 )
                                 j_ps_w = (
-                                    0.30
+                                    0.35
                                     * tau_ps_ld
                                     * tau_ps_ld
                                     * a_t_sm
-                                    * (1.0 - _smoothstep((h_vref - 5.5) / 3.5))
+                                    * _smoothstep((h_vref - 0.50) / 1.25)
                                 )
                                 v_stop_eff = (
                                     v_xy
@@ -5048,12 +5048,11 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active:
                             j_lead_w = (
-                                0.56
+                                0.60
                                 * tau_vb_lead
                                 * tau_vb_lead
                                 * a_t_sm
                                 * _smoothstep((h_vref - 0.55) / 1.25)
-                                * (1.0 - _smoothstep((h_vref - 5.5) / 3.5))
                             )
                             v_err_v5 = (
                                 v_err_v5
@@ -5952,13 +5951,21 @@ class RtlsController3D:
                 if self.gnc_v2.use_v82_zerohover_glide
                 else 7.5
             )
+            emg_fast_asds_deg = (
+                4.2
+                * _smoothstep((v_xy_mag_now - 3.2) / 1.8)
+                * _smoothstep((h_vref - 8.0) / 5.5)
+                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                else 0.0
+            )
             max_tilt = max(
                 radians(2.0)
                 + radians(mpc_tilt_span_deg) * _smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 radians(2.0)
                 + radians(emg_mpc_span_deg)
                 * _smoothstep((r_err_mpc - r_emg_0) / r_emg_sp)
-                * _smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp),
+                * _smoothstep((h_vref - mpc_tilt_lo_h) / emg_mpc_h_ramp)
+                + radians(emg_fast_asds_deg),
             )
             if self.gnc_v2.use_block2_margin_hardening:
                 f_wind_lat = hypot(
@@ -6682,7 +6689,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (1.80 + 0.30 * vb_blend + 0.70 * (1.0 - _smoothstep((h_vref - 5.0) / 4.0)))
+            (2.00 + 0.35 * vb_blend)
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
