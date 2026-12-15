@@ -4732,7 +4732,6 @@ class RtlsController3D:
                             )
                             v_stop_eff = v_xy
                             if self.gnc_v2.use_v82_zerohover_glide:
-                                wt_ps_tp = max(0.92, _smoothstep((h_vref - 12.0) / 10.0))
                                 w_hi_ps = _smoothstep((v_xy_ks - 1.00) / 0.70)
                                 tau_ps_ld = (
                                     (0.95 + 0.45 * w_hi_ps)
