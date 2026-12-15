@@ -5048,7 +5048,7 @@ class RtlsController3D:
                         )
                         if self._asds_mode_active:
                             j_lead_w = (
-                                0.60
+                                0.68
                                 * tau_vb_lead
                                 * tau_vb_lead
                                 * a_t_sm
@@ -5607,8 +5607,14 @@ class RtlsController3D:
                                     * (tilt_y - float(self._vb_wind_trim_xy[1]) * 0.92)
                                 )
                             )
+                            v_dot_a_sl_eff = v_dot_a_sl - 0.22 * v_rel_vb_h * (
+                                1.0
+                                - _smoothstep(
+                                    (hypot(tilt_x, tilt_y) - radians(0.9)) / radians(0.7)
+                                )
+                            )
                             w_slingshot = (
-                                _smoothstep((v_dot_a_sl - 0.04) / 0.12)
+                                _smoothstep((v_dot_a_sl_eff - 0.04) / 0.12)
                                 * (1.0 - _smoothstep((h_vref - 1.15) / 0.40))
                                 if self._asds_mode_active
                                 else 0.0
@@ -6689,7 +6695,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (2.00 + 0.35 * vb_blend)
+            (2.15 + 0.45 * vb_blend)
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
@@ -6975,18 +6981,27 @@ class RtlsController3D:
                     and (not self._asds_mode_active)
                 )
                 else (
-                    0.65
+                    0.42
                     if (
-                        (not self.gnc_v2.use_v82_zerohover_glide)
+                        self.gnc_v2.use_v82_zerohover_glide
                         and self.vehicle.use_v50_full_thermo_tvc
-                        and self.landing_single_engine
-                        and (not vertical_body)
-                        and (not self._asds_mode_active)
-                        and (not has_fj_land)
-                        and (self.fdir is None or self.fdir.engine_out_detected_time_s is None)
-                        and h_vref < 150.0
+                        and vertical_body
+                        and self._asds_mode_active
                     )
-                    else None
+                    else (
+                        0.65
+                        if (
+                            (not self.gnc_v2.use_v82_zerohover_glide)
+                            and self.vehicle.use_v50_full_thermo_tvc
+                            and self.landing_single_engine
+                            and (not vertical_body)
+                            and (not self._asds_mode_active)
+                            and (not has_fj_land)
+                            and (self.fdir is None or self.fdir.engine_out_detected_time_s is None)
+                            and h_vref < 150.0
+                        )
+                        else None
+                    )
                 )
             ),
         )

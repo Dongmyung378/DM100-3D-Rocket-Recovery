@@ -6434,7 +6434,7 @@ private:
                                    (1.0 - 0.40 * smoothstep((r_xy - 1.65) / 0.60)));
                         if (asds_mode_active_) {
                             const double j_lead_w =
-                                0.60 * tau_vb_lead * tau_vb_lead * a_t_sm *
+                                0.68 * tau_vb_lead * tau_vb_lead * a_t_sm *
                                 smoothstep((h_vref - 0.55) / 1.25);
                             v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx;
                             v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty;
@@ -6891,9 +6891,14 @@ private:
                                     ? (v_xy[0] * a_pred_xy[0] + v_xy[1] * a_pred_xy[1])
                                     : (v_xy[0] * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * 0.92) +
                                        v_xy[1] * a_t_sm * (tilt_y - vb_wind_trim_xy_[1] * 0.92));
+                            const double v_dot_a_sl_eff =
+                                v_dot_a_sl -
+                                0.22 * v_rel_vb_h *
+                                    (1.0 - smoothstep((std::hypot(tilt_x, tilt_y) - deg2rad(0.9)) /
+                                                      deg2rad(0.7)));
                             const double w_slingshot =
                                 asds_mode_active_
-                                    ? (smoothstep((v_dot_a_sl - 0.04) / 0.12) *
+                                    ? (smoothstep((v_dot_a_sl_eff - 0.04) / 0.12) *
                                        (1.0 - smoothstep((h_vref - 1.15) / 0.40)))
                                     : 0.0;
                             const double w_fast_lo =
@@ -7805,7 +7810,7 @@ private:
                 : 1.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                ? (2.00 + 0.35 * vb_blend)
+                ? (2.15 + 0.45 * vb_blend)
                 : (2.30 + 0.50 * vb_blend);
         double land_acc_lim = 3.05;
         if (vertical_body) {
@@ -7977,6 +7982,10 @@ private:
         if (vehicle.use_v50_full_thermo_tvc && vertical_body && (!asds_mode_active_)) {
             opts.has_vb_gimbal_step = true;
             opts.vb_gimbal_max_step_deg = 0.18 + 0.82 * smoothstep((h_vref - 0.9) / 2.1);
+        } else if (gnc_v2.use_v82_zerohover_glide && vehicle.use_v50_full_thermo_tvc &&
+                   vertical_body && asds_mode_active_) {
+            opts.has_vb_gimbal_step = true;
+            opts.vb_gimbal_max_step_deg = 0.42;
         } else if ((!gnc_v2.use_v82_zerohover_glide) && vehicle.use_v50_full_thermo_tvc &&
                    landing_single_engine && (!vertical_body) &&
                    (!asds_mode_active_) && (!has_fj_land) && (!has_eo_land) && (h_vref < 150.0)) {
