@@ -1399,6 +1399,7 @@ class RtlsController3D:
         roll_rate_damp_only: bool = False,
         force_passive_fins: bool = False,
         roll_accel_limit_deg_s2: float | None = None,
+        extra_bg_torque_body_nm: tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> tuple[tuple[float, float], tuple[float, float, float], tuple[float, float, float, float]]:
         """3-axis quaternion attitude controller -> PriorityControlAllocator3D (3x9)."""
         s = self.settings
@@ -1727,6 +1728,7 @@ class RtlsController3D:
                 [lev_j * cur_t * gx_j * sm_j, -lev_j * cur_t * gy_j * sm_j, 0.0],
                 dtype=np.float64,
             )
+        btau_b = btau_b + np.asarray(extra_bg_torque_body_nm, dtype=np.float64)
         req_tau = i_vec * des_alpha + gyro_ff - btau_b - tb
         bg_tau = btau_b - gyro_ff + tb
 
@@ -4755,11 +4757,18 @@ class RtlsController3D:
                                     * tau_ps_ld
                                     * a_t_sm
                                     * _smoothstep((h_vref - 0.50) / 1.25)
+                                    * (1.0 - _smoothstep((h_vref - 7.5) / 3.0))
                                 )
                                 v_stop_eff = (
                                     v_xy
                                     + tau_ps_ld * a_pred_xy
-                                    + j_ps_w * np.array([rate_tx, rate_ty], dtype=np.float64)
+                                    + np.array(
+                                        [
+                                            max(-0.8, min(0.8, j_ps_w * rate_tx)),
+                                            max(-0.8, min(0.8, j_ps_w * rate_ty)),
+                                        ],
+                                        dtype=np.float64,
+                                    )
                                 )
                             p_stop_xy = p_xy * p_sc + k_v_stop * v_stop_eff
                         else:
@@ -5053,11 +5062,18 @@ class RtlsController3D:
                                 * tau_vb_lead
                                 * a_t_sm
                                 * _smoothstep((h_vref - 0.55) / 1.25)
+                                * (1.0 - _smoothstep((h_vref - 7.5) / 3.0))
                             )
                             v_err_v5 = (
                                 v_err_v5
                                 + tau_vb_lead * a_pred_xy
-                                + j_lead_w * np.array([rate_tx, rate_ty], dtype=np.float64)
+                                + np.array(
+                                    [
+                                        max(-1.2, min(1.2, j_lead_w * rate_tx)),
+                                        max(-1.2, min(1.2, j_lead_w * rate_ty)),
+                                    ],
+                                    dtype=np.float64,
+                                )
                             )
                         else:
                             v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
@@ -5607,7 +5623,7 @@ class RtlsController3D:
                                     * (tilt_y - float(self._vb_wind_trim_xy[1]) * 0.92)
                                 )
                             )
-                            v_dot_a_sl_eff = v_dot_a_sl - 0.22 * v_rel_vb_h * (
+                            v_dot_a_sl_eff = v_dot_a_sl - 0.36 * v_rel_vb_h * (
                                 1.0
                                 - _smoothstep(
                                     (hypot(tilt_x, tilt_y) - radians(0.9)) / radians(0.7)
@@ -5641,6 +5657,27 @@ class RtlsController3D:
                             if w_fast_lo > 0.05:
                                 vz_floor_v82 = min(vz_floor_v82, 0.16)
                                 asds_vh_hold = True
+                        if (
+                            self._asds_mode_active
+                            and h_vref > 0.20
+                            and h_vref < 2.2
+                            and r_xy > 1.75
+                            and p_dot_v_vb <= 0.15
+                            and el_lb_vb < 32.5
+                        ):
+                            w_pp = (
+                                _smoothstep((r_xy - 1.75) / 0.35)
+                                * (1.0 - _smoothstep((h_vref - 1.50) / 0.70))
+                                * (1.0 - _smoothstep((p_dot_v_vb - 0.00) / 0.15))
+                                * (1.0 - _smoothstep((v_rel_vb_h - 0.42) / 0.14))
+                                * (1.0 - _smoothstep((el_lb_vb - 31.5) / 1.0))
+                            )
+                            if w_pp > 1e-4:
+                                az_pp = max(
+                                    max(-3.0, t_min_1 / mass - g_loc),
+                                    min(a_max_1_net, 3.0 * (-0.42 - vz_eff)),
+                                )
+                                az_net = (1.0 - w_pp) * az_net + w_pp * az_pp
                     if vz_down <= vz_floor_v82:
                         az_net = min(0.0, t_min_1 / mass - g_loc)
                 elif (
@@ -6044,6 +6081,7 @@ class RtlsController3D:
             f_xy_req = mass * prop_xy - aero_f[0:2]
 
         # v7.0.0 B15: Strictly causal ground-vortex mean feedforward (h < 15 m, forecast wind only)
+        tau_vort_ff_b: tuple[float, float, float] = (0.0, 0.0, 0.0)
         if self.gnc_v2.use_v70_ground_vortex_ff and self.landing_single_engine and h < 15.0:
             h_noz_v = h + (
                 self.vehicle.geometry.nozzle_station_m
@@ -6075,6 +6113,16 @@ class RtlsController3D:
                         dtype=np.float64,
                     )
                     fz_req = max(t_min * 0.9, fz_req - 0.85 * f_z_v)
+                    if self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active:
+                        f_vort_b = r_wb.T @ np.array(
+                            [f_lat_v * ux_v, f_lat_v * uy_v, f_z_v], dtype=np.float64
+                        )
+                        r_vz = (self.vehicle.geometry.nozzle_station_m + 0.8) - cg
+                        tau_vort_ff_b = (
+                            -0.85 * r_vz * float(f_vort_b[1]),
+                            0.85 * r_vz * float(f_vort_b[0]),
+                            0.0,
+                        )
 
         # v3.0.0 Causal AI-Hybrid GNC & CBF-QP Safety Filter (zero-cost no-op when disabled)
         if (
@@ -6695,7 +6743,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (2.15 + 0.45 * vb_blend)
+            (2.00 + 0.35 * vb_blend)
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
@@ -6981,29 +7029,21 @@ class RtlsController3D:
                     and (not self._asds_mode_active)
                 )
                 else (
-                    0.42
+                    0.65
                     if (
-                        self.gnc_v2.use_v82_zerohover_glide
+                        (not self.gnc_v2.use_v82_zerohover_glide)
                         and self.vehicle.use_v50_full_thermo_tvc
-                        and vertical_body
-                        and self._asds_mode_active
+                        and self.landing_single_engine
+                        and (not vertical_body)
+                        and (not self._asds_mode_active)
+                        and (not has_fj_land)
+                        and (self.fdir is None or self.fdir.engine_out_detected_time_s is None)
+                        and h_vref < 150.0
                     )
-                    else (
-                        0.65
-                        if (
-                            (not self.gnc_v2.use_v82_zerohover_glide)
-                            and self.vehicle.use_v50_full_thermo_tvc
-                            and self.landing_single_engine
-                            and (not vertical_body)
-                            and (not self._asds_mode_active)
-                            and (not has_fj_land)
-                            and (self.fdir is None or self.fdir.engine_out_detected_time_s is None)
-                            and h_vref < 150.0
-                        )
-                        else None
-                    )
+                    else None
                 )
             ),
+            extra_bg_torque_body_nm=tau_vort_ff_b,
         )
         if est.engine_throttle < lit_thr:
             gim = (0.0, 0.0)

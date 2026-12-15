@@ -231,6 +231,7 @@ struct AttAllocOpts {
     bool force_passive_fins{false};
     bool has_roll_accel_limit{false};
     double roll_accel_limit_deg_s2{3.0};
+    Vec3 extra_bg_torque_body_nm{0.0, 0.0, 0.0};
 };
 
 class RtlsController3DCpp {
@@ -3406,6 +3407,7 @@ private:
             btau_b[0] += lev_j * cur_t * gx_j * sm_j;
             btau_b[1] += -lev_j * cur_t * gy_j * sm_j;
         }
+        btau_b = v3_add(btau_b, opts.extra_bg_torque_body_nm);
 
         const Vec3 req_tau{
             i_low[0] * des_alpha[0] + gyro_ff[0] - btau_b[0] - tb[0],
@@ -6199,10 +6201,13 @@ private:
                                     (1.0 - smoothstep((r_xy - 0.90) / 0.45) * (1.0 - w_hi_ps));
                                 const double j_ps_w =
                                     0.35 * tau_ps_ld * tau_ps_ld * a_t_sm *
-                                    smoothstep((h_vref - 0.50) / 1.25);
+                                    smoothstep((h_vref - 0.50) / 1.25) *
+                                    (1.0 - smoothstep((h_vref - 7.5) / 3.0));
                                 v_stop_eff = {
-                                    v_xy[0] + tau_ps_ld * a_pred_xy[0] + j_ps_w * rate_tx,
-                                    v_xy[1] + tau_ps_ld * a_pred_xy[1] + j_ps_w * rate_ty,
+                                    v_xy[0] + tau_ps_ld * a_pred_xy[0] +
+                                        clamp_val(j_ps_w * rate_tx, -0.8, 0.8),
+                                    v_xy[1] + tau_ps_ld * a_pred_xy[1] +
+                                        clamp_val(j_ps_w * rate_ty, -0.8, 0.8),
                                 };
                             }
                             p_stop_xy = {
@@ -6435,9 +6440,12 @@ private:
                         if (asds_mode_active_) {
                             const double j_lead_w =
                                 0.68 * tau_vb_lead * tau_vb_lead * a_t_sm *
-                                smoothstep((h_vref - 0.55) / 1.25);
-                            v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx;
-                            v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty;
+                                smoothstep((h_vref - 0.55) / 1.25) *
+                                (1.0 - smoothstep((h_vref - 7.5) / 3.0));
+                            v_err_v5[0] +=
+                                tau_vb_lead * a_pred_xy[0] + clamp_val(j_lead_w * rate_tx, -1.2, 1.2);
+                            v_err_v5[1] +=
+                                tau_vb_lead * a_pred_xy[1] + clamp_val(j_lead_w * rate_ty, -1.2, 1.2);
                         } else {
                             v_err_v5[0] +=
                                 tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
@@ -6893,7 +6901,7 @@ private:
                                        v_xy[1] * a_t_sm * (tilt_y - vb_wind_trim_xy_[1] * 0.92));
                             const double v_dot_a_sl_eff =
                                 v_dot_a_sl -
-                                0.22 * v_rel_vb_h *
+                                0.36 * v_rel_vb_h *
                                     (1.0 - smoothstep((std::hypot(tilt_x, tilt_y) - deg2rad(0.9)) /
                                                       deg2rad(0.7)));
                             const double w_slingshot =
@@ -6920,6 +6928,23 @@ private:
                             if (w_fast_lo > 0.05) {
                                 vz_floor_v82 = std::min(vz_floor_v82, 0.16);
                                 asds_vh_hold = true;
+                            }
+                        }
+                        if (asds_mode_active_ && h_vref > 0.20 && h_vref < 2.2 && r_xy > 1.75 &&
+                            p_dot_v_vb <= 0.15 && el_lb_vb < 32.5) {
+                            const double w_pp =
+                                smoothstep((r_xy - 1.75) / 0.35) *
+                                (1.0 - smoothstep((h_vref - 1.50) / 0.70)) *
+                                (1.0 - smoothstep((p_dot_v_vb - 0.00) / 0.15)) *
+                                (1.0 - smoothstep((v_rel_vb_h - 0.42) / 0.14)) *
+                                (1.0 - smoothstep((el_lb_vb - 31.5) / 1.0));
+                            if (w_pp > 1e-4) {
+                                const double az_pp = clamp_val(
+                                    3.0 * (-0.42 - vz_eff),
+                                    std::max(-3.0, t_min_1 / mass - g_loc),
+                                    a_max_1_net
+                                );
+                                az_net = (1.0 - w_pp) * az_net + w_pp * az_pp;
                             }
                         }
                     }
@@ -7257,6 +7282,7 @@ private:
         }
 
         // v7.0.0 B15: Strictly causal ground-vortex mean feedforward (h < 15 m, forecast wind only)
+        Vec3 tau_vort_ff_b{0.0, 0.0, 0.0};
         if (gnc_v2.use_v70_ground_vortex_ff && landing_single_engine && h < 15.0) {
             const double h_noz_v = h + (vehicle.nozzle_station_m - vehicle.gear_foot_station_m);
             const Vec3 w_fc =
@@ -7267,6 +7293,15 @@ private:
             f_xy_req[0] -= 0.85 * f_vort_nom[0];
             f_xy_req[1] -= 0.85 * f_vort_nom[1];
             fz_req = std::max(t_min * 0.9, fz_req - 0.85 * f_vort_nom[2]);
+            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
+                const Vec3 f_vort_b = m3_tmul_v3(r_wb, f_vort_nom);
+                const double r_vz = (vehicle.nozzle_station_m + 0.8) - cg;
+                tau_vort_ff_b = {
+                    -0.85 * r_vz * f_vort_b[1],
+                    0.85 * r_vz * f_vort_b[0],
+                    0.0,
+                };
+            }
         }
 
         // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled)
@@ -7810,7 +7845,7 @@ private:
                 : 1.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                ? (2.15 + 0.45 * vb_blend)
+                ? (2.00 + 0.35 * vb_blend)
                 : (2.30 + 0.50 * vb_blend);
         double land_acc_lim = 3.05;
         if (vertical_body) {
@@ -7982,10 +8017,6 @@ private:
         if (vehicle.use_v50_full_thermo_tvc && vertical_body && (!asds_mode_active_)) {
             opts.has_vb_gimbal_step = true;
             opts.vb_gimbal_max_step_deg = 0.18 + 0.82 * smoothstep((h_vref - 0.9) / 2.1);
-        } else if (gnc_v2.use_v82_zerohover_glide && vehicle.use_v50_full_thermo_tvc &&
-                   vertical_body && asds_mode_active_) {
-            opts.has_vb_gimbal_step = true;
-            opts.vb_gimbal_max_step_deg = 0.42;
         } else if ((!gnc_v2.use_v82_zerohover_glide) && vehicle.use_v50_full_thermo_tvc &&
                    landing_single_engine && (!vertical_body) &&
                    (!asds_mode_active_) && (!has_fj_land) && (!has_eo_land) && (h_vref < 150.0)) {
@@ -8034,6 +8065,7 @@ private:
                     : 0.0,
             };
         }
+        opts.extra_bg_torque_body_nm = tau_vort_ff_b;
         auto att = attitude_allocate_3d(est, q_des, throttle, opts);
         if (est.engine_throttle < lit_thr) {
             att.gimbal_rad = {0.0, 0.0};
