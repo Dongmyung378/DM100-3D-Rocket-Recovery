@@ -398,6 +398,23 @@ class OnlineGfoldMpcAdmm3D:
             if self.cfg.use_v82_mode
             else 0.0
         )
+        v_app_0 = max(
+            0.0,
+            -(
+                float(p0_rel[0]) * (float(v0[0]) - float(v_targ[0]))
+                + float(p0_rel[1]) * (float(v0[1]) - float(v_targ[1]))
+            )
+            / max(r_xy_0, 1.0),
+        )
+        v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
+        brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * max(r_xy_0, 5.0))
+        w_v_early = (
+            _smoothstep((brk_ratio_0 - 0.52) / 0.22)
+            * _smoothstep((v_brk_0 - 4.0) / 2.2)
+            * _smoothstep((alt_rel - 20.0) / 16.0)
+            if (self.cfg.use_v82_mode and moving_deck)
+            else 0.0
+        )
         th_kv_v82 = (
             (
                 (
@@ -407,6 +424,7 @@ class OnlineGfoldMpcAdmm3D:
                     + 4.5 * u_v_emg_asds
                     + 2.8 * u_v_fast_asds
                     + wind_cone_pad_deg
+                    + 4.5 * w_v_early * _smoothstep((alt_rel - 22.0) / 18.0)
                 )
                 if moving_deck
                 else (
@@ -443,23 +461,6 @@ class OnlineGfoldMpcAdmm3D:
         w_du_eff = 0.50 if self.cfg.use_v82_mode else self.cfg.w_du
         w_fast_asds = (
             _smoothstep((v_xy_0 - 4.0) / 2.5) * (1.0 - _smoothstep((alt_rel - 85.0) / 25.0))
-            if (self.cfg.use_v82_mode and moving_deck)
-            else 0.0
-        )
-        v_app_0 = max(
-            0.0,
-            -(
-                float(p0_rel[0]) * (float(v0[0]) - float(v_targ[0]))
-                + float(p0_rel[1]) * (float(v0[1]) - float(v_targ[1]))
-            )
-            / max(r_xy_0, 1.0),
-        )
-        v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
-        brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * max(r_xy_0, 5.0))
-        w_v_early = (
-            _smoothstep((brk_ratio_0 - 0.56) / 0.22)
-            * _smoothstep((v_brk_0 - 4.0) / 2.2)
-            * _smoothstep((alt_rel - 20.0) / 16.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
@@ -522,7 +523,7 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         cv_corr_gain = (
-            (180.0 + 360.0 * w_fast_asds + 320.0 * w_v_early)
+            (180.0 + 360.0 * w_fast_asds + 480.0 * w_v_early)
             if moving_deck
             else (150.0 + 420.0 * w_fast_rtls)
         )
@@ -536,7 +537,7 @@ class OnlineGfoldMpcAdmm3D:
         if w_cp_base > 0.0 or w_cv_base > 0.0:
             fk_arr = np.arange(1, n, dtype=np.float64) / float(n)
             wp_vec = w_cp_base * (fk_arr * fk_arr * fk_arr)
-            wv_vec = w_cv_base * (0.34 * w_v_early + (1.0 - 0.34 * w_v_early) * (fk_arr * fk_arr))
+            wv_vec = w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * (fk_arr * fk_arr))
             mv_sub = mv[1:n, :]
             corr_mat = (mp_sub.T * wp_vec) @ mp_sub + (mv_sub.T * wv_vec) @ mv_sub
         else:
@@ -652,7 +653,7 @@ class OnlineGfoldMpcAdmm3D:
                 for kc in range(1, n):
                     fk = kc / n
                     wp_k = w_cp_base * (fk * fk * fk)
-                    wv_k = w_cv_base * (0.34 * w_v_early + (1.0 - 0.34 * w_v_early) * (fk * fk))
+                    wv_k = w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * (fk * fk))
                     p_targ_kc = -float(v_targ[ax]) * float(n - kc) * dt
                     lin_xy_base[ax, :] += wp_k * mp[kc, :] * (
                         p_targ_kc - float(p_free[ax, kc])

@@ -771,11 +771,23 @@ private:
                    ) *
                    smoothstep((alt_rel - 9.0) / 10.0) * w_need_wind_pad)
                 : 0.0;
+        const double v_app_0 =
+            std::max(0.0, -(p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1])) /
+                              std::max(r_xy_0, 1.0));
+        const double v_brk_0 =
+            std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
+        const double brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * std::max(r_xy_0, 5.0));
+        const double w_v_early =
+            (cfg.use_v82_mode && req.moving_deck)
+                ? (smoothstep((brk_ratio_0 - 0.52) / 0.22) * smoothstep((v_brk_0 - 4.0) / 2.2) *
+                   smoothstep((alt_rel - 20.0) / 16.0))
+                : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
-                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg)
+                          4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg +
+                          4.5 * w_v_early * smoothstep((alt_rel - 22.0) / 18.0))
                        : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
                           3.5 * u_v_fast_rtls + wind_cone_pad_deg))
                 : final_tilt_eff;
@@ -817,17 +829,6 @@ private:
         const double w_fast_asds =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 4.0) / 2.5) * (1.0 - smoothstep((alt_rel - 85.0) / 25.0)))
-                : 0.0;
-        const double v_app_0 =
-            std::max(0.0, -(p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1])) /
-                              std::max(r_xy_0, 1.0));
-        const double v_brk_0 =
-            std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
-        const double brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * std::max(r_xy_0, 5.0));
-        const double w_v_early =
-            (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((brk_ratio_0 - 0.56) / 0.22) * smoothstep((v_brk_0 - 4.0) / 2.2) *
-                   smoothstep((alt_rel - 20.0) / 16.0))
                 : 0.0;
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
@@ -871,7 +872,7 @@ private:
                 ? ((6'000.0 + 4'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 320.0 * w_v_early)
+            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 480.0 * w_v_early)
                             : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
@@ -896,7 +897,7 @@ private:
                         const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                         const double wp_k = w_cp_base * (fk * fk * fk);
                         const double wv_k =
-                            w_cv_base * (0.34 * w_v_early + (1.0 - 0.34 * w_v_early) * fk * fk);
+                            w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * fk * fk);
                         corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
                                      wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
@@ -1029,7 +1030,7 @@ private:
                     const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                     const double wp_k = w_cp_base * (fk * fk * fk);
                     const double wv_k =
-                        w_cv_base * (0.34 * w_v_early + (1.0 - 0.34 * w_v_early) * fk * fk);
+                        w_cv_base * (0.48 * w_v_early + (1.0 - 0.48 * w_v_early) * fk * fk);
                     const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
                     const double ec = p_targ_kc - p_free[ax][kcs];
                     const double evc = v_targ[ax] - v_free[ax][kcs];
