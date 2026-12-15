@@ -277,11 +277,11 @@ class OnlineGfoldMpcAdmm3D:
                 (
                     3.2
                     + 7.5
-                    * _smoothstep((r_xy_0 - 105.0) / 35.0)
-                    * _smoothstep((alt_rel - 80.0) / 60.0)
+                    * _smoothstep((r_xy_0 - 55.0) / 35.0)
+                    * _smoothstep((alt_rel - 65.0) / 55.0)
                     + 8.4
-                    * _smoothstep((r_xy_0 - 135.0) / 30.0)
-                    * _smoothstep((alt_rel - 110.0) / 70.0)
+                    * _smoothstep((r_xy_0 - 115.0) / 30.0)
+                    * _smoothstep((alt_rel - 105.0) / 65.0)
                 )
                 if moving_deck
                 else (
@@ -291,7 +291,10 @@ class OnlineGfoldMpcAdmm3D:
                     * _smoothstep((alt_rel - 45.0) / 45.0)
                 )
             )
-            * _smoothstep((max(r_xy_0, r_stop_0) - 55.0) / 65.0)
+            * _smoothstep(
+                (max(r_xy_0, r_stop_0) - (45.0 if moving_deck else 55.0))
+                / (45.0 if moving_deck else 65.0)
+            )
             if self.cfg.use_v82_mode
             else 2.5 * _smoothstep((max(r_xy_0, r_stop_0) - 60.0) / 65.0)
         )
@@ -612,22 +615,11 @@ class OnlineGfoldMpcAdmm3D:
                 elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
                     k_xy_int = n - 3
             else:
-                if (
-                    24.0 <= alt_rel <= 70.0
-                    and v_app_0 > 6.8
-                    and brk_ratio_0 > 0.95
-                    and r_xy_0 < 0.42 * v_app_0 * tf
-                ):
+                if 22.0 <= alt_rel <= 75.0 and v_xy_0 > 6.0 and r_xy_0 < 32.0:
                     k_xy_int = n - 4
-                elif (
-                    18.0 <= alt_rel <= 65.0
-                    and v_xy_0 > 5.5
-                    and (brk_ratio_0 > 0.72 or r_xy_0 < 18.0)
-                ):
+                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
                     k_xy_int = n - 3
-                elif (
-                    12.0 <= alt_rel <= 55.0 and (v_xy_0 > 3.8 or (r_xy_0 > 3.0 and alt_rel <= 30.0))
-                ) or (alt_rel >= 18.0 and (r_xy_0 > 2.2 or v_xy_0 > 1.6)):
+                elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
                     k_xy_int = n - 2
         axy0 = mp[k_xy_int, :].copy()
         axy1 = mv[k_xy_int, :].copy()

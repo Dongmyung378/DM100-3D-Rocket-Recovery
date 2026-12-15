@@ -2062,6 +2062,9 @@ public:
                                16.0 * w_calm_asds_gl * smoothstep((h - 2'600.0) / 1'000.0) *
                                    (1.0 - smoothstep((h - 7'200.0) / 1'600.0)) -
                                26.0 * smoothstep((q_pa - 8'200.0) / 1'800.0) -
+                               18.0 * (1.0 - w_calm_asds_gl) *
+                                   (1.0 - smoothstep((h - 3'800.0) / 800.0)) *
+                                   smoothstep((q_pa - 8'200.0) / 1'000.0) -
                                26.0 * w_turb_gl_a * (1.0 - w_calm_asds_gl) *
                                    smoothstep((q_pa - 7'600.0) / 1'200.0) -
                                22.0 * (1.0 - w_calm_asds_gl) *
@@ -4344,7 +4347,7 @@ private:
                 (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
                     ? (16.0 - (gnc_v2.use_v70_ground_vortex_ff ? 14.6 : 14.3) *
                                   smoothstep((q_pa - 2'500.0) / 5'500.0))
-                    : (16.0 - ((gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 14.0 : 13.5) *
+                    : (16.0 - ((gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 14.35 : 13.5) *
                                   smoothstep((q_pa - 2'500.0) / 5'500.0));
             const double fy_deg_abs = std::abs(rad2deg(flow_y));
             const double w_cr_asds =
@@ -4420,11 +4423,11 @@ private:
                         smoothstep((abs_iip_cr - 5'000.0) / 7'000.0);
                     const double hiq_fts_cap_a =
                         gnc_v2.use_v82_zerohover_glide
-                            ? (3.15 + 0.45 * smoothstep((28'000.0 - q_pa) / 10'000.0))
+                            ? (2.85 + 0.40 * smoothstep((28'000.0 - q_pa) / 10'000.0))
                             : (3.55 + 0.60 * smoothstep((28'000.0 - q_pa) / 10'000.0));
                     ang_budget = std::max(ang_budget, hiq_fts_cap_a * w_fts_hiq_a);
                     if (est.pos_enu_m[2] > 13'000.0 && q_pa < 22'000.0) {
-                        ang_budget = std::max(ang_budget, gnc_v2.use_v82_zerohover_glide ? 3.20 : 3.55);
+                        ang_budget = std::max(ang_budget, gnc_v2.use_v82_zerohover_glide ? 2.90 : 3.55);
                     }
                 }
             }
@@ -7191,13 +7194,14 @@ private:
                 gnc_v2.use_v82_zerohover_glide
                     ? (11.0 +
                        (asds_mode_active_
-                            ? (3.2 + 7.5 * smoothstep((r_xy_now - 105.0) / 35.0) *
-                                         smoothstep((h_vref - 80.0) / 60.0) +
-                               8.4 * smoothstep((r_xy_now - 135.0) / 30.0) *
-                                   smoothstep((h_vref - 110.0) / 70.0))
+                            ? (3.2 + 7.5 * smoothstep((r_xy_now - 55.0) / 35.0) *
+                                         smoothstep((h_vref - 65.0) / 55.0) +
+                               8.4 * smoothstep((r_xy_now - 115.0) / 30.0) *
+                                   smoothstep((h_vref - 105.0) / 65.0))
                             : (2.5 + 5.0 * smoothstep((r_xy_now - 45.0) / 35.0) *
                                          smoothstep((h_vref - 45.0) / 45.0))) *
-                           smoothstep((r_err_mpc - 55.0) / 65.0))
+                           smoothstep((r_err_mpc - (asds_mode_active_ ? 45.0 : 55.0)) /
+                                      (asds_mode_active_ ? 45.0 : 65.0)))
                     : ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening)
                            ? (11.5 + 1.8 * smoothstep((r_err_mpc - 80.0) / 80.0))
                            : 9.5);
@@ -7245,10 +7249,10 @@ private:
                     std::min(deg2rad(6.5), std::atan2(f_wind_lat, std::max(fz_req, 1.0))) * w_wt_h;
                 const double max_tilt_ceil_deg =
                     (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                        ? (18.5 + 6.0 * smoothstep((r_xy_now - 105.0) / 35.0) *
-                                      smoothstep((h_vref - 80.0) / 60.0) +
-                           7.8 * smoothstep((r_xy_now - 135.0) / 30.0) *
-                               smoothstep((h_vref - 110.0) / 70.0))
+                        ? (18.5 + 6.0 * smoothstep((r_xy_now - 55.0) / 35.0) *
+                                      smoothstep((h_vref - 65.0) / 55.0) +
+                           7.8 * smoothstep((r_xy_now - 115.0) / 30.0) *
+                               smoothstep((h_vref - 105.0) / 65.0))
                         : 18.5;
                 max_tilt = std::min(deg2rad(max_tilt_ceil_deg), max_tilt + theta_wind_trim);
             }
@@ -7692,12 +7696,12 @@ private:
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
                     ? (asds_mode_active_
-                           ? (5.80 + 0.35 * smoothstep((q_k_lb - 8'500.0) / 1'500.0))
+                           ? (5.25 + 0.20 * smoothstep((q_k_lb - 8'500.0) / 1'500.0))
                            : 4.85)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.42 : 0.35)
+                    ? (asds_mode_active_ ? 0.37 : 0.35)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double kick_thr =
                 std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));
@@ -7720,7 +7724,11 @@ private:
             q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
         }
 
-        double land_rate_lim = 9.0;
+        double land_rate_lim =
+            (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && landing_single_engine &&
+             (!vertical_body))
+                ? (4.6 + 4.4 * smoothstep((h_vref - 95.0) / 55.0))
+                : 9.0;
         bool has_land_fb_rate_lim = false;
         double land_fb_rate_lim = 9.0;
         if (vertical_body &&
@@ -7789,9 +7797,9 @@ private:
                             smoothstep((h_vref - 0.22) / 0.55) +
                             1.10 * smoothstep((e_wt_rad - deg2rad(0.85)) / deg2rad(0.75)) *
                             smoothstep((h_vref - 1.15) / 0.70) +
-                            2.10 * smoothstep((e_wt_rad - deg2rad(1.05)) / deg2rad(0.70)) *
+                            1.70 * smoothstep((e_wt_rad - deg2rad(1.15)) / deg2rad(0.70)) *
                             smoothstep((h_vref - 0.58) / 0.38) *
-                            (1.0 - smoothstep((h_vref - 1.55) / 0.55)) +
+                            (1.0 - smoothstep((h_vref - 1.45) / 0.50)) +
                             1.00 * smoothstep((r_xy_now - 1.65) / 0.55) *
                             smoothstep((h_vref - 1.15) / 0.70);
                     }
