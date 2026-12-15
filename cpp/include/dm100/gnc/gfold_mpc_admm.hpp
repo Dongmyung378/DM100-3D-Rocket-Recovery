@@ -764,22 +764,30 @@ private:
             req.moving_deck
                 ? smoothstep((v_xy_0 - 1.4) / 1.4)
                 : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
+        const double wind_cone_cap_deg = req.moving_deck ? 6.5 : 5.0;
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
                 ? (clamp_val(
-                       rad2deg(std::atan2(a_wind_cone, std::max(req.gravity_m_s2, 1.0))), 0.0, 5.0
+                       rad2deg(std::atan2(a_wind_cone, std::max(req.gravity_m_s2, 1.0))),
+                       0.0,
+                       wind_cone_cap_deg
                    ) *
                    smoothstep((alt_rel - 9.0) / 10.0) * w_need_wind_pad)
                 : 0.0;
+        const double ux_to_pad = -p0_rel[0] / std::max(r_xy_0, 1.0);
+        const double uy_to_pad = -p0_rel[1] / std::max(r_xy_0, 1.0);
         const double v_app_0 =
-            std::max(0.0, -(p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1])) /
-                              std::max(r_xy_0, 1.0));
+            std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
+        const double a_tail_0 =
+            ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
+        const double a_brk_eff = clamp_val(1.80 - 1.25 * a_tail_0, 0.85, 2.75);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
-        const double brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * std::max(r_xy_0, 5.0));
+        const double brk_ratio_0 =
+            (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * std::max(r_xy_0, 5.0));
         const double w_v_early =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((brk_ratio_0 - 0.52) / 0.22) * smoothstep((v_brk_0 - 4.0) / 2.2) *
+                ? (smoothstep((brk_ratio_0 - 0.56) / 0.22) * smoothstep((v_brk_0 - 3.6) / 2.2) *
                    smoothstep((alt_rel - 20.0) / 16.0))
                 : 0.0;
         const double th_kv_v82 =
@@ -791,9 +799,12 @@ private:
                           3.5 * u_v_fast_rtls + wind_cone_pad_deg))
                 : final_tilt_eff;
         const double w_early_cone = w_v_early * smoothstep((alt_rel - 28.0) / 20.0);
-        const double top_tilt_eff = std::max(top_tilt_deg + 4.5 * w_early_cone, th_kv_v82);
-        const double mid_tilt_eff =
-            std::min(std::max(mid_tilt_deg + 3.5 * w_early_cone, th_kv_v82), top_tilt_eff);
+        const double wind_early_pad = req.moving_deck ? (wind_cone_pad_deg * w_early_cone) : 0.0;
+        const double top_tilt_eff =
+            std::max(top_tilt_deg + 4.5 * w_early_cone + wind_early_pad, th_kv_v82);
+        const double mid_tilt_eff = std::min(
+            std::max(mid_tilt_deg + 3.5 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
+        );
 
         VecM theta_lim_rad{};
         for (int k = 0; k < kM; ++k) {
@@ -865,12 +876,12 @@ private:
                 : 0.0;
         const double w_drift_asds =
             (cfg.use_v82_mode && req.moving_deck)
-                ? (smoothstep((r_xy_0 - 2.5) / 2.0) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
+                ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_asds))
                 : 0.0;
         const double cp_corr_gain =
             req.moving_deck
-                ? ((6'000.0 + 4'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
+                ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
             req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)

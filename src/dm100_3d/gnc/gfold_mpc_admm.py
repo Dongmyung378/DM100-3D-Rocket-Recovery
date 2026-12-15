@@ -391,26 +391,30 @@ class OnlineGfoldMpcAdmm3D:
             if moving_deck
             else max(_smoothstep((v_xy_0 - 2.0) / 1.5), _smoothstep((r_xy_0 - 3.0) / 2.5))
         )
+        wind_cone_cap_deg = 6.5 if moving_deck else 5.0
         wind_cone_pad_deg = (
-            _clamp(degrees(atan2(a_wind_cone, max(gravity_m_s2, 1.0))), 0.0, 5.0)
+            _clamp(degrees(atan2(a_wind_cone, max(gravity_m_s2, 1.0))), 0.0, wind_cone_cap_deg)
             * _smoothstep((alt_rel - 9.0) / 10.0)
             * w_need_wind_pad
             if self.cfg.use_v82_mode
             else 0.0
         )
+        ux_to_pad = -float(p0_rel[0]) / max(r_xy_0, 1.0)
+        uy_to_pad = -float(p0_rel[1]) / max(r_xy_0, 1.0)
         v_app_0 = max(
             0.0,
-            -(
-                float(p0_rel[0]) * (float(v0[0]) - float(v_targ[0]))
-                + float(p0_rel[1]) * (float(v0[1]) - float(v_targ[1]))
-            )
-            / max(r_xy_0, 1.0),
+            ux_to_pad * (float(v0[0]) - float(v_targ[0]))
+            + uy_to_pad * (float(v0[1]) - float(v_targ[1])),
         )
+        a_tail_0 = ux_to_pad * float(a_aero_now_enu_m_s2[0]) + uy_to_pad * float(
+            a_aero_now_enu_m_s2[1]
+        )
+        a_brk_eff = _clamp(1.80 - 1.25 * a_tail_0, 0.85, 2.75)
         v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
-        brk_ratio_0 = (v_brk_0 * v_brk_0) / (3.60 * max(r_xy_0, 5.0))
+        brk_ratio_0 = (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * max(r_xy_0, 5.0))
         w_v_early = (
-            _smoothstep((brk_ratio_0 - 0.52) / 0.22)
-            * _smoothstep((v_brk_0 - 4.0) / 2.2)
+            _smoothstep((brk_ratio_0 - 0.56) / 0.22)
+            * _smoothstep((v_brk_0 - 3.6) / 2.2)
             * _smoothstep((alt_rel - 20.0) / 16.0)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
@@ -438,8 +442,11 @@ class OnlineGfoldMpcAdmm3D:
             else final_tilt_eff
         )
         w_early_cone = w_v_early * _smoothstep((alt_rel - 28.0) / 20.0)
-        top_tilt_eff = max(top_tilt_deg + 4.5 * w_early_cone, th_kv_v82)
-        mid_tilt_eff = min(max(mid_tilt_deg + 3.5 * w_early_cone, th_kv_v82), top_tilt_eff)
+        wind_early_pad = (wind_cone_pad_deg * w_early_cone) if moving_deck else 0.0
+        top_tilt_eff = max(top_tilt_deg + 4.5 * w_early_cone + wind_early_pad, th_kv_v82)
+        mid_tilt_eff = min(
+            max(mid_tilt_deg + 3.5 * w_early_cone + wind_early_pad, th_kv_v82), top_tilt_eff
+        )
         theta_lim = np.zeros(m, dtype=np.float64)
         for k in range(m):
             if k >= k_vert:
@@ -509,14 +516,14 @@ class OnlineGfoldMpcAdmm3D:
             else 0.0
         )
         w_drift_asds = (
-            _smoothstep((r_xy_0 - 2.5) / 2.0)
+            _smoothstep((r_xy_0 - 1.8) / 1.8)
             * (1.0 - _smoothstep((alt_rel - 55.0) / 20.0))
             * (1.0 - w_fast_asds)
             if (self.cfg.use_v82_mode and moving_deck)
             else 0.0
         )
         cp_corr_gain = (
-            ((6_000.0 + 4_500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
+            ((6_000.0 + 6_500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
             if moving_deck
             else (
                 10_000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - _smoothstep((r_xy_0 - 24.0) / 16.0)))
