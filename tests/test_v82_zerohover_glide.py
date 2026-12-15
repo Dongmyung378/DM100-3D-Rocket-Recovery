@@ -227,12 +227,15 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
         f"v8.2 RTLS Python mirror failed: {sum_rtls_py['failed_criteria']}"
     )
     assert abs(sum_rtls_cpp_par["position_error_m"] - sum_rtls_py["position_error_m"]) < 0.25
-    assert (
-        abs(
-            sum_rtls_cpp_par["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
-            - sum_rtls_py["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
-        )
-        < 0.50
+    cpp_lb_s = sum_rtls_cpp_par["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
+    py_lb_s = sum_rtls_py["v82_zerohover_glide_metrics"]["landing_burn_duration_s"]
+    assert abs(cpp_lb_s - py_lb_s) < 0.50, (
+        f"cpp_lb={cpp_lb_s:.3f} py_lb={py_lb_s:.3f} "
+        f"cpp_ft={sum_rtls_cpp_par.get('flight_time_s')} py_ft={sum_rtls_py.get('flight_time_s')} "
+        f"cpp_fuel={sum_rtls_cpp_par.get('remaining_propellant_kg')} "
+        f"py_fuel={sum_rtls_py.get('remaining_propellant_kg')} "
+        f"cpp_m={sum_rtls_cpp_par.get('v82_zerohover_glide_metrics')} "
+        f"py_m={sum_rtls_py.get('v82_zerohover_glide_metrics')}"
     )
 
     # 2. Nominal Wet ASDS (2.1 t payload, Sea State 4, 315 km station)
