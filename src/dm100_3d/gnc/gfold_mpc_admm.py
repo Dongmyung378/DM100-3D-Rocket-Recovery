@@ -612,18 +612,13 @@ class OnlineGfoldMpcAdmm3D:
                 elif alt_rel >= 16.0 and (r_xy_0 > 2.5 or v_xy_0 > 2.0):
                     k_xy_int = n - 3
             else:
-                if (
-                    24.0 <= alt_rel <= 90.0
-                    and v_xy_0 > 7.5
-                    and v_app_0 > 6.5
-                    and r_xy_0 < 0.55 * v_app_0 * tf
-                ):
-                    k_xy_int = n - 5
-                elif 22.0 <= alt_rel <= 80.0 and v_xy_0 > 6.0:
+                if 22.0 <= alt_rel <= 80.0 and v_xy_0 > 5.5:
                     k_xy_int = n - 4
-                elif 12.0 <= alt_rel <= 55.0 and v_xy_0 > 4.2:
+                elif 12.0 <= alt_rel <= 55.0 and (
+                    v_xy_0 > 3.2 or (v_app_0 > 2.2 and r_xy_0 < 0.65 * v_app_0 * tf)
+                ):
                     k_xy_int = n - 3
-                elif alt_rel >= 20.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
+                elif alt_rel >= 12.0 and (r_xy_0 > 2.5 or v_xy_0 > 1.8):
                     k_xy_int = n - 2
         axy0 = mp[k_xy_int, :].copy()
         axy1 = mv[k_xy_int, :].copy()
@@ -1053,21 +1048,15 @@ class OnlineGfoldMpcAdmm3D:
             dv_z = max(vz_down - abs(v_touchdown_m_s), 0.5)
             a_min_z_net = t_min_n / m0 - gravity_m_s2
             tf_hi_mono = (1.03 * dv_z / a_min_z_net) if a_min_z_net > 0.25 else 34.0
-            asds_crawl_guard = (
-                use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
-            )
+            asds_crawl_guard = use_probes and dz > 14.0 and vz_down < 4.5 and r_xy_ref < 14.0
             tf_hi_crawl = (
-                ((sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65)
-                if asds_crawl_guard
-                else 34.0
+                (sqrt(0.85 * 0.85 + 2.0 * 0.65 * dz) - 0.85) / 0.65 if asds_crawl_guard else 34.0
             )
             k_hi_v82 = 1.45 + 0.45 * _smoothstep((r_xy_ref - 12.0) / 24.0)
             tf_lat_eff = tf_lat_extra
             tf_span_min = 0.80
             t_kin_lo = (
-                min(t_kin, tf_hi_crawl)
-                if (asds_crawl_guard and a_min_z_net < -0.1)
-                else t_kin
+                min(t_kin, tf_hi_crawl) if (asds_crawl_guard and a_min_z_net < -0.1) else t_kin
             )
             tf_lo = max(0.85, max(dv_z / a_max_net, 0.78 * t_kin_lo))
             tf_hi = max(
