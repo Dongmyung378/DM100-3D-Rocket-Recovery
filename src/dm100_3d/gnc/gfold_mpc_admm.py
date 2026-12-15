@@ -409,7 +409,7 @@ class OnlineGfoldMpcAdmm3D:
         a_tail_0 = ux_to_pad * float(a_aero_now_enu_m_s2[0]) + uy_to_pad * float(
             a_aero_now_enu_m_s2[1]
         )
-        a_brk_eff = _clamp(1.52 - 0.80 * a_tail_0, 0.78, 2.05)
+        a_brk_eff = _clamp(1.70 - 1.25 * a_tail_0, 0.80, 2.35)
         v_brk_0 = max(v_app_0, v_xy_0 * (1.0 - _smoothstep((r_xy_0 - 10.0) / 10.0)))
         brk_ratio_0 = (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * max(r_xy_0, 5.0))
         w_v_early = (
@@ -530,7 +530,7 @@ class OnlineGfoldMpcAdmm3D:
             )
         )
         cv_corr_gain = (
-            (180.0 + 360.0 * w_fast_asds + 310.0 * w_v_early)
+            (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
             if moving_deck
             else (150.0 + 420.0 * w_fast_rtls)
         )

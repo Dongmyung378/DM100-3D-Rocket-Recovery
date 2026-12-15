@@ -780,7 +780,7 @@ private:
             std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
         const double a_tail_0 =
             ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
-        const double a_brk_eff = clamp_val(1.52 - 0.80 * a_tail_0, 0.78, 2.05);
+        const double a_brk_eff = clamp_val(1.70 - 1.25 * a_tail_0, 0.80, 2.35);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =
@@ -884,7 +884,7 @@ private:
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 310.0 * w_v_early)
+            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 420.0 * w_v_early)
                             : (150.0 + 420.0 * w_fast_rtls);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
