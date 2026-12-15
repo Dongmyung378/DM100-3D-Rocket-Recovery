@@ -201,11 +201,16 @@ def test_v82_rtls_and_asds_closed_loop_zerohover_glide_and_parity() -> None:
     assert sum_rtls["mpc_metrics"]["converged_rate"] >= 0.95
 
     # Verify bit-aligned C++ vs Python fallback parity on the exact same RTLS scenario
-    # (use_philox_rng=False shares the exact NumPy PCG64 noise stream across C++ and Python)
+    # (use_philox_rng=False shares the exact NumPy PCG64 noise stream, and
+    # use_v70_ocean_physics=False aligns on the shared C++/Python plant physics stack)
     scfg_rtls_par = SimConfig3D(
         seed=82001,
         sensor_seed=83001,
-        physics_v2=replace(PhysicsV2Config.dm100r_v82(), use_philox_rng=False),
+        physics_v2=replace(
+            PhysicsV2Config.dm100r_v82(),
+            use_philox_rng=False,
+            use_v70_ocean_physics=False,
+        ),
         gnc_v2=GncV2Config.dm100r_v82(),
         strict_fsw_isolation=True,
     )
