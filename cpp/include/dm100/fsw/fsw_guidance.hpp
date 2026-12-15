@@ -6883,7 +6883,15 @@ private:
                             (1.0 - w_out_td_stop) *
                             (asds_mode_active_ ? w_lb_ok : 1.0);
                         if (w_vh_mod > 1e-4) {
-                            const double w_hi_h = smoothstep((h_vref - 1.24) / 0.22);
+                            const double r_ctr_safe =
+                                asds_mode_active_
+                                    ? ((1.0 - smoothstep((r_pred_1s - 0.95) / 0.35)) *
+                                       (1.0 - smoothstep((el_lb_vb - 30.8) / 1.0)))
+                                    : 0.0;
+                            const double h_hi_v82 =
+                                1.24 +
+                                0.65 * r_ctr_safe * smoothstep((v_rel_vb_h - 0.45) / 0.25);
+                            const double w_hi_h = smoothstep((h_vref - h_hi_v82) / 0.22);
                             const double v_fast_thr =
                                 asds_mode_active_
                                     ? (0.30 + 0.09 * smoothstep((el_lb_vb - 32.2) / 1.0))
@@ -6901,7 +6909,8 @@ private:
                             const double w_slingshot =
                                 asds_mode_active_
                                     ? (smoothstep((v_dot_a_sl_eff - 0.04) / 0.12) *
-                                       (1.0 - smoothstep((h_vref - 1.15) / 0.40)))
+                                       (1.0 - smoothstep((h_vref - 1.15) / 0.40)) *
+                                       (1.0 - 0.85 * r_ctr_safe))
                                     : 0.0;
                             const double w_fast_lo =
                                 smoothstep((v_rel_vb_h - v_fast_thr) / 0.11) * (1.0 - w_hi_h) *
@@ -7764,10 +7773,6 @@ private:
                             2.60 * smoothstep((v_dot_t_a - 0.005) / 0.012) *
                             smoothstep((v_rel_r - 0.22) / 0.16) *
                             smoothstep((h_vref - 0.22) / 0.55) +
-                            1.80 * smoothstep((v_rel_r - 0.42) / 0.16) *
-                            (1.0 - smoothstep((std::hypot(tilt_x, tilt_y) - deg2rad(1.0)) /
-                                              deg2rad(0.6))) *
-                            smoothstep((h_vref - 0.35) / 0.55) +
                             1.10 * smoothstep((e_wt_rad - deg2rad(0.85)) / deg2rad(0.75)) *
                             smoothstep((h_vref - 1.15) / 0.70) +
                             1.00 * smoothstep((r_xy_now - 1.65) / 0.55) *
@@ -7844,7 +7849,7 @@ private:
                 : 1.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                ? (2.00 + 0.35 * vb_blend + 0.30 * (1.0 - smoothstep((h_vref - 0.8) / 1.4)))
+                ? (2.00 + 0.35 * vb_blend)
                 : (2.30 + 0.50 * vb_blend);
         double land_acc_lim = 3.05;
         if (vertical_body) {

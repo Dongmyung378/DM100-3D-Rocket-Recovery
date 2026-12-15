@@ -5591,7 +5591,16 @@ class RtlsController3D:
                             * (w_lb_ok if self._asds_mode_active else 1.0)
                         )
                         if w_vh_mod > 1e-4:
-                            w_hi_h = _smoothstep((h_vref - 1.24) / 0.22)
+                            r_ctr_safe = (
+                                (1.0 - _smoothstep((r_pred_1s - 0.95) / 0.35))
+                                * (1.0 - _smoothstep((el_lb_vb - 30.8) / 1.0))
+                                if self._asds_mode_active
+                                else 0.0
+                            )
+                            h_hi_v82 = 1.24 + 0.65 * r_ctr_safe * _smoothstep(
+                                (v_rel_vb_h - 0.45) / 0.25
+                            )
+                            w_hi_h = _smoothstep((h_vref - h_hi_v82) / 0.22)
                             v_fast_thr = (
                                 0.30 + 0.09 * _smoothstep((el_lb_vb - 32.2) / 1.0)
                                 if self._asds_mode_active
@@ -5618,6 +5627,7 @@ class RtlsController3D:
                             w_slingshot = (
                                 _smoothstep((v_dot_a_sl_eff - 0.04) / 0.12)
                                 * (1.0 - _smoothstep((h_vref - 1.15) / 0.40))
+                                * (1.0 - 0.85 * r_ctr_safe)
                                 if self._asds_mode_active
                                 else 0.0
                             )
@@ -6652,15 +6662,6 @@ class RtlsController3D:
                             * _smoothstep((v_dot_t_a - 0.005) / 0.012)
                             * _smoothstep((v_rel_r - 0.22) / 0.16)
                             * _smoothstep((h_vref - 0.22) / 0.55)
-                            + 1.80
-                            * _smoothstep((v_rel_r - 0.42) / 0.16)
-                            * (
-                                1.0
-                                - _smoothstep(
-                                    (hypot(tilt_x, tilt_y) - radians(1.0)) / radians(0.6)
-                                )
-                            )
-                            * _smoothstep((h_vref - 0.35) / 0.55)
                             + 1.10
                             * _smoothstep((e_wt_rad - radians(0.85)) / radians(0.75))
                             * _smoothstep((h_vref - 1.15) / 0.70)
@@ -6743,7 +6744,7 @@ class RtlsController3D:
             else 1.0
         )
         vb_acc = (
-            (2.00 + 0.35 * vb_blend + 0.30 * (1.0 - _smoothstep((h_vref - 0.8) / 1.4)))
+            (2.00 + 0.35 * vb_blend)
             if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
             else (2.30 + 0.50 * vb_blend)
         )
