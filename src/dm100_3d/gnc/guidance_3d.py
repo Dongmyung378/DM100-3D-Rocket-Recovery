@@ -5056,32 +5056,10 @@ class RtlsController3D:
                                 * a_t_sm
                                 * _smoothstep((h_vref - 0.55) / 1.25)
                             )
-                            a_gmb_w = r_wb @ np.array(
-                                [
-                                    a_t_sm * float(est.gimbal_rad[0]),
-                                    a_t_sm * float(est.gimbal_rad[1]),
-                                    0.0,
-                                ],
-                                dtype=np.float64,
-                            )
-                            v_dot_ag = float(v_xy[0] * a_gmb_w[0] + v_xy[1] * a_gmb_w[1])
-                            w_gmb_brk = (
-                                _smoothstep((-v_dot_ag - 0.05) / 0.25)
-                                * _smoothstep((h_vref - 0.55) / 0.85)
-                                * (1.0 - _smoothstep((r_xy - 1.65) / 1.10))
-                            )
-                            tau_gmb_ld = 0.52 * w_gmb_brk
                             v_err_v5 = (
                                 v_err_v5
                                 + tau_vb_lead * a_pred_xy
                                 + j_lead_w * np.array([rate_tx, rate_ty], dtype=np.float64)
-                                + np.array(
-                                    [
-                                        max(-0.65, min(0.65, tau_gmb_ld * float(a_gmb_w[0]))),
-                                        max(-0.65, min(0.65, tau_gmb_ld * float(a_gmb_w[1]))),
-                                    ],
-                                    dtype=np.float64,
-                                )
                             )
                         else:
                             v_err_v5 = v_err_v5 + tau_vb_lead * a_t_sm * np.array(
@@ -5391,6 +5369,10 @@ class RtlsController3D:
                                 rel_cap,
                                 radians(
                                     (1.85 - 0.45 * steep_rel_w)
+                                    + 0.65
+                                    * (1.0 - steep_rel_w)
+                                    * _smoothstep((v_xy_mag_now - 0.28) / 0.22)
+                                    * _smoothstep((h_vref - 0.22) / 0.45)
                                     + 2.75
                                     * (1.0 - 0.65 * steep_rel_w)
                                     * _smoothstep((h_vref - 1.00) / 1.05)
@@ -6337,10 +6319,39 @@ class RtlsController3D:
                 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
                 else 0.0
             )
+            tilt_err_vb_lat_deg = degrees(
+                hypot(float(vb_dir_xy[0]) - tilt_x, float(vb_dir_xy[1]) - tilt_y)
+            )
+            ax_lat_sl = a_t_sm * tilt_x + max(
+                -2.2,
+                min(
+                    2.2,
+                    float(aero_f[0]) / mass
+                    + float(self._land_bxy_smooth[0])
+                    + float(a_cor[0]),
+                ),
+            )
+            ay_lat_sl = a_t_sm * tilt_y + max(
+                -2.2,
+                min(
+                    2.2,
+                    float(aero_f[1]) / mass
+                    + float(self._land_bxy_smooth[1])
+                    + float(a_cor[1]),
+                ),
+            )
+            v_dot_a_lat = float(v_rel_xy[0]) * ax_lat_sl + float(v_rel_xy[1]) * ay_lat_sl
+            w_sl_rcs_free = (
+                _smoothstep((v_dot_a_lat - 0.02) / 0.10)
+                * _smoothstep((tilt_err_vb_lat_deg - 0.90) / 0.80)
+                * _smoothstep((h_vref - 0.25) / 0.35)
+                if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
+                else 0.0
+            )
             w_rcs_v82 = max(
                 _smoothstep((v_rel_vb_lat - 0.12) / 0.18),
                 _smoothstep((r_rel_vb_lat - 1.40) / 0.45),
-            ) * (1.0 - w_tl_rcs_free)
+            ) * (1.0 - max(w_tl_rcs_free, w_sl_rcs_free))
             rcs_xy_cap_v82 = (
                 55_000.0 + 38_000.0 * w_rcs_v82 * (1.0 - _smoothstep((h_vref - 3.2) / 1.8))
                 if (self.gnc_v2.use_v82_zerohover_glide and self._asds_mode_active)
@@ -6387,7 +6398,7 @@ class RtlsController3D:
                         - 0.45
                         * _smoothstep((tilt_err_vb_deg - 1.0) / 1.0)
                         * _smoothstep((h_vref - 1.6) / 1.0)
-                    ) * (1.0 - 0.50 * w_tl_rcs_free)
+                    ) * (1.0 - 0.50 * w_tl_rcs_free) * (1.0 - 0.65 * w_sl_rcs_free)
                     if h_vref < 1.5:
                         w_cr_guard = (
                             _smoothstep((om_err_deg - 0.28) / 0.16)
@@ -6679,7 +6690,7 @@ class RtlsController3D:
                             * _smoothstep((h_vref - 1.15) / 0.70)
                             + 1.35
                             * _smoothstep((e_wt_rad - radians(1.30)) / radians(0.75))
-                            * _smoothstep((h_vref - 0.45) / 0.45)
+                            * _smoothstep((h_vref - 0.56) / 0.45)
                             + 1.00
                             * _smoothstep((r_xy_now - 1.65) / 0.55)
                             * _smoothstep((h_vref - 1.15) / 0.70)
@@ -6896,7 +6907,7 @@ class RtlsController3D:
                 )
             )
             om_d_use = np.asarray(om_d_w, dtype=np.float64).copy()
-            if self.gnc_v2.use_v82_zerohover_glide and h_vref > 0.45:
+            if self.gnc_v2.use_v82_zerohover_glide and h_vref > 0.55:
                 e_tx_om = float(vb_dir_xy[0]) - tilt_x
                 e_ty_om = float(vb_dir_xy[1]) - tilt_y
                 zdn_om = float(
@@ -6909,7 +6920,7 @@ class RtlsController3D:
                     * _smoothstep((rel_tl_om - 2.65) / 0.35)
                     * _smoothstep((h_vref - 0.55) / 0.45),
                     _smoothstep((hypot(e_tx_om, e_ty_om) - radians(1.20)) / radians(0.65))
-                    * _smoothstep((h_vref - 0.45) / 0.35),
+                    * _smoothstep((h_vref - 0.55) / 0.35),
                 )
                 if h_opp_w > 1e-6:
                     if (-float(om_d_use[0])) * e_ty_om < 0.0:

@@ -6438,20 +6438,8 @@ private:
                             const double j_lead_w =
                                 0.72 * tau_vb_lead * tau_vb_lead * a_t_sm *
                                 smoothstep((h_vref - 0.55) / 1.25);
-                            const Vec3 a_gmb_w = m3_mul_v3(
-                                r_wb,
-                                {a_t_sm * est.gimbal_rad[0], a_t_sm * est.gimbal_rad[1], 0.0}
-                            );
-                            const double v_dot_ag = v_xy[0] * a_gmb_w[0] + v_xy[1] * a_gmb_w[1];
-                            const double w_gmb_brk =
-                                smoothstep((-v_dot_ag - 0.05) / 0.25) *
-                                smoothstep((h_vref - 0.55) / 0.85) *
-                                (1.0 - smoothstep((r_xy - 1.65) / 1.10));
-                            const double tau_gmb_ld = 0.52 * w_gmb_brk;
-                            v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx +
-                                           clamp_val(tau_gmb_ld * a_gmb_w[0], -0.65, 0.65);
-                            v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty +
-                                           clamp_val(tau_gmb_ld * a_gmb_w[1], -0.65, 0.65);
+                            v_err_v5[0] += tau_vb_lead * a_pred_xy[0] + j_lead_w * rate_tx;
+                            v_err_v5[1] += tau_vb_lead * a_pred_xy[1] + j_lead_w * rate_ty;
                         } else {
                             v_err_v5[0] +=
                                 tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper);
@@ -6712,6 +6700,9 @@ private:
                             rel_cap = std::min(
                                 rel_cap,
                                 deg2rad((1.85 - 0.45 * steep_rel_w) +
+                                        0.65 * (1.0 - steep_rel_w) *
+                                            smoothstep((v_xy_mag_now - 0.28) / 0.22) *
+                                            smoothstep((h_vref - 0.22) / 0.45) +
                                         2.75 * (1.0 - 0.65 * steep_rel_w) *
                                             smoothstep((h_vref - 1.00) / 1.05) +
                                         rel_fast_emg)
@@ -7483,12 +7474,27 @@ private:
                        (1.0 - smoothstep((v_rel_vb_lat - 0.36) / 0.14)) *
                        (1.0 - smoothstep((r_rel_vb_lat - 1.35) / 0.35)))
                     : 0.0;
+            const double tilt_err_vb_lat_deg =
+                rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
+            const double ax_lat_sl =
+                a_t_sm * tilt_x +
+                clamp_val(aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0], -2.2, 2.2);
+            const double ay_lat_sl =
+                a_t_sm * tilt_y +
+                clamp_val(aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1], -2.2, 2.2);
+            const double v_dot_a_lat = v_rel_xy[0] * ax_lat_sl + v_rel_xy[1] * ay_lat_sl;
+            const double w_sl_rcs_free =
+                (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                    ? (smoothstep((v_dot_a_lat - 0.02) / 0.10) *
+                       smoothstep((tilt_err_vb_lat_deg - 0.90) / 0.80) *
+                       smoothstep((h_vref - 0.25) / 0.35))
+                    : 0.0;
             const double w_rcs_v82 =
                 std::max(
                     smoothstep((v_rel_vb_lat - 0.12) / 0.18),
                     smoothstep((r_rel_vb_lat - 1.40) / 0.45)
                 ) *
-                (1.0 - w_tl_rcs_free);
+                (1.0 - std::max(w_tl_rcs_free, w_sl_rcs_free));
             const double rcs_xy_cap_v82 =
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                     ? (55'000.0 + 38'000.0 * w_rcs_v82 * (1.0 - smoothstep((h_vref - 3.2) / 1.8)))
@@ -7524,7 +7530,7 @@ private:
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                     lat_frac *= (1.0 - 0.45 * smoothstep((tilt_err_vb_deg - 1.0) / 1.0) *
                                            smoothstep((h_vref - 1.6) / 1.0)) *
-                                (1.0 - 0.50 * w_tl_rcs_free);
+                                (1.0 - 0.50 * w_tl_rcs_free) * (1.0 - 0.65 * w_sl_rcs_free);
                     if (h_vref < 1.5) {
                         const double w_cr_guard =
                             smoothstep((om_err_deg - 0.28) / 0.16) *
@@ -7779,7 +7785,7 @@ private:
                             1.10 * smoothstep((e_wt_rad - deg2rad(0.85)) / deg2rad(0.75)) *
                             smoothstep((h_vref - 1.15) / 0.70) +
                             1.35 * smoothstep((e_wt_rad - deg2rad(1.30)) / deg2rad(0.75)) *
-                            smoothstep((h_vref - 0.45) / 0.45) +
+                            smoothstep((h_vref - 0.56) / 0.45) +
                             1.00 * smoothstep((r_xy_now - 1.65) / 0.55) *
                             smoothstep((h_vref - 1.15) / 0.70);
                     }
@@ -8040,7 +8046,7 @@ private:
                            ? smoothstep((10.0 - h_vref) / 6.0)
                            : smoothstep((26.0 - h_vref) / 14.0));
             Vec3 om_d_use = om_d_w;
-            if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.45) {
+            if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.55) {
                 const double e_tx_om = vb_dir_xy[0] - tilt_x;
                 const double e_ty_om = vb_dir_xy[1] - tilt_y;
                 const double zdn_om = r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
@@ -8050,7 +8056,7 @@ private:
                     0.55 * smoothstep((rel_tl_om - 2.65) / 0.35) *
                         smoothstep((h_vref - 0.55) / 0.45),
                     smoothstep((std::hypot(e_tx_om, e_ty_om) - deg2rad(1.20)) / deg2rad(0.65)) *
-                        smoothstep((h_vref - 0.45) / 0.35),
+                        smoothstep((h_vref - 0.55) / 0.35),
                 });
                 if (h_opp_w > 1e-6) {
                     if ((-om_d_use[0]) * e_ty_om < 0.0) {
