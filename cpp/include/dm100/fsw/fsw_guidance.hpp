@@ -2185,17 +2185,21 @@ public:
                 Vec2 glide_target_xy = asds_mode_active_ ? asds_target_xy_ : Vec2{0.0, 0.0};
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_gl) &&
                     (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
-                    // Falcon 9 ASDS safe-miss water-offset: aim 260 m uprange of barge above
-                    // 5.8 km on calm centered approaches, then pull ~8.5-10 deg subsonic glide.
+                    // Falcon 9 ASDS safe-miss water-offset: aim 360 m uprange of barge above
+                    // 5.2 km on dead-calm centered approaches, then pull ~8.5-10 deg subsonic glide.
                     const Vec3 w_fc_sm = forecast_wind->at(150.0, est.time_s);
-                    const double w_fc_sm_spd = std::hypot(w_fc_sm[0], w_fc_sm[1]);
+                    const Vec3 w_fc_hi = forecast_wind->at(10'000.0, est.time_s);
+                    const double w_fc_sm_max = std::max(
+                        std::hypot(w_fc_sm[0], w_fc_sm[1]),
+                        std::hypot(w_fc_hi[0], w_fc_hi[1])
+                    );
                     const double w_sm_asds =
-                        smoothstep((h - 5'800.0) / 1'400.0) *
-                        (1.0 - smoothstep((iip_err_pre_v82 - 120.0) / 100.0)) *
-                        (1.0 - smoothstep((w_fc_sm_spd - 4.0) / 4.0));
+                        smoothstep((h - 5'200.0) / 1'400.0) *
+                        (1.0 - smoothstep((iip_err_pre_v82 - 340.0) / 140.0)) *
+                        (1.0 - smoothstep((w_fc_sm_max - 0.5) / 0.8));
                     const double az_sm = deg2rad(gnc_v2.launch_azimuth_deg);
-                    glide_target_xy[0] -= 260.0 * w_sm_asds * std::sin(az_sm);
-                    glide_target_xy[1] -= 260.0 * w_sm_asds * std::cos(az_sm);
+                    glide_target_xy[0] -= 360.0 * w_sm_asds * std::sin(az_sm);
+                    glide_target_xy[1] -= 360.0 * w_sm_asds * std::cos(az_sm);
                 } else if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && (!has_fj_gl) &&
                            (!has_eo_gl) && m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
                     // Falcon 9 RTLS offshore safe-miss: aim 340 m offshore above 5.2 km on dead-calm

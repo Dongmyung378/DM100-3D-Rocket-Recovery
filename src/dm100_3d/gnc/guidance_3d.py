@@ -8690,15 +8690,19 @@ class RtlsController3D:
                     and m_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                 ):
                     w_fc_sm = self.forecast_wind.at(150.0, est.time_s)
-                    w_fc_sm_spd = hypot(float(w_fc_sm[0]), float(w_fc_sm[1]))
+                    w_fc_hi = self.forecast_wind.at(10_000.0, est.time_s)
+                    w_fc_sm_max = max(
+                        hypot(float(w_fc_sm[0]), float(w_fc_sm[1])),
+                        hypot(float(w_fc_hi[0]), float(w_fc_hi[1])),
+                    )
                     w_sm_asds = (
-                        _smoothstep((h - 5_800.0) / 1_400.0)
-                        * (1.0 - _smoothstep((iip_err_pre_v82 - 120.0) / 100.0))
-                        * (1.0 - _smoothstep((w_fc_sm_spd - 4.0) / 4.0))
+                        _smoothstep((h - 5_200.0) / 1_400.0)
+                        * (1.0 - _smoothstep((iip_err_pre_v82 - 340.0) / 140.0))
+                        * (1.0 - _smoothstep((w_fc_sm_max - 0.5) / 0.8))
                     )
                     az_sm = radians(self.gnc_v2.launch_azimuth_deg)
-                    glide_target_xy[0] -= 260.0 * w_sm_asds * sin(az_sm)
-                    glide_target_xy[1] -= 260.0 * w_sm_asds * cos(az_sm)
+                    glide_target_xy[0] -= 360.0 * w_sm_asds * sin(az_sm)
+                    glide_target_xy[1] -= 360.0 * w_sm_asds * cos(az_sm)
                 elif (
                     self.gnc_v2.use_v82_zerohover_glide
                     and (not self._asds_mode_active)
