@@ -7663,22 +7663,17 @@ private:
             (!landing_single_engine) && (!vertical_body) && (!meco3) &&
             ((!any_eo_lb) || (gnc_v2.use_v82_zerohover_glide && is_abort && sym3_healthy_lb)) &&
             active_engines == 3 && el_lb < 0.45 &&
-            est.engine_throttle < (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185)) {
-            const double rho_k_lb = forecast_atmo->at(est.pos_enu_m[2])[2];
-            const double q_k_lb =
-                0.5 * rho_k_lb *
-                (est.vel_enu_m_s[0] * est.vel_enu_m_s[0] +
-                 est.vel_enu_m_s[1] * est.vel_enu_m_s[1] +
-                 est.vel_enu_m_s[2] * est.vel_enu_m_s[2]);
+            est.engine_throttle <
+                ((gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
+                     ? 0.180
+                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185))) {
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_
-                           ? (5.65 + 0.20 * smoothstep((q_k_lb - 8'500.0) / 1'500.0))
-                           : 4.85)
+                    ? (asds_mode_active_ ? 4.90 : 4.85)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.39 : 0.35)
+                    ? (asds_mode_active_ ? 0.34 : 0.35)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double kick_thr =
                 std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));
