@@ -59,6 +59,9 @@ struct Allocation3DInputCpp {
     bool has_fin_jam_elapsed{false};
     double fin_jam_elapsed_s{0.0};
     double vb_gimbal_max_step_deg{1.6};
+    bool has_vb_gimbal_model{false};
+    Vec2 vb_gimbal_model_rad{0.0, 0.0};
+    double vb_rcs_valve_tau_s{0.0};
     // v6.5.0 L9.3 unified 3x4 Fin Box QP, PWM-aware RCS modulator & outer diff-throttling
     bool use_v65_allocator{false};
     bool has_engine_mask_7{false};
@@ -695,10 +698,18 @@ public:
             const double g_tau = vehicle.gimbal_tau_s;
             const double a_gm = 1.0 - std::exp(-0.5 * dt / g_tau);
             const double max_gm = 0.5 * g_rate * dt;
-            const double g_mid_y =
-                inp.current_gimbal_rad[0] + clamp_val((gim_y - inp.current_gimbal_rad[0]) * a_gm, -max_gm, max_gm);
-            const double g_mid_x =
-                inp.current_gimbal_rad[1] + clamp_val((gim_x - inp.current_gimbal_rad[1]) * a_gm, -max_gm, max_gm);
+            const Vec2 g_ref_rcs =
+                (inp.has_thrust_tilt_cmd && inp.has_vb_gimbal_model) ? inp.vb_gimbal_model_rad
+                                                                     : inp.current_gimbal_rad;
+            double g_mid_y =
+                g_ref_rcs[0] + clamp_val((gim_y - g_ref_rcs[0]) * a_gm, -max_gm, max_gm);
+            double g_mid_x =
+                g_ref_rcs[1] + clamp_val((gim_x - g_ref_rcs[1]) * a_gm, -max_gm, max_gm);
+            if (inp.has_thrust_tilt_cmd && inp.vb_rcs_valve_tau_s > 0.0) {
+                const double pz_w = clamp_val(inp.vb_rcs_valve_tau_s / std::max(g_tau, 1e-3), 0.0, 0.65);
+                g_mid_y += pz_w * (gim_y - g_mid_y);
+                g_mid_x += pz_w * (gim_x - g_mid_x);
+            }
             const double t_cur = (inp.current_thrust_n > 0.0) ? inp.current_thrust_n : inp.sizing_thrust_n;
             const double t_fut =
                 (inp.sizing_thrust_n > 1.0)

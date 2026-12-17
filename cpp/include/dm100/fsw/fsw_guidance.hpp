@@ -450,6 +450,12 @@ public:
     std::array<Vec4, kFinQueueCap> fin_cmd_queue_{};
     std::size_t fin_q_head_{0};
     std::size_t fin_q_count_{0};
+    // Causal TVC gimbal command-delay model (zero heap, twin of fin_model_rad_)
+    Vec2 gimbal_model_rad_{0.0, 0.0};
+    static constexpr std::size_t kGimQueueCap = 16;
+    std::array<Vec2, kGimQueueCap> gimbal_cmd_queue_{};
+    std::size_t gim_q_head_{0};
+    std::size_t gim_q_count_{0};
 
     // Latest diagnostics snapshot (strictly separate channel)
     abi::FswDiagnosticsCpp last_diag{};
@@ -588,6 +594,9 @@ public:
         traj_params.use_v60_core_physics = veh.use_v60_core_physics;
         traj_params.use_v65_rk2 = gv2.use_v65_smooth_gnc;
         traj_params.boostback_engines = 3;
+        gimbal_model_rad_ = {0.0, 0.0};
+        gim_q_head_ = 0;
+        gim_q_count_ = 0;
     }
 
     void init(
@@ -836,6 +845,36 @@ public:
                                 clamp_val((u_exec[j] - fin_model_rad_[j]) * a_f, -max_df, max_df);
                             fin_model_rad_[j] = clamp_val(fin_model_rad_[j] + df, -f_lim, f_lim);
                         }
+                    }
+                }
+            }
+            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
+                if (gim_q_count_ < kGimQueueCap) {
+                    gimbal_cmd_queue_[(gim_q_head_ + gim_q_count_) % kGimQueueCap] = cmd_out.gimbal_rad;
+                    ++gim_q_count_;
+                } else {
+                    gimbal_cmd_queue_[gim_q_head_] = cmd_out.gimbal_rad;
+                    gim_q_head_ = (gim_q_head_ + 1) % kGimQueueCap;
+                }
+                Vec2 g_exec{0.0, 0.0};
+                if (static_cast<int>(gim_q_count_) > sensor_config.action_delay_steps) {
+                    g_exec = gimbal_cmd_queue_[gim_q_head_];
+                    gim_q_head_ = (gim_q_head_ + 1) % kGimQueueCap;
+                    --gim_q_count_;
+                }
+                const double dt_g = 0.5 * settings.control_dt_s;
+                const double a_g = 1.0 - std::exp(-dt_g / std::max(vehicle.gimbal_tau_s, 1e-4));
+                const double max_dg = deg2rad(vehicle.gimbal_rate_deg_s) * dt_g;
+                const double g_lim_m = deg2rad(vehicle.gimbal_limit_deg);
+                for (int sub = 0; sub < 2; ++sub) {
+                    for (std::size_t j = 0; j < 2; ++j) {
+                        const double dg = clamp_val((g_exec[j] - gimbal_model_rad_[j]) * a_g, -max_dg, max_dg);
+                        gimbal_model_rad_[j] = clamp_val(gimbal_model_rad_[j] + dg, -g_lim_m, g_lim_m);
+                    }
+                    const double gm_n = std::hypot(gimbal_model_rad_[0], gimbal_model_rad_[1]);
+                    if (gm_n > g_lim_m && gm_n > 1e-12) {
+                        gimbal_model_rad_[0] *= g_lim_m / gm_n;
+                        gimbal_model_rad_[1] *= g_lim_m / gm_n;
                     }
                 }
             }
@@ -3460,6 +3499,32 @@ private:
             opts.has_vb_gimbal_step
                 ? opts.vb_gimbal_max_step_deg
                 : (gnc_v2.use_structural_filter ? 1.0 : 1.6);
+        if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && opts.has_thrust_tilt && (!tvc_jammed)) {
+            Vec2 g_pred = gimbal_model_rad_;
+            if (gim_q_count_ > 0) {
+                const double dt_gp = 0.5 * s.control_dt_s;
+                const double a_gp = 1.0 - std::exp(-dt_gp / std::max(vehicle.gimbal_tau_s, 1e-4));
+                const double max_gp = deg2rad(vehicle.gimbal_rate_deg_s) * dt_gp;
+                const double g_lim_p = deg2rad(vehicle.gimbal_limit_deg);
+                for (std::size_t qi = 0; qi < gim_q_count_; ++qi) {
+                    const Vec2& u_gp = gimbal_cmd_queue_[(gim_q_head_ + qi) % kGimQueueCap];
+                    for (int sub = 0; sub < 2; ++sub) {
+                        for (std::size_t j = 0; j < 2; ++j) {
+                            const double dg = clamp_val((u_gp[j] - g_pred[j]) * a_gp, -max_gp, max_gp);
+                            g_pred[j] = clamp_val(g_pred[j] + dg, -g_lim_p, g_lim_p);
+                        }
+                        const double gn = std::hypot(g_pred[0], g_pred[1]);
+                        if (gn > g_lim_p && gn > 1e-12) {
+                            g_pred[0] *= g_lim_p / gn;
+                            g_pred[1] *= g_lim_p / gn;
+                        }
+                    }
+                }
+            }
+            alloc_in.has_vb_gimbal_model = true;
+            alloc_in.vb_gimbal_model_rad = g_pred;
+            alloc_in.vb_rcs_valve_tau_s = vehicle.use_v50_full_thermo_tvc ? 0.025 : 0.0;
+        }
 
         bool has_h_fin_start = false;
         Vec4 h_fin_start{0.0, 0.0, 0.0, 0.0};
