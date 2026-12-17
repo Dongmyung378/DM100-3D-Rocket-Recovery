@@ -1174,7 +1174,8 @@ public:
                                     has_boost_started = true;
                                     boost_started_s = est.time_s;
                                     if (gnc_v2.use_ullage_sequencer && fsw_zero_g_coast_s_ > 1.5) {
-                                        ullage_remaining_s_ = 0.85;
+                                        ullage_remaining_s_ =
+                                            (gnc_v2.use_v82_zerohover_glide && chk_deg >= 2.5) ? 3.00 : 0.85;
                                         fsw_zero_g_coast_s_ = 0.0;
                                     }
                                 }
