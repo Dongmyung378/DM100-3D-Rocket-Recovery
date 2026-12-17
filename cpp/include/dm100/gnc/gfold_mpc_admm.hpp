@@ -987,11 +987,13 @@ private:
                     k_xy_int = kN - 3;
                 }
             } else {
-                if (alt_rel >= 22.0 && alt_rel <= 80.0 && v_xy_0 > 6.0) {
+                if (alt_rel >= 22.0 && alt_rel <= 80.0 &&
+                    (v_xy_0 > 6.0 || (r_xy_0 > 4.5 && v_xy_0 < 4.5))) {
                     k_xy_int = kN - 4;
-                } else if (alt_rel >= 12.0 && alt_rel <= 55.0 && v_xy_0 > 4.2) {
+                } else if (alt_rel >= 14.0 && alt_rel <= 65.0 &&
+                           (v_xy_0 > 4.2 || r_xy_0 > 3.2)) {
                     k_xy_int = kN - 3;
-                } else if (alt_rel >= 20.0 && (r_xy_0 > 2.5 || v_xy_0 > 1.8)) {
+                } else if (alt_rel >= 14.0 && (r_xy_0 > 2.2 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
                 }
             }
