@@ -65,8 +65,6 @@ struct Allocation3DInputCpp {
     std::array<bool, 7> engine_mask_7{false, false, false, false, false, false, false};
     double base_throttle_total{0.0};
     double single_engine_full_thrust_n{0.0};
-    bool has_roll_accel_guard{false};
-    double roll_accel_guard_deg_s2{3.0};
 };
 
 struct Allocation3DOutputCpp {
@@ -169,26 +167,14 @@ public:
 
         // Clamp requested torque inside 3D angular-acceleration safety ball
         const double guard_rad_s2 = deg2rad(inp.angular_accel_guard_deg_s2);
-        const double roll_guard_rad_s2 =
-            inp.has_roll_accel_guard ? deg2rad(inp.roll_accel_guard_deg_s2) : guard_rad_s2;
         Vec3 net_req_acc{
             (req[0] + bg[0]) / i_vec[0],
             (req[1] + bg[1]) / i_vec[1],
             (req[2] + bg[2]) / i_vec[2],
         };
-        if (inp.has_roll_accel_guard) {
-            const double xy_acc = std::hypot(net_req_acc[0], net_req_acc[1]);
-            if (xy_acc > guard_rad_s2 && xy_acc > 1e-12) {
-                const double sc_xy = guard_rad_s2 / xy_acc;
-                net_req_acc[0] *= sc_xy;
-                net_req_acc[1] *= sc_xy;
-            }
-            net_req_acc[2] = clamp_val(net_req_acc[2], -roll_guard_rad_s2, roll_guard_rad_s2);
-        } else {
-            const double acc_norm = norm3(net_req_acc);
-            if (acc_norm > guard_rad_s2 && acc_norm > 1e-12) {
-                net_req_acc = net_req_acc * (guard_rad_s2 / acc_norm);
-            }
+        const double acc_norm = norm3(net_req_acc);
+        if (acc_norm > guard_rad_s2 && acc_norm > 1e-12) {
+            net_req_acc = net_req_acc * (guard_rad_s2 / acc_norm);
         }
         const Vec3 req_guarded{
             net_req_acc[0] * i_vec[0] - bg[0],
@@ -776,9 +762,7 @@ public:
                     rcs_cmd[ax_i] = 0.0;
                     continue;
                 }
-                const double g_tau_i =
-                    i_vec[ax_i] *
-                    ((inp.has_roll_accel_guard && ax_i == 2) ? roll_guard_rad_s2 : guard_rad_s2);
+                const double g_tau_i = i_vec[ax_i] * guard_rad_s2;
                 const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
                 double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
                 double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
