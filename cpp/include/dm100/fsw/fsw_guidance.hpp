@@ -6767,11 +6767,13 @@ private:
                                 3.00 * w_hi_ov_asds +
                                 5.20 * smoothstep((v_xy_mag_now - 1.6) / 1.1) *
                                     smoothstep((h_vref - 1.8) / 1.4);
+                            const double w_v_brk_rc = smoothstep((v_xy_mag_now - 0.18) / 0.22);
+                            const double rc_base_deg = 1.55 + 0.70 * w_v_brk_rc;
                             rel_cap = std::min(
                                 rel_cap,
-                                deg2rad((1.85 - 0.45 * steep_rel_w) +
-                                        2.75 * (1.0 - 0.65 * steep_rel_w) *
-                                            smoothstep((h_vref - 1.00) / 1.05) +
+                                deg2rad((rc_base_deg - 0.45 * steep_rel_w * (1.0 - w_v_brk_rc)) +
+                                        (4.60 - rc_base_deg) * (1.0 - 0.65 * steep_rel_w) *
+                                            smoothstep((h_vref - 1.75) / 1.35) +
                                         rel_fast_emg)
                             );
                         }
@@ -7802,11 +7804,11 @@ private:
                                 1.65 * smoothstep((rel_tl_now - 2.75) / 0.75) *
                                 smoothstep((h_vref - 1.15) / 1.15);
                         }
-                        if (gnc_v2.use_v82_zerohover_glide && rel_tl_now > 2.35) {
-                            const double h_tl_lo = (rel_tl_now > 2.65) ? 0.45 : 0.50;
-                            const double h_tl_sp = (rel_tl_now > 2.65) ? 0.65 : 0.90;
+                        if (gnc_v2.use_v82_zerohover_glide && rel_tl_now > 2.20) {
+                            const double h_tl_lo = (rel_tl_now > 2.45) ? 0.25 : 0.35;
+                            const double h_tl_sp = (rel_tl_now > 2.45) ? 0.45 : 0.65;
                             land_fb_rate_lim +=
-                                3.00 * smoothstep((rel_tl_now - 2.35) / 0.85) *
+                                3.00 * smoothstep((rel_tl_now - 2.20) / 0.85) *
                                 smoothstep((h_vref - h_tl_lo) / h_tl_sp);
                         }
                     }
