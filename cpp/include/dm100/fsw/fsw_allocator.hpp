@@ -68,6 +68,7 @@ struct Allocation3DInputCpp {
     std::array<bool, 7> engine_mask_7{false, false, false, false, false, false, false};
     double base_throttle_total{0.0};
     double single_engine_full_thrust_n{0.0};
+    double gimbal_soft_limit_rad{0.0};
 };
 
 struct Allocation3DOutputCpp {
@@ -638,6 +639,10 @@ public:
         }
 
         // --- Stage 2: 2-Axis Conical TVC Gimbal ---
+        const double g_lim_eff =
+            (inp.gimbal_soft_limit_rad > 1e-6)
+                ? std::min(gim_lim_, inp.gimbal_soft_limit_rad)
+                : gim_lim_;
         double gim_y = 0.0, gim_x = 0.0;
         Vec3 tvc_tau{0.0, 0.0, 0.0};
         if (t_lev > 1.0) {
@@ -652,22 +657,22 @@ public:
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
                 const double max_step = deg2rad(inp.vb_gimbal_max_step_deg);
                 const double lo_gy = std::max({
-                    -gim_lim_,
+                    -g_lim_eff,
                     std::asin(clamp_val((-rcs_lim - res_after_fin[1]) / t_lev, -1.0, 1.0)),
                     inp.current_gimbal_rad[0] - max_step,
                 });
                 const double hi_gy = std::min({
-                    gim_lim_,
+                    g_lim_eff,
                     std::asin(clamp_val((rcs_lim - res_after_fin[1]) / t_lev, -1.0, 1.0)),
                     inp.current_gimbal_rad[0] + max_step,
                 });
                 const double lo_gx = std::max({
-                    -gim_lim_,
+                    -g_lim_eff,
                     std::asin(clamp_val((-rcs_lim + res_after_fin[0]) / t_lev, -1.0, 1.0)),
                     inp.current_gimbal_rad[1] - max_step,
                 });
                 const double hi_gx = std::min({
-                    gim_lim_,
+                    g_lim_eff,
                     std::asin(clamp_val((rcs_lim + res_after_fin[0]) / t_lev, -1.0, 1.0)),
                     inp.current_gimbal_rad[1] + max_step,
                 });
@@ -675,11 +680,11 @@ public:
                 if (lo_gx <= hi_gx) gx_raw = clamp_val(des_gx, lo_gx, hi_gx);
             }
             double g_mag = std::hypot(gy_raw, gx_raw);
-            if (g_mag > gim_lim_ && g_mag > 1e-12) {
-                const double sc = gim_lim_ / g_mag;
+            if (g_mag > g_lim_eff && g_mag > 1e-12) {
+                const double sc = g_lim_eff / g_mag;
                 gim_y = gy_raw * sc;
                 gim_x = gx_raw * sc;
-                g_mag = gim_lim_;
+                g_mag = g_lim_eff;
             } else {
                 gim_y = gy_raw;
                 gim_x = gx_raw;
