@@ -174,13 +174,35 @@ public:
             smoothstep((r_xy_ref / std::max(dz, 30.0) - 0.28) / 0.18),
             w_wind_asds,
         });
+        double w_off_tf_mpc = 0.0;
+        if (use_probes) {
+            const double dx_tf = req.pos0_enu_m[0] - ox_ref;
+            const double dy_tf = req.pos0_enu_m[1] - oy_ref;
+            const double vrx_tf = req.vel0_enu_m_s[0] - req.probe_deck_vel_enu[0][0];
+            const double vry_tf = req.vel0_enu_m_s[1] - req.probe_deck_vel_enu[0][1];
+            const double v_in_tf =
+                (r_xy_ref > 1e-3) ? (-(dx_tf * vrx_tf + dy_tf * vry_tf) / r_xy_ref) : 0.0;
+            const double a_out_tf =
+                (r_xy_ref > 1e-3)
+                    ? ((dx_tf * req.a_aero_now_enu_m_s2[0] + dy_tf * req.a_aero_now_enu_m_s2[1]) /
+                       r_xy_ref)
+                    : 0.0;
+            const double v_in_eff_tf =
+                std::max(0.0, v_in_tf - 0.40 * std::max(0.0, a_out_tf) * t_kin);
+            const double d_def_tf = r_xy_ref - 0.50 * v_in_eff_tf * t_kin;
+            w_off_tf_mpc = smoothstep((r_xy_ref - 4.2) / 2.8) *
+                           smoothstep((d_def_tf - 1.5) / 2.5) *
+                           smoothstep((dz - 14.0) / 14.0) *
+                           (1.0 - smoothstep((dz - 75.0) / 25.0));
+        }
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
                 ? (1.00 + 0.14 * w_hi_dz)
                 : (1.14 +
                    (use_probes ? (0.21 * w_far_asds)
                                : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
-                       smoothstep((dz - 28.0) / 32.0));
+                       smoothstep((dz - 28.0) / 32.0) +
+                   0.24 * w_off_tf_mpc);
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;

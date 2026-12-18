@@ -5958,11 +5958,34 @@ private:
                                 has_landing_started
                                     ? std::max(0.0, est.time_s - landing_started_s)
                                     : 0.0;
+                            const double v_in_tf_asds =
+                                (r_xy_now > 1e-3)
+                                    ? (-(p_rel_xy[0] * v_rel_xy[0] + p_rel_xy[1] * v_rel_xy[1]) /
+                                       r_xy_now)
+                                    : 0.0;
+                            const double a_out_tf_asds =
+                                (r_xy_now > 1e-3)
+                                    ? ((p_rel_xy[0] * a_aero_est[0] +
+                                        p_rel_xy[1] * a_aero_est[1]) /
+                                       r_xy_now)
+                                    : 0.0;
+                            const double v_in_eff_tf = std::max(
+                                0.0, v_in_tf_asds - 0.40 * std::max(0.0, a_out_tf_asds) * t_kin_m
+                            );
+                            const double d_def_tf_asds = r_xy_now - 0.50 * v_in_eff_tf * t_kin_m;
+                            const double w_off_tf_asds =
+                                smoothstep((r_xy_now - 4.2) / 2.8) *
+                                smoothstep((d_def_tf_asds - 1.5) / 2.5) *
+                                smoothstep((h_vref - 14.0) / 14.0) *
+                                (1.0 - smoothstep((h_vref - 75.0) / 25.0));
                             const double t_lb_proj =
-                                el_lb_now + (1.14 + 0.21 * w_far_asds) * t_kin_m + t_vb_est;
+                                el_lb_now +
+                                (1.14 + 0.21 * w_far_asds + 0.24 * w_off_tf_asds) * t_kin_m +
+                                t_vb_est;
                             const double w_lb_cap = smoothstep((t_lb_proj - 32.6) / 1.4);
                             const double k_nom_asds =
-                                (1.14 + 0.21 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0)) *
+                                (1.14 + 0.21 * w_far_asds * smoothstep((h_vref - 28.0) / 32.0) +
+                                 0.24 * w_off_tf_asds) *
                                 (1.0 - 0.14 * w_lb_cap);
                             const double pos_sc_v82 =
                                 std::max(sync_sc, smoothstep((h_vref - 14.0) / 22.0));
