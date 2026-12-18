@@ -231,6 +231,9 @@ struct AttAllocOpts {
     bool force_passive_fins{false};
     bool has_roll_accel_limit{false};
     double roll_accel_limit_deg_s2{3.0};
+    bool use_ign_roll_dom{false};
+    bool ign_roll_dom_output{false};
+    bool use_3eng_xy_gust_damp{false};
     Vec3 extra_bg_torque_body_nm{0.0, 0.0, 0.0};
 };
 
@@ -342,6 +345,20 @@ public:
         Vec3 a_lims{0.05, 0.05, 0.04};
         Vec3 last_om_50hz{0.0, 0.0, 0.0};
         Vec3 gyro_bias_body_rad_s{0.0, 0.0, 0.0};
+        bool ign_roll_fin_active{false};
+        bool ign_roll_dom_output{false};
+        Vec4 ign_base_fin_xy_rad{0.0, 0.0, 0.0, 0.0};
+        Vec4 ign_fin_model_rad{0.0, 0.0, 0.0, 0.0};
+        double ign_fin_eff_z{0.0};
+        double ign_om_z_filt{0.0};
+        double ign_om_z_slow{0.0};
+        double ign_om_z_ref{0.0};
+        bool ign_om_z_init{false};
+        bool xy_gust_200hz_active{false};
+        Vec2 xy_om_filt{0.0, 0.0};
+        Vec2 xy_acc_filt{0.0, 0.0};
+        double xy_dt_gap_s{0.0};
+        bool xy_om_init{false};
     };
     mutable InnerAttitudeStateCpp inner_state_{};
     gnc::StructuralFilter3DCpp inner_csi_200hz_{};
@@ -503,6 +520,7 @@ public:
         } else {
             mpc_solver = (gv2.use_online_mpc || gs.use_socp_reference) ? mpc_ptr : nullptr;
         }
+        inner_state_ = {};
         if (gv2.use_3rate_avionics) {
             inner_csi_200hz_.init_from_spans(
                 sos_ascent, n_sos_ascent, sos_booster, n_sos_booster, zi_unit_ascent, n_zi_ascent,
@@ -644,6 +662,9 @@ public:
         last_diag.mpc_traj_len = 0;
         has_last_diff_thr_7_ = false;
         inner_state_.valid = false;
+        inner_state_.ign_roll_fin_active = false;
+        inner_state_.ign_roll_dom_output = false;
+        inner_state_.xy_gust_200hz_active = false;
 
         if (was_upper_attached_ && !pkt.upper_attached) {
             if (vehicle.use_v60_core_physics) {
@@ -3776,6 +3797,52 @@ private:
             if (apply_vac_roll_cap) {
                 inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, vac_roll_cap_i);
             }
+            const bool v82_ign_dom_on =
+                opts.use_ign_roll_dom && opts.allow_fin && (!any_fj) && (!est.upper_attached) &&
+                (q_pa > 5'000.0) && (est.fin_extension > 0.5);
+            double eff_z_200 = 0.0;
+            if (alloc_in.has_fin_jacobian_3x4) {
+                eff_z_200 = alloc_in.fin_jacobian_3x4[8] - alloc_in.fin_jacobian_3x4[9] -
+                            alloc_in.fin_jacobian_3x4[10] + alloc_in.fin_jacobian_3x4[11];
+            } else if (alloc_in.has_fin_axis_eff) {
+                eff_z_200 = alloc_in.fin_axis_eff_nm_per_rad[2];
+            }
+            if (v82_ign_dom_on && std::abs(eff_z_200) > 1'000.0) {
+                const Vec4& bf = out.fin_deflection_rad;
+                const double bf_roll = 0.25 * (bf[0] - bf[1] - bf[2] + bf[3]);
+                const Vec4 bf_xy{bf[0] - bf_roll, bf[1] + bf_roll, bf[2] + bf_roll, bf[3] - bf_roll};
+                if (!inner_state_.ign_om_z_init) {
+                    inner_state_.ign_fin_model_rad = fin_model_rad_;
+                }
+                inner_state_.ign_roll_fin_active = true;
+                inner_state_.ign_roll_dom_output = opts.ign_roll_dom_output;
+                inner_state_.ign_base_fin_xy_rad = bf_xy;
+                inner_state_.ign_fin_eff_z = eff_z_200;
+                if (opts.ign_roll_dom_output) {
+                    out.rcs_torque_body_nm[2] = 0.0;
+                    inner_state_.base_rcs_nm[2] = 0.0;
+                    if (inner_state_.ign_om_z_init) {
+                        apply_ign_dom_roll_fin_step_(0.005, out.fin_deflection_rad);
+                    } else {
+                        out.fin_deflection_rad = bf_xy;
+                    }
+                } else {
+                    inner_state_.ign_fin_model_rad = fin_model_rad_;
+                }
+            } else {
+                inner_state_.ign_roll_fin_active = false;
+                inner_state_.ign_roll_dom_output = false;
+                inner_state_.ign_om_z_init = false;
+            }
+            if (opts.use_3eng_xy_gust_damp && (!any_fj) && (!est.upper_attached) &&
+                (q_pa > 2'000.0) && (sizing_t > 1.0) && (!opts.has_thrust_tilt)) {
+                inner_state_.xy_gust_200hz_active = true;
+                inner_state_.xy_dt_gap_s += 0.005;
+            } else {
+                inner_state_.xy_gust_200hz_active = false;
+                inner_state_.xy_om_init = false;
+                inner_state_.xy_dt_gap_s = 0.0;
+            }
         }
         return out;
     }
@@ -3820,13 +3887,46 @@ private:
             d_tau[ax] = inner_state_.i_low[ax] * d_alpha;
         }
 
+        if (inner_state_.xy_gust_200hz_active && (!inner_state_.has_thrust_tilt)) {
+            const double dt_xy = dt_inner_s + inner_state_.xy_dt_gap_s;
+            inner_state_.xy_dt_gap_s = 0.0;
+            if (!inner_state_.xy_om_init) {
+                inner_state_.xy_om_filt = {om_corr[0], om_corr[1]};
+                inner_state_.xy_acc_filt = {0.0, 0.0};
+                inner_state_.xy_om_init = true;
+            } else {
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    const double prev_o = inner_state_.xy_om_filt[ax];
+                    inner_state_.xy_om_filt[ax] += 0.60 * (om_corr[ax] - prev_o);
+                    const double a_raw = clamp_val(
+                        (inner_state_.xy_om_filt[ax] - prev_o) / std::max(dt_xy, 1e-4),
+                        -deg2rad(10.0), deg2rad(10.0)
+                    );
+                    inner_state_.xy_acc_filt[ax] +=
+                        0.55 * (a_raw - inner_state_.xy_acc_filt[ax]);
+                }
+                const double am =
+                    std::hypot(inner_state_.xy_acc_filt[0], inner_state_.xy_acc_filt[1]);
+                const double db_xy = deg2rad(1.25);
+                if (am > db_xy) {
+                    const double a_opp = std::min(0.58 * (am - db_xy), deg2rad(1.60));
+                    const double sc = -a_opp / am;
+                    d_tau[0] += inner_state_.i_low[0] * sc * inner_state_.xy_acc_filt[0];
+                    d_tau[1] += inner_state_.i_low[1] * sc * inner_state_.xy_acc_filt[1];
+                }
+            }
+        }
+
         // 1. Apply pitch/yaw rate-damping delta around 50 Hz base 2-axis TVC gimbal
         const double t_lev =
             (inner_state_.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3)
                 ? (inner_state_.lever_arm_m * inner_state_.sizing_thrust_n)
                 : 0.0;
         const double g_lim = deg2rad(vehicle.gimbal_limit_deg);
-        const double g_step_max = deg2rad(vehicle.gimbal_rate_deg_s) * dt_inner_s;
+        const double g_step_max =
+            inner_state_.xy_gust_200hz_active
+                ? std::max(deg2rad(vehicle.gimbal_rate_deg_s) * dt_inner_s, deg2rad(0.16))
+                : (deg2rad(vehicle.gimbal_rate_deg_s) * dt_inner_s);
         Vec2 d_tau_tvc{0.0, 0.0};
         if (t_lev > 1.0 && (!inner_state_.has_thrust_tilt)) {
             const double b_gy = inner_state_.base_gimbal_rad[0];
@@ -3856,6 +3956,10 @@ private:
                 const bool allow_ax =
                     (t_lev <= 1.0) || (ax == 2 && std::abs(b_rcs) > 1.0) ||
                     (inner_state_.has_thrust_tilt && ax < 2);
+                if (ax == 2 && inner_state_.ign_roll_fin_active && inner_state_.ign_roll_dom_output) {
+                    cmd_io.rcs_torque_nm[2] = 0.0;
+                    continue;
+                }
                 if (!allow_ax) continue;
                 const double thresh = (ax < 2) ? 1'500.0 : 250.0;
                 if (std::abs(b_rcs) > 1.0 || std::abs(res_d[ax]) > thresh) {
@@ -3866,9 +3970,70 @@ private:
                 }
             }
         }
+        if (inner_state_.ign_roll_fin_active && std::abs(inner_state_.ign_fin_eff_z) > 1'000.0) {
+            if (!inner_state_.ign_om_z_init) {
+                inner_state_.ign_om_z_filt = om_corr[2];
+                inner_state_.ign_om_z_slow = om_corr[2];
+                inner_state_.ign_om_z_ref = om_corr[2];
+                inner_state_.ign_om_z_init = true;
+            } else {
+                inner_state_.ign_om_z_filt += 0.65 * (om_corr[2] - inner_state_.ign_om_z_filt);
+                inner_state_.ign_om_z_slow += 0.25 * (inner_state_.ign_om_z_filt - inner_state_.ign_om_z_slow);
+                if (!inner_state_.ign_roll_dom_output) {
+                    inner_state_.ign_om_z_ref = inner_state_.ign_om_z_filt;
+                }
+            }
+            if (inner_state_.ign_roll_dom_output) {
+                apply_ign_dom_roll_fin_step_(dt_inner_s, cmd_io.fin_deflection_rad);
+            }
+        }
     }
 
 private:
+    void apply_ign_dom_roll_fin_step_(double dt_sub_s, Vec4& fin_io) const noexcept {
+        const double iz = inner_state_.i_low[2];
+        const double eff_z_200 = inner_state_.ign_fin_eff_z;
+        const double d_om = inner_state_.ign_om_z_filt - inner_state_.ign_om_z_ref;
+        const double trend_z = inner_state_.ign_om_z_filt - inner_state_.ign_om_z_slow;
+        const double db_om = deg2rad(0.010);
+        const double ad_om = std::abs(d_om);
+        const double d_om_exc =
+            (ad_om > db_om) ? ((d_om > 0.0 ? 1.0 : -1.0) * (ad_om - db_om)) : 0.0;
+        const double a_cap = deg2rad(2.40);
+        double a_des = clamp_val(-18.0 * d_om_exc, -a_cap, a_cap);
+        if (a_des * trend_z > 0.0) {
+            a_des = 0.0;
+        }
+        const double tau_des = iz * a_des;
+        const Vec4& mf = inner_state_.ign_fin_model_rad;
+        const double d_roll_cur = 0.25 * (mf[0] - mf[1] - mf[2] + mf[3]);
+        const double tau_cur = eff_z_200 * d_roll_cur;
+        const double tau_lim = iz * deg2rad(3.60);
+        const double tau_cmd =
+            (std::abs(tau_des) < 1e-6)
+                ? 0.0
+                : clamp_val(tau_des + 1.10 * (tau_des - tau_cur), -tau_lim, tau_lim);
+        const double d_roll_lim = deg2rad(3.0);
+        const double d_roll_cmd =
+            clamp_val(tau_cmd / eff_z_200, -d_roll_lim, d_roll_lim);
+        const double f_lim_200 = deg2rad(vehicle.fin_deflection_limit_deg);
+        const Vec4& bf_xy = inner_state_.ign_base_fin_xy_rad;
+        fin_io = {
+            clamp_val(bf_xy[0] + d_roll_cmd, -f_lim_200, f_lim_200),
+            clamp_val(bf_xy[1] - d_roll_cmd, -f_lim_200, f_lim_200),
+            clamp_val(bf_xy[2] - d_roll_cmd, -f_lim_200, f_lim_200),
+            clamp_val(bf_xy[3] + d_roll_cmd, -f_lim_200, f_lim_200),
+        };
+        const double a_f_200 = 1.0 - std::exp(-dt_sub_s / vehicle.fin_actuator_tau_s);
+        const double max_df_200 = deg2rad(vehicle.fin_deflection_rate_deg_s) * dt_sub_s;
+        for (std::size_t j = 0; j < 4; ++j) {
+            const double df_200 =
+                clamp_val((fin_io[j] - inner_state_.ign_fin_model_rad[j]) * a_f_200,
+                          -max_df_200, max_df_200);
+            inner_state_.ign_fin_model_rad[j] =
+                clamp_val(inner_state_.ign_fin_model_rad[j] + df_200, -f_lim_200, f_lim_200);
+        }
+    }
     [[nodiscard]] double compute_hoverslam_ignition_height(
         const abi::EstimatedState3DCpp& est, double mass
     ) const noexcept {
@@ -8060,7 +8225,18 @@ private:
         if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_land)) {
             const double roll_abs_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
             opts.has_roll_accel_limit = true;
-            opts.roll_accel_limit_deg_s2 = 1.65 + 0.75 * smoothstep((roll_abs_lb - 2.2) / 1.0);
+            if ((!landing_single_engine) && (!vertical_body) && (el_lb <= 0.48)) {
+                opts.use_ign_roll_dom = true;
+                opts.ign_roll_dom_output = (el_lb >= 0.21);
+            }
+            if ((!landing_single_engine) && (!vertical_body) && (el_lb >= 0.22)) {
+                opts.use_3eng_xy_gust_damp = true;
+            }
+            const double s_roll_lb = smoothstep((roll_abs_lb - 2.2) / 1.0);
+            opts.roll_accel_limit_deg_s2 =
+                (landing_single_engine && (!vertical_body) && (h_vref <= 1'200.0))
+                    ? (1.15 + 0.35 * s_roll_lb)
+                    : (1.65 + 0.75 * s_roll_lb);
         }
         const double fin_ho_thr = gnc_v2.use_v82_zerohover_glide ? 0.215 : 0.18;
         const double fin_ho_el_max = gnc_v2.use_v82_zerohover_glide ? 8.0 : 1.8;
@@ -8082,13 +8258,26 @@ private:
         opts.has_thrust_tilt = has_thrust_tilt;
         opts.thrust_tilt_cmd_body_xy = thrust_tilt_body_xy;
         opts.high_q_guard = pre_ign || rtls_hiq_ign;
-        const double rcs_db_raw =
+        double rcs_db_raw =
             (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && rtls_hiq_ign &&
              (block2_fin_handoff || el_lb < 0.65) && (!has_fj_land) && (el_lb < 0.85))
                 ? 25'000.0
                 : ((pre_ign || (gnc_v2.use_block2_margin_hardening && block2_fin_handoff))
                        ? 5'000.0
                        : 0.0);
+        if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!vertical_body) &&
+            (!has_fj_land) && has_se_started_) {
+            const double dt_se_rcs = est.time_s - se_started_s_;
+            if (dt_se_rcs >= 0.0 && dt_se_rcs < 0.25) {
+                const double rho_se_r = forecast_atmo->at(est.pos_enu_m[2])[2];
+                const double v2_se_r = est.vel_enu_m_s[0] * est.vel_enu_m_s[0] +
+                                       est.vel_enu_m_s[1] * est.vel_enu_m_s[1] +
+                                       est.vel_enu_m_s[2] * est.vel_enu_m_s[2];
+                if (0.5 * rho_se_r * v2_se_r > 1'500.0) {
+                    rcs_db_raw = std::max(rcs_db_raw, 25'000.0);
+                }
+            }
+        }
         if (gnc_v2.use_v65_smooth_gnc) {
             if (rcs_db_raw > land_rcs_db_filt_) {
                 land_rcs_db_filt_ = rcs_db_raw;
