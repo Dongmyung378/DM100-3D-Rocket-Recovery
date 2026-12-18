@@ -196,6 +196,10 @@ public:
     bool has_mom_dob_{false};
     Vec3 l_hat_body_{0.0, 0.0, 0.0};
     Vec3 prev_dob_tau_{0.16, 0.16, 0.22};
+    bool has_acc_gust_{false};
+    Vec2 acc_gust_df_fast_{0.0, 0.0};
+    Vec2 acc_gust_df_slow_{0.0, 0.0};
+    Vec2 acc_gust_tau_nm_{0.0, 0.0};
 
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
@@ -694,6 +698,10 @@ private:
             (has_sep_time_ && pkt.measurement_time_s < sep_time_s_ + 0.35)) {
             has_prev_ang_ = false;
             has_mom_dob_ = false;
+            has_acc_gust_ = false;
+            acc_gust_df_fast_ = {0.0, 0.0};
+            acc_gust_df_slow_ = {0.0, 0.0};
+            acc_gust_tau_nm_ = {0.0, 0.0};
             torque_bias_body_nm = {0.0, 0.0, 0.0};
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, pkt.upper_attached ? 1 : 0);
@@ -1000,6 +1008,67 @@ private:
                 if (d_clamped != d_raw) {
                     l_hat_body_[ax_i] = l_meas[ax_i] - tau_obs[ax_i] * d_clamped;
                 }
+            }
+            const double w_acc_g =
+                smoothstep((p[2] - 1'900.0) / 400.0) *
+                smoothstep((15'500.0 - p[2]) / 1'500.0) *
+                smoothstep((ft.dynamic_pressure_pa - 6'500.0) / 1'500.0);
+            double tgt_tx = 0.0, tgt_ty = 0.0;
+            if (gnc_v2.use_v82_zerohover_glide && gnc_v2.use_asds_landing && is_glide_dob &&
+                (!is_vac_coast_dob) && w_acc_g > 1e-4) {
+                const double ax_b = pkt.accel_body_m_s2[0] - b_a[0];
+                const double ay_b = pkt.accel_body_m_s2[1] - b_a[1];
+                const Mat3 r_mid = coords::quat_to_rotmat(q_mid);
+                const double f_mod_x =
+                    r_mid[0] * ft.aero_force_world_n[0] + r_mid[3] * ft.aero_force_world_n[1] +
+                    r_mid[6] * ft.aero_force_world_n[2];
+                const double f_mod_y =
+                    r_mid[1] * ft.aero_force_world_n[0] + r_mid[4] * ft.aero_force_world_n[1] +
+                    r_mid[7] * ft.aero_force_world_n[2];
+                const double df_x = mass * ax_b - f_mod_x;
+                const double df_y = mass * ay_b - f_mod_y;
+                if (!has_acc_gust_) {
+                    acc_gust_df_fast_ = {df_x, df_y};
+                    acc_gust_df_slow_ = {df_x, df_y};
+                    has_acc_gust_ = true;
+                } else {
+                    const double a_fast = 1.0 - std::exp(-dt / 0.035);
+                    const double a_slow = 1.0 - std::exp(-dt / 0.135);
+                    acc_gust_df_fast_[0] += a_fast * (df_x - acc_gust_df_fast_[0]);
+                    acc_gust_df_fast_[1] += a_fast * (df_y - acc_gust_df_fast_[1]);
+                    acc_gust_df_slow_[0] += a_slow * (df_x - acc_gust_df_slow_[0]);
+                    acc_gust_df_slow_[1] += a_slow * (df_y - acc_gust_df_slow_[1]);
+                    const double df_hp_x = acc_gust_df_fast_[0] - acc_gust_df_slow_[0];
+                    const double df_hp_y = acc_gust_df_fast_[1] - acc_gust_df_slow_[1];
+                    const double tx_raw = -7.00 * df_hp_y;
+                    const double ty_raw = 7.00 * df_hp_x;
+                    const double tm = std::hypot(tx_raw, ty_raw);
+                    const double db_t = 2200.0;
+                    if (tm > db_t) {
+                        const double t_eff = w_acc_g * std::min(tm - db_t, 18500.0);
+                        tgt_tx = (t_eff / tm) * tx_raw;
+                        tgt_ty = (t_eff / tm) * ty_raw;
+                    }
+                }
+            } else {
+                has_acc_gust_ = false;
+                acc_gust_df_fast_ = {0.0, 0.0};
+                acc_gust_df_slow_ = {0.0, 0.0};
+            }
+            if (gnc_v2.use_v82_zerohover_glide && gnc_v2.use_asds_landing && is_glide_dob &&
+                (!is_vac_coast_dob)) {
+                const double dtx = tgt_tx - acc_gust_tau_nm_[0];
+                const double dty = tgt_ty - acc_gust_tau_nm_[1];
+                const double dn = std::hypot(dtx, dty);
+                const double max_step = 300000.0 * dt;
+                if (dn > max_step && dn > 1e-9) {
+                    acc_gust_tau_nm_[0] += dtx * (max_step / dn);
+                    acc_gust_tau_nm_[1] += dty * (max_step / dn);
+                } else {
+                    acc_gust_tau_nm_ = {tgt_tx, tgt_ty};
+                }
+            } else {
+                acc_gust_tau_nm_ = {0.0, 0.0};
             }
             return;
         }
@@ -1935,7 +2004,11 @@ private:
         out.omega_body_rad_s = om_out;
         out.accel_bias_world_m_s2 = a_dist_world_;
         out.gyro_bias_body_rad_s = b_g;
-        out.torque_bias_body_nm = torque_bias_body_nm;
+        out.torque_bias_body_nm = {
+            torque_bias_body_nm[0] + acc_gust_tau_nm_[0],
+            torque_bias_body_nm[1] + acc_gust_tau_nm_[1],
+            torque_bias_body_nm[2],
+        };
         out.main_propellant_kg =
             (gnc_v2.use_v65_smooth_gnc && has_m_kf_ && (!pkt.on_pad)) ? m_kf_kg_
                                                                       : pkt.main_propellant_kg;
