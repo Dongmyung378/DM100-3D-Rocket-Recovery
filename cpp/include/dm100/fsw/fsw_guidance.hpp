@@ -356,6 +356,8 @@ public:
         double ign_om_z_filt{0.0};
         double ign_om_z_slow{0.0};
         double ign_om_z_ref{0.0};
+        double ign_acc_z_filt{0.0};
+        double ign_dt_gap_s{0.0};
         double ign_n22_z1{0.0};
         double ign_n22_z2{0.0};
         bool ign_om_z_init{false};
@@ -3822,6 +3824,7 @@ private:
                     inner_state_.ign_fin_model_rad = fin_model_rad_;
                 }
                 inner_state_.ign_roll_fin_active = true;
+                inner_state_.ign_dt_gap_s += 0.005;
                 inner_state_.ign_roll_dom_output = opts.ign_roll_dom_output;
                 inner_state_.ign_base_fin_xy_rad = bf_xy;
                 inner_state_.ign_fin_eff_z = eff_z_200;
@@ -3840,6 +3843,8 @@ private:
                 inner_state_.ign_roll_fin_active = false;
                 inner_state_.ign_roll_dom_output = false;
                 inner_state_.ign_om_z_init = false;
+                inner_state_.ign_acc_z_filt = 0.0;
+                inner_state_.ign_dt_gap_s = 0.0;
             }
             if (opts.use_3eng_xy_gust_damp && (!any_fj) && (!est.upper_attached) &&
                 (q_pa > 2'000.0) && (sizing_t > 1.0) && (!opts.has_thrust_tilt)) {
@@ -3993,14 +3998,24 @@ private:
                 inner_state_.ign_om_z_filt = om_corr[2];
                 inner_state_.ign_om_z_slow = om_corr[2];
                 inner_state_.ign_om_z_ref = om_corr[2];
+                inner_state_.ign_acc_z_filt = 0.0;
+                inner_state_.ign_dt_gap_s = 0.0;
                 inner_state_.ign_om_z_init = true;
             } else {
+                const double dt_z = dt_inner_s + inner_state_.ign_dt_gap_s;
+                inner_state_.ign_dt_gap_s = 0.0;
+                const double prev_om_z = inner_state_.ign_om_z_filt;
                 const double om_z_n22 = kN22B0 * om_corr[2] + inner_state_.ign_n22_z1;
                 inner_state_.ign_n22_z1 =
                     kN22B1 * om_corr[2] - kN22A1 * om_z_n22 + inner_state_.ign_n22_z2;
                 inner_state_.ign_n22_z2 = kN22B2 * om_corr[2] - kN22A2 * om_z_n22;
-                inner_state_.ign_om_z_filt += 0.65 * (om_z_n22 - inner_state_.ign_om_z_filt);
+                inner_state_.ign_om_z_filt += 0.55 * (om_z_n22 - inner_state_.ign_om_z_filt);
                 inner_state_.ign_om_z_slow += 0.25 * (inner_state_.ign_om_z_filt - inner_state_.ign_om_z_slow);
+                const double a_z_raw = clamp_val(
+                    (inner_state_.ign_om_z_filt - prev_om_z) / std::max(dt_z, 1e-4),
+                    -deg2rad(12.0), deg2rad(12.0)
+                );
+                inner_state_.ign_acc_z_filt += 0.38 * (a_z_raw - inner_state_.ign_acc_z_filt);
                 if (!inner_state_.ign_roll_dom_output) {
                     inner_state_.ign_om_z_ref = inner_state_.ign_om_z_filt;
                 }
@@ -4021,23 +4036,37 @@ private:
         const double ad_om = std::abs(d_om);
         const double d_om_exc =
             (ad_om > db_om) ? ((d_om > 0.0 ? 1.0 : -1.0) * (ad_om - db_om)) : 0.0;
-        const double a_cap =
-            (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? deg2rad(2.75) : deg2rad(2.40);
-        const double dom_gain =
-            (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) ? 22.0 : 18.0;
-        double a_des = clamp_val(-dom_gain * d_om_exc, -a_cap, a_cap);
-        if (a_des * trend_z > 0.0) {
-            a_des = 0.0;
+        double a_des = 0.0;
+        double lead_k = 1.10;
+        double tau_lim_deg = 3.60;
+        if (gnc_v2.use_v82_zerohover_glide) {
+            lead_k = 0.65;
+            tau_lim_deg = 3.40;
+            if (inner_state_.sizing_thrust_n > 1.0) {
+                const double az_f = inner_state_.ign_acc_z_filt;
+                const double db_az = deg2rad(0.85);
+                if (std::abs(az_f) > db_az) {
+                    const double az_exc = (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
+                    a_des = clamp_val(-0.70 * az_exc, -deg2rad(2.60), deg2rad(2.60));
+                }
+            }
+        } else {
+            const double a_cap = deg2rad(2.40);
+            const double dom_gain = 18.0;
+            a_des = clamp_val(-dom_gain * d_om_exc, -a_cap, a_cap);
+            if (a_des * trend_z > 0.0) {
+                a_des = 0.0;
+            }
         }
         const double tau_des = iz * a_des;
         const Vec4& mf = inner_state_.ign_fin_model_rad;
         const double d_roll_cur = 0.25 * (mf[0] - mf[1] - mf[2] + mf[3]);
         const double tau_cur = eff_z_200 * d_roll_cur;
-        const double tau_lim = iz * deg2rad(3.60);
+        const double tau_lim = iz * deg2rad(tau_lim_deg);
         const double tau_cmd =
             (std::abs(tau_des) < 1e-6)
                 ? 0.0
-                : clamp_val(tau_des + 1.10 * (tau_des - tau_cur), -tau_lim, tau_lim);
+                : clamp_val(tau_des + lead_k * (tau_des - tau_cur), -tau_lim, tau_lim);
         const double d_roll_lim = deg2rad(3.0);
         const double d_roll_cmd =
             clamp_val(tau_cmd / eff_z_200, -d_roll_lim, d_roll_lim);
@@ -8405,24 +8434,29 @@ private:
         const bool has_fj_land =
             fdir_enabled && (fdir.fin_jammed[0] || fdir.fin_jammed[1] ||
                              fdir.fin_jammed[2] || fdir.fin_jammed[3]);
-        if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!has_fj_land)) {
-            if ((!is_abort) && (!any_eo_lb)) {
-                opts.gimbal_soft_limit_rad = deg2rad(5.22);
-            }
-            const double roll_abs_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
-            opts.has_roll_accel_limit = true;
+        if (gnc_v2.use_v82_zerohover_glide && (!has_fj_land)) {
             if ((!landing_single_engine) && (!vertical_body) && (el_lb <= 0.48)) {
                 opts.use_ign_roll_dom = true;
                 opts.ign_roll_dom_output = (el_lb >= 0.12);
             }
-            if ((!landing_single_engine) && (!vertical_body) && (el_lb >= 0.14)) {
-                opts.use_3eng_xy_gust_damp = true;
+            if (asds_mode_active_) {
+                if ((!is_abort) && (!any_eo_lb)) {
+                    opts.gimbal_soft_limit_rad = deg2rad(5.22);
+                }
+                const double roll_abs_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+                opts.has_roll_accel_limit = true;
+                if ((!landing_single_engine) && (!vertical_body) && (el_lb >= 0.14)) {
+                    opts.use_3eng_xy_gust_damp = true;
+                }
+                const double s_roll_lb = smoothstep((roll_abs_lb - 2.2) / 1.0);
+                opts.roll_accel_limit_deg_s2 =
+                    (landing_single_engine && (!vertical_body) && (h_vref <= 1'200.0))
+                        ? (1.15 + 0.35 * s_roll_lb)
+                        : (1.65 + 0.75 * s_roll_lb);
             }
-            const double s_roll_lb = smoothstep((roll_abs_lb - 2.2) / 1.0);
-            opts.roll_accel_limit_deg_s2 =
-                (landing_single_engine && (!vertical_body) && (h_vref <= 1'200.0))
-                    ? (1.15 + 0.35 * s_roll_lb)
-                    : (1.65 + 0.75 * s_roll_lb);
+        }
+        if (gnc_v2.use_chopstick_catch) {
+            opts.gimbal_soft_limit_rad = deg2rad(5.20);
         }
         const double fin_ho_thr = gnc_v2.use_v82_zerohover_glide ? 0.215 : 0.18;
         const double fin_ho_el_max = gnc_v2.use_v82_zerohover_glide ? 8.0 : 1.8;
