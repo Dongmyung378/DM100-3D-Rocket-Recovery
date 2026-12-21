@@ -235,6 +235,7 @@ struct AttAllocOpts {
     bool ign_roll_dom_output{false};
     bool use_3eng_xy_gust_damp{false};
     double gimbal_soft_limit_rad{0.0};
+    double xy_kd_boost{0.0};
     Vec3 extra_bg_torque_body_nm{0.0, 0.0, 0.0};
 };
 
@@ -3370,7 +3371,7 @@ private:
                     } else {
                         kp = 0.48;
                         kd = (gnc_v2.use_block2_margin_hardening && opts.has_fb_rate_limit)
-                                 ? (asds_mode_active_ ? 1.85 : 1.80)
+                                 ? (asds_mode_active_ ? (1.85 + opts.xy_kd_boost) : 1.80)
                                  : 1.42;
                     }
                 } else if (ax == 2) {
@@ -8146,11 +8147,13 @@ private:
                                 smoothstep((h_vref - 1.15) / 1.15);
                         }
                         if (gnc_v2.use_v82_zerohover_glide && rel_tl_now > 2.20) {
-                            const double h_tl_lo = (rel_tl_now > 2.45) ? 0.25 : 0.35;
-                            const double h_tl_sp = (rel_tl_now > 2.45) ? 0.45 : 0.65;
-                            land_fb_rate_lim +=
-                                3.00 * smoothstep((rel_tl_now - 2.20) / 0.85) *
-                                smoothstep((h_vref - h_tl_lo) / h_tl_sp);
+                            const double w_tl_safe =
+                                smoothstep((rel_tl_now - 2.20) / 0.85) *
+                                smoothstep((h_vref - 0.75) / 0.65);
+                            const double w_tl_emg =
+                                smoothstep((rel_tl_now - 2.40) / 0.50) *
+                                smoothstep((h_vref - 0.35) / 0.50);
+                            land_fb_rate_lim += 3.00 * std::max(w_tl_safe, w_tl_emg);
                         }
                     }
                     if (gnc_v2.use_v82_zerohover_glide && h_vref > 0.22) {
@@ -8265,7 +8268,8 @@ private:
                 : 1.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                ? (2.00 + 0.35 * vb_blend + 0.50 * w_vb_urgent)
+                ? (2.00 + 0.35 * vb_blend + 0.50 * w_vb_urgent +
+                   0.85 * (1.0 - smoothstep((h_vref - 0.80) / 1.40)))
                 : (2.30 + 0.50 * vb_blend);
         double land_acc_lim = 3.05;
         if (vertical_body) {
@@ -8487,9 +8491,12 @@ private:
             opts.vb_gimbal_max_step_deg = 0.65;
         }
         if (asds_mode_active_ && vertical_body) {
+            if (gnc_v2.use_v82_zerohover_glide) {
+                opts.xy_kd_boost = 0.90 * (1.0 - smoothstep((h_vref - 0.90) / 1.50));
+            }
             const double w_om_ff =
                 gnc_v2.use_v82_zerohover_glide
-                    ? smoothstep((3.5 - h_vref) / 2.2)
+                    ? smoothstep((3.8 - h_vref) / 2.2)
                     : (vehicle.use_v50_full_thermo_tvc
                            ? smoothstep((10.0 - h_vref) / 6.0)
                            : smoothstep((26.0 - h_vref) / 14.0));
@@ -8499,11 +8506,14 @@ private:
                 const double e_ty_om = vb_dir_xy[1] - tilt_y;
                 const double zdn_om = r_wb[2] * n_d[0] + r_wb[5] * n_d[1] + r_wb[8] * n_d[2];
                 const double rel_tl_om = rad2deg(std::acos(clamp_val(zdn_om, -1.0, 1.0)));
-                const double h_opp_w = std::max(
-                    smoothstep((h_vref - 0.75) / 0.85),
-                    0.55 * smoothstep((rel_tl_om - 2.65) / 0.35) *
-                        smoothstep((h_vref - 0.55) / 0.45)
-                );
+                const double v_rel_om = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+                const double h_opp_w = std::max({
+                    smoothstep((h_vref - 1.05) / 0.85),
+                    0.65 * smoothstep((rel_tl_om - 2.45) / 0.40) *
+                        smoothstep((h_vref - 0.65) / 0.50),
+                    0.65 * smoothstep((v_rel_om - 0.32) / 0.18) *
+                        smoothstep((h_vref - 0.55) / 0.60),
+                });
                 if (h_opp_w > 1e-6) {
                     if ((-om_d_use[0]) * e_ty_om < 0.0) {
                         om_d_use[0] *=
