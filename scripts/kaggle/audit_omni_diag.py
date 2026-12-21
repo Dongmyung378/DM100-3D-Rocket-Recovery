@@ -24,6 +24,8 @@ CATASTROPHIC_OUTCOMES = frozenset(
         "fts_terminated",
         "standing_unstable",
         "tipover",
+        "tip_over",
+        "body_ground_collision",
         "timeout",
         "catch_miss",
         "tower_collision",
@@ -46,15 +48,48 @@ def _is_finite_num(val: Any) -> bool:
 
 
 def _eval_case_metrics(rec: dict[str, Any], domain: str) -> dict[str, Any]:
+    outcome = str(rec.get("outcome", "unknown"))
+    expected_mode = str(rec.get("expected_mission_mode") or "")
+    mission_mode = str(rec.get("mission_mode") or "")
+    failed_criteria = [str(c) for c in (rec.get("failed_criteria") or [])]
     passed = bool(rec.get("requirements_passed", False))
+    catastrophic = bool(rec.get("catastrophic_failure", False)) or (
+        outcome in CATASTROPHIC_OUTCOMES
+    )
+
+    # Match dm100_3d.validation_suites.evaluate_causal_mode_oracle for intentional WAVE_OFF
+    if expected_mode == "WAVE_OFF":
+        auton = rec.get("v65_autonomy_metrics") or {}
+        wave_off = bool(auton.get("wave_off_divert", False))
+        pos_xy = rec.get("pos_xy_m") or rec.get("final_pos_xy_m")
+        if (
+            isinstance(pos_xy, (list, tuple))
+            and len(pos_xy) == 2
+            and _is_finite_num(pos_xy[0])
+            and _is_finite_num(pos_xy[1])
+        ):
+            r_clear = math.hypot(float(pos_xy[0]), float(pos_xy[1]))
+        else:
+            r_clear = 0.0
+        passed = wave_off and (mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT") and (r_clear >= 18.0)
+        catastrophic = not passed
+        if passed:
+            failed_criteria = []
+
     margins_raw = rec.get("criteria_margins") or {}
     margins: dict[str, float] = {
         str(k): float(v) for k, v in margins_raw.items() if _is_finite_num(v)
     }
 
     pos_err = rec.get("position_error_m")
+    skip_pos_m90 = (
+        domain in NON_M90_POS_DOMAINS
+        or expected_mode == "WAVE_OFF"
+        or outcome == "splashdown_abort"
+        or mission_mode == "DOWNRANGE_SPLASHDOWN_ABORT"
+    )
     pos_ok_m90 = True
-    if domain not in NON_M90_POS_DOMAINS and _is_finite_num(pos_err):
+    if (not skip_pos_m90) and _is_finite_num(pos_err):
         pos_ok_m90 = float(pos_err) <= 1.80
 
     m90_violations = [k for k, v in margins.items() if v < 0.10]
@@ -63,13 +98,7 @@ def _eval_case_metrics(rec: dict[str, Any], domain: str) -> dict[str, Any]:
 
     m90_pass = passed and (len(m90_violations) == 0)
 
-    outcome = str(rec.get("outcome", "unknown"))
-    catastrophic = bool(rec.get("catastrophic_failure", False)) or (
-        outcome in CATASTROPHIC_OUTCOMES
-    )
-
     sensor_fdir = rec.get("sensor_fdir_metrics") or {}
-    failed_criteria = [str(c) for c in (rec.get("failed_criteria") or [])]
     fdir_fp = bool(sensor_fdir.get("false_positive", False)) or (
         "fdir_false_positive" in failed_criteria
     )

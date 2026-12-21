@@ -8058,17 +8058,23 @@ private:
             est.engine_throttle <
                 ((gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                      ? 0.180
-                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185))) {
+                     : (gnc_v2.use_v82_zerohover_glide
+                            ? 0.210
+                            : (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185)))) {
             const double kick_g_lb =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 4.90 : 4.85)
+                    ? (asds_mode_active_ ? 4.90 : 4.75)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 0.34 : 0.35)
+                    ? (asds_mode_active_ ? 0.34 : 0.330)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
-            const double kick_thr =
-                std::min(kick_cap, (kick_g_lb * mass * 9.80665) / std::max(full_t, 1.0));
+            const double aero_drag_kick_n =
+                (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
+                    ? (0.72 * norm3(aero_f))
+                    : 0.0;
+            const double kick_f_n = std::max(0.0, kick_g_lb * mass * 9.80665 - aero_drag_kick_n);
+            const double kick_thr = std::min(kick_cap, kick_f_n / std::max(full_t, 1.0));
             throttle = std::max(throttle, vehicle.quantize_throttle(kick_thr, active_engines));
         }
         Vec4 q_des{};
