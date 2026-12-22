@@ -510,7 +510,21 @@ public:
                         } else {
                             fin_steady_count_[j] = 0;
                         }
-                        fast_corrob = fin_steady_count_[j] >= 3;
+                        constexpr double kFinRollSignP[4] = {1.0, -1.0, -1.0, 1.0};
+                        const double roll_proj_p1 =
+                            kFinRollSignP[j] * err_signed_j * raw_om_z_acc_deg_s2;
+                        const double roll_proj_p2 =
+                            kFinRollSignP[j] * err_signed_j * raw_om_z_acc_2step_deg_s2;
+                        const bool powered_growing =
+                            ((err_signed_j * prev_err_j) > 0.0) &&
+                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.45));
+                        const bool powered_roll_runaway =
+                            (!already_jammed) && (q_pa > 4'500.0) &&
+                            (err_min > std::max(deg2rad(1.25), 1.50 * slew_step_j)) &&
+                            powered_growing &&
+                            (roll_proj_p1 > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 7.5) &&
+                            (roll_proj_p2 > 0.0) && (std::abs(raw_om_z_acc_2step_deg_s2) > 4.0);
+                        fast_corrob = (fin_steady_count_[j] >= 3) || powered_roll_runaway;
                         err_req = 4;
                     } else {
                         thresh = mult_j * std::max(deg2rad(1.5), 1.5 * slew_step_j);

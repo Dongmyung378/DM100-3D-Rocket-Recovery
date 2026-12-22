@@ -6515,6 +6515,12 @@ private:
                     }
                     const double r_vb_tr = asds_mode_active_ ? 3.6 : 3.2;
                     const double v_vb_tr = asds_mode_active_ ? 3.0 : 2.2;
+                    const double h_vb_fast_vz_asds =
+                        asds_mode_active_
+                            ? (4.0 * smoothstep((vz_down - 7.5) / 2.0) *
+                               smoothstep((v_xy_mag_now - 1.2) / 0.8) *
+                               (1.0 - smoothstep((r_xy_now - 4.0) / 2.0)))
+                            : 0.0;
                     const double h_vb_lim_tr =
                         14.0 - 5.0 * std::max(
                                          smoothstep((r_xy_now - r_vb_tr) / 2.2),
@@ -6522,7 +6528,8 @@ private:
                                      ) -
                         (asds_mode_active_
                              ? (2.0 * smoothstep((v_xy_mag_now - 4.0) / 1.5))
-                             : (2.0 * w_hw_env_tr * smoothstep((v_xy_mag_now - 3.6) / 1.5)));
+                             : (2.0 * w_hw_env_tr * smoothstep((v_xy_mag_now - 3.6) / 1.5))) +
+                        h_vb_fast_vz_asds;
                     vb_trigger = (h_vref <= h_vb_lim_tr) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
                                   tilt_now_deg < 2.5) ||
@@ -6948,14 +6955,18 @@ private:
                                            smoothstep((h_vref - 0.55) / 1.25),
                                            smoothstep((r_xy - 1.15) / 0.50)
                                        );
+                            const double w_far_vb_a =
+                                smoothstep((r_xy - 2.60) / 2.00) * smoothstep((h_vref - 2.00) / 2.00);
                             v_in_cap = std::min(
                                 v_in_cap,
                                 v_in_fl_a +
                                     0.25 * w_slow_asds_vb * smoothstep((r_xy - 1.60) / 0.45) *
                                         smoothstep((h_vref - 1.1) / 0.8) +
-                                    0.90 * smoothstep((h_vref - 2.2) / 2.6)
+                                    0.90 * smoothstep((h_vref - 2.2) / 2.6) +
+                                    0.65 * w_far_vb_a
                             );
-                            v_in_cap *= (1.0 - smoothstep((v_xy_mag_now - 1.10) / 0.90));
+                            const double v_in_cut_a = 1.10 + 1.40 * w_far_vb_a;
+                            v_in_cap *= (1.0 - smoothstep((v_xy_mag_now - v_in_cut_a) / 0.90));
                         } else if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) {
                             const double hw_vin_add =
                                 w_hw_env_vb * 0.90 * smoothstep((h_vref - 2.2) / 2.2) *
@@ -7635,14 +7646,16 @@ private:
                                 asds_vh_hold = true;
                             }
                         }
+                        const double pp_lb_add =
+                            asds_mode_active_ ? (1.50 * smoothstep((r_xy - 2.15) / 0.45)) : 0.0;
                         if (asds_mode_active_ && h_vref > 0.20 && h_vref < 2.2 && r_xy > 1.75 &&
-                            p_dot_v_vb <= 0.15 && el_lb_vb < 32.5) {
+                            p_dot_v_vb <= 0.15 && el_lb_vb < (32.5 + pp_lb_add)) {
                             const double w_pp =
                                 smoothstep((r_xy - 1.75) / 0.35) *
                                 (1.0 - smoothstep((h_vref - 1.50) / 0.70)) *
                                 (1.0 - smoothstep((p_dot_v_vb - 0.00) / 0.15)) *
                                 (1.0 - smoothstep((v_rel_vb_h - 0.42) / 0.14)) *
-                                (1.0 - smoothstep((el_lb_vb - 31.5) / 1.0));
+                                (1.0 - smoothstep((el_lb_vb - (31.5 + pp_lb_add)) / 1.0));
                             if (w_pp > 1e-4) {
                                 const double az_pp = clamp_val(
                                     3.0 * (-0.42 - vz_eff),
