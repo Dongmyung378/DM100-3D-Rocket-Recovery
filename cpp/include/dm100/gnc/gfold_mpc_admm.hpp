@@ -710,7 +710,7 @@ private:
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
         const double emg_s = u_emg * u_emg * (3.0 - 2.0 * u_emg);
         const double far_emg_asds =
-            (cfg.use_v82_mode && req.moving_deck)
+            (cfg.use_v82_mode && (req.moving_deck || req.high_wind_rtls))
                 ? (2.5 * smoothstep((r_xy_0 - 8.0) / 10.0) *
                    clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0))
                 : 0.0;
@@ -730,7 +730,7 @@ private:
                      emg_floor);
         const double mid_tilt_deg = std::min(
             std::max(
-                cfg.use_v82_mode ? (req.moving_deck ? 4.2 : 3.2)
+                cfg.use_v82_mode ? ((req.moving_deck || req.high_wind_rtls) ? 4.2 : 3.2)
                                  : (req.moving_deck ? 4.8 : 3.5),
                 (cfg.use_v82_mode ? 0.80 : 0.85) * emg_floor
             ),
@@ -792,8 +792,10 @@ private:
         const double w_need_wind_pad =
             req.moving_deck
                 ? std::max(smoothstep((v_xy_0 - 1.4) / 1.4), smoothstep((r_xy_0 - 2.2) / 2.2))
-                : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5));
-        const double wind_cone_cap_deg = req.moving_deck ? 6.5 : 5.0;
+                : (req.high_wind_rtls
+                       ? 1.0
+                       : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5)));
+        const double wind_cone_cap_deg = (req.moving_deck || req.high_wind_rtls) ? 6.5 : 5.0;
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
                 ? (clamp_val(
@@ -801,8 +803,8 @@ private:
                        0.0,
                        wind_cone_cap_deg
                    ) *
-                   smoothstep((alt_rel - (req.moving_deck ? 6.0 : 9.0)) /
-                              (req.moving_deck ? 8.0 : 10.0)) *
+                   smoothstep((alt_rel - ((req.moving_deck || req.high_wind_rtls) ? 6.0 : 9.0)) /
+                              ((req.moving_deck || req.high_wind_rtls) ? 8.0 : 10.0)) *
                    w_need_wind_pad)
                 : 0.0;
         const double ux_to_pad = -p0_rel[0] / std::max(r_xy_0, 1.0);
@@ -903,8 +905,8 @@ private:
 
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - (req.moving_deck ? 12.0 : 28.0)) /
-                             (req.moving_deck ? 22.0 : 26.0))
+                ? smoothstep((alt_rel - ((req.moving_deck || req.high_wind_rtls) ? 12.0 : 28.0)) /
+                             ((req.moving_deck || req.high_wind_rtls) ? 22.0 : 26.0))
                 : 0.0;
         const double w_fast_rtls =
             (!req.moving_deck)
@@ -915,13 +917,19 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_asds))
                 : 0.0;
+        const double w_drift_rtls =
+            (cfg.use_v82_mode && (!req.moving_deck) && req.high_wind_rtls)
+                ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
+                   (1.0 - w_fast_rtls))
+                : 0.0;
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
-                : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))));
+                : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
+                   6'500.0 * w_drift_rtls);
         const double cv_corr_gain =
             req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
-                            : (150.0 + 420.0 * w_fast_rtls);
+                            : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early);
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
