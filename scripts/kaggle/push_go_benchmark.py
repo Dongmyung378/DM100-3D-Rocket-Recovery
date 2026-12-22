@@ -1,0 +1,754 @@
+"""Push DM100-3D SpaceX-GO Operational Benchmark tiers to Kaggle CPU workers.
+
+Tiers:
+  - fast      : 345 flights across 4 workers (~3-3.5 min wall time, rapid dev gate)
+  - full-diag : 565 flights across 4 workers (~6.5 min wall time, full SpaceX-GO gate)
+  - cert      : 10,620 flights 3-Sigma Precision Certification (manifest + wave launcher)
+
+All weather envelopes obey SpaceX-GO Launch & Recovery Commit Criteria:
+  SurfW <= 14.0 m/s, Aloft/Jetstream <= 50.0 m/s, Dryden sigma <= 3.0 m/s,
+  ASDS Sea State 2-4 (Hs <= 2.50 m), wet deck mu in [0.25, 0.40], DP drift 0.8-2.2 m.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from push_kaggle_shards import _resolve_kaggle_cli, _resolve_username, make_worker_slug  # noqa: E402
+
+TEMPLATE = HERE / "run_omni_diag_template.py"
+ASDS_HARD40_FILE = HERE / "go_asds_hard40.txt"
+ASDS_HARD100_FILE = HERE / "omni_diag_asds_n100.txt"
+
+
+def _resolve_head_sha() -> str:
+    res = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def _load_case_list(path: Path, expected_count: int) -> str:
+    raw = path.read_text(encoding="utf-8")
+    tokens = [tok.strip() for tok in raw.replace("\n", ",").split(",") if tok.strip()]
+    if len(tokens) != expected_count:
+        raise ValueError(f"Expected {expected_count} cases in {path}, got {len(tokens)}")
+    if len(set(tokens)) != expected_count:
+        raise ValueError(f"Duplicate cases detected in {path}")
+    return ",".join(tokens)
+
+
+def build_fast_matrix() -> dict[int, list[dict[str, object]]]:
+    """Return balanced 4-worker, 345-flight SpaceX-GO fast diagnostic matrix."""
+    hard40_csv = _load_case_list(ASDS_HARD40_FILE, 40)
+    return {
+        0: [
+            {
+                "job_id": "go_rtls_edge",
+                "domain": "1_RTLS_Edge",
+                "suite": "edge-v2",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 48,
+            },
+            {
+                "job_id": "go_rtls_hw",
+                "domain": "1_RTLS_HighWind_Disp",
+                "suite": "go-rtls-highwind",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 32,
+            },
+        ],
+        1: [
+            {
+                "job_id": "go_asds_hard40",
+                "domain": "2_ASDS_Wet_Hard40",
+                "suite": "mc-asds-wet-2000",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": hard40_csv,
+                "expected_n": 40,
+            },
+            {
+                "job_id": "go_asds_fault",
+                "domain": "2_ASDS_Wet_Fault_HW",
+                "suite": "go-asds-wet-fault",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 48,
+            },
+        ],
+        2: [
+            {
+                "job_id": "go_rtls_nom25",
+                "domain": "1_RTLS_Nominal",
+                "suite": "mc-v65-rtls",
+                "shard": "0/16",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 25,
+            },
+            {
+                "job_id": "go_fault_single",
+                "domain": "3_Fault_Single",
+                "suite": "fault-mc-160",
+                "shard": "0/8",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 20,
+            },
+            {
+                "job_id": "go_fault_sensor",
+                "domain": "4_Fault_Sensor",
+                "suite": "fault-sensor-120",
+                "shard": "0/6",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 20,
+            },
+            {
+                "job_id": "go_fault_cmp",
+                "domain": "5_Fault_Compound",
+                "suite": "fault-compound-80",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 20,
+            },
+        ],
+        3: [
+            {
+                "job_id": "go_asds_edge",
+                "domain": "2_ASDS_Edge",
+                "suite": "edge-asds",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 32,
+            },
+            {
+                "job_id": "go_asds_nom20",
+                "domain": "2_ASDS_Wet_Nominal",
+                "suite": "mc-v65-asds-wet",
+                "shard": "0/10",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 20,
+            },
+            {
+                "job_id": "go_catch_nom",
+                "domain": "6_Catch_Nominal",
+                "suite": "catch-mc-100",
+                "shard": "0/5",
+                "vehicle_preset": "chopstick_block2",
+                "physics_v2_preset": "chopstick_v40",
+                "gnc_v2_preset": "chopstick_v40",
+                "cases": "",
+                "expected_n": 20,
+            },
+            {
+                "job_id": "go_catch_fault",
+                "domain": "6_Catch_Fault",
+                "suite": "catch-fault-40",
+                "shard": "0/2",
+                "vehicle_preset": "chopstick_block2",
+                "physics_v2_preset": "chopstick_v40",
+                "gnc_v2_preset": "chopstick_v40",
+                "cases": "",
+                "expected_n": 20,
+            },
+        ],
+    }
+
+
+def build_full_diag_matrix() -> dict[int, list[dict[str, object]]]:
+    """Return balanced 4-worker, 565-flight SpaceX-GO full operational diagnostic matrix."""
+    hard100_csv = _load_case_list(ASDS_HARD100_FILE, 100)
+    return {
+        0: [
+            {
+                "job_id": "go_rtls_nom100",
+                "domain": "1_RTLS_Nominal",
+                "suite": "mc-v65-rtls",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 100,
+            },
+            {
+                "job_id": "go_rtls_edge",
+                "domain": "1_RTLS_Edge",
+                "suite": "edge-v2",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 48,
+            },
+        ],
+        1: [
+            {
+                "job_id": "go_asds_hard100",
+                "domain": "2_ASDS_Wet_Hard100",
+                "suite": "mc-asds-wet-2000",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": hard100_csv,
+                "expected_n": 100,
+            },
+            {
+                "job_id": "go_asds_fault",
+                "domain": "2_ASDS_Wet_Fault_HW",
+                "suite": "go-asds-wet-fault",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 48,
+            },
+        ],
+        2: [
+            {
+                "job_id": "go_rtls_hw",
+                "domain": "1_RTLS_HighWind_Disp",
+                "suite": "go-rtls-highwind",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 32,
+            },
+            {
+                "job_id": "go_fault_single",
+                "domain": "3_Fault_Single",
+                "suite": "fault-mc-160",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 40,
+            },
+            {
+                "job_id": "go_fault_sensor",
+                "domain": "4_Fault_Sensor",
+                "suite": "fault-sensor-120",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 30,
+            },
+            {
+                "job_id": "go_fault_cmp",
+                "domain": "5_Fault_Compound",
+                "suite": "fault-compound-80",
+                "shard": "0/2",
+                "vehicle_preset": "dm100_r_v82",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 40,
+            },
+        ],
+        3: [
+            {
+                "job_id": "go_asds_edge",
+                "domain": "2_ASDS_Edge",
+                "suite": "edge-asds",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 32,
+            },
+            {
+                "job_id": "go_asds_nom50",
+                "domain": "2_ASDS_Wet_Nominal",
+                "suite": "mc-v65-asds-wet",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_asds_v82",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 50,
+            },
+            {
+                "job_id": "go_catch_nom",
+                "domain": "6_Catch_Nominal",
+                "suite": "catch-mc-100",
+                "shard": "0/4",
+                "vehicle_preset": "chopstick_block2",
+                "physics_v2_preset": "chopstick_v40",
+                "gnc_v2_preset": "chopstick_v40",
+                "cases": "",
+                "expected_n": 25,
+            },
+            {
+                "job_id": "go_catch_fault",
+                "domain": "6_Catch_Fault",
+                "suite": "catch-fault-40",
+                "shard": "0/2",
+                "vehicle_preset": "chopstick_block2",
+                "physics_v2_preset": "chopstick_v40",
+                "gnc_v2_preset": "chopstick_v40",
+                "cases": "",
+                "expected_n": 20,
+            },
+        ],
+    }
+
+
+def _cert_suite_specs() -> list[dict[str, object]]:
+    """Return 13-suite 10,620-flight SpaceX-GO 3-Sigma certification manifest specs."""
+    hard100_csv = _load_case_list(ASDS_HARD100_FILE, 100)
+    return [
+        {
+            "job_id": "cert_rtls_4000",
+            "domain": "1_RTLS_Cert_4000",
+            "suite": "go-cert-rtls-4000",
+            "total_n": 4000,
+            "num_shards": 40,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_asds_4000",
+            "domain": "2_ASDS_Wet_Cert_4000",
+            "suite": "go-cert-asds-wet-4000",
+            "total_n": 4000,
+            "num_shards": 40,
+            "vehicle_preset": "dm100_r_asds_v82",
+            "physics_v2_preset": "dm100r_asds_wet_v82",
+            "gnc_v2_preset": "dm100r_asds_wet_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_flt_rtls_750",
+            "domain": "3_Fault_RTLS_Cert_750",
+            "suite": "go-cert-fault-rtls-750",
+            "total_n": 750,
+            "num_shards": 10,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_flt_asds_750",
+            "domain": "4_Fault_ASDS_Cert_750",
+            "suite": "go-cert-fault-asds-750",
+            "total_n": 750,
+            "num_shards": 10,
+            "vehicle_preset": "dm100_r_asds_v82",
+            "physics_v2_preset": "dm100r_asds_wet_v82",
+            "gnc_v2_preset": "dm100r_asds_wet_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_catch_500",
+            "domain": "5_Catch_Cert_500",
+            "suite": "go-cert-catch-500",
+            "total_n": 500,
+            "num_shards": 4,
+            "vehicle_preset": "chopstick_block2",
+            "physics_v2_preset": "chopstick_v40",
+            "gnc_v2_preset": "chopstick_v40",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_edge_v2",
+            "domain": "6_Corner_Edge_RTLS",
+            "suite": "edge-v2",
+            "total_n": 48,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_edge_asds",
+            "domain": "6_Corner_Edge_ASDS",
+            "suite": "edge-asds",
+            "total_n": 32,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_asds_v82",
+            "physics_v2_preset": "dm100r_asds_wet_v82",
+            "gnc_v2_preset": "dm100r_asds_wet_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_go_rtls_hw",
+            "domain": "6_Corner_RTLS_HW_Disp",
+            "suite": "go-rtls-highwind",
+            "total_n": 32,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_go_asds_flt",
+            "domain": "6_Corner_ASDS_Wet_Fault",
+            "suite": "go-asds-wet-fault",
+            "total_n": 48,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_asds_v82",
+            "physics_v2_preset": "dm100r_asds_wet_v82",
+            "gnc_v2_preset": "dm100r_asds_wet_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_fault_mc_160",
+            "domain": "6_Corner_Fault_Single",
+            "suite": "fault-mc-160",
+            "total_n": 160,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_fault_sensor_120",
+            "domain": "6_Corner_Fault_Sensor",
+            "suite": "fault-sensor-120",
+            "total_n": 120,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_fault_compound_80",
+            "domain": "6_Corner_Fault_Compound",
+            "suite": "fault-compound-80",
+            "total_n": 80,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v82",
+            "physics_v2_preset": "dm100r_v82",
+            "gnc_v2_preset": "dm100r_v82",
+            "cases": "",
+        },
+        {
+            "job_id": "cert_asds_hard100",
+            "domain": "6_Corner_ASDS_Hard100",
+            "suite": "mc-asds-wet-2000",
+            "total_n": 100,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_asds_v82",
+            "physics_v2_preset": "dm100r_asds_wet_v82",
+            "gnc_v2_preset": "dm100r_asds_wet_v82",
+            "cases": hard100_csv,
+        },
+    ]
+
+
+def build_cert_waves(num_workers: int = 4) -> list[dict[int, list[dict[str, object]]]]:
+    """Pack all 10,620 certification shards into balanced 4-worker Kaggle waves (~400-445 flights/wave)."""
+    specs = _cert_suite_specs()
+    # Expand specs into shard jobs
+    shards: list[dict[str, object]] = []
+    for sp in specs:
+        ns = int(sp["num_shards"])
+        tot = int(sp["total_n"])
+        base = tot // ns
+        rem = tot % ns
+        for idx in range(ns):
+            n_i = base + (1 if idx < rem else 0)
+            shards.append(
+                {
+                    "job_id": f"{sp['job_id']}_s{idx:02d}" if ns > 1 else str(sp["job_id"]),
+                    "domain": str(sp["domain"]),
+                    "suite": str(sp["suite"]),
+                    "shard": f"{idx}/{ns}",
+                    "vehicle_preset": str(sp["vehicle_preset"]),
+                    "physics_v2_preset": str(sp["physics_v2_preset"]),
+                    "gnc_v2_preset": str(sp["gnc_v2_preset"]),
+                    "cases": str(sp["cases"]),
+                    "expected_n": n_i,
+                }
+            )
+    # Greedy bin-pack shards into 4-worker waves targeting ~110 flights/slot (~440/wave)
+    target_per_worker = 110
+    waves: list[dict[int, list[dict[str, object]]]] = []
+    slot_load: list[int] = []
+    cur_wave: dict[int, list[dict[str, object]]] = {s: [] for s in range(num_workers)}
+    slot_load = [0] * num_workers
+    for job in shards:
+        jn = int(job["expected_n"])
+        best_s = min(range(num_workers), key=lambda s: slot_load[s])
+        if cur_wave[best_s] and (slot_load[best_s] + jn > target_per_worker + 55):
+            waves.append(cur_wave)
+            cur_wave = {s: [] for s in range(num_workers)}
+            slot_load = [0] * num_workers
+            best_s = 0
+        cur_wave[best_s].append(job)
+        slot_load[best_s] += jn
+    if any(cur_wave[s] for s in range(num_workers)):
+        waves.append(cur_wave)
+    return waves
+
+
+def build_worker_script(
+    *,
+    slot: int,
+    jobs: list[dict[str, object]],
+    repo_url: str,
+    repo_ref: str,
+    backend: str = "cpp_full",
+    strict_fsw_isolation: bool = True,
+) -> str:
+    src = TEMPLATE.read_text(encoding="utf-8")
+    jobs_json = json.dumps(jobs, separators=(",", ":"))
+    strict_flag = "1" if strict_fsw_isolation else "0"
+    env_block = (
+        "\nimport os as _dm100_os\n"
+        f"_dm100_os.environ['DM100_REPO_URL'] = {repo_url!r}\n"
+        f"_dm100_os.environ['DM100_REPO_REF'] = {repo_ref!r}\n"
+        f"_dm100_os.environ['DM100_SLOT'] = {str(slot)!r}\n"
+        "_dm100_os.environ['DM100_WORKERS'] = '4'\n"
+        f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
+        f"_dm100_os.environ['DM100_STRICT_FSW_ISOLATION'] = {strict_flag!r}\n"
+        f"_dm100_os.environ['DM100_OMNI_JOBS_JSON'] = {jobs_json!r}\n"
+    )
+    future_line = "from __future__ import annotations\n"
+    if future_line in src:
+        return src.replace(future_line, future_line + env_block, 1)
+    return env_block + "\n" + src
+
+
+def _push_with_retry(kaggle_exe: str, sdir: Path, *, max_retries: int = 3) -> None:
+    for attempt in range(1, max_retries + 1):
+        res = subprocess.run(
+            [kaggle_exe, "kernels", "push", "-p", str(sdir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.stdout:
+            print(res.stdout, end="" if res.stdout.endswith("\n") else "\n", flush=True)
+        if res.stderr:
+            print(
+                res.stderr,
+                end="" if res.stderr.endswith("\n") else "\n",
+                file=sys.stderr,
+                flush=True,
+            )
+        combined = f"{res.stdout or ''}\n{res.stderr or ''}"
+        push_failed = (
+            res.returncode != 0
+            or "Kernel push error:" in combined
+            or ("error:" in combined.lower() and "successfully pushed" not in combined.lower())
+        )
+        if not push_failed:
+            return
+        if attempt < max_retries:
+            wait_s = 10 * attempt
+            print(
+                f"  Push retry {attempt}/{max_retries} for {sdir.name} after {wait_s}s...",
+                flush=True,
+            )
+            time.sleep(wait_s)
+    raise RuntimeError(f"Failed to push Kaggle kernel after {max_retries} attempts: {sdir}")
+
+
+def _print_cert_manifest(waves: list[dict[int, list[dict[str, object]]]]) -> None:
+    total_all = sum(
+        int(j["expected_n"]) for w in waves for jobs in w.values() for j in jobs
+    )
+    print(f"[GO-CERT MANIFEST] Total={total_all} flights across {len(waves)} waves (4 workers/wave)")
+    print("-" * 88)
+    for sp in _cert_suite_specs():
+        print(
+            f"  {str(sp['suite']):26s} | N={int(sp['total_n']):5d} | shards={int(sp['num_shards']):2d} | {sp['domain']}"
+        )
+    print("-" * 88)
+    for wi, w in enumerate(waves, start=1):
+        wn = sum(int(j["expected_n"]) for jobs in w.values() for j in jobs)
+        per_s = [sum(int(j["expected_n"]) for j in w[s]) for s in sorted(w)]
+        print(f"  Wave {wi:02d}/{len(waves):02d}: {wn:4d} flights (slots={per_s})")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Push DM100-3D SpaceX-GO Operational Benchmark tiers to Kaggle."
+    )
+    parser.add_argument(
+        "--tier",
+        choices=("fast", "full-diag", "cert"),
+        default="fast",
+        help="Benchmark tier: fast (345), full-diag (565), cert (10,620 manifest/waves)",
+    )
+    parser.add_argument(
+        "--wave",
+        default=None,
+        help="For --tier cert: wave selector '<k>/<M>' (1-based k)",
+    )
+    parser.add_argument("--print-manifest", action="store_true")
+    parser.add_argument("--username", default=None)
+    parser.add_argument(
+        "--repo-url",
+        default="https://github.com/Dongmyung378/DM100-3D-Rocket-Recovery.git",
+    )
+    parser.add_argument("--repo-ref", default=None)
+    parser.add_argument("--worker-prefix", default="dm100-3d-cpu-worker")
+    parser.add_argument("--slots", default="0,1,2,3")
+    parser.add_argument("--backend", default="cpp_full")
+    parser.add_argument(
+        "--strict-fsw-isolation",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    parser.add_argument(
+        "--staging-dir",
+        type=Path,
+        default=None,
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    if args.tier == "cert":
+        waves = build_cert_waves(4)
+        if args.print_manifest or args.wave is None:
+            _print_cert_manifest(waves)
+            if args.wave is None:
+                return
+        assert args.wave is not None
+        parts = args.wave.strip().split("/")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid --wave {args.wave!r}; expected '<k>/<M>'")
+        k, m = int(parts[0]), int(parts[1])
+        if m != len(waves) or not (1 <= k <= m):
+            raise ValueError(f"Wave {k}/{m} out of range (expected M={len(waves)}, 1 <= k <= {len(waves)})")
+        matrix = waves[k - 1]
+        tier_label = f"GO-CERT wave {k}/{m}"
+        staging_dir = args.staging_dir or Path(f"artifacts/kaggle_go_cert_w{k:02d}_staging")
+    elif args.tier == "full-diag":
+        matrix = build_full_diag_matrix()
+        tier_label = "GO-FULL-DIAG"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_go_full_staging")
+    else:
+        matrix = build_fast_matrix()
+        tier_label = "GO-FAST"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
+
+    repo_ref = args.repo_ref or _resolve_head_sha()
+    username = _resolve_username(args.username) if not args.dry_run else (args.username or "dryrun")
+    selected_slots = sorted({int(s.strip()) for s in args.slots.split(",") if s.strip()})
+    for s in selected_slots:
+        if s not in matrix:
+            raise ValueError(f"Invalid slot {s}; expected subset of {sorted(matrix)}")
+
+    total_flights = sum(
+        int(job["expected_n"]) for s in selected_slots for job in matrix[s]
+    )
+    print(
+        f"[{tier_label}] Preparing {len(selected_slots)} workers, {total_flights} total flights "
+        f"for repo_ref={repo_ref} (backend={args.backend})",
+        flush=True,
+    )
+
+    kaggle_exe = None if args.dry_run else _resolve_kaggle_cli()
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    for slot in selected_slots:
+        jobs = matrix[slot]
+        if not jobs:
+            continue
+        slot_n = sum(int(j["expected_n"]) for j in jobs)
+        slug = make_worker_slug(slot, prefix=args.worker_prefix)
+        sdir = staging_dir / f"w{slot}"
+        sdir.mkdir(parents=True, exist_ok=True)
+
+        script_src = build_worker_script(
+            slot=slot,
+            jobs=jobs,
+            repo_url=args.repo_url,
+            repo_ref=repo_ref,
+            backend=args.backend,
+            strict_fsw_isolation=args.strict_fsw_isolation,
+        )
+        (sdir / "run_omni_diag.py").write_text(script_src, encoding="utf-8")
+
+        meta = {
+            "id": f"{username}/{slug}",
+            "title": slug,
+            "code_file": "run_omni_diag.py",
+            "language": "python",
+            "kernel_type": "script",
+            "is_private": "true",
+            "enable_gpu": "false",
+            "enable_internet": "true",
+            "dataset_sources": [],
+            "competition_sources": [],
+            "kernel_sources": [],
+            "model_sources": [],
+        }
+        (sdir / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        job_desc = ", ".join(f"{j['job_id']}({j['expected_n']})" for j in jobs)
+        print(f"  Slot {slot} -> {username}/{slug} [{slot_n} flights]: {job_desc}", flush=True)
+
+        if not args.dry_run:
+            assert kaggle_exe is not None
+            _push_with_retry(kaggle_exe, sdir)
+
+    if args.dry_run:
+        print(f"[{tier_label}] DRY-RUN complete. Staged under {staging_dir}", flush=True)
+    else:
+        print(f"[{tier_label}] All selected workers pushed successfully.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
