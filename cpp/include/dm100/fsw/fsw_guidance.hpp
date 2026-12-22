@@ -1302,7 +1302,7 @@ public:
                             const double w_fc10_fl_mag = std::hypot(w_fc10_fl[0], w_fc10_fl[1]);
                             const double w_hw_env_flip = std::max(
                                 smoothstep((w_fc0_fl_mag - 11.1) / 1.2),
-                                smoothstep((w_fc10_fl_mag - 21.6) / 1.5) *
+                                smoothstep((w_fc10_fl_mag - 21.6) / 0.75) *
                                     smoothstep((w_fc0_fl_mag - 6.0) / 1.5)
                             );
                             if (w_hw_env_flip > 1e-6) {
@@ -2023,7 +2023,7 @@ public:
                     const double w_fc10_hw_mag = std::hypot(w_fc10_hw[0], w_fc10_hw[1]);
                     w_hw_env_gl = std::max(
                         smoothstep((w_fc0_hw_mag - 11.1) / 1.2),
-                        smoothstep((w_fc10_hw_mag - 21.6) / 1.5) *
+                        smoothstep((w_fc10_hw_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_hw_mag - 6.0) / 1.5)
                     );
                 }
@@ -4609,13 +4609,35 @@ private:
         // WinterJet crosswind pitchover lead strictly above edge-v2 max crosswind (18.0 m/s).
         const double jet_cr_excess = std::max(0.0, std::abs(w10_cr) - 18.1);
         const double w_hw_cr_sc = 1.0 - 0.35 * smoothstep((-w10_dr - 6.0) / 10.0);
-        const double jet_cr_lead_deg =
+        const double w_jet_cr_on =
             (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && jet_cr_excess > 0.0)
+                ? smoothstep(jet_cr_excess / 1.5)
+                : 0.0;
+        const double jet_cr_lead_deg =
+            (w_jet_cr_on > 0.0)
                 ? std::copysign(0.31 * w_hw_cr_sc * jet_cr_excess, w10_cr)
                 : 0.0;
-        const double kick_y_lim = (std::abs(jet_cr_lead_deg) > 1e-6) ? 10.5 : 3.0;
+        const double w_wc_coriolis =
+            (w_jet_cr_on > 0.0)
+                ? (w_jet_cr_on * std::max(
+                       (w1_cr < 0.0)
+                           ? std::max(
+                                 smoothstep((-w1_cr - 5.5) / 1.5),
+                                 smoothstep((std::abs(w10_cr) - 30.0) / 3.0)
+                             )
+                           : 0.0,
+                       smoothstep((std::abs(w10_cr) - 30.0) / 3.0) *
+                           smoothstep((w1_cr - 8.0) / 2.5)
+                   ))
+                : 0.0;
+        const double low_alt_wc_deg =
+            w_wc_coriolis * (0.58 * w1_cr +
+                             std::copysign(0.95 * std::max(0.0, std::abs(w4_cr) - 17.5), w4_cr));
+        const double kick_y_lim = (w_jet_cr_on > 1e-6) ? 24.0 : 3.0;
         const double kick_y_deg = clamp_val(
-            0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg, -kick_y_lim, kick_y_lim
+            0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg,
+            -kick_y_lim,
+            kick_y_lim
         );
         const double t_asc =
             (gnc_v2.use_hold_down_sequencer && has_liftoff_time_)
@@ -4671,7 +4693,7 @@ private:
                     const double w_fc10_asc_mag = std::hypot(w10k[0], w10k[1]);
                     w_hw_env_asc = std::max(
                         smoothstep((w_fc0_asc_mag - 11.1) / 1.2),
-                        smoothstep((w_fc10_asc_mag - 21.6) / 1.5) *
+                        smoothstep((w_fc10_asc_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_asc_mag - 6.0) / 1.5)
                     );
                 }
@@ -5931,7 +5953,7 @@ private:
                 const double w_fc10_3_mag = std::hypot(w_fc10_3[0], w_fc10_3[1]);
                 w_hw_env_3 = std::max(
                     smoothstep((w_fc0_3_mag - 11.1) / 1.2),
-                    smoothstep((w_fc10_3_mag - 21.6) / 1.5) *
+                    smoothstep((w_fc10_3_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_3_mag - 6.0) / 1.5)
                 );
             }
@@ -6549,7 +6571,7 @@ private:
                         const double w_fc10_req_mag = std::hypot(w_fc10_req[0], w_fc10_req[1]);
                         w_hw_env_req = std::max(
                             smoothstep((w_fc0_req_mag - 11.1) / 1.2),
-                            smoothstep((w_fc10_req_mag - 21.6) / 1.5) *
+                            smoothstep((w_fc10_req_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_req_mag - 6.0) / 1.5)
                         );
                     }
@@ -6606,7 +6628,7 @@ private:
                         const double w_fc10_tr_mag = std::hypot(w_fc10_tr[0], w_fc10_tr[1]);
                         w_hw_env_tr = std::max(
                             smoothstep((w_fc0_tr_mag - 11.1) / 1.2),
-                            smoothstep((w_fc10_tr_mag - 21.6) / 1.5) *
+                            smoothstep((w_fc10_tr_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_tr_mag - 6.0) / 1.5)
                         );
                     }
@@ -6760,7 +6782,7 @@ private:
                     const double w_fc10_vb_mag = std::hypot(w_fc10_vb[0], w_fc10_vb[1]);
                     w_hw_env_vb = std::max(
                         smoothstep((w_fc0_vb_mag - 11.1) / 1.2),
-                        smoothstep((w_fc10_vb_mag - 21.6) / 1.5) *
+                        smoothstep((w_fc10_vb_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_vb_mag - 6.0) / 1.5)
                     );
                 }
@@ -7971,7 +7993,7 @@ private:
                 const double w_fc10_mpc_mag = std::hypot(w_fc10_mpc[0], w_fc10_mpc[1]);
                 w_hw_env_mpc = std::max(
                     smoothstep((w_fc0_mpc_mag - 11.1) / 1.2),
-                    smoothstep((w_fc10_mpc_mag - 21.6) / 1.5) *
+                    smoothstep((w_fc10_mpc_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_mpc_mag - 6.0) / 1.5)
                 );
             }
@@ -8078,26 +8100,23 @@ private:
                     ? std::max(r_stop_mpc, 2.2 * v_xy_mag_mpc)
                     : 0.0,
             });
+            double w_hw_env_tilt = 0.0;
+            if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) &&
+                forecast_wind != nullptr) {
+                const Vec3 w_fc0_t = forecast_wind->at(10.0, est.time_s);
+                const Vec3 w_fc10_t = forecast_wind->at(10'000.0, est.time_s);
+                const double w_fc0_t_mag = std::hypot(w_fc0_t[0], w_fc0_t[1]);
+                const double w_fc10_t_mag = std::hypot(w_fc10_t[0], w_fc10_t[1]);
+                w_hw_env_tilt = std::max(
+                    smoothstep((w_fc0_t_mag - 11.1) / 1.2),
+                    smoothstep((w_fc10_t_mag - 21.6) / 0.75) *
+                        smoothstep((w_fc0_t_mag - 6.0) / 1.5)
+                );
+            }
             const double mpc_tilt_hw_rtls =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                     ? (5.5 * smoothstep((r_xy_now - 35.0) / 30.0) *
-                       smoothstep((h_vref - 38.0) / 35.0) *
-                       ((forecast_wind != nullptr)
-                            ? std::max(
-                                  smoothstep((std::hypot(forecast_wind->at(10.0, est.time_s)[0],
-                                                         forecast_wind->at(10.0, est.time_s)[1]) -
-                                              11.1) /
-                                             1.2),
-                                  smoothstep((std::hypot(forecast_wind->at(10'000.0, est.time_s)[0],
-                                                         forecast_wind->at(10'000.0, est.time_s)[1]) -
-                                              21.6) /
-                                             1.5) *
-                                      smoothstep((std::hypot(forecast_wind->at(10.0, est.time_s)[0],
-                                                             forecast_wind->at(10.0, est.time_s)[1]) -
-                                                  6.0) /
-                                                 1.5)
-                              )
-                            : 0.0))
+                       smoothstep((h_vref - 38.0) / 35.0) * w_hw_env_tilt)
                     : 0.0;
             const double mpc_tilt_span_deg =
                 gnc_v2.use_v82_zerohover_glide
@@ -8655,7 +8674,7 @@ private:
             const double w_fc10_rl_mag = std::hypot(w_fc10_rl[0], w_fc10_rl[1]);
             w_hw_env_rl = std::max(
                 smoothstep((w_fc0_rl_mag - 11.1) / 1.2),
-                smoothstep((w_fc10_rl_mag - 21.6) / 1.5) *
+                smoothstep((w_fc10_rl_mag - 21.6) / 0.75) *
                     smoothstep((w_fc0_rl_mag - 6.0) / 1.5)
             );
         }
