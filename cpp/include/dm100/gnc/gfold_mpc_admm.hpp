@@ -194,6 +194,25 @@ public:
                            smoothstep((d_def_tf - 1.5) / 2.5) *
                            smoothstep((dz - 14.0) / 14.0) *
                            (1.0 - smoothstep((dz - 75.0) / 25.0));
+        } else if (cfg.use_v82_mode && req.high_wind_rtls) {
+            const double dx_tf = req.pos0_enu_m[0];
+            const double dy_tf = req.pos0_enu_m[1];
+            const double vrx_tf = req.vel0_enu_m_s[0];
+            const double vry_tf = req.vel0_enu_m_s[1];
+            const double v_in_tf =
+                (r_xy_ref > 1e-3) ? (-(dx_tf * vrx_tf + dy_tf * vry_tf) / r_xy_ref) : 0.0;
+            const double a_out_tf =
+                (r_xy_ref > 1e-3)
+                    ? ((dx_tf * req.a_aero_now_enu_m_s2[0] + dy_tf * req.a_aero_now_enu_m_s2[1]) /
+                       r_xy_ref)
+                    : 0.0;
+            const double v_in_eff_tf =
+                std::max(0.0, v_in_tf - 0.40 * std::max(0.0, a_out_tf) * t_kin);
+            const double d_def_tf = r_xy_ref - 0.50 * v_in_eff_tf * t_kin;
+            w_off_tf_mpc = smoothstep((r_xy_ref - 4.2) / 2.8) *
+                           smoothstep((d_def_tf - 1.5) / 2.5) *
+                           smoothstep((dz - 14.0) / 14.0) *
+                           (1.0 - smoothstep((dz - 85.0) / 20.0));
         }
         const double k_nom_v82 =
             (req.z_target_m > 1.0)
@@ -202,7 +221,7 @@ public:
                    (use_probes ? (0.21 * w_far_asds)
                                : (0.06 * w_far_asds + 0.16 * w_wind_asds)) *
                        smoothstep((dz - 28.0) / 32.0) +
-                   0.24 * w_off_tf_mpc);
+                   (use_probes ? 0.24 : 0.18) * w_off_tf_mpc);
         const double t_nom_v82 = clamp_val(k_nom_v82 * t_kin, tf_lo, tf_hi);
         CandidateResult best{};
         double best_score = 1e18;
@@ -704,7 +723,11 @@ private:
                          : (2.5 + 5.0 * smoothstep((r_xy_0 - 45.0) / 35.0) *
                                       smoothstep((alt_rel - 45.0) / 45.0) +
                             6.5 * smoothstep((r_xy_0 - 130.0) / 35.0) *
-                                smoothstep((alt_rel - 75.0) / 55.0))) *
+                                smoothstep((alt_rel - 75.0) / 55.0) +
+                            (req.high_wind_rtls
+                                 ? (5.5 * smoothstep((r_xy_0 - 35.0) / 30.0) *
+                                    smoothstep((alt_rel - 38.0) / 35.0))
+                                 : 0.0))) *
                     smoothstep((std::max(r_xy_0, r_stop_0) - 35.0) / 50.0))
                  : 2.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 60.0) / 65.0));
         const double u_emg = clamp_val((std::max(r_stop_0, 2.2 * v_xy_0) - 3.5) / 6.0, 0.0, 1.0);
@@ -820,8 +843,13 @@ private:
             (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * std::max(r_xy_0, 5.0));
         const double w_v_early =
             (cfg.use_v82_mode && (req.moving_deck || req.high_wind_rtls))
-                ? (smoothstep((brk_ratio_0 - 0.54) / 0.24) * smoothstep((v_brk_0 - 3.6) / 2.2) *
-                   smoothstep((alt_rel - 14.0) / 14.0))
+                ? (req.moving_deck
+                       ? (smoothstep((brk_ratio_0 - 0.54) / 0.24) *
+                          smoothstep((v_brk_0 - 3.6) / 2.2) *
+                          smoothstep((alt_rel - 14.0) / 14.0))
+                       : (smoothstep((brk_ratio_0 - 0.46) / 0.22) *
+                          smoothstep((v_brk_0 - 2.7) / 1.8) *
+                          smoothstep((alt_rel - 14.0) / 14.0)))
                 : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
