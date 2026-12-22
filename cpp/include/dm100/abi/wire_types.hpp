@@ -243,6 +243,7 @@ struct MpcRequestCpp {
     std::array<Vec3, 9> probe_deck_vel_enu{};
     std::array<Vec3, 9> probe_deck_normal_enu{};
     double wave_sync_weight{12.0};
+    bool high_wind_rtls{false};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
