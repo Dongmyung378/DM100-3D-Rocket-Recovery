@@ -3800,11 +3800,52 @@ private:
             out.rcs_torque_body_nm[2] =
                 clamp_val(out.rcs_torque_body_nm[2], -vac_roll_cap_i, vac_roll_cap_i);
         }
+        const bool apply_loq_pwr_roll_cap =
+            gnc_v2.use_v82_zerohover_glide && (!est.upper_attached) && sizing_t > 1.0 &&
+            q_pa < 250.0 && (!any_fj) && std::abs(bg_tau[2]) < vac_bg_lim_i;
+        const double loq_pwr_roll_cap_i = i_low[2] * deg2rad(3.40);
+        if (apply_loq_pwr_roll_cap) {
+            out.rcs_torque_body_nm[2] =
+                clamp_val(out.rcs_torque_body_nm[2], -loq_pwr_roll_cap_i, loq_pwr_roll_cap_i);
+        }
+        bool has_fj_rcs_z_cap = false;
+        double fj_rcs_z_cap = 0.0;
+        if (gnc_v2.use_v82_zerohover_glide && any_fj && (!est.upper_attached) &&
+            q_pa < 2'500.0 && alloc_in.has_fin_ref) {
+            const double tau_fin_cur_z = alloc_in.fin_ref_torque_body_nm[2];
+            double tau_fin_cmd_z = tau_fin_cur_z;
+            if (alloc_in.has_fin_jacobian_3x4) {
+                for (std::size_t j = 0; j < 4; ++j) {
+                    tau_fin_cmd_z +=
+                        alloc_in.fin_jacobian_3x4[8 + j] *
+                        (out.fin_deflection_rad[j] - alloc_in.fin_ref_deflection_rad[j]);
+                }
+            }
+            const double rcs_z = out.rcs_torque_body_nm[2];
+            const double sgn_z = (rcs_z >= 0.0) ? 1.0 : -1.0;
+            const double fin_same_dir =
+                std::max({0.0, sgn_z * tau_fin_cur_z, sgn_z * tau_fin_cmd_z});
+            if (fin_same_dir > 1.0) {
+                const double roll_tot_lim = i_low[2] * deg2rad(3.60);
+                const double rcs_headroom = std::max(0.0, roll_tot_lim - fin_same_dir);
+                if (std::abs(rcs_z) > rcs_headroom) {
+                    out.rcs_torque_body_nm[2] = sgn_z * rcs_headroom;
+                }
+                has_fj_rcs_z_cap = true;
+                fj_rcs_z_cap = rcs_headroom;
+            }
+        }
         if (gnc_v2.use_3rate_avionics) {
             inner_state_.base_gimbal_rad = out.gimbal_rad;
             inner_state_.base_rcs_nm = out.rcs_torque_body_nm;
             if (apply_vac_roll_cap) {
                 inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, vac_roll_cap_i);
+            }
+            if (apply_loq_pwr_roll_cap) {
+                inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, loq_pwr_roll_cap_i);
+            }
+            if (has_fj_rcs_z_cap) {
+                inner_state_.eff_rcs_z = std::min(inner_state_.eff_rcs_z, fj_rcs_z_cap);
             }
             const bool v82_ign_dom_on =
                 opts.use_ign_roll_dom && opts.allow_fin && (!any_fj) && (!est.upper_attached) &&
@@ -7138,6 +7179,12 @@ private:
                             smoothstep((r_xy - 1.40) / 0.45) * smoothstep((h_vref - 0.10) / 0.35);
                         closing = std::max(closing, v_in_nudge_v82);
                     }
+                    if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) && (!is_abort)) {
+                        const double v_in_nudge_rtls =
+                            0.38 * (1.0 - smoothstep((v_xy_mag_now - 0.30) / 0.12)) *
+                            smoothstep((r_xy - 1.50) / 0.35) * smoothstep((h_vref - 0.12) / 0.35);
+                        closing = std::max(closing, v_in_nudge_rtls);
+                    }
                 } else {
                     const double v_ground_safe = 0.14 + 0.85 * ax_lim_rcs * std::max(t_rem - 0.25, 0.0);
                     const double v_deck_cap = 0.08 + 3.4 * smoothstep((h_vref - 0.5) / 1.65);
@@ -7320,6 +7367,23 @@ private:
                                     a_max_1_net
                                 );
                                 az_net = (1.0 - w_pp) * az_net + w_pp * az_pp;
+                            }
+                        }
+                        if ((!asds_mode_active_) && h_vref > 0.25 && h_vref < 2.6 && r_xy > 1.75 &&
+                            p_dot_v_vb <= 0.15 && el_lb_vb < 28.0) {
+                            const double w_pp_r =
+                                smoothstep((r_xy - 1.75) / 0.30) *
+                                (1.0 - smoothstep((h_vref - 1.80) / 0.80)) *
+                                (1.0 - smoothstep((p_dot_v_vb - 0.00) / 0.15)) *
+                                (1.0 - smoothstep((v_rel_vb_h - 0.40) / 0.12)) *
+                                (1.0 - smoothstep((el_lb_vb - 27.0) / 1.0));
+                            if (w_pp_r > 1e-4) {
+                                const double az_pp_r = clamp_val(
+                                    3.0 * (-0.48 - vz_eff),
+                                    std::max(-3.0, t_min_1 / mass - g_loc),
+                                    a_max_1_net
+                                );
+                                az_net = (1.0 - w_pp_r) * az_net + w_pp_r * az_pp_r;
                             }
                         }
                     }
