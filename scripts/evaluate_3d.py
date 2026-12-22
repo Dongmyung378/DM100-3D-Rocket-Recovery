@@ -296,6 +296,7 @@ def _run_one(
                     gnc_v2 = replace(
                         gnc_v2,
                         use_block2_margin_hardening=True,
+                        use_sensor_fdir=True,
                         use_native_cpp_mpc=True,
                         use_3rate_avionics=True,
                         use_v65_allocator=True,
@@ -327,6 +328,7 @@ def _run_one(
                 gnc_v2 = replace(
                     gnc_v2,
                     use_block2_margin_hardening=True,
+                    use_sensor_fdir=True,
                     use_native_cpp_mpc=True,
                     use_3rate_avionics=True,
                     use_v65_allocator=True,

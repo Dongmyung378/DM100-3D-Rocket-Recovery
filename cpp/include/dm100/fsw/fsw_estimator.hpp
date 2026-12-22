@@ -1201,11 +1201,17 @@ private:
                             }
                         }
                     }
-                    om_meas = {
-                        med3(g0[0], g1[0], g2[0]),
-                        med3(g0[1], g1[1], g2[1]),
-                        med3(g0[2], g1[2], g2[2]),
-                    };
+                    const double d_max_tmr = std::max({d01, d12, d02});
+                    if (gnc_v2.use_asds_landing && gnc_v2.use_v82_zerohover_glide &&
+                        d_max_tmr <= 0.5 * kThresh) {
+                        om_meas = g0;
+                    } else {
+                        om_meas = {
+                            med3(g0[0], g1[0], g2[0]),
+                            med3(g0[1], g1[1], g2[1]),
+                            med3(g0[2], g1[2], g2[2]),
+                        };
+                    }
                 }
             }
             if (prev_upper_attached_ && (!pkt.upper_attached)) {

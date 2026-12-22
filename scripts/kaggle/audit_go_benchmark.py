@@ -91,7 +91,11 @@ def _summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
     m90_ok = sum(1 for r in rows if r["m90_pass"])
     cat = sum(1 for r in rows if r["catastrophic"])
     fp = sum(1 for r in rows if r["fdir_fp"])
-    props = [float(r["prop_kg"]) for r in rows if r.get("prop_kg") is not None]
+    props = [
+        float(r["prop"] if r.get("prop") is not None else r["prop_kg"])
+        for r in rows
+        if (r.get("prop") is not None or r.get("prop_kg") is not None)
+    ]
     prop_mean = sum(props) / len(props) if props else float("nan")
     prop_min = min(props) if props else float("nan")
     worst_row = None
@@ -225,8 +229,9 @@ def build_report(
         for r in bad[:5]:
             fc = ",".join(r.get("failed_criteria") or []) or "-"
             wm = float(r["worst_margin"]) if _is_finite_num(r.get("worst_margin")) else float("nan")
+            nm = r.get("scenario") or r.get("name") or r.get("scenario_id") or "?"
             lines.append(
-                f"  {str(r.get('name', '?')):28s} out={str(r.get('outcome', '?')):18s} "
+                f"  {str(nm):28s} out={str(r.get('outcome', '?')):18s} "
                 f"w={r.get('worst_crit', '?')}:{wm:+.3f} fc=[{fc}]"
             )
 
