@@ -4756,20 +4756,25 @@ private:
                     const double iip_cr = iip_cr_now;
                     const double w_fts_emg_r =
                         (gnc_v2.use_block2_margin_hardening && (!use_asds_fts))
-                            ? ((vehicle.rcs_proportional_mode && (!is_polar_gt))
-                                   ? smoothstep((std::abs(iip_cr) - 8'000.0) / 5'500.0)
-                                   : smoothstep((std::abs(iip_cr) - 10'000.0) / 6'000.0))
+                            ? smoothstep((std::abs(iip_cr) - 10'000.0) / 6'000.0)
                             : 0.0;
                     const double w_fts_cl_hw =
                         (gnc_v2.use_v82_zerohover_glide && (!use_asds_fts) &&
-                         std::abs(w10_cr) >
-                             ((vehicle.rcs_proportional_mode && (!is_polar_gt)) ? 16.5 : 18.1))
+                         std::abs(w10_cr) > 18.1)
                             ? (smoothstep((est.pos_enu_m[2] - 11'500.0) / 3'000.0) *
                                smoothstep((std::abs(iip_cr) - 5'500.0) / 4'000.0) *
                                (1.0 - smoothstep((q_pa - 25'000.0) / 4'000.0)))
                             : 0.0;
+                    const double w_fts_hi_cr_v90 =
+                        (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
+                         (!use_asds_fts) && (!is_polar_gt))
+                            ? (smoothstep((est.pos_enu_m[2] - 11'500.0) / 3'000.0) *
+                               smoothstep((std::abs(iip_cr) - 12'000.0) / 4'000.0) *
+                               (1.0 - smoothstep((q_pa - 25'000.0) / 4'000.0)))
+                            : 0.0;
                     const double w_fts_cl_loq =
-                        w_fts_cl_hw * smoothstep((9'850.0 - q_pa) / 1'800.0);
+                        std::max(w_fts_cl_hw, w_fts_hi_cr_v90) *
+                        smoothstep((9'850.0 - q_pa) / 1'800.0);
                     const double fts_lim_deg =
                         use_asds_fts
                             ? 30.0
@@ -4780,9 +4785,7 @@ private:
                         use_asds_fts
                             ? 950.0
                             : (gnc_v2.use_block2_margin_hardening
-                                   ? ((vehicle.rcs_proportional_mode && (!is_polar_gt))
-                                          ? (500.0 - 100.0 * w_fts_emg_r - 180.0 * w_fts_cl_loq)
-                                          : (550.0 - 100.0 * w_fts_emg_r - 220.0 * w_fts_cl_loq))
+                                   ? (550.0 - 100.0 * w_fts_emg_r - 220.0 * w_fts_cl_loq)
                                    : 1'800.0);
                     const double fts_trim = clamp_val(
                         -deg2rad(iip_cr / fts_div_m), -deg2rad(fts_lim_deg), deg2rad(fts_lim_deg)
@@ -4898,26 +4901,42 @@ private:
             const double t_imp_fb =
                 (vz_fb + std::sqrt(std::max(0.0, vz_fb * vz_fb + 2.0 * kG0 * z_fb))) / kG0;
             const double abs_iip_cr = std::abs(p_cr_b + v_in_cr * t_imp_fb);
+            if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
+                q_pa > 17'000.0) {
+                const double w_maxq_tight =
+                    smoothstep((q_pa - 17'000.0) / 6'000.0) *
+                    (1.0 - smoothstep((abs_iip_cr - 2'000.0) / 1'500.0));
+                if (w_maxq_tight > 1e-6) {
+                    const double maxq_cap =
+                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
+                                          : (1.40 - 0.55 * w_maxq_tight);
+                    ang_budget = std::min(ang_budget, maxq_cap);
+                }
+            }
             const bool is_polar_fts =
                 vehicle.use_v50_full_thermo_tvc &&
                 std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
             const double w_fts_emg_b =
                 (gnc_v2.use_block2_margin_hardening && (!asds_mode_active_))
-                    ? ((vehicle.rcs_proportional_mode && (!is_polar_fts))
-                           ? smoothstep((abs_iip_cr - 8'000.0) / 5'500.0)
-                           : smoothstep((abs_iip_cr - 10'000.0) / 6'000.0))
+                    ? smoothstep((abs_iip_cr - 10'000.0) / 6'000.0)
                     : 0.0;
             const double w_fts_cl_b =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) &&
-                 gnc_v2.use_hold_down_sequencer &&
-                 std::abs(w10_cr) >
-                     ((vehicle.rcs_proportional_mode && (!is_polar_fts)) ? 16.5 : 18.1))
+                 gnc_v2.use_hold_down_sequencer && std::abs(w10_cr) > 18.1)
                     ? (smoothstep((est.pos_enu_m[2] - 11'500.0) / 3'000.0) *
                        smoothstep((abs_iip_cr - 5'500.0) / 4'000.0) *
                        (1.0 - smoothstep((q_pa - 25'000.0) / 4'000.0)))
                     : 0.0;
+            const double w_fts_hi_cr_b =
+                (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
+                 (!asds_mode_active_) && gnc_v2.use_hold_down_sequencer && (!is_polar_fts))
+                    ? (smoothstep((est.pos_enu_m[2] - 11'500.0) / 3'000.0) *
+                       smoothstep((abs_iip_cr - 12'000.0) / 4'000.0) *
+                       (1.0 - smoothstep((q_pa - 25'000.0) / 4'000.0)))
+                    : 0.0;
+            const double w_fts_cl_eff_b = std::max(w_fts_cl_b, w_fts_hi_cr_b);
             const double w_fts_cl_loq_b =
-                w_fts_cl_b * smoothstep((9'850.0 - q_pa) / 1'400.0);
+                w_fts_cl_eff_b * smoothstep((9'850.0 - q_pa) / 1'400.0);
             const double fts_alt_min = gnc_v2.use_block2_margin_hardening ? 8'500.0 : 14'000.0;
             const double fts_q_cap = gnc_v2.use_block2_margin_hardening ? 32'000.0 : 18'000.0;
             const double q_fts_hi = 9'500.0 + 350.0 * w_fts_emg_b;
@@ -4939,29 +4958,28 @@ private:
                         3.55 + 0.65 * smoothstep((28'000.0 - q_pa) / 10'000.0);
                     ang_budget = std::max(ang_budget, hiq_fts_cap * w_fts_hiq);
                     if (est.pos_enu_m[2] > 12'500.0 && q_pa < 21'000.0) {
-                        const double v90_cr_boost =
-                            (vehicle.rcs_proportional_mode && (!is_polar_fts) &&
-                             q_pa >= 9'950.0 && abs_iip_cr > 10'000.0)
-                                ? 0.35
-                                : 0.0;
-                        ang_budget = std::max(ang_budget, 3.65 + 0.55 * w_fts_emg_b + v90_cr_boost);
+                        ang_budget = std::max(
+                            ang_budget,
+                            3.65 + 0.55 * w_fts_emg_b +
+                                ((q_pa >= 9'950.0) ? (0.40 * w_fts_hi_cr_b) : 0.0)
+                        );
                     }
                 } else {
                     ang_budget = std::max(
                         ang_budget, 16.0 - 12.2 * smoothstep((q_pa - 3'000.0) / 8'000.0)
                     );
                 }
-                if (w_fts_cl_b > 1e-6) {
-                    // Strictly stay <= 4.35 deg while q >= 10 kPa (ascent_high_q_alpha <= 5.0 deg),
+                if (w_fts_cl_eff_b > 1e-6) {
+                    // Strictly stay <= 4.25/4.35 deg while q >= 10 kPa (ascent_high_q_alpha <= 5.0 deg),
                     // then immediately unlock up to 38 deg below q = 9.85 kPa to kill jetstream IIP.
                     const double hiq_cl_deg =
-                        vehicle.rcs_proportional_mode
-                            ? std::min(4.05, 76.0 / std::max(q_pa * 1e-3, 1.0))
+                        (vehicle.rcs_proportional_mode && w_fts_hi_cr_b > w_fts_cl_b)
+                            ? std::min(4.25, 72.0 / std::max(q_pa * 1e-3, 1.0))
                             : std::min(4.35, 72.0 / std::max(q_pa * 1e-3, 1.0));
                     const double loq_cl_deg = 4.35 + 33.65 * smoothstep((9'850.0 - q_pa) / 4'000.0);
                     const double cl_env_deg =
                         (q_pa >= 9'950.0) ? hiq_cl_deg : std::max(hiq_cl_deg, loq_cl_deg);
-                    ang_budget = std::max(ang_budget, cl_env_deg * w_fts_cl_b);
+                    ang_budget = std::max(ang_budget, cl_env_deg * w_fts_cl_eff_b);
                 }
             }
             if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) &&
@@ -4995,25 +5013,19 @@ private:
             }
             double flow_x_eff = flow_x;
             double flow_y_eff = flow_y;
-            const double w_fts_cr_fade =
-                (vehicle.rcs_proportional_mode && (!asds_mode_active_))
-                    ? (1.0 - smoothstep((abs_iip_cr - 2'200.0) / 3'000.0))
-                    : 1.0;
-            const bool v90_asds_lr = vehicle.rcs_proportional_mode && asds_mode_active_;
             const double lr_q_min =
-                v90_asds_lr
-                    ? 4'500.0
+                vehicle.rcs_proportional_mode
+                    ? 3'800.0
                     : ((gnc_v2.use_block2_margin_hardening && asds_mode_active_)
                            ? (5'500.0 + 1'500.0 * w_cr_asds)
                            : 7'000.0);
-            const double lr_q_span = 2'000.0;
+            const double lr_q_span = vehicle.rcs_proportional_mode ? 1'800.0 : 2'000.0;
             const double lr_z_max =
                 (gnc_v2.use_block2_margin_hardening && asds_mode_active_)
                     ? (5'600.0 - 1'000.0 * w_cr_asds)
                     : 4'600.0;
-            if (gnc_v2.use_block2_margin_hardening &&
-                (t_asc >= t_kick_end) &&
-                q_pa > lr_q_min && est.pos_enu_m[2] < lr_z_max) {
+            if (gnc_v2.use_block2_margin_hardening && t_asc >= t_kick_end && q_pa > lr_q_min &&
+                est.pos_enu_m[2] < lr_z_max) {
                 const double w_lr =
                     smoothstep((q_pa - lr_q_min) / lr_q_span) *
                     (1.0 - smoothstep((est.pos_enu_m[2] - (lr_z_max - 1'000.0)) / 1'000.0));
@@ -5023,23 +5035,23 @@ private:
                     has_custom_az ? (tb_w[1] * u_dr_x - tb_w[0] * u_dr_y) : tb_w[1];
                 double tb_cr =
                     has_custom_az ? (tb_w[1] * u_cr_x - tb_w[0] * u_cr_y) : (-tb_w[0]);
-                if (v90_asds_lr) {
-                    const double a_tb = 1.0 - std::exp(-s.control_dt_s / 0.35);
+                if (vehicle.rcs_proportional_mode) {
+                    const double a_tb = 1.0 - std::exp(-s.control_dt_s / 0.24);
                     asc_tb_lpf_xy_[0] += a_tb * (tb_dr - asc_tb_lpf_xy_[0]);
                     asc_tb_lpf_xy_[1] += a_tb * (tb_cr - asc_tb_lpf_xy_[1]);
                     tb_dr = asc_tb_lpf_xy_[0];
                     tb_cr = asc_tb_lpf_xy_[1];
                 }
                 const double tb_db =
-                    v90_asds_lr
-                        ? (2'200.0 + 1'400.0 * w_cr_asds)
+                    vehicle.rcs_proportional_mode
+                        ? (asds_mode_active_ ? (1'600.0 + 1'400.0 * w_cr_asds) : 3'000.0)
                         : (asds_mode_active_ ? (2'000.0 + 2'000.0 * w_cr_asds) : 4'000.0);
                 const double lr_cap_deg =
-                    v90_asds_lr
-                        ? (4.2 - 0.6 * w_cr_asds)
-                        : (asds_mode_active_
-                               ? ((gnc_v2.use_v82_zerohover_glide ? 4.4 : 4.0) - 0.8 * w_cr_asds)
-                               : 3.2);
+                    asds_mode_active_
+                        ? (vehicle.rcs_proportional_mode
+                               ? (4.8 - 0.6 * w_cr_asds)
+                               : ((gnc_v2.use_v82_zerohover_glide ? 4.4 : 4.0) - 0.8 * w_cr_asds))
+                        : 3.2;
                 const double lr_gain_deg =
                     asds_mode_active_
                         ? ((gnc_v2.use_v82_zerohover_glide ? 4.7 : 4.2) - 0.4 * w_cr_asds)
@@ -5047,7 +5059,8 @@ private:
                 const double lr_dr_floor_base =
                     asds_mode_active_ ? (-4.0 + 2.4 * w_cr_asds) : -1.6;
                 const double w_tw_eff = std::max(w_tw_asds, w_tw_rtls);
-                const double tw_dr_floor = v90_asds_lr ? -4.20 : -0.25;
+                const double tw_dr_floor =
+                    vehicle.rcs_proportional_mode ? (asds_mode_active_ ? -3.80 : -2.50) : -0.25;
                 const double lr_dr_floor =
                     (1.0 - w_tw_eff) * lr_dr_floor_base + w_tw_eff * tw_dr_floor;
                 const double lr_dr = std::max(
@@ -5065,7 +5078,7 @@ private:
                         deg2rad(lr_cap_deg),
                         deg2rad(lr_gain_deg) * std::max(0.0, std::abs(tb_cr) - tb_db) / 10'000.0
                     ) *
-                    w_lr * w_fts_cr_fade;
+                    w_lr;
                 flow_x_eff += lr_dr;
                 flow_y_eff += lr_cr;
             }
@@ -5085,23 +5098,19 @@ private:
                 const double a_lp = 1.0 - std::exp(-s.control_dt_s / 0.30);
                 asc_a_lat_lpf_xy_[0] += a_lp * (a_lat_dr_raw - asc_a_lat_lpf_xy_[0]);
                 asc_a_lat_lpf_xy_[1] += a_lp * (a_lat_cr_raw - asc_a_lat_lpf_xy_[1]);
-                const bool use_v90_alr = vehicle.rcs_proportional_mode;
                 const double w_lr_jet =
                     smoothstep((q_pa - 4'000.0) / 2'500.0) *
-                    (use_v90_alr
-                         ? smoothstep((est.pos_enu_m[2] - 3'400.0) / 1'400.0)
+                    (vehicle.rcs_proportional_mode
+                         ? smoothstep((est.pos_enu_m[2] - 3'200.0) / 1'400.0)
                          : smoothstep((est.pos_enu_m[2] - 4'200.0) / 1'800.0)) *
                     (1.0 - smoothstep((est.pos_enu_m[2] - 19'000.0) / 3'000.0));
                 if (w_lr_jet > 1e-6) {
                     const double s_ref_a = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
                     const double a_per_rad =
                         std::max(3.0, q_pa * s_ref_a * vehicle.slender_lift_slope / std::max(mass, 1.0));
-                    const double db_alr =
-                        use_v90_alr ? (asds_mode_active_ ? 0.06 : 0.06) : 0.15;
-                    const double k_alr =
-                        use_v90_alr ? (asds_mode_active_ ? 0.82 : 0.72) : 0.65;
-                    const double cap_alr =
-                        deg2rad(use_v90_alr ? (asds_mode_active_ ? 3.8 : 3.4) : 3.0);
+                    const double db_alr = vehicle.rcs_proportional_mode ? 0.08 : 0.15;
+                    const double k_alr = vehicle.rcs_proportional_mode ? 0.85 : 0.65;
+                    const double cap_alr = deg2rad(vehicle.rcs_proportional_mode ? 3.8 : 3.0);
                     auto deadband_trim = [&](double a_val) noexcept -> double {
                         const double mag = std::max(0.0, std::abs(a_val) - db_alr);
                         const double sgn = (a_val >= 0.0) ? 1.0 : -1.0;
@@ -5110,7 +5119,7 @@ private:
                         );
                     };
                     flow_x_eff += deadband_trim(asc_a_lat_lpf_xy_[0]);
-                    flow_y_eff += deadband_trim(asc_a_lat_lpf_xy_[1]) * w_fts_cr_fade;
+                    flow_y_eff += deadband_trim(asc_a_lat_lpf_xy_[1]);
                 }
             }
             const double qa_boost = 0.25 + 0.08 * w_fts_emg_b;
@@ -5124,7 +5133,7 @@ private:
                     ? (0.55 + w_qa_alt * qa_boost *
                                   (1.0 - smoothstep((q_pa - qa_knee) / (q_fts_hi - qa_knee))))
                     : 0.55,
-                (vehicle.rcs_proportional_mode ? 0.86 : 0.88) * w_fts_cl_loq_b
+                0.88 * w_fts_cl_loq_b
             );
             const double allow = deg2rad(
                 std::min(
@@ -5185,14 +5194,10 @@ private:
                 asc_pitch_filt_xy_ = {pitch_x, pitch_y};
                 has_asc_pitch_filt_ = true;
             } else {
-                const bool fast_alr_band =
-                    vehicle.rcs_proportional_mode && asds_mode_active_ && q_pa >= 2'500.0 &&
-                    est.pos_enu_m[2] < 3'200.0;
-                const double tau_pf = fast_alr_band ? 0.22 : 0.35;
-                const double a_pf = 1.0 - std::exp(-s.control_dt_s / tau_pf);
+                const double a_pf = 1.0 - std::exp(-s.control_dt_s / 0.35);
                 double dpx = a_pf * (pitch_x - asc_pitch_filt_xy_[0]);
                 double dpy = a_pf * (pitch_y - asc_pitch_filt_xy_[1]);
-                const double max_dp = deg2rad(fast_alr_band ? 6.5 : 4.5) * s.control_dt_s;
+                const double max_dp = deg2rad(4.5) * s.control_dt_s;
                 const double dp_n = std::hypot(dpx, dpy);
                 if (dp_n > max_dp && dp_n > 1e-12) {
                     dpx *= max_dp / dp_n;
@@ -7101,8 +7106,6 @@ private:
                         ? (smoothstep((v_xy_mag_now - 1.65) / 0.85) *
                            smoothstep((h_vref - 6.0) / 3.2))
                         : 0.0;
-                const double w_far_vb_r = 0.0;
-                const double w_far_lo_r = 0.0;
                 const double vb_mid_lim_deg =
                     gnc_v2.use_block2_margin_hardening
                         ? (2.40 + 1.00 * smoothstep((std::max(r_xy, r_stop) - 2.5) / 4.0) *
@@ -7116,7 +7119,6 @@ private:
                                                smoothstep((h_vref - 3.5) / 3.0) +
                                            1.80 * w_hi_ov_asds)
                                         : (1.60 * w_hi_ov_rtls +
-                                           1.80 * w_far_vb_r +
                                            1.50 * w_hw_env_vb * smoothstep((wt_nrm_deg_r - 2.0) / 0.8) *
                                                smoothstep((h_vref - 2.2) / 2.5))))
                                 : 0.0))
@@ -7156,13 +7158,13 @@ private:
                                    (1.0 - smoothstep((h_vref - 1.80) / 0.80)))
                                 : 0.0;
                         const double v_in_max_cap =
-                            1.40 + 1.20 * w_far_vb_a + 1.20 * w_far_vb_r +
+                            1.40 + 1.20 * w_far_vb_a +
                             0.80 * w_hw_env_vb * smoothstep((h_vref - 3.0) / 2.5) *
                                 smoothstep((r_xy - 3.0) / 2.5);
                         const double v_trem_cap =
-                            0.35 + 0.34 * w_far_lo_a + 0.30 * w_far_lo_r +
-                            (0.25 + 0.55 * w_far_vb_a + 0.50 * w_far_vb_r) *
-                                std::max(t_rem - (1.0 - 0.55 * w_far_vb_a - 0.50 * w_far_vb_r), 0.0);
+                            0.35 + 0.34 * w_far_lo_a +
+                            (0.25 + 0.55 * w_far_vb_a) *
+                                std::max(t_rem - (1.0 - 0.55 * w_far_vb_a), 0.0);
                         double v_in_cap =
                             std::min({0.50 * r_xy, v_trem_cap, v_in_max_cap}) *
                             smoothstep((h_vref - h_vin_lo) / h_vin_sp);
@@ -7189,11 +7191,11 @@ private:
                                 smoothstep((r_xy - 2.0) / 1.5);
                             v_in_cap = std::min(
                                 v_in_cap,
-                                0.38 + 0.32 * w_far_lo_r +
+                                0.38 +
                                     0.32 * w_slow_asds_vb * smoothstep((r_xy - 2.0) / 0.8) *
                                         smoothstep((h_vref - 1.4) / 1.0) +
                                     0.85 * smoothstep((h_vref - 3.6) / 3.0) +
-                                    hw_vin_add + 1.25 * w_far_vb_r
+                                    hw_vin_add
                             );
                         }
                         v_err_v5 = {

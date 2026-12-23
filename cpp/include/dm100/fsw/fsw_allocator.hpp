@@ -310,7 +310,7 @@ public:
                             const double lead_taper = clamp_val((0.90 - el_j) / 0.22, 0.0, 1.0);
                             const double lead_k =
                                 vehicle.rcs_proportional_mode
-                                    ? 0.0
+                                    ? 0.15
                                     : ((vehicle.fin_per_area_m2 > 1.05) ? 0.85 : 1.20);
                             const double lead_gain = 1.0 + lead_k * lead_taper;
                             u_cmd_j = clamp_val(cur_j + lead_gain * df_lead, lo_j, hi_j);
@@ -781,7 +781,7 @@ public:
                     : vehicle.rcs_roll_torque_limit_nm;
             if (has_jam && vehicle.fin_per_area_m2 > 1.05 && inp.has_fin_jam_elapsed &&
                 inp.fin_jam_elapsed_s < (vehicle.rcs_proportional_mode ? 0.40 : 0.30)) {
-                eff_rcs_z = std::min(eff_rcs_z, vehicle.rcs_proportional_mode ? 1'500.0 : 7'500.0);
+                eff_rcs_z = std::min(eff_rcs_z, vehicle.rcs_proportional_mode ? 3'500.0 : 7'500.0);
             }
             const Vec3 lims{eff_rcs_xy, eff_rcs_xy, eff_rcs_z};
             const double i_ref = std::max(i_vec[0], 1.0);
