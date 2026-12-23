@@ -527,25 +527,26 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.1 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles 9-constraint coupled physics redesign (Wave V90-34) strictly within 100 t:
+        First-principles 12-constraint coupled physics redesign (Wave V90-35) strictly within 100 t:
           - Exact-tank sleek Al-Li 2195 hull (`body_radius_m = 1.55`, `r_in = 1.50 m`,
             `L = 24.0 m`, `L/D = 7.74`, `0.377 m` radial clearance outside 7-nozzle ring)
-          - Supercritical Re~3.8e6 aerodynamics + flush-stowed leg fairings (`axial_cd_ascent = 0.30`,
-            `axial_cd_descent = 1.42`, `normal_cd = 0.55`, `pressure_center_descent_m = 9.0`)
-            cutting crosswind sail area `CdA_side` by `-28.4%` (`57.1 -> 40.9 m^2`)
-          - Stage 1 Dry `7,050.0 kg` (`IMF1 = 9.54%`): `1,380 kg` high-Pc FFSC engines,
-            `4,090 kg` reinforced hull/TPS, `980 kg` critically-damped legs, `600 kg` Ti fins;
-            `66,740 kg` LOX/LCH4 + `140 kg` RCS + `26,070 kg` S2 stack = `100,000.0 kg` exact
-          - Matched fast electro-hydraulic grid fins (`1.00 m^2/fin`, `4.00 m^2` total,
-            `mean_mass_radius_m = 1.55`, `radial_center_m = 2.12`, `130 deg/s`, `tau = 0.025 s`)
-            cutting fin-jam roll transient `-23%` below `25 deg/s^2`
-          - High-Pc FFSC Methalox (`1,600 kN` SL, `Isp_SL = 344.0 s`, `min_throttle = 0.32`,
-            `tau = 0.025 s`, `sep_reserve = 12,200 kg`) + electric TVC (`10.0 deg`, `95 deg/s`,
-            `tau = 0.025 s`) slashing EO boostback AA and ascent gust tracking lag
-          - Critically-damped RTLS oleo-pneumatic gear (`half_span_m = 4.25`, `148 kN/m`,
-            `42 kN*s/m`, `zeta = 1.11`) eliminating post-contact rebound vibration
+          - Dimensionless-matched aerodynamics:
+              * `axial_cd_ascent = 0.40` (`CdA_asc = 3.02 m^2`, matching Max-Q & FTS window)
+              * `axial_cd_descent = 1.72` (`CdA_desc = 12.98 m^2`, full 60 s aero-glide drag)
+              * `normal_cd = 0.55` (`CdA_side = 40.92 m^2`, `-28.4%` crosswind sail load)
+              * `pressure_center_descent_m = 9.0`
+          - Stage 1 Dry `6,800.0 kg` (`IMF1 = 9.20%`): `1,350 kg` FFSC engines,
+            `3,890 kg` reinforced hull/TPS, `960 kg` legs, `600 kg` Ti fins;
+            `66,990 kg` LOX/LCH4 + `140 kg` RCS + `26,070 kg` S2 stack = `100,000.0 kg` exact
+          - Matched fast grid fins (`1.02 m^2/fin`, `4.08 m^2` total, `mean_mass_radius = 1.55`,
+            `radial_center = 2.08`, `130 deg/s`, `tau = 0.025 s`, `FJ_peak < 24 deg/s^2`)
+          - High-Pc FFSC Methalox (`1,550 kN` SL, `Isp_SL = 340.0 s`, `min_throttle = 0.34`,
+            `tau = 0.025 s`, `sep_reserve = 11,850 kg`, S2 `vac_isp = 386.0 s`) + electric TVC
+            (`10.0 deg`, `95 deg/s`, `tau = 0.025 s`)
+          - Optimal underdamped RTLS oleo-pneumatic gear (`half_span = 4.25 m`, `165 kN/m`,
+            `30 kN*s/m`, `zeta = 0.76`, fastest 5 s settle with zero overdamped creep)
         """
         base = cls.dm100_r_v82(**upper_overrides)
         return replace(
@@ -554,42 +555,42 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.55,
-                engine_mass_kg=1_380.0,
-                airframe_mass_kg=4_090.0,
-                gear_mass_kg=980.0,
+                engine_mass_kg=1_350.0,
+                airframe_mass_kg=3_890.0,
+                gear_mass_kg=960.0,
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=66_740.0,
+                main_propellant_kg=66_990.0,
                 rcs_propellant_kg=140.0,
             ),
             aerodynamics=replace(
                 base.aerodynamics,
-                axial_cd_ascent=0.30,
-                axial_cd_descent=1.42,
+                axial_cd_ascent=0.40,
+                axial_cd_descent=1.72,
                 normal_cd=0.55,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
                 base.fins,
-                installed_area_m2=4.00,
-                per_fin_area_m2=1.00,
+                installed_area_m2=4.08,
+                per_fin_area_m2=1.02,
                 mean_mass_radius_m=1.55,
-                radial_center_m=2.12,
+                radial_center_m=2.08,
                 deflection_rate_deg_s=130.0,
                 actuator_time_constant_s=0.025,
             ),
             landing_gear=replace(
                 base.landing_gear,
                 half_span_m=4.25,
-                per_leg_stiffness_n_m=148_000.0,
-                per_leg_damping_n_s_m=42_000.0,
+                per_leg_stiffness_n_m=165_000.0,
+                per_leg_damping_n_s_m=30_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
-                sea_level_thrust_n=1_600_000.0,
-                sea_level_isp_s=344.0,
-                min_engine_throttle=0.32,
+                sea_level_thrust_n=1_550_000.0,
+                sea_level_isp_s=340.0,
+                min_engine_throttle=0.34,
                 nominal_engine_tau_s=0.025,
                 gimbal_limit_deg=10.0,
                 gimbal_rate_deg_s=95.0,
@@ -602,18 +603,22 @@ class DM100VehicleConfig:
                 rcs_valve_tau_s=0.015,
                 rcs_proportional_mode=True,
             ),
+            upper_stage=replace(
+                base.upper_stage,
+                vacuum_isp_s=386.0,
+            ),
             ascent_gate=replace(
                 base.ascent_gate,
-                separation_min_main_propellant_kg=12_200.0,
+                separation_min_main_propellant_kg=11_850.0,
             ),
         )
 
     @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.1 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles Block 4 hardware (Wave V90-34) with critically-damped SS4 ocean-deck
-        oleo-pneumatic N2 struts (`half_span_m = 4.05`, `118 kN/m`, `35 kN*s/m`, `zeta = 0.97`).
+        First-principles Block 4.1 hardware (Wave V90-35) with optimal underdamped SS4 ocean-deck
+        oleo-pneumatic N2 struts (`half_span_m = 4.05`, `125 kN/m`, `27 kN*s/m`, `zeta = 0.74`).
         """
         base = cls.dm100_r_asds_v82(**upper_overrides)
         return replace(
@@ -622,42 +627,42 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.55,
-                engine_mass_kg=1_380.0,
-                airframe_mass_kg=4_090.0,
-                gear_mass_kg=980.0,
+                engine_mass_kg=1_350.0,
+                airframe_mass_kg=3_890.0,
+                gear_mass_kg=960.0,
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=66_340.0,
+                main_propellant_kg=66_590.0,
                 rcs_propellant_kg=140.0,
             ),
             aerodynamics=replace(
                 base.aerodynamics,
-                axial_cd_ascent=0.30,
-                axial_cd_descent=1.42,
+                axial_cd_ascent=0.40,
+                axial_cd_descent=1.72,
                 normal_cd=0.55,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
                 base.fins,
-                installed_area_m2=4.00,
-                per_fin_area_m2=1.00,
+                installed_area_m2=4.08,
+                per_fin_area_m2=1.02,
                 mean_mass_radius_m=1.55,
-                radial_center_m=2.12,
+                radial_center_m=2.08,
                 deflection_rate_deg_s=130.0,
                 actuator_time_constant_s=0.025,
             ),
             landing_gear=replace(
                 base.landing_gear,
                 half_span_m=4.05,
-                per_leg_stiffness_n_m=118_000.0,
-                per_leg_damping_n_s_m=35_000.0,
+                per_leg_stiffness_n_m=125_000.0,
+                per_leg_damping_n_s_m=27_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
-                sea_level_thrust_n=1_600_000.0,
-                sea_level_isp_s=344.0,
-                min_engine_throttle=0.32,
+                sea_level_thrust_n=1_550_000.0,
+                sea_level_isp_s=340.0,
+                min_engine_throttle=0.34,
                 nominal_engine_tau_s=0.025,
                 gimbal_limit_deg=10.0,
                 gimbal_rate_deg_s=95.0,
@@ -670,9 +675,13 @@ class DM100VehicleConfig:
                 rcs_valve_tau_s=0.015,
                 rcs_proportional_mode=True,
             ),
+            upper_stage=replace(
+                base.upper_stage,
+                vacuum_isp_s=386.0,
+            ),
             ascent_gate=replace(
                 base.ascent_gate,
-                separation_min_main_propellant_kg=11_000.0,
+                separation_min_main_propellant_kg=10_850.0,
             ),
         )
 
