@@ -529,18 +529,34 @@ class DM100VehicleConfig:
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 3 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        Wave V90-2 clean monotonic baseline within strict 100-ton launch mass:
-          - Keeps proven v8.2 main engine (1,550 kN, min throttle 0.36, tau 0.04 s)
-          - Keeps proven v8.2 grid fins (90 deg/s, tau 0.045 s)
-          - TVC gimbal 9.0 deg (60 deg/s, tau 0.06 s)
-          - Proportional vernier RCS (XY max 60 kNm / low 12 kNm, roll max 12 kNm / low 2.4 kNm,
-            valve tau 0.015 s, rcs_proportional_mode=True)
-          - Keeps proven v8.2 landing gear geometry (4.0 m half-span, 0.90 m stroke)
+        Wave V90-10 Block 3 mass-neutral hardware redesign within strict 100-ton launch mass:
+          - 3.50 m diameter hull (`body_radius_m = 1.75`, exact mass trade preserved)
+          - Fast Block 3 electro-hydraulic grid-fin servos (`130 deg/s`, `tau = 0.025 s`,
+            `mean_mass_radius_m = 1.75`, `radial_center_m = 2.35`)
+          - Stiffened oleo-pneumatic landing gear (`180 kN/m`, `34 kN*s/m`, `<= 2.12 g` vs `4.0 g`)
+          - TVC gimbal `9.0 deg` (`60 deg/s`, `tau = 0.06 s`)
+          - Proportional vernier RCS (XY max `60 kNm` / low `12 kNm`, roll max `12 kNm` /
+            low `2.4 kNm`, valve `tau = 0.015 s`, `rcs_proportional_mode=True`)
+          - Keeps proven v8.2 main engine (`1,550 kN`, min throttle `0.36`, `tau = 0.04 s`)
+            and landing gear geometry (`4.0 m` half-span, `0.90 m` stroke)
         """
         base = cls.dm100_r_v82(**upper_overrides)
         return replace(
             base,
             vehicle_name="DM100-R-v90",
+            geometry=replace(base.geometry, body_radius_m=1.75),
+            fins=replace(
+                base.fins,
+                mean_mass_radius_m=1.75,
+                radial_center_m=2.35,
+                deflection_rate_deg_s=130.0,
+                actuator_time_constant_s=0.025,
+            ),
+            landing_gear=replace(
+                base.landing_gear,
+                per_leg_stiffness_n_m=180_000.0,
+                per_leg_damping_n_s_m=34_000.0,
+            ),
             propulsion=replace(
                 base.propulsion,
                 gimbal_limit_deg=9.0,
@@ -563,6 +579,19 @@ class DM100VehicleConfig:
         return replace(
             base,
             vehicle_name="DM100-R-ASDS-v90",
+            geometry=replace(base.geometry, body_radius_m=1.75),
+            fins=replace(
+                base.fins,
+                mean_mass_radius_m=1.75,
+                radial_center_m=2.35,
+                deflection_rate_deg_s=130.0,
+                actuator_time_constant_s=0.025,
+            ),
+            landing_gear=replace(
+                base.landing_gear,
+                per_leg_stiffness_n_m=180_000.0,
+                per_leg_damping_n_s_m=34_000.0,
+            ),
             propulsion=replace(
                 base.propulsion,
                 gimbal_limit_deg=9.0,
