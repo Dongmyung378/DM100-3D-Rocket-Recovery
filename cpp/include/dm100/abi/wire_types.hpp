@@ -408,6 +408,7 @@ struct VehicleConfigCpp {
     double rcs_xy_low_bank_nm{12000.0};
     double rcs_roll_low_bank_nm{0.0};
     double rcs_valve_tau_s{0.025};
+    bool rcs_proportional_mode{false};
     double rcs_isp_s{260.0};
 
     [[nodiscard]] double eff_rcs_xy_max() const noexcept {

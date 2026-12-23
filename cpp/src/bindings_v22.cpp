@@ -175,6 +175,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.rcs_xy_low_bank_nm = nb::cast<double>(eng.attr("rcs_xy_low_bank_nm"));
     v.rcs_roll_low_bank_nm = nb::cast<double>(eng.attr("rcs_roll_low_bank_nm"));
     v.rcs_valve_tau_s = nb::cast<double>(eng.attr("rcs_valve_tau_s"));
+    v.rcs_proportional_mode = nb::cast<bool>(eng.attr("rcs_proportional_mode"));
     v.rcs_isp_s = nb::cast<double>(eng.attr("rcs_isp_s"));
 
     nb::object aero = v_obj.attr("aerodynamics");

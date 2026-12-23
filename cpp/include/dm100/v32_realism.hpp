@@ -446,6 +446,7 @@ public:
     double deadband_xy_nm{280.0};
     double deadband_z_nm{80.0};
     double valve_tau_s{0.025};
+    bool proportional_mode{false};
     Vec3 valve_nm{0.0, 0.0, 0.0};
     double peak_xy_nm{0.0};
     double peak_z_nm{0.0};
@@ -457,13 +458,15 @@ public:
         double max_z_nm = 12'000.0,
         double roll_low_nm = 1'500.0,
         double xy_low_nm = 12'000.0,
-        double v_tau_s = 0.025
+        double v_tau_s = 0.025,
+        bool prop_mode = false
     ) noexcept {
         bank_max_xy_nm = std::max(1'000.0, max_xy_nm);
         bank_max_z_nm = std::max(500.0, max_z_nm);
         roll_low_bank_nm = clamp_val(roll_low_nm, 500.0, bank_max_z_nm);
         xy_low_bank_nm = clamp_val(xy_low_nm, 1'000.0, bank_max_xy_nm);
         valve_tau_s = std::max(1e-3, v_tau_s);
+        proportional_mode = prop_mode;
         valve_nm = {0.0, 0.0, 0.0};
         peak_xy_nm = 0.0;
         peak_z_nm = 0.0;
@@ -490,18 +493,23 @@ public:
                 const double u = clamp_val(cmd_nm[i], -b_max, b_max);
                 const double au = std::abs(u);
                 if (au >= db) {
-                    const double b_act = (au <= b_lo) ? b_lo : b_max;
-                    const double duty = clamp_val(au / b_act, 0.0, 1.0);
-                    k_on = static_cast<int>(std::floor(duty * 20.0 + 0.5));
-                    const double sgn = (u >= 0.0) ? 1.0 : -1.0;
-                    if (n_sub >= 4) {
-                        const double slot_w = 20.0 / static_cast<double>(n_sub);
-                        const double s0 = static_cast<double>(sub_i) * slot_w;
-                        const double on_frac =
-                            clamp_val((static_cast<double>(k_on) - s0) / slot_w, 0.0, 1.0);
-                        v_cmd = sgn * b_act * on_frac;
+                    if (proportional_mode) {
+                        v_cmd = u;
+                        k_on = 1;
                     } else {
-                        v_cmd = sgn * b_act * (static_cast<double>(k_on) / 20.0);
+                        const double b_act = (au <= b_lo) ? b_lo : b_max;
+                        const double duty = clamp_val(au / b_act, 0.0, 1.0);
+                        k_on = static_cast<int>(std::floor(duty * 20.0 + 0.5));
+                        const double sgn = (u >= 0.0) ? 1.0 : -1.0;
+                        if (n_sub >= 4) {
+                            const double slot_w = 20.0 / static_cast<double>(n_sub);
+                            const double s0 = static_cast<double>(sub_i) * slot_w;
+                            const double on_frac =
+                                clamp_val((static_cast<double>(k_on) - s0) / slot_w, 0.0, 1.0);
+                            v_cmd = sgn * b_act * on_frac;
+                        } else {
+                            v_cmd = sgn * b_act * (static_cast<double>(k_on) / 20.0);
+                        }
                     }
                 }
             }

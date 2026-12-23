@@ -89,6 +89,7 @@ class PropulsionConfig:
     rcs_xy_low_bank_nm: float = 12_000.0
     rcs_roll_low_bank_nm: float = 0.0
     rcs_valve_tau_s: float = 0.025
+    rcs_proportional_mode: bool = False
 
     def throttle_bounds(self, active_engines: int) -> tuple[float, float]:
         if active_engines <= 0:
@@ -528,11 +529,12 @@ class DM100VehicleConfig:
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 3 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        Hardware redesign within strict 100-ton launch mass for M90 100% certification:
-          - Thrust 1,420 kN (TWR 1.45), deep min throttle 0.22, engine tau 0.025 s
-          - TVC gimbal 9.5 deg, 90 deg/s, tau 0.035 s
-          - RCS XY dual-bank 20k/45k Nm, roll low-bank 750 Nm (max 7.5k Nm), valve tau 0.015 s
-          - Grid fins 120 deg/s, tau 0.025 s (mass-neutral vs v8.2)
+        Wave V90-2 clean monotonic baseline within strict 100-ton launch mass:
+          - Keeps proven v8.2 main engine (1,550 kN, min throttle 0.36, tau 0.04 s)
+          - Keeps proven v8.2 grid fins (90 deg/s, tau 0.045 s)
+          - TVC gimbal 9.0 deg (60 deg/s, tau 0.06 s)
+          - Proportional vernier RCS (XY max 55 kNm / low 12 kNm, roll max 12 kNm / low 2.4 kNm,
+            valve tau 0.020 s, rcs_proportional_mode=True)
           - Landing gear half-span 4.5 m, stroke 1.05 m (mass-neutral vs v8.2)
         """
         base = cls.dm100_r_v82(**upper_overrides)
@@ -541,24 +543,16 @@ class DM100VehicleConfig:
             vehicle_name="DM100-R-v90",
             propulsion=replace(
                 base.propulsion,
-                sea_level_thrust_n=1_420_000.0,
-                nozzle_exit_area_m2=1.2929,
-                min_engine_throttle=0.22,
-                nominal_engine_tau_s=0.025,
-                gimbal_limit_deg=9.5,
-                gimbal_rate_deg_s=90.0,
-                gimbal_tau_s=0.035,
+                gimbal_limit_deg=9.0,
+                gimbal_rate_deg_s=60.0,
+                gimbal_tau_s=0.06,
                 rcs_torque_limit_nm=100_000.0,
-                rcs_roll_torque_limit_nm=7_500.0,
-                rcs_xy_high_bank_nm=45_000.0,
-                rcs_xy_low_bank_nm=20_000.0,
-                rcs_roll_low_bank_nm=750.0,
-                rcs_valve_tau_s=0.015,
-            ),
-            fins=replace(
-                base.fins,
-                deflection_rate_deg_s=120.0,
-                actuator_time_constant_s=0.025,
+                rcs_roll_torque_limit_nm=12_000.0,
+                rcs_xy_high_bank_nm=55_000.0,
+                rcs_xy_low_bank_nm=12_000.0,
+                rcs_roll_low_bank_nm=2_400.0,
+                rcs_valve_tau_s=0.020,
+                rcs_proportional_mode=True,
             ),
             landing_gear=replace(
                 base.landing_gear,
@@ -576,24 +570,16 @@ class DM100VehicleConfig:
             vehicle_name="DM100-R-ASDS-v90",
             propulsion=replace(
                 base.propulsion,
-                sea_level_thrust_n=1_420_000.0,
-                nozzle_exit_area_m2=1.2929,
-                min_engine_throttle=0.22,
-                nominal_engine_tau_s=0.025,
-                gimbal_limit_deg=9.5,
-                gimbal_rate_deg_s=90.0,
-                gimbal_tau_s=0.035,
+                gimbal_limit_deg=9.0,
+                gimbal_rate_deg_s=60.0,
+                gimbal_tau_s=0.06,
                 rcs_torque_limit_nm=100_000.0,
-                rcs_roll_torque_limit_nm=7_500.0,
-                rcs_xy_high_bank_nm=45_000.0,
-                rcs_xy_low_bank_nm=20_000.0,
-                rcs_roll_low_bank_nm=750.0,
-                rcs_valve_tau_s=0.015,
-            ),
-            fins=replace(
-                base.fins,
-                deflection_rate_deg_s=120.0,
-                actuator_time_constant_s=0.025,
+                rcs_roll_torque_limit_nm=12_000.0,
+                rcs_xy_high_bank_nm=55_000.0,
+                rcs_xy_low_bank_nm=12_000.0,
+                rcs_roll_low_bank_nm=2_400.0,
+                rcs_valve_tau_s=0.020,
+                rcs_proportional_mode=True,
             ),
             landing_gear=replace(
                 base.landing_gear,

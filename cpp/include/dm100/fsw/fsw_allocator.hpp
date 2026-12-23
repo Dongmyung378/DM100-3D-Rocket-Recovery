@@ -384,7 +384,7 @@ public:
                 eff_pitch = 2.0 * az * f_gain;
                 eff_roll = 4.0 * rc * f_gain;
             }
-            if (inp.use_v65_allocator) {
+            if (inp.use_v65_allocator && (!vehicle.rcs_proportional_mode)) {
                 // L9.3: Unified always-ON zero-heap 3x4 Fin Box QP with 10x roll priority,
                 // hinge/thermal stiffness weighting, and rate-slew protection (zero roll kick!)
                 const std::array<std::pair<double, double>, 4> base_b4{{
@@ -787,7 +787,7 @@ public:
                                     : clamp_val(val, lo, hi);
             }
 
-            if (inp.use_v65_allocator) {
+            if (inp.use_v65_allocator && (!vehicle.rcs_proportional_mode)) {
                 // L9.3: PWM-aware dual-bank hysteresis + Sigma-Delta sub-MIB modulator
                 // Aligned to plant low-bank thresholds (12 kN-m XY / 2.4 kN-m v6.0 or 1.5 kN-m legacy roll)
                 const double b_xy_lo = vehicle.eff_rcs_xy_low();
@@ -865,7 +865,7 @@ public:
             const double v_tau_p = vehicle.eff_rcs_valve_tau();
             const double vac_roll_cap_end = b_lo_p - 20.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 5'000.0 : 1'700.0;
-            if (inp.use_v65_allocator &&
+            if (inp.use_v65_allocator && (!vehicle.rcs_proportional_mode) &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
                 (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
                 (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {

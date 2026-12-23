@@ -526,10 +526,26 @@ class MuJoCoPlant3D:
         self._ullage_state = UllageSettlingState3D()
         self._ullage_state.reset(pv2.ullage_min_dv_m_s)
         self._rcs_pwm = RcsPwmActuator3D()
+        _prop = self.vehicle.propulsion
+        _eff_xy_max = (
+            min(_prop.rcs_torque_limit_nm, _prop.rcs_xy_high_bank_nm)
+            if _prop.rcs_xy_high_bank_nm > 1.0
+            else min(_prop.rcs_torque_limit_nm, 55_000.0)
+        )
+        _eff_roll_low = (
+            _prop.rcs_roll_low_bank_nm
+            if _prop.rcs_roll_low_bank_nm > 1.0
+            else (2_400.0 if self.vehicle.use_v60_core_physics else 1_500.0)
+        )
+        _eff_xy_low = _prop.rcs_xy_low_bank_nm if _prop.rcs_xy_low_bank_nm > 1.0 else 12_000.0
+        _eff_valve_tau = _prop.rcs_valve_tau_s if _prop.rcs_valve_tau_s > 1e-4 else 0.025
         self._rcs_pwm.reset(
-            min(self.vehicle.propulsion.rcs_torque_limit_nm, 55_000.0),
-            min(self.vehicle.propulsion.rcs_roll_torque_limit_nm, 12_000.0),
-            2_400.0 if self.vehicle.use_v60_core_physics else 1_500.0,
+            _eff_xy_max,
+            min(_prop.rcs_roll_torque_limit_nm, 12_000.0),
+            _eff_roll_low,
+            _eff_xy_low,
+            _eff_valve_tau,
+            _prop.rcs_proportional_mode,
         )
         self.peak_rcs_xy_nm: float = 0.0
         self.peak_landing_rcs_xy_nm: float = 0.0

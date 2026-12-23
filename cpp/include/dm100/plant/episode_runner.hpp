@@ -744,7 +744,8 @@ public:
             std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0),
             vehicle.eff_rcs_roll_low(),
             vehicle.eff_rcs_xy_low(),
-            vehicle.eff_rcs_valve_tau()
+            vehicle.eff_rcs_valve_tau(),
+            vehicle.rcs_proportional_mode
         );
         cryo_thermo_.reset(feed_settings.gas_temperature_k);
         tps_5zone_.reset(288.15);

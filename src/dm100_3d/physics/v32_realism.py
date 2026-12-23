@@ -358,6 +358,7 @@ class RcsPwmActuator3D:
     deadband_xy_nm: float = 280.0
     deadband_z_nm: float = 80.0
     valve_tau_s: float = 0.025
+    proportional_mode: bool = False
     valve_nm: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     peak_xy_nm: float = 0.0
     peak_z_nm: float = 0.0
@@ -369,10 +370,16 @@ class RcsPwmActuator3D:
         bank_max_xy_nm: float = 55_000.0,
         bank_max_z_nm: float = 12_000.0,
         roll_low_bank_nm: float = 1_500.0,
+        xy_low_bank_nm: float = 12_000.0,
+        valve_tau_s: float = 0.025,
+        proportional_mode: bool = False,
     ) -> None:
         self.bank_max_xy_nm = max(1_000.0, bank_max_xy_nm)
         self.bank_max_z_nm = max(500.0, bank_max_z_nm)
         self.roll_low_bank_nm = max(500.0, min(self.bank_max_z_nm, float(roll_low_bank_nm)))
+        self.xy_low_bank_nm = max(1_000.0, min(self.bank_max_xy_nm, float(xy_low_bank_nm)))
+        self.valve_tau_s = max(1e-3, float(valve_tau_s))
+        self.proportional_mode = bool(proportional_mode)
         self.valve_nm = [0.0, 0.0, 0.0]
         self.peak_xy_nm = 0.0
         self.peak_z_nm = 0.0
@@ -402,6 +409,9 @@ class RcsPwmActuator3D:
                 au = abs(u)
                 if au < db:
                     v_cmd = 0.0
+                elif self.proportional_mode:
+                    v_cmd = u
+                    k_on = 1
                 else:
                     b_act = b_lo if au <= b_lo else b_max
                     duty = _clamp(au / b_act, 0.0, 1.0)
