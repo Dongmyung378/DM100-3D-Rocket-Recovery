@@ -133,6 +133,9 @@ public:
                 {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
             );
             tf_hi = std::max(tf_lo + tf_span_min, tf_hi_phys);
+            if (req.rtls_tf_budget_s > 0.5) {
+                tf_hi = std::min(tf_hi, std::max(tf_lo + 0.30, req.rtls_tf_budget_s));
+            }
         } else {
             tf_lo = std::max(
                 1.0, std::max((vz_down - std::abs(req.v_touchdown_m_s)) / a_max_net, 0.80 * t_kin)
