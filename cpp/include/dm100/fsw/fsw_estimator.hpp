@@ -131,11 +131,8 @@ public:
     Vec3 a_dist_world_{0.0, 0.0, 0.0};
     std::optional<gnc::StructuralFilter3DCpp> csi_omega_filter_;
     std::optional<gnc::StructuralFilter3DCpp> csi_dob_torque_filter_;
-    gnc::SosSection roll_csi_sos_{};
-    std::array<double, 2> roll_om_zi_{0.0, 0.0};
-    bool roll_om_init_{false};
-    std::array<double, 2> roll_dob_zi_{0.0, 0.0};
-    bool roll_dob_init_{false};
+    gnc::RollTorsionFilterCpp roll_om_filter_{};
+    gnc::RollTorsionFilterCpp roll_dob_filter_{};
 
     double gps_outage_s_{0.0};
     bool in_gps_blackout_{false};
@@ -316,11 +313,8 @@ public:
                 csi_dob_torque_filter_->enable_mass_scheduled(vehicle.main_propellant_kg, fs_hz);
             }
         }
-        roll_csi_sos_ = gnc::design_butter2_biquad(4.0, 1.0 / std::max(control_dt_s, 1e-4));
-        roll_om_zi_ = {0.0, 0.0};
-        roll_om_init_ = false;
-        roll_dob_zi_ = {0.0, 0.0};
-        roll_dob_init_ = false;
+        roll_om_filter_.init(1.0 / std::max(control_dt_s, 1e-4));
+        roll_dob_filter_.init(1.0 / std::max(control_dt_s, 1e-4));
     }
 
     void init(
@@ -374,8 +368,7 @@ public:
     void reset_torque_bias_on_reconfig(bool upper_attached, bool reset_roll = false) noexcept {
         if (reset_roll) {
             torque_bias_body_nm[2] = 0.0;
-            roll_dob_zi_ = {0.0, 0.0};
-            roll_dob_init_ = false;
+            roll_dob_filter_.reset(0.0);
             if (has_mom_dob_ && has_prev_ang_) {
                 l_hat_body_[2] = prev_ang_.i_vec[2] * prev_ang_.om_b[2];
             }
@@ -442,8 +435,7 @@ public:
         }
         torque_bias_body_nm = {0.0, 0.0, 0.0};
         dob_rcs_valve_nm_ = {0.0, 0.0, 0.0};
-        roll_dob_zi_ = {0.0, 0.0};
-        roll_dob_init_ = false;
+        roll_dob_filter_.reset(0.0);
         has_prev_ang_ = false;
         has_mom_dob_ = false;
         has_sep_time_ = true;
@@ -458,20 +450,6 @@ public:
     }
 
 private:
-    [[nodiscard]] double step_roll_biquad_(
-        double x, std::array<double, 2>& zi, bool& is_init
-    ) const noexcept {
-        const auto& s = roll_csi_sos_;
-        if (!is_init) {
-            zi = {(1.0 - s.b0) * x, (s.b2 - s.a2) * x};
-            is_init = true;
-        }
-        const double y = s.b0 * x + zi[0];
-        zi[0] = s.b1 * x - s.a1 * y + zi[1];
-        zi[1] = s.b2 * x - s.a2 * y;
-        return y;
-    }
-
     [[nodiscard]] double nominal_mass(const abi::TelemetryPacket3DCpp& pkt) const noexcept {
         return vehicle.booster_dry_mass_kg() + std::max(pkt.main_propellant_kg, 0.0) +
                std::max(pkt.rcs_propellant_kg, 0.0) +
@@ -734,8 +712,7 @@ private:
             acc_gust_tau_nm_ = {0.0, 0.0};
             torque_bias_body_nm = {0.0, 0.0, 0.0};
             dob_rcs_valve_nm_ = {0.0, 0.0, 0.0};
-            roll_dob_zi_ = {0.0, 0.0};
-            roll_dob_init_ = false;
+            roll_dob_filter_.reset(0.0);
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, pkt.upper_attached ? 1 : 0);
             }
@@ -933,7 +910,7 @@ private:
             }
         }
         if (matched_dob && vehicle.rcs_proportional_mode) {
-            tau_model[2] = step_roll_biquad_(tau_model[2], roll_dob_zi_, roll_dob_init_);
+            tau_model[2] = roll_dob_filter_.step(tau_model[2], i_vec[2]);
         }
 
         const Vec3 i_mid{
@@ -2042,7 +2019,11 @@ private:
             om_out = last_omega_filt_;
         }
         if (vehicle.rcs_proportional_mode) {
-            om_out[2] = step_roll_biquad_(om_out[2], roll_om_zi_, roll_om_init_);
+            const double izz_r =
+                mass_props(nominal_mass(pkt), pkt.gear_extension, pkt.upper_attached,
+                           pkt.rcs_propellant_kg)
+                    .inertia_diag_kg_m2[2];
+            om_out[2] = roll_om_filter_.step(om_out[2], izz_r);
         }
 
         // Matched DOB
@@ -2161,7 +2142,11 @@ private:
             om_out = last_omega_filt_;
         }
         if (vehicle.rcs_proportional_mode) {
-            om_out[2] = step_roll_biquad_(om_out[2], roll_om_zi_, roll_om_init_);
+            const double izz_r =
+                mass_props(nominal_mass(pkt), pkt.gear_extension, pkt.upper_attached,
+                           pkt.rcs_propellant_kg)
+                    .inertia_diag_kg_m2[2];
+            om_out[2] = roll_om_filter_.step(om_out[2], izz_r);
         }
 
         update_torque_bias_3d(pkt, q, om_out);

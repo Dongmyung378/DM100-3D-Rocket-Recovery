@@ -297,4 +297,74 @@ private:
     double last_out_y_{0.0};
 };
 
+/// Zero-heap mass-scheduled 1st-torsional roll structural filter (9 Hz Butter2 + twin notch).
+class RollTorsionFilterCpp {
+public:
+    RollTorsionFilterCpp() noexcept = default;
+
+    void init(double fs_hz) noexcept {
+        fs_hz_ = std::max(fs_hz, 1.0);
+        has_sos_ = false;
+        initialized_ = false;
+        last_f_tors_hz_ = 0.0;
+        last_out_ = 0.0;
+        zi_.fill({0.0, 0.0});
+    }
+
+    void reset(double value = 0.0) noexcept {
+        last_out_ = value;
+        if (has_sos_) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                zi_[k] = {(1.0 - sos_[k].b0) * value, (sos_[k].b2 - sos_[k].a2) * value};
+            }
+            initialized_ = true;
+        } else {
+            zi_.fill({0.0, 0.0});
+            initialized_ = false;
+        }
+    }
+
+    [[nodiscard]] double step(double x, double izz_kg_m2) noexcept {
+        const double izz = std::max(izz_kg_m2, 8'000.0);
+        const double u = std::clamp((izz - 15'000.0) / 60'000.0, 0.0, 1.0);
+        const double f_tors = std::clamp(22.0 - 6.0 * u, 14.0, 22.0);
+        if (!has_sos_ || std::abs(f_tors - last_f_tors_hz_) > 0.35) {
+            sos_[0] = design_butter2_biquad(9.0, fs_hz_);
+            sos_[1] = design_notch_biquad(std::min(0.46 * fs_hz_, 0.88 * f_tors), 0.015, 0.45, fs_hz_);
+            sos_[2] = design_notch_biquad(std::min(0.46 * fs_hz_, 1.08 * f_tors), 0.015, 0.45, fs_hz_);
+            last_f_tors_hz_ = f_tors;
+            has_sos_ = true;
+            const double val = initialized_ ? last_out_ : x;
+            for (std::size_t k = 0; k < 3; ++k) {
+                zi_[k] = {(1.0 - sos_[k].b0) * val, (sos_[k].b2 - sos_[k].a2) * val};
+            }
+            initialized_ = true;
+        } else if (!initialized_) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                zi_[k] = {(1.0 - sos_[k].b0) * x, (sos_[k].b2 - sos_[k].a2) * x};
+            }
+            initialized_ = true;
+        }
+        double y = x;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto& s = sos_[k];
+            const double out = s.b0 * y + zi_[k][0];
+            zi_[k][0] = s.b1 * y - s.a1 * out + zi_[k][1];
+            zi_[k][1] = s.b2 * y - s.a2 * out;
+            y = out;
+        }
+        last_out_ = y;
+        return y;
+    }
+
+private:
+    std::array<SosSection, 3> sos_{};
+    std::array<std::array<double, 2>, 3> zi_{};
+    double fs_hz_{50.0};
+    double last_f_tors_hz_{0.0};
+    double last_out_{0.0};
+    bool has_sos_{false};
+    bool initialized_{false};
+};
+
 }  // namespace dm100::gnc

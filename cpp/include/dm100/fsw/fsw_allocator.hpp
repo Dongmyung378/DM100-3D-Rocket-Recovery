@@ -649,7 +649,9 @@ public:
             double gy_raw = std::asin(clamp_val(-res_after_fin[1] / t_lev, -1.0, 1.0));
             double gx_raw = std::asin(clamp_val(res_after_fin[0] / t_lev, -1.0, 1.0));
             if (inp.has_thrust_tilt_cmd) {
-                const double rcs_lim = vehicle.eff_rcs_xy_max();
+                const double rcs_lim = vehicle.rcs_proportional_mode
+                                           ? std::min(vehicle.eff_rcs_xy_max(), 48'000.0)
+                                           : vehicle.eff_rcs_xy_max();
                 const double des_gy = inp.thrust_tilt_cmd_body_xy[0];
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
                 const double max_step = deg2rad(inp.vb_gimbal_max_step_deg);
@@ -733,6 +735,38 @@ public:
                                  (inp.sizing_thrust_n <= 1.0 && t_cur > 1.0) ||
                                  (inp.sizing_thrust_n > 1.0 && t_cur < 0.85 * inp.sizing_thrust_n);
             const Vec3 eff_tvc = use_mid ? tvc_tau_mid : tvc_tau;
+            Vec3 tvc_tau_cur = tvc_tau_mid;
+            Vec3 tvc_tau_end = tvc_tau_mid;
+            if (vehicle.rcs_proportional_mode && use_mid) {
+                const double g_cur_mag = std::hypot(g_ref_rcs[0], g_ref_rcs[1]);
+                if (g_cur_mag > 1e-12 && t_cur > 1.0) {
+                    const double sc_c = std::sin(g_cur_mag) / g_cur_mag;
+                    tvc_tau_cur = {
+                        inp.lever_arm_m * t_cur * g_ref_rcs[1] * sc_c,
+                        -inp.lever_arm_m * t_cur * g_ref_rcs[0] * sc_c,
+                        0.0,
+                    };
+                } else {
+                    tvc_tau_cur = {0.0, 0.0, 0.0};
+                }
+                const double a_g_end = 1.0 - std::exp(-dt / g_tau);
+                const double max_g_end = g_rate * dt;
+                const double g_end_y =
+                    g_ref_rcs[0] + clamp_val((gim_y - g_ref_rcs[0]) * a_g_end, -max_g_end, max_g_end);
+                const double g_end_x =
+                    g_ref_rcs[1] + clamp_val((gim_x - g_ref_rcs[1]) * a_g_end, -max_g_end, max_g_end);
+                const double g_end_mag = std::hypot(g_end_y, g_end_x);
+                if (g_end_mag > 1e-12 && t_fut > 1.0) {
+                    const double sc_e = std::sin(g_end_mag) / g_end_mag;
+                    tvc_tau_end = {
+                        inp.lever_arm_m * t_fut * g_end_x * sc_e,
+                        -inp.lever_arm_m * t_fut * g_end_y * sc_e,
+                        0.0,
+                    };
+                } else {
+                    tvc_tau_end = {0.0, 0.0, 0.0};
+                }
+            }
             const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + diff_tau + eff_tvc);
             const double eff_rcs_xy = vehicle.eff_rcs_xy_max();
             double eff_rcs_z =
@@ -776,6 +810,13 @@ public:
                 const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
                 double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
                 double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
+                if (ax_i < 2 && vehicle.rcs_proportional_mode && use_mid) {
+                    // Prevent fast proportional XY RCS from stacking on start/end TVC torque during ignition/spool
+                    const double sup_cur = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + tvc_tau_cur[ax_i];
+                    const double sup_end = fin_tau[ax_i] + diff_tau[ax_i] + tvc_tau_end[ax_i];
+                    lo = std::max({lo, -g_tau_i - bg[ax_i] - sup_cur, -g_tau_i - bg[ax_i] - sup_end});
+                    hi = std::min({hi, g_tau_i - bg[ax_i] - sup_cur, g_tau_i - bg[ax_i] - sup_end});
+                }
                 if (inp.use_v65_allocator && ax_i == 2 && (!has_jam)) {
                     // Prevent roll RCS lag-relief from stacking on top of incoming end-of-step fin torque
                     const double sup_end = fin_tau[2] + diff_tau[2] + eff_tvc[2];

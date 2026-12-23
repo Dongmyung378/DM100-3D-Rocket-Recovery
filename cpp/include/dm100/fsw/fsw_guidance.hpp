@@ -370,9 +370,7 @@ public:
     mutable InnerAttitudeStateCpp inner_state_{};
     gnc::StructuralFilter3DCpp inner_csi_200hz_{};
     bool inner_csi_200hz_ready_{false};
-    gnc::SosSection inner_roll_sos_{};
-    std::array<double, 2> inner_roll_zi_{0.0, 0.0};
-    bool inner_roll_init_{false};
+    gnc::RollTorsionFilterCpp inner_roll_filter_{};
     int inner_loop_ticks_{0};
     mutable bool has_last_diff_thr_7_{false};
     mutable std::array<double, 7> last_diff_thr_7_{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -538,9 +536,7 @@ public:
             );
             inner_csi_200hz_.enable_mass_scheduled(veh.main_propellant_kg, 200.0);
             inner_csi_200hz_ready_ = true;
-            inner_roll_sos_ = gnc::design_butter2_biquad(4.0, 200.0);
-            inner_roll_zi_ = {0.0, 0.0};
-            inner_roll_init_ = false;
+            inner_roll_filter_.init(200.0);
         }
 
         allocator.init(veh);
@@ -692,8 +688,7 @@ public:
                 estimator.reset_for_separation(pkt.pos_enu_m, pkt.vel_enu_m_s, pkt.time_s);
             }
             was_upper_attached_ = false;
-            inner_roll_zi_ = {0.0, 0.0};
-            inner_roll_init_ = false;
+            inner_roll_filter_.reset(0.0);
             if (gnc_v2.use_asds_landing && !asds_mode_selected_) {
                 asds_mode_selected_ = true;
                 if (gnc_v2.asds_auto_select) {
@@ -4000,15 +3995,7 @@ private:
         }
         const double om_corr_z_raw = om_corr[2];
         if (vehicle.rcs_proportional_mode) {
-            const auto& s = inner_roll_sos_;
-            if (!inner_roll_init_) {
-                inner_roll_zi_ = {(1.0 - s.b0) * om_corr[2], (s.b2 - s.a2) * om_corr[2]};
-                inner_roll_init_ = true;
-            }
-            const double y = s.b0 * om_corr[2] + inner_roll_zi_[0];
-            inner_roll_zi_[0] = s.b1 * om_corr[2] - s.a1 * y + inner_roll_zi_[1];
-            inner_roll_zi_[1] = s.b2 * om_corr[2] - s.a2 * y;
-            om_corr[2] = y;
+            om_corr[2] = inner_roll_filter_.step(om_corr[2], inner_state_.i_low[2]);
         }
 
         // Fast incremental rate-damping correction relative to 50 Hz operating rate & base command
@@ -4143,7 +4130,7 @@ private:
                     (inner_state_.ign_om_z_filt - prev_om_z) / std::max(dt_z, 1e-4),
                     -deg2rad(12.0), deg2rad(12.0)
                 );
-                const double ign_az_alpha = vehicle.rcs_proportional_mode ? 0.62 : 0.38;
+                const double ign_az_alpha = 0.38;
                 inner_state_.ign_acc_z_filt += ign_az_alpha * (a_z_raw - inner_state_.ign_acc_z_filt);
                 if (!inner_state_.ign_roll_dom_output) {
                     inner_state_.ign_om_z_ref = inner_state_.ign_om_z_filt;
@@ -4169,14 +4156,14 @@ private:
         double lead_k = 1.10;
         double tau_lim_deg = 3.60;
         if (gnc_v2.use_v82_zerohover_glide) {
-            lead_k = vehicle.rcs_proportional_mode ? 1.15 : 0.65;
+            lead_k = 0.65;
             tau_lim_deg = 3.40;
             if (inner_state_.sizing_thrust_n > 1.0) {
                 const double az_f = inner_state_.ign_acc_z_filt;
-                const double db_az = deg2rad(vehicle.rcs_proportional_mode ? 0.45 : 0.85);
+                const double db_az = deg2rad(0.85);
                 if (std::abs(az_f) > db_az) {
                     const double az_exc = (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
-                    const double k_ign_az = vehicle.rcs_proportional_mode ? 1.05 : 0.70;
+                    const double k_ign_az = 0.70;
                     a_des = clamp_val(-k_ign_az * az_exc, -deg2rad(2.60), deg2rad(2.60));
                 }
             }
