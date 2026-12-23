@@ -435,9 +435,6 @@ public:
     // v6.5.0 Smooth Ascent, Boostback, Entry, Glide & Terminal Hoverslam state (zero heap)
     bool has_asc_pitch_filt_{false};
     Vec2 asc_pitch_filt_xy_{0.0, 0.0};
-    bool has_prev_asc_q_des_{false};
-    Vec4 prev_asc_q_des_{1.0, 0.0, 0.0, 0.0};
-    Vec2 asc_om_ff_filt_xy_{0.0, 0.0};
     Vec2 asc_a_lat_lpf_xy_{0.0, 0.0};
     Vec2 asc_tb_lpf_xy_{0.0, 0.0};
     double w_qa_lr_filt_{0.0};
@@ -4982,17 +4979,17 @@ private:
                 (vz_fb + std::sqrt(std::max(0.0, vz_fb * vz_fb + 2.0 * kG0 * z_fb))) / kG0;
             const double abs_iip_cr = std::abs(p_cr_b + v_in_cr * t_imp_fb);
             if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
-                q_pa > (asds_mode_active_ ? 12'000.0 : 25'500.0)) {
+                q_pa > (asds_mode_active_ ? 14'000.0 : 25'500.0)) {
                 const double w_maxq_tight =
-                    smoothstep((q_pa - (asds_mode_active_ ? 12'000.0 : 25'500.0)) /
+                    smoothstep((q_pa - (asds_mode_active_ ? 14'000.0 : 25'500.0)) /
                                (asds_mode_active_ ? 4'000.0 : 3'000.0)) *
                     (1.0 - smoothstep(
-                               (abs_iip_cr - (asds_mode_active_ ? 7'000.0 : 1'400.0)) /
+                               (abs_iip_cr - (asds_mode_active_ ? 6'000.0 : 1'400.0)) /
                                (asds_mode_active_ ? 3'000.0 : 800.0)
                            ));
                 if (w_maxq_tight > 1e-6) {
                     const double maxq_cap =
-                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
+                        asds_mode_active_ ? (2.50 - 1.25 * w_maxq_tight)
                                           : (1.40 - 0.25 * w_maxq_tight);
                     ang_budget = std::min(ang_budget, maxq_cap);
                 }
@@ -5113,6 +5110,28 @@ private:
             }
             double flow_x_eff = flow_x;
             double flow_y_eff = flow_y;
+            if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
+                t_asc >= t_kick_end && q_pa > 4'000.0 && est.vel_enu_m_s[2] > 80.0 &&
+                est.pos_enu_m[2] < 18'000.0 && forecast_wind != nullptr) {
+                // Pure exogenous forecast-wind shear lead (zero closed-loop feedback; cancels
+                // Type-1 phase lag ahead of known jetstream shear without moving closed-loop poles).
+                const double w_sh_q =
+                    smoothstep((q_pa - 4'000.0) / 3'000.0) *
+                    (1.0 - smoothstep((est.pos_enu_m[2] - 14'500.0) / 3'500.0));
+                if (w_sh_q > 1e-6) {
+                    const double z_lead = est.pos_enu_m[2] + est.vel_enu_m_s[2] * 1.60;
+                    const Vec3 w_now_fc = forecast_wind->at(est.pos_enu_m[2], est.time_s);
+                    const Vec3 w_fwd_fc = forecast_wind->at(z_lead, est.time_s);
+                    const double dw_x = w_fwd_fc[0] - w_now_fc[0];
+                    const double dw_y = w_fwd_fc[1] - w_now_fc[1];
+                    const double dw_dr = has_custom_az ? (dw_x * u_dr_x + dw_y * u_dr_y) : dw_x;
+                    const double dw_cr = has_custom_az ? (dw_x * u_cr_x + dw_y * u_cr_y) : dw_y;
+                    const double vz_ref = std::max(v_air[2], 80.0);
+                    const double sh_cap = deg2rad(1.50);
+                    flow_x_eff += clamp_val(-w_sh_q * (dw_dr / vz_ref), -sh_cap, sh_cap);
+                    flow_y_eff += clamp_val(-w_sh_q * (dw_cr / vz_ref), -sh_cap, sh_cap);
+                }
+            }
             const double lr_q_min =
                 vehicle.rcs_proportional_mode
                     ? (asds_mode_active_ ? 6'500.0 : 3'800.0)
@@ -5511,42 +5530,6 @@ private:
         if (vehicle.rcs_proportional_mode) {
             opts.has_roll_accel_limit = true;
             opts.roll_accel_limit_deg_s2 = 1.8;
-            // Pure reference pitch-rate feedforward (zero closed-loop pole change; eliminates
-            // 85% of Type-1 steady-state ramp lag e_ss = theta_dot / kp during high-q wind shear).
-            if (!est.on_pad) {
-                if (!has_prev_asc_q_des_) {
-                    prev_asc_q_des_ = q_des;
-                    asc_om_ff_filt_xy_ = {0.0, 0.0};
-                    has_prev_asc_q_des_ = true;
-                } else {
-                    Vec4 dq_ff = coords::quat_multiply_wxyz(
-                        coords::quat_conjugate_wxyz(prev_asc_q_des_), q_des
-                    );
-                    if (dq_ff[0] < 0.0) {
-                        dq_ff = {-dq_ff[0], -dq_ff[1], -dq_ff[2], -dq_ff[3]};
-                    }
-                    prev_asc_q_des_ = q_des;
-                    const double inv_dt_ff = 1.0 / std::max(s.control_dt_s, 1e-4);
-                    const Vec3 om_des_raw{2.0 * dq_ff[1] * inv_dt_ff, 2.0 * dq_ff[2] * inv_dt_ff, 0.0};
-                    const Mat3 r_des_ff = coords::quat_to_rotmat(q_des);
-                    const Vec3 om_ff_b = m3_tmul_v3(r_wb, m3_mul_v3(r_des_ff, om_des_raw));
-                    const double a_ff = 1.0 - std::exp(-s.control_dt_s / 0.25);
-                    asc_om_ff_filt_xy_[0] += a_ff * (om_ff_b[0] - asc_om_ff_filt_xy_[0]);
-                    asc_om_ff_filt_xy_[1] += a_ff * (om_ff_b[1] - asc_om_ff_filt_xy_[1]);
-                    const double w_ff_q =
-                        std::max(smoothstep((q_pa - 3'000.0) / 3'000.0), v90_fts_loq_slew_w) *
-                        (cutoff_pending ? 0.0 : 1.0);
-                    double fx = 0.85 * w_ff_q * asc_om_ff_filt_xy_[0];
-                    double fy = 0.85 * w_ff_q * asc_om_ff_filt_xy_[1];
-                    const double fn = std::hypot(fx, fy);
-                    const double f_cap = deg2rad(3.2);
-                    if (fn > f_cap && fn > 1e-12) {
-                        fx *= f_cap / fn;
-                        fy *= f_cap / fn;
-                    }
-                    opts.target_omega_body_rad_s = {fx, fy, 0.0};
-                }
-            }
         }
         opts.allow_fin = false;
         opts.use_xy_torque_bias = gnc_v2.use_structural_filter && (!est.on_pad);
