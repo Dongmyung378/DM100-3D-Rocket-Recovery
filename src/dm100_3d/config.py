@@ -527,14 +527,14 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4.2 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.3 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles orthogonal coupled physics redesign (Wave V90-36) strictly within 100 t:
+        First-principles orthogonal coupled physics redesign (Wave V90-37) strictly within 100 t:
           - Full-inertia 3.40 m Al-Li 2195 hull (`body_radius_m = 1.70`, `L = 24.0 m`) preserving
             100% of W12 roll inertia (`I_zz = 19,790 kg*m^2`), mass budget (`S1_dry = 6,650 kg`,
             `main_prop = 67,140 kg`, `rcs = 140 kg`, `S2 = 26,070 kg` -> `100,000.0 kg` exact),
-            and proven ascent/entry/glide/landing burn trajectory timing (`T = 1,550 kN`,
-            `Isp_SL = 332.0 s`, `min_throttle = 0.36`, `sep_reserve = 12,000 kg`)
+            and proven ascent/entry/glide trajectory timing (`T = 1,550 kN`, `Isp_SL = 332.0 s`,
+            `sep_reserve = 12,000 kg`)
           - Supercritical Re~4e6 smooth hull + flush-stowed leg fairings + lifting fuselage chines:
               * `axial_cd_ascent = 0.34` (`CdA_asc = 3.09 m^2`, exact Max-Q & FTS timing)
               * `axial_cd_descent = 1.42` (`CdA_desc = 12.89 m^2`, full 68-75 s aero-glide drag)
@@ -543,10 +543,11 @@ class DM100VehicleConfig:
               * `pressure_center_descent_m = 9.0`
           - Matched fast grid fins (`1.14 m^2/fin`, `4.56 m^2` total, `mean_mass_radius = 1.70`,
             `radial_center = 2.26`, `130 deg/s`, `tau = 0.025 s`, `-6.7%` fin-jam roll torque)
-          - Fast FFSC engine valves (`nominal_engine_tau_s = 0.025 s`) + electric TVC
-            (`10.0 deg`, `95 deg/s`, `tau = 0.025 s`) + Stage-2 vac nozzle (`384.0 s`)
-          - Optimal underdamped RTLS oleo-pneumatic gear (`half_span = 4.25 m`, `165 kN/m`,
-            `30 kN*s/m`, `zeta = 0.77`, fastest 5 s settle with zero overdamped creep)
+          - Deep-throttle fast FFSC engines (`min_engine_throttle = 0.32`, `TWR_min = 0.79`
+            eliminating terminal hover & shortening RTLS landing burn, `tau = 0.025 s`) + electric
+            TVC (`10.0 deg`, `95 deg/s`, `tau = 0.025 s`) + Stage-2 vac nozzle (`384.0 s`)
+          - Optimally damped RTLS oleo-pneumatic gear (`half_span = 4.25 m`, `160 kN/m`,
+            `34 kN*s/m`, `zeta = 0.88`, zero rebound & zero post-contact rock at 18 m/s gust)
         """
         base = cls.dm100_r_v82(**upper_overrides)
         return replace(
@@ -576,11 +577,12 @@ class DM100VehicleConfig:
             landing_gear=replace(
                 base.landing_gear,
                 half_span_m=4.25,
-                per_leg_stiffness_n_m=165_000.0,
-                per_leg_damping_n_s_m=30_000.0,
+                per_leg_stiffness_n_m=160_000.0,
+                per_leg_damping_n_s_m=34_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
+                min_engine_throttle=0.32,
                 nominal_engine_tau_s=0.025,
                 gimbal_limit_deg=10.0,
                 gimbal_rate_deg_s=95.0,
@@ -601,9 +603,9 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4.2 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.3 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles Block 4.2 hardware (Wave V90-36) with optimal underdamped SS4 ocean-deck
+        First-principles Block 4.3 hardware (Wave V90-37) with optimal underdamped SS4 ocean-deck
         oleo-pneumatic N2 struts (`half_span_m = 4.05`, `125 kN/m`, `27 kN*s/m`, `zeta = 0.75`).
         """
         base = cls.dm100_r_asds_v82(**upper_overrides)
@@ -639,6 +641,7 @@ class DM100VehicleConfig:
             ),
             propulsion=replace(
                 base.propulsion,
+                min_engine_throttle=0.32,
                 nominal_engine_tau_s=0.025,
                 gimbal_limit_deg=10.0,
                 gimbal_rate_deg_s=95.0,
