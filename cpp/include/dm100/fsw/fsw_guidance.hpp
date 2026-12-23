@@ -954,6 +954,13 @@ public:
                     tilt_td_deg = rad2deg(
                         2.0 * std::atan2(std::hypot(dq_td[1], dq_td[2]), std::abs(dq_td[0]))
                     );
+                } else if (vehicle.rcs_proportional_mode) {
+                    Vec4 dq_td = coords::quat_conjugate_wxyz(est.quat_wxyz);
+                    if (dq_td[0] < 0.0) {
+                        dq_td = {-dq_td[0], -dq_td[1], -dq_td[2], -dq_td[3]};
+                    }
+                    err_att_x = 2.0 * dq_td[1];
+                    err_att_y = 2.0 * dq_td[2];
                 }
                 const double om_xy_deg_s = rad2deg(std::hypot(om_rel_x, om_rel_y));
                 const double w_guard = std::max({
@@ -962,7 +969,10 @@ public:
                     smoothstep((tilt_td_deg - 3.30) / 0.70),
                 });
                 const double k_td_damp = (850'000.0 + 1'350'000.0 * w_guard) * fade_end;
-                const double k_td_att = asds_mode_active_ ? (550'000.0 * fade_end) : 0.0;
+                const double k_td_att =
+                    asds_mode_active_
+                        ? (550'000.0 * fade_end)
+                        : (vehicle.rcs_proportional_mode ? (450'000.0 * fade_end) : 0.0);
                 const double td_cap_xy =
                     vehicle.use_v50_full_thermo_tvc
                         ? std::min(38'000.0, vehicle.rcs_torque_limit_nm)
@@ -5045,22 +5055,31 @@ private:
                 asc_a_lat_lpf_xy_[1] += a_lp * (a_lat_cr_raw - asc_a_lat_lpf_xy_[1]);
                 const double w_lr_jet =
                     smoothstep((q_pa - 4'000.0) / 2'500.0) *
-                    smoothstep((est.pos_enu_m[2] - 4'200.0) / 1'800.0) *
+                    (vehicle.rcs_proportional_mode
+                         ? smoothstep((est.pos_enu_m[2] - 3'200.0) / 1'400.0)
+                         : smoothstep((est.pos_enu_m[2] - 4'200.0) / 1'800.0)) *
                     (1.0 - smoothstep((est.pos_enu_m[2] - 19'000.0) / 3'000.0));
                 if (w_lr_jet > 1e-6) {
                     const double s_ref_a = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
                     const double a_per_rad =
                         std::max(3.0, q_pa * s_ref_a * vehicle.slender_lift_slope / std::max(mass, 1.0));
+                    const double db_alr = vehicle.rcs_proportional_mode ? 0.08 : 0.15;
+                    const double k_alr = vehicle.rcs_proportional_mode ? 0.85 : 0.65;
+                    const double cap_alr = deg2rad(vehicle.rcs_proportional_mode ? 3.8 : 3.0);
                     auto deadband_trim = [&](double a_val) noexcept -> double {
-                        const double mag = std::max(0.0, std::abs(a_val) - 0.15);
+                        const double mag = std::max(0.0, std::abs(a_val) - db_alr);
                         const double sgn = (a_val >= 0.0) ? 1.0 : -1.0;
                         return clamp_val(
-                            -sgn * (0.65 * mag / a_per_rad) * w_lr_jet, -deg2rad(3.0), deg2rad(3.0)
+                            -sgn * (k_alr * mag / a_per_rad) * w_lr_jet, -cap_alr, cap_alr
                         );
                     };
                     flow_x_eff += deadband_trim(asc_a_lat_lpf_xy_[0]);
                     flow_y_eff += deadband_trim(asc_a_lat_lpf_xy_[1]);
                 }
+            }
+            if (vehicle.rcs_proportional_mode && q_pa >= 9'800.0) {
+                const double hiq_ang_cap = (w_fts_cl_b > 0.25) ? 3.80 : 3.35;
+                ang_budget = std::min(ang_budget, hiq_ang_cap);
             }
             const double qa_boost = 0.25 + 0.08 * w_fts_emg_b;
             const double qa_knee = 4'000.0 + 2'600.0 * w_fts_emg_b;
@@ -5190,15 +5209,10 @@ private:
                         v3_dot(b_ax_z, v_air) / std::max(speed, 1e-6), -1.0, 1.0);
                     const double qa_est_kpa_deg = (q_pa * 1e-3) * rad2deg(std::acos(cos_a_est));
                     const double w_qa_lr_raw =
-                        vehicle.rcs_proportional_mode
-                            ? (smoothstep((q_pa - 21'500.0) / 3'000.0) *
-                               std::max(
-                                   smoothstep((qa_est_kpa_deg - 65.0) / 25.0),
-                                   smoothstep((tb_xy_asc - 20'000.0) / 10'000.0)))
-                            : (smoothstep((q_pa - 27'500.0) / 2'000.0) *
-                               std::max(
-                                   smoothstep((qa_est_kpa_deg - 95.0) / 25.0),
-                                   smoothstep((tb_xy_asc - 30'000.0) / 12'000.0)));
+                        smoothstep((q_pa - 27'500.0) / 2'000.0) *
+                        std::max(
+                            smoothstep((qa_est_kpa_deg - 95.0) / 25.0),
+                            smoothstep((tb_xy_asc - 30'000.0) / 12'000.0));
                     double w_qa_use = w_qa_lr_raw;
                     double w_mach_bucket = 0.0;
                     if (gnc_v2.use_v65_smooth_gnc) {
@@ -5213,9 +5227,7 @@ private:
                             (1.0 - smoothstep((mach_asc - 1.24) / 0.16)) *
                             smoothstep((q_pa - 14'000.0) / 6'000.0);
                     }
-                    q_frac_asc = vehicle.rcs_proportional_mode
-                                     ? (0.81 - 0.17 * w_qa_use - 0.10 * w_mach_bucket)
-                                     : (0.84 - 0.14 * w_qa_use - 0.09 * w_mach_bucket);
+                    q_frac_asc = 0.84 - 0.14 * w_qa_use - 0.09 * w_mach_bucket;
                 }
                 const double rob_q = q_frac_asc * vehicle.safety_max_q_pa / 1.10;
                 const double cap = std::sqrt(2.0 * rob_q / std::max(rho, 1e-9));
