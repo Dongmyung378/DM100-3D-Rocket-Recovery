@@ -4193,7 +4193,7 @@ private:
         double tau_lim_deg = 3.60;
         if (gnc_v2.use_v82_zerohover_glide) {
             const double w_hiq_ign =
-                vehicle.rcs_proportional_mode
+                (vehicle.rcs_proportional_mode && asds_mode_active_)
                     ? smoothstep((inner_state_.ign_q_pa - 9'400.0) / 500.0)
                     : 0.0;
             lead_k = 0.65 + 0.40 * w_hiq_ign;
@@ -4979,21 +4979,15 @@ private:
                 q_pa > 25'500.0) {
                 const double w_maxq_tight =
                     smoothstep((q_pa - 25'500.0) / 3'000.0) *
-                    (1.0 - smoothstep((abs_iip_cr - 1'400.0) / 800.0));
+                    (1.0 - smoothstep(
+                               (abs_iip_cr - (asds_mode_active_ ? 7'000.0 : 1'400.0)) /
+                               (asds_mode_active_ ? 3'000.0 : 800.0)
+                           ));
                 if (w_maxq_tight > 1e-6) {
                     const double maxq_cap =
-                        asds_mode_active_ ? (2.50 - 0.55 * w_maxq_tight)
+                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
                                           : (1.40 - 0.25 * w_maxq_tight);
                     ang_budget = std::min(ang_budget, maxq_cap);
-                }
-                if ((!asds_mode_active_) && q_pa > 26'500.0 && est.pos_enu_m[2] > 8'000.0) {
-                    const double w_hiq_wjet =
-                        smoothstep((q_pa - 26'500.0) / 1'500.0) *
-                        smoothstep((est.pos_enu_m[2] - 8'000.0) / 900.0) *
-                        (1.0 - smoothstep((abs_iip_cr - 2'200.0) / 800.0));
-                    if (w_hiq_wjet > 1e-6) {
-                        ang_budget = std::min(ang_budget, 1.40 - 0.85 * w_hiq_wjet);
-                    }
                 }
             }
             const bool is_polar_fts =
