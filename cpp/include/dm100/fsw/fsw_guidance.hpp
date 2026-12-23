@@ -370,6 +370,9 @@ public:
     mutable InnerAttitudeStateCpp inner_state_{};
     gnc::StructuralFilter3DCpp inner_csi_200hz_{};
     bool inner_csi_200hz_ready_{false};
+    gnc::SosSection inner_roll_sos_{};
+    std::array<double, 2> inner_roll_zi_{0.0, 0.0};
+    bool inner_roll_init_{false};
     int inner_loop_ticks_{0};
     mutable bool has_last_diff_thr_7_{false};
     mutable std::array<double, 7> last_diff_thr_7_{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -535,6 +538,9 @@ public:
             );
             inner_csi_200hz_.enable_mass_scheduled(veh.main_propellant_kg, 200.0);
             inner_csi_200hz_ready_ = true;
+            inner_roll_sos_ = gnc::design_butter2_biquad(4.0, 200.0);
+            inner_roll_zi_ = {0.0, 0.0};
+            inner_roll_init_ = false;
         }
 
         allocator.init(veh);
@@ -686,6 +692,8 @@ public:
                 estimator.reset_for_separation(pkt.pos_enu_m, pkt.vel_enu_m_s, pkt.time_s);
             }
             was_upper_attached_ = false;
+            inner_roll_zi_ = {0.0, 0.0};
+            inner_roll_init_ = false;
             if (gnc_v2.use_asds_landing && !asds_mode_selected_) {
                 asds_mode_selected_ = true;
                 if (gnc_v2.asds_auto_select) {
@@ -3990,6 +3998,18 @@ private:
                 om_corr, inner_state_.upper_attached ? 1 : 0, inner_state_.main_prop_kg
             );
         }
+        const double om_corr_z_raw = om_corr[2];
+        if (vehicle.rcs_proportional_mode) {
+            const auto& s = inner_roll_sos_;
+            if (!inner_roll_init_) {
+                inner_roll_zi_ = {(1.0 - s.b0) * om_corr[2], (s.b2 - s.a2) * om_corr[2]};
+                inner_roll_init_ = true;
+            }
+            const double y = s.b0 * om_corr[2] + inner_roll_zi_[0];
+            inner_roll_zi_[0] = s.b1 * om_corr[2] - s.a1 * y + inner_roll_zi_[1];
+            inner_roll_zi_[1] = s.b2 * om_corr[2] - s.a2 * y;
+            om_corr[2] = y;
+        }
 
         // Fast incremental rate-damping correction relative to 50 Hz operating rate & base command
         // (strictly non-accumulating across 200 Hz sub-ticks; bounded against unvoted raw IMU spikes)
@@ -4100,12 +4120,12 @@ private:
             constexpr double kN22A1 = -1.2258956893;
             constexpr double kN22A2 = 0.5828158109;
             if (!inner_state_.ign_om_z_init) {
-                inner_state_.ign_n22_z2 = (kN22B2 - kN22A2) * om_corr[2];
+                inner_state_.ign_n22_z2 = (kN22B2 - kN22A2) * om_corr_z_raw;
                 inner_state_.ign_n22_z1 =
-                    (kN22B1 - kN22A1) * om_corr[2] + inner_state_.ign_n22_z2;
-                inner_state_.ign_om_z_filt = om_corr[2];
-                inner_state_.ign_om_z_slow = om_corr[2];
-                inner_state_.ign_om_z_ref = om_corr[2];
+                    (kN22B1 - kN22A1) * om_corr_z_raw + inner_state_.ign_n22_z2;
+                inner_state_.ign_om_z_filt = om_corr_z_raw;
+                inner_state_.ign_om_z_slow = om_corr_z_raw;
+                inner_state_.ign_om_z_ref = om_corr_z_raw;
                 inner_state_.ign_acc_z_filt = 0.0;
                 inner_state_.ign_dt_gap_s = 0.0;
                 inner_state_.ign_om_z_init = true;
@@ -4113,10 +4133,10 @@ private:
                 const double dt_z = dt_inner_s + inner_state_.ign_dt_gap_s;
                 inner_state_.ign_dt_gap_s = 0.0;
                 const double prev_om_z = inner_state_.ign_om_z_filt;
-                const double om_z_n22 = kN22B0 * om_corr[2] + inner_state_.ign_n22_z1;
+                const double om_z_n22 = kN22B0 * om_corr_z_raw + inner_state_.ign_n22_z1;
                 inner_state_.ign_n22_z1 =
-                    kN22B1 * om_corr[2] - kN22A1 * om_z_n22 + inner_state_.ign_n22_z2;
-                inner_state_.ign_n22_z2 = kN22B2 * om_corr[2] - kN22A2 * om_z_n22;
+                    kN22B1 * om_corr_z_raw - kN22A1 * om_z_n22 + inner_state_.ign_n22_z2;
+                inner_state_.ign_n22_z2 = kN22B2 * om_corr_z_raw - kN22A2 * om_z_n22;
                 inner_state_.ign_om_z_filt += 0.55 * (om_z_n22 - inner_state_.ign_om_z_filt);
                 inner_state_.ign_om_z_slow += 0.25 * (inner_state_.ign_om_z_filt - inner_state_.ign_om_z_slow);
                 const double a_z_raw = clamp_val(
