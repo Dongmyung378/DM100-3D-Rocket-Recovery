@@ -73,6 +73,10 @@ def _resolve_vehicle(preset: str) -> DM100VehicleConfig:
         return DM100VehicleConfig.dm100_r_v82()
     if preset == "dm100_r_asds_v82":
         return DM100VehicleConfig.dm100_r_asds_v82()
+    if preset == "dm100_r_v90":
+        return DM100VehicleConfig.dm100_r_v90()
+    if preset == "dm100_r_asds_v90":
+        return DM100VehicleConfig.dm100_r_asds_v90()
     raise ValueError(f"Unknown vehicle preset: {preset!r}")
 
 
@@ -364,7 +368,7 @@ def _run_one(
             gnc_v2 = _resolve_gnc_v2(gnc_preset)
         # v5.1.0 / v8.2 DM100-R natural ballistic ASDS station (288 km RTLS-cfg / 315 km ASDS-cfg)
         if (
-            vehicle_preset in ("dm100_r", "dm100_r_v82")
+            vehicle_preset in ("dm100_r", "dm100_r_v82", "dm100_r_v90")
             and (phys_v2.asds_enabled or gnc_v2.use_asds_landing)
             and abs(float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0) <= 30_000.0
         ):
@@ -372,7 +376,7 @@ def _run_one(
             phys_v2 = replace(phys_v2, asds_anchor_xy_m=new_anchor)
             gnc_v2 = replace(gnc_v2, asds_anchor_xy_m=new_anchor)
         elif (
-            vehicle_preset == "dm100_r_asds_v82"
+            vehicle_preset in ("dm100_r_asds_v82", "dm100_r_asds_v90")
             and (phys_v2.asds_enabled or gnc_v2.use_asds_landing)
             and abs(float(phys_v2.asds_anchor_xy_m[0]) - 358_000.0) <= 30_000.0
         ):
@@ -658,6 +662,8 @@ def main() -> None:
             "dm100_r_asds_v70",
             "dm100_r_v82",
             "dm100_r_asds_v82",
+            "dm100_r_v90",
+            "dm100_r_asds_v90",
         ],
         help="Vehicle preset: legacy, block2, chopstick_block2, dm100_r, dm100_r_asds, dm100_r_v53",
     )

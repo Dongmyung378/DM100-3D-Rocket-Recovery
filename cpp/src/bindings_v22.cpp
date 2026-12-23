@@ -171,6 +171,10 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.gimbal_tau_s = nb::cast<double>(eng.attr("gimbal_tau_s"));
     v.rcs_torque_limit_nm = nb::cast<double>(eng.attr("rcs_torque_limit_nm"));
     v.rcs_roll_torque_limit_nm = nb::cast<double>(eng.attr("rcs_roll_torque_limit_nm"));
+    v.rcs_xy_high_bank_nm = nb::cast<double>(eng.attr("rcs_xy_high_bank_nm"));
+    v.rcs_xy_low_bank_nm = nb::cast<double>(eng.attr("rcs_xy_low_bank_nm"));
+    v.rcs_roll_low_bank_nm = nb::cast<double>(eng.attr("rcs_roll_low_bank_nm"));
+    v.rcs_valve_tau_s = nb::cast<double>(eng.attr("rcs_valve_tau_s"));
     v.rcs_isp_s = nb::cast<double>(eng.attr("rcs_isp_s"));
 
     nb::object aero = v_obj.attr("aerodynamics");

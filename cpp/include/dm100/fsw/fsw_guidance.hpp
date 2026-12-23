@@ -3615,7 +3615,8 @@ private:
             }
             alloc_in.has_vb_gimbal_model = true;
             alloc_in.vb_gimbal_model_rad = g_pred;
-            alloc_in.vb_rcs_valve_tau_s = vehicle.use_v50_full_thermo_tvc ? 0.025 : 0.0;
+            alloc_in.vb_rcs_valve_tau_s =
+                vehicle.use_v50_full_thermo_tvc ? vehicle.eff_rcs_valve_tau() : 0.0;
         }
 
         bool has_h_fin_start = false;
@@ -3808,9 +3809,7 @@ private:
             inner_state_.main_prop_kg = est.main_propellant_kg;
             inner_state_.lever_arm_m = cg - vehicle.nozzle_station_m;
             inner_state_.sizing_thrust_n = sizing_t;
-            inner_state_.eff_rcs_xy = vehicle.use_v50_full_thermo_tvc
-                                          ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
-                                          : vehicle.rcs_torque_limit_nm;
+            inner_state_.eff_rcs_xy = vehicle.eff_rcs_xy_max();
             inner_state_.eff_rcs_z = vehicle.use_v50_full_thermo_tvc
                                          ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
                                          : vehicle.rcs_roll_torque_limit_nm;
@@ -3852,7 +3851,7 @@ private:
                 out.rcs_torque_body_nm[i] = clamp_val(out.rcs_torque_body_nm[i], -lim, lim);
             }
         }
-        const double vac_roll_cap_i = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+        const double vac_roll_cap_i = vehicle.eff_rcs_roll_low() - 20.0;
         const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
         const double vac_q_lim_i = gnc_v2.use_v70_ground_vortex_ff ? 350.0 : 250.0;
         const bool apply_vac_roll_cap =
@@ -7574,10 +7573,7 @@ private:
                     vb_dir_xy[1] *= vb_cap_rad / vb_nrm;
                 }
 
-                const double eff_rcs_xy_vb =
-                    vehicle.use_v50_full_thermo_tvc
-                        ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
-                        : vehicle.rcs_torque_limit_nm;
+                const double eff_rcs_xy_vb = vehicle.eff_rcs_xy_max();
                 const double ax_lim_rcs = 0.90 * eff_rcs_xy_vb / std::max(lever * mass, 1.0);
                 double closing = 0.0;
                 if (gnc_v2.use_structural_filter) {
@@ -8481,10 +8477,11 @@ private:
                     smoothstep((r_rel_vb_lat - 1.40) / 0.45)
                 ) *
                 (1.0 - w_tl_rcs_free);
+            const double rcs_xy_base = vehicle.eff_rcs_xy_max();
             const double rcs_xy_cap_v82 =
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                    ? (55'000.0 + 38'000.0 * w_rcs_v82 * (1.0 - smoothstep((h_vref - 3.2) / 1.8)))
-                    : 55'000.0;
+                    ? (rcs_xy_base + 38'000.0 * w_rcs_v82 * (1.0 - smoothstep((h_vref - 3.2) / 1.8)))
+                    : rcs_xy_base;
             const double eff_rcs_xy_lat =
                 vehicle.use_v50_full_thermo_tvc
                     ? std::min(vehicle.rcs_torque_limit_nm, rcs_xy_cap_v82)
@@ -9039,7 +9036,7 @@ private:
             }
             if (asds_mode_active_) {
                 if ((!is_abort) && (!any_eo_lb)) {
-                    opts.gimbal_soft_limit_rad = deg2rad(5.22);
+                    opts.gimbal_soft_limit_rad = deg2rad(0.87 * vehicle.gimbal_limit_deg);
                 }
                 const double roll_abs_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
                 opts.has_roll_accel_limit = true;
@@ -9051,6 +9048,8 @@ private:
                     (landing_single_engine && (!vertical_body) && (h_vref <= 1'200.0))
                         ? (1.15 + 0.35 * s_roll_lb)
                         : (1.65 + 0.75 * s_roll_lb);
+            } else if ((!is_abort) && (!any_eo_lb) && vehicle.gimbal_limit_deg > 7.0) {
+                opts.gimbal_soft_limit_rad = deg2rad(0.86 * vehicle.gimbal_limit_deg);
             }
         }
         if (gnc_v2.use_chopstick_catch) {

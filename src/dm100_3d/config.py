@@ -85,6 +85,10 @@ class PropulsionConfig:
     rcs_isp_s: float = 260.0
     rcs_torque_limit_nm: float = 100_000.0
     rcs_roll_torque_limit_nm: float = 18_000.0
+    rcs_xy_high_bank_nm: float = 0.0
+    rcs_xy_low_bank_nm: float = 12_000.0
+    rcs_roll_low_bank_nm: float = 0.0
+    rcs_valve_tau_s: float = 0.025
 
     def throttle_bounds(self, active_engines: int) -> tuple[float, float]:
         if active_engines <= 0:
@@ -517,6 +521,84 @@ class DM100VehicleConfig:
                 installed_area_m2=4.80,
                 per_fin_area_m2=1.20,
                 deflection_limit_deg=30.0,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R Block 3 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+
+        Hardware redesign within strict 100-ton launch mass for M90 100% certification:
+          - Thrust 1,420 kN (TWR 1.45), deep min throttle 0.22, engine tau 0.025 s
+          - TVC gimbal 9.5 deg, 90 deg/s, tau 0.035 s
+          - RCS XY dual-bank 20k/45k Nm, roll low-bank 750 Nm (max 7.5k Nm), valve tau 0.015 s
+          - Grid fins 120 deg/s, tau 0.025 s (mass-neutral vs v8.2)
+          - Landing gear half-span 4.5 m, stroke 1.05 m (mass-neutral vs v8.2)
+        """
+        base = cls.dm100_r_v82(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v90",
+            propulsion=replace(
+                base.propulsion,
+                sea_level_thrust_n=1_420_000.0,
+                nozzle_exit_area_m2=1.2929,
+                min_engine_throttle=0.22,
+                nominal_engine_tau_s=0.025,
+                gimbal_limit_deg=9.5,
+                gimbal_rate_deg_s=90.0,
+                gimbal_tau_s=0.035,
+                rcs_torque_limit_nm=100_000.0,
+                rcs_roll_torque_limit_nm=7_500.0,
+                rcs_xy_high_bank_nm=45_000.0,
+                rcs_xy_low_bank_nm=20_000.0,
+                rcs_roll_low_bank_nm=750.0,
+                rcs_valve_tau_s=0.015,
+            ),
+            fins=replace(
+                base.fins,
+                deflection_rate_deg_s=120.0,
+                actuator_time_constant_s=0.025,
+            ),
+            landing_gear=replace(
+                base.landing_gear,
+                half_span_m=4.5,
+                max_leg_stroke_m=1.05,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R Block 3 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW)."""
+        base = cls.dm100_r_asds_v82(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v90",
+            propulsion=replace(
+                base.propulsion,
+                sea_level_thrust_n=1_420_000.0,
+                nozzle_exit_area_m2=1.2929,
+                min_engine_throttle=0.22,
+                nominal_engine_tau_s=0.025,
+                gimbal_limit_deg=9.5,
+                gimbal_rate_deg_s=90.0,
+                gimbal_tau_s=0.035,
+                rcs_torque_limit_nm=100_000.0,
+                rcs_roll_torque_limit_nm=7_500.0,
+                rcs_xy_high_bank_nm=45_000.0,
+                rcs_xy_low_bank_nm=20_000.0,
+                rcs_roll_low_bank_nm=750.0,
+                rcs_valve_tau_s=0.015,
+            ),
+            fins=replace(
+                base.fins,
+                deflection_rate_deg_s=120.0,
+                actuator_time_constant_s=0.025,
+            ),
+            landing_gear=replace(
+                base.landing_gear,
+                half_span_m=4.5,
+                max_leg_stroke_m=1.05,
             ),
         )
 

@@ -7,6 +7,7 @@
 ///   - TelemetryPacket3DCpp carries strictly sensor-observable, delayed, noisy values.
 ///   - ActuatorCommand3DCpp carries strictly controller outputs.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cmath>
@@ -403,7 +404,29 @@ struct VehicleConfigCpp {
     double gimbal_tau_s{0.06};
     double rcs_torque_limit_nm{100000.0};
     double rcs_roll_torque_limit_nm{18000.0};
+    double rcs_xy_high_bank_nm{0.0};
+    double rcs_xy_low_bank_nm{12000.0};
+    double rcs_roll_low_bank_nm{0.0};
+    double rcs_valve_tau_s{0.025};
     double rcs_isp_s{260.0};
+
+    [[nodiscard]] double eff_rcs_xy_max() const noexcept {
+        if (rcs_xy_high_bank_nm > 1.0) {
+            return std::min(rcs_torque_limit_nm, rcs_xy_high_bank_nm);
+        }
+        return use_v50_full_thermo_tvc ? std::min(rcs_torque_limit_nm, 55'000.0)
+                                       : rcs_torque_limit_nm;
+    }
+    [[nodiscard]] double eff_rcs_xy_low() const noexcept {
+        return (rcs_xy_low_bank_nm > 1.0) ? rcs_xy_low_bank_nm : 12'000.0;
+    }
+    [[nodiscard]] double eff_rcs_roll_low() const noexcept {
+        if (rcs_roll_low_bank_nm > 1.0) return rcs_roll_low_bank_nm;
+        return use_v60_core_physics ? 2'400.0 : 1'500.0;
+    }
+    [[nodiscard]] double eff_rcs_valve_tau() const noexcept {
+        return (rcs_valve_tau_s > 1e-4) ? rcs_valve_tau_s : 0.025;
+    }
 
     // Aerodynamics
     double axial_cd_ascent{0.40};

@@ -649,10 +649,7 @@ public:
             double gy_raw = std::asin(clamp_val(-res_after_fin[1] / t_lev, -1.0, 1.0));
             double gx_raw = std::asin(clamp_val(res_after_fin[0] / t_lev, -1.0, 1.0));
             if (inp.has_thrust_tilt_cmd) {
-                const double rcs_lim =
-                    vehicle.use_v50_full_thermo_tvc
-                        ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
-                        : vehicle.rcs_torque_limit_nm;
+                const double rcs_lim = vehicle.eff_rcs_xy_max();
                 const double des_gy = inp.thrust_tilt_cmd_body_xy[0];
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
                 const double max_step = deg2rad(inp.vb_gimbal_max_step_deg);
@@ -737,10 +734,7 @@ public:
                                  (inp.sizing_thrust_n > 1.0 && t_cur < 0.85 * inp.sizing_thrust_n);
             const Vec3 eff_tvc = use_mid ? tvc_tau_mid : tvc_tau;
             const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + diff_tau + eff_tvc);
-            const double eff_rcs_xy =
-                vehicle.use_v50_full_thermo_tvc
-                    ? std::min(vehicle.rcs_torque_limit_nm, 55'000.0)
-                    : vehicle.rcs_torque_limit_nm;
+            const double eff_rcs_xy = vehicle.eff_rcs_xy_max();
             double eff_rcs_z =
                 vehicle.use_v50_full_thermo_tvc
                     ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
@@ -796,10 +790,14 @@ public:
             if (inp.use_v65_allocator) {
                 // L9.3: PWM-aware dual-bank hysteresis + Sigma-Delta sub-MIB modulator
                 // Aligned to plant low-bank thresholds (12 kN-m XY / 2.4 kN-m v6.0 or 1.5 kN-m legacy roll)
-                const double roll_lo = vehicle.use_v60_core_physics ? 2'350.0 : 1'450.0;
-                const double roll_up = vehicle.use_v60_core_physics ? 2'450.0 : 1'550.0;
-                const double roll_dn = vehicle.use_v60_core_physics ? 2'200.0 : 1'350.0;
-                const double vac_roll_cap = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+                const double b_xy_lo = vehicle.eff_rcs_xy_low();
+                const double b_xy_up = b_xy_lo * (12'800.0 / 12'000.0);
+                const double b_xy_dn = b_xy_lo * (10'800.0 / 12'000.0);
+                const double b_r_lo_raw = vehicle.eff_rcs_roll_low();
+                const double roll_lo = b_r_lo_raw - 50.0;
+                const double roll_up = b_r_lo_raw + 50.0;
+                const double roll_dn = std::max(100.0, b_r_lo_raw - 200.0);
+                const double vac_roll_cap = b_r_lo_raw - 20.0;
                 const double vac_bg_lim = vehicle.use_v60_core_physics ? 5'000.0 : 1'700.0;
                 const bool low_bank_roll_ok =
                     ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
@@ -807,10 +805,11 @@ public:
                     (!has_jam) && std::abs(bg[2]) < vac_bg_lim;
                 for (int ax_i = 0; ax_i < 3; ++ax_i) {
                     const auto ai = static_cast<std::size_t>(ax_i);
-                    const double b_lo = (ax_i < 2) ? 12'000.0 : roll_lo;
-                    const double h_up = (ax_i < 2) ? 12'800.0 : roll_up;
-                    const double h_dn = (ax_i < 2) ? 10'800.0 : roll_dn;
-                    const double mib = (ax_i < 2) ? 600.0 : 120.0;
+                    const double b_lo = (ax_i < 2) ? b_xy_lo : roll_lo;
+                    const double h_up = (ax_i < 2) ? b_xy_up : roll_up;
+                    const double h_dn = (ax_i < 2) ? b_xy_dn : roll_dn;
+                    const double mib =
+                        (ax_i < 2) ? 600.0 : std::min(120.0, std::max(40.0, 0.06 * b_r_lo_raw));
                     double u_r = rcs_cmd[ai];
                     const double au_r = std::abs(u_r);
                     if (rcs_hi_bank_[ai]) {
@@ -862,35 +861,36 @@ public:
                     rcs_cmd[ax_i] = clamp_val(rcs_s, -lims[ax_i], lims[ax_i]);
                 }
             }
-            const double vac_roll_cap_end = vehicle.use_v60_core_physics ? 2'380.0 : 1'480.0;
+            const double b_lo_p = vehicle.eff_rcs_roll_low();
+            const double v_tau_p = vehicle.eff_rcs_valve_tau();
+            const double vac_roll_cap_end = b_lo_p - 20.0;
             const double vac_bg_lim_end = vehicle.use_v60_core_physics ? 5'000.0 : 1'700.0;
             if (inp.use_v65_allocator &&
                 ((!inp.allow_fin_allocation) || inp.dynamic_pressure_pa < 250.0) &&
                 (inp.sizing_thrust_n <= 1.0 || inp.fin_extension < 0.05) &&
                 (!has_jam) && std::abs(bg[2]) < vac_bg_lim_end) {
                 rcs_cmd[2] = clamp_val(rcs_cmd[2], -vac_roll_cap_end, vac_roll_cap_end);
-                // Exact PWM front-loaded pulse peak ripple guard in vacuum coast (valve_tau=25ms, dt=20ms)
-                const double b_lo_p = vehicle.use_v60_core_physics ? 2'400.0 : 1'500.0;
+                // Exact PWM front-loaded pulse peak ripple guard in vacuum coast
                 const double au_z = std::abs(rcs_cmd[2]);
                 if (vehicle.use_v60_core_physics && au_z > 80.0 && au_z <= b_lo_p) {
-                    const double e_per = 1.0 - std::exp(-0.020 / 0.025);
+                    const double e_per = 1.0 - std::exp(-0.020 / v_tau_p);
                     const double k_on_z = std::floor(clamp_val(au_z / b_lo_p, 0.0, 1.0) * 20.0 + 0.5);
                     const double peak_z =
-                        b_lo_p * (1.0 - std::exp(-(0.001 * k_on_z) / 0.025)) / e_per;
+                        b_lo_p * (1.0 - std::exp(-(0.001 * k_on_z) / v_tau_p)) / e_per;
                     const double sgn_z = (rcs_cmd[2] >= 0.0) ? 1.0 : -1.0;
                     double max_peak_z = 1e18;
                     if (std::abs(bg[2]) < 350.0) {
                         max_peak_z =
                             std::max(0.0, i_vec[2] * std::min(guard_rad_s2 * 1.18, deg2rad(4.35)) -
                                               std::abs(bg[2]));
-                    } else if (au_z < 2'350.0 && (sgn_z * bg[2] < 0.0)) {
+                    } else if (au_z < (b_lo_p - 50.0) && (sgn_z * bg[2] < 0.0)) {
                         max_peak_z = 0.55 * std::abs(bg[2]) + i_vec[2] * deg2rad(4.20);
                     }
                     if (peak_z > max_peak_z && peak_z > 1e-6) {
                         const double f_lim_z =
                             clamp_val((max_peak_z / b_lo_p) * e_per, 0.0, 0.999999);
                         const double k_safe =
-                            std::max(0.0, std::floor(-25.0 * std::log(1.0 - f_lim_z)));
+                            std::max(0.0, std::floor(-(1000.0 * v_tau_p) * std::log(1.0 - f_lim_z)));
                         const double u_safe = b_lo_p * (k_safe / 20.0);
                         if (au_z > u_safe) {
                             rcs_cmd[2] = sgn_z * u_safe;

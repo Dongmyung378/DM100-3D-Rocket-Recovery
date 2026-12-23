@@ -646,6 +646,12 @@ def main() -> None:
     parser.add_argument("--slots", default="0,1,2,3")
     parser.add_argument("--backend", default="cpp_full")
     parser.add_argument(
+        "--vehicle-gen",
+        choices=("v82", "v90"),
+        default="v82",
+        help="Vehicle generation preset remap: v82 (default) or v90 (DM100-R Block 3 exact 100t)",
+    )
+    parser.add_argument(
         "--strict-fsw-isolation",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -682,6 +688,20 @@ def main() -> None:
         matrix = build_fast_matrix()
         tier_label = "GO-FAST"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
+
+    if args.vehicle_gen == "v90":
+        remap = {
+            "dm100_r_v82": "dm100_r_v90",
+            "dm100_r_asds_v82": "dm100_r_asds_v90",
+        }
+        matrix = {
+            slot: [
+                {**j, "vehicle_preset": remap.get(str(j["vehicle_preset"]), j["vehicle_preset"])}
+                for j in jobs
+            ]
+            for slot, jobs in matrix.items()
+        }
+        tier_label = f"{tier_label}-V90"
 
     repo_ref = args.repo_ref or _resolve_head_sha()
     username = _resolve_username(args.username) if not args.dry_run else (args.username or "dryrun")

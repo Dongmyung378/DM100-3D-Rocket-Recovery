@@ -453,11 +453,17 @@ public:
     int pulse_count{0};
 
     void reset(
-        double max_xy_nm = 55'000.0, double max_z_nm = 12'000.0, double roll_low_nm = 1'500.0
+        double max_xy_nm = 55'000.0,
+        double max_z_nm = 12'000.0,
+        double roll_low_nm = 1'500.0,
+        double xy_low_nm = 12'000.0,
+        double v_tau_s = 0.025
     ) noexcept {
         bank_max_xy_nm = std::max(1'000.0, max_xy_nm);
         bank_max_z_nm = std::max(500.0, max_z_nm);
         roll_low_bank_nm = clamp_val(roll_low_nm, 500.0, bank_max_z_nm);
+        xy_low_bank_nm = clamp_val(xy_low_nm, 1'000.0, bank_max_xy_nm);
+        valve_tau_s = std::max(1e-3, v_tau_s);
         valve_nm = {0.0, 0.0, 0.0};
         peak_xy_nm = 0.0;
         peak_z_nm = 0.0;

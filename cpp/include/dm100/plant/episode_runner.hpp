@@ -740,9 +740,11 @@ public:
         tps_model_.reset(288.15);
         ullage_state_.reset(flags.ullage_min_dv_m_s);
         rcs_pwm_.reset(
-            std::min(vehicle.rcs_torque_limit_nm, 55'000.0),
+            vehicle.eff_rcs_xy_max(),
             std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0),
-            vehicle.use_v60_core_physics ? 2'400.0 : 1'500.0
+            vehicle.eff_rcs_roll_low(),
+            vehicle.eff_rcs_xy_low(),
+            vehicle.eff_rcs_valve_tau()
         );
         cryo_thermo_.reset(feed_settings.gas_temperature_k);
         tps_5zone_.reset(288.15);
