@@ -400,7 +400,11 @@ class RcsPwmActuator3D:
         for i in range(3):
             b_max = self.bank_max_xy_nm if i < 2 else self.bank_max_z_nm
             b_lo = self.xy_low_bank_nm if i < 2 else self.roll_low_bank_nm
-            db = self.deadband_xy_nm if i < 2 else self.deadband_z_nm
+            db = (
+                (15.0 if i < 2 else 5.0)
+                if self.proportional_mode
+                else (self.deadband_xy_nm if i < 2 else self.deadband_z_nm)
+            )
             k_on = 0
             if rcs_prop_kg <= 0.0:
                 v_cmd = 0.0

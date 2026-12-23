@@ -486,7 +486,8 @@ public:
         for (std::size_t i = 0; i < 3; ++i) {
             const double b_max = (i < 2) ? bank_max_xy_nm : bank_max_z_nm;
             const double b_lo = (i < 2) ? xy_low_bank_nm : roll_low_bank_nm;
-            const double db = (i < 2) ? deadband_xy_nm : deadband_z_nm;
+            const double db = proportional_mode ? ((i < 2) ? 15.0 : 5.0)
+                                                : ((i < 2) ? deadband_xy_nm : deadband_z_nm);
             int k_on = 0;
             double v_cmd = 0.0;
             if (rcs_prop_kg > 0.0) {

@@ -3855,7 +3855,7 @@ private:
         const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
         const double vac_q_lim_i = gnc_v2.use_v70_ground_vortex_ff ? 350.0 : 250.0;
         const bool apply_vac_roll_cap =
-            (!vehicle.rcs_proportional_mode) &&
+            ((!vehicle.rcs_proportional_mode) || est.upper_attached) &&
             ((!alloc_in.allow_fin_allocation) || q_pa < vac_q_lim_i) &&
             (sizing_t <= 1.0 || est.fin_extension < 0.05) && (!any_fj) &&
             std::abs(bg_tau[2]) < vac_bg_lim_i;
@@ -4120,7 +4120,8 @@ private:
                     (inner_state_.ign_om_z_filt - prev_om_z) / std::max(dt_z, 1e-4),
                     -deg2rad(12.0), deg2rad(12.0)
                 );
-                inner_state_.ign_acc_z_filt += 0.38 * (a_z_raw - inner_state_.ign_acc_z_filt);
+                const double ign_az_alpha = vehicle.rcs_proportional_mode ? 0.62 : 0.38;
+                inner_state_.ign_acc_z_filt += ign_az_alpha * (a_z_raw - inner_state_.ign_acc_z_filt);
                 if (!inner_state_.ign_roll_dom_output) {
                     inner_state_.ign_om_z_ref = inner_state_.ign_om_z_filt;
                 }
@@ -4145,14 +4146,15 @@ private:
         double lead_k = 1.10;
         double tau_lim_deg = 3.60;
         if (gnc_v2.use_v82_zerohover_glide) {
-            lead_k = 0.65;
+            lead_k = vehicle.rcs_proportional_mode ? 1.15 : 0.65;
             tau_lim_deg = 3.40;
             if (inner_state_.sizing_thrust_n > 1.0) {
                 const double az_f = inner_state_.ign_acc_z_filt;
-                const double db_az = deg2rad(0.85);
+                const double db_az = deg2rad(vehicle.rcs_proportional_mode ? 0.45 : 0.85);
                 if (std::abs(az_f) > db_az) {
                     const double az_exc = (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
-                    a_des = clamp_val(-0.70 * az_exc, -deg2rad(2.60), deg2rad(2.60));
+                    const double k_ign_az = vehicle.rcs_proportional_mode ? 1.05 : 0.70;
+                    a_des = clamp_val(-k_ign_az * az_exc, -deg2rad(2.60), deg2rad(2.60));
                 }
             }
         } else {

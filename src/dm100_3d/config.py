@@ -533,8 +533,8 @@ class DM100VehicleConfig:
           - Keeps proven v8.2 main engine (1,550 kN, min throttle 0.36, tau 0.04 s)
           - Keeps proven v8.2 grid fins (90 deg/s, tau 0.045 s)
           - TVC gimbal 9.0 deg (60 deg/s, tau 0.06 s)
-          - Proportional vernier RCS (XY max 55 kNm / low 12 kNm, roll max 12 kNm / low 2.4 kNm,
-            valve tau 0.020 s, rcs_proportional_mode=True)
+          - Proportional vernier RCS (XY max 65 kNm / low 12 kNm, roll max 12 kNm / low 2.4 kNm,
+            valve tau 0.008 s, rcs_proportional_mode=True)
           - Landing gear half-span 4.5 m, stroke 1.05 m (mass-neutral vs v8.2)
         """
         base = cls.dm100_r_v82(**upper_overrides)
@@ -548,10 +548,10 @@ class DM100VehicleConfig:
                 gimbal_tau_s=0.06,
                 rcs_torque_limit_nm=100_000.0,
                 rcs_roll_torque_limit_nm=12_000.0,
-                rcs_xy_high_bank_nm=55_000.0,
+                rcs_xy_high_bank_nm=65_000.0,
                 rcs_xy_low_bank_nm=12_000.0,
                 rcs_roll_low_bank_nm=2_400.0,
-                rcs_valve_tau_s=0.020,
+                rcs_valve_tau_s=0.008,
                 rcs_proportional_mode=True,
             ),
             landing_gear=replace(
@@ -575,10 +575,10 @@ class DM100VehicleConfig:
                 gimbal_tau_s=0.06,
                 rcs_torque_limit_nm=100_000.0,
                 rcs_roll_torque_limit_nm=12_000.0,
-                rcs_xy_high_bank_nm=55_000.0,
+                rcs_xy_high_bank_nm=65_000.0,
                 rcs_xy_low_bank_nm=12_000.0,
                 rcs_roll_low_bank_nm=2_400.0,
-                rcs_valve_tau_s=0.020,
+                rcs_valve_tau_s=0.008,
                 rcs_proportional_mode=True,
             ),
             landing_gear=replace(
