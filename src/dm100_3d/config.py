@@ -529,14 +529,15 @@ class DM100VehicleConfig:
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 3 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        Wave V90-11 balanced Block 3 mass-neutral hardware redesign within strict 100-ton mass:
-          - 3.32 m diameter hull (`body_radius_m = 1.66`, exact mass trade preserved)
-          - Boat-tail / strake aerodynamic shaping (`axial_cd_ascent = 0.36`,
-            `axial_cd_descent = 1.48`, `normal_cd = 0.72`, `pressure_center_descent_m = 9.0`)
-          - Enlarged fast Block 3 electro-hydraulic grid fins (`1.32 m^2/fin`, `5.28 m^2` total,
-            `mean_mass_radius_m = 1.66`, `radial_center_m = 2.30`, `130 deg/s`, `tau = 0.025 s`)
-          - Wide-stance oleo-pneumatic landing gear (`half_span_m = 4.20`, `152 kN/m`,
-            `34 kN*s/m`)
+        Wave V90-12 Block 3 Hardware Freeze candidate within strict 100-ton launch mass:
+          - 3.40 m diameter hull (`body_radius_m = 1.70`, exact mass trade preserved)
+          - Boat-tail / strake aerodynamic shaping (`axial_cd_ascent = 0.34`,
+            `axial_cd_descent = 1.42`, `normal_cd = 0.70`, `pressure_center_descent_m = 9.0`)
+          - Proven-area fast Block 3 electro-hydraulic grid fins (`1.20 m^2/fin`, `4.80 m^2`
+            total, `mean_mass_radius_m = 1.70`, `radial_center_m = 2.30`, `130 deg/s`,
+            `tau = 0.025 s`) for crisp authority without fin-jam fault transients
+          - RTLS fixed-pad wide-stance oleo-pneumatic gear (`half_span_m = 4.20`, `152 kN/m`,
+            `34 kN*s/m`, mass-neutral `gear_mass_kg = 950.0 kg` N2 precharge)
           - High-authority fast TVC (`9.0 deg`, `75 deg/s`, `tau = 0.040 s`)
           - Proportional vernier RCS (XY max `60 kNm` / low `12 kNm`, roll max `12 kNm` /
             low `2.4 kNm`, valve `tau = 0.015 s`, `rcs_proportional_mode=True`)
@@ -547,19 +548,19 @@ class DM100VehicleConfig:
         return replace(
             base,
             vehicle_name="DM100-R-v90",
-            geometry=replace(base.geometry, body_radius_m=1.66),
+            geometry=replace(base.geometry, body_radius_m=1.70),
             aerodynamics=replace(
                 base.aerodynamics,
-                axial_cd_ascent=0.36,
-                axial_cd_descent=1.48,
-                normal_cd=0.72,
+                axial_cd_ascent=0.34,
+                axial_cd_descent=1.42,
+                normal_cd=0.70,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
                 base.fins,
-                installed_area_m2=5.28,
-                per_fin_area_m2=1.32,
-                mean_mass_radius_m=1.66,
+                installed_area_m2=4.80,
+                per_fin_area_m2=1.20,
+                mean_mass_radius_m=1.70,
                 radial_center_m=2.30,
                 deflection_rate_deg_s=130.0,
                 actuator_time_constant_s=0.025,
@@ -587,33 +588,37 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 3 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW)."""
+        """DM100-R Block 3 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+
+        Wave V90-12 Block 3 Hardware Freeze candidate with compliant SS4 ocean-deck oleo-pneumatic
+        N2 strut precharge (`half_span_m = 4.00`, `115 kN/m`, `28 kN*s/m`, mass-neutral).
+        """
         base = cls.dm100_r_asds_v82(**upper_overrides)
         return replace(
             base,
             vehicle_name="DM100-R-ASDS-v90",
-            geometry=replace(base.geometry, body_radius_m=1.66),
+            geometry=replace(base.geometry, body_radius_m=1.70),
             aerodynamics=replace(
                 base.aerodynamics,
-                axial_cd_ascent=0.36,
-                axial_cd_descent=1.48,
-                normal_cd=0.72,
+                axial_cd_ascent=0.34,
+                axial_cd_descent=1.42,
+                normal_cd=0.70,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
                 base.fins,
-                installed_area_m2=5.28,
-                per_fin_area_m2=1.32,
-                mean_mass_radius_m=1.66,
+                installed_area_m2=4.80,
+                per_fin_area_m2=1.20,
+                mean_mass_radius_m=1.70,
                 radial_center_m=2.30,
                 deflection_rate_deg_s=130.0,
                 actuator_time_constant_s=0.025,
             ),
             landing_gear=replace(
                 base.landing_gear,
-                half_span_m=4.20,
-                per_leg_stiffness_n_m=152_000.0,
-                per_leg_damping_n_s_m=34_000.0,
+                half_span_m=4.00,
+                per_leg_stiffness_n_m=115_000.0,
+                per_leg_damping_n_s_m=28_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
