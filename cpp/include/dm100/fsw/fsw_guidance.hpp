@@ -3507,6 +3507,9 @@ private:
             tb[0] = 0.0;
             tb[1] = 0.0;
         }
+        if (vehicle.rcs_proportional_mode && est.upper_attached) {
+            tb[2] = 0.0;
+        }
         if ((fdir_enabled && any_fj && fdir.has_fj_time &&
              (est.time_s - fdir.fin_jam_detected_time_s) <= 1.05) ||
             opts.ign_roll_guard) {
@@ -5323,6 +5326,10 @@ private:
         opts.accel_limit_deg_s2 = asc_acc_lim;
         if (gnc_v2.use_v70_ground_vortex_ff && (!est.on_pad)) {
             opts.accel_guard_deg_s2 = asc_acc_lim;
+        }
+        if (vehicle.rcs_proportional_mode) {
+            opts.has_roll_accel_limit = true;
+            opts.roll_accel_limit_deg_s2 = 1.8;
         }
         opts.allow_fin = false;
         opts.use_xy_torque_bias = gnc_v2.use_structural_filter && (!est.on_pad);

@@ -1031,6 +1031,10 @@ private:
                     l_hat_body_[ax_i] = l_meas[ax_i] - tau_obs[ax_i] * d_clamped;
                 }
             }
+            if (vehicle.rcs_proportional_mode && pkt.upper_attached) {
+                torque_bias_body_nm[2] = 0.0;
+                l_hat_body_[2] = l_meas[2];
+            }
             const double w_acc_g =
                 smoothstep((p[2] - 1'900.0) / 400.0) *
                 smoothstep((15'500.0 - p[2]) / 1'500.0) *
