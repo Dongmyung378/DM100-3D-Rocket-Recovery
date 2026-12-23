@@ -926,7 +926,8 @@ public:
             }
             Vec3 td_rcs{0.0, 0.0, 0.0};
             const double dt_td = est.time_s - td_started_s_;
-            const double td_rcs_dur = asds_mode_active_ ? 4.98 : 3.50;
+            const double td_rcs_dur =
+                asds_mode_active_ ? 4.98 : (vehicle.rcs_proportional_mode ? 2.60 : 3.50);
             if (gnc_v2.use_online_mpc && dt_td <= td_rcs_dur && est.rcs_propellant_kg > 0.0) {
                 const double fade_end = asds_mode_active_
                                             ? (1.0 - smoothstep((dt_td - 4.90) / 0.08))
@@ -955,10 +956,6 @@ public:
                     tilt_td_deg = rad2deg(
                         2.0 * std::atan2(std::hypot(dq_td[1], dq_td[2]), std::abs(dq_td[0]))
                     );
-                } else if (vehicle.rcs_proportional_mode) {
-                    const Mat3 r_wb_td = coords::quat_to_rotmat(est.quat_wxyz);
-                    err_att_x = -r_wb_td[7];
-                    err_att_y = r_wb_td[6];
                 }
                 const double om_xy_deg_s = rad2deg(std::hypot(om_rel_x, om_rel_y));
                 const double w_guard = std::max({
@@ -967,10 +964,7 @@ public:
                     smoothstep((tilt_td_deg - 3.30) / 0.70),
                 });
                 const double k_td_damp = (850'000.0 + 1'350'000.0 * w_guard) * fade_end;
-                const double k_td_att =
-                    asds_mode_active_
-                        ? (550'000.0 * fade_end)
-                        : (vehicle.rcs_proportional_mode ? (420'000.0 * fade_end) : 0.0);
+                const double k_td_att = asds_mode_active_ ? (550'000.0 * fade_end) : 0.0;
                 const double td_cap_xy =
                     vehicle.use_v50_full_thermo_tvc
                         ? std::min(38'000.0, vehicle.rcs_torque_limit_nm)
@@ -4685,8 +4679,7 @@ private:
         const double v90_cr_lead_deg =
             (vehicle.rcs_proportional_mode && (!asds_mode_active_))
                 ? std::copysign(
-                      0.18 * std::max(0.0, std::abs(w10_cr) - 15.5) +
-                          0.11 * w_hw_cr_sc * jet_cr_excess,
+                      std::min(0.18 * std::max(0.0, std::abs(w10_cr) - 15.5), 0.72),
                       w10_cr
                   )
                 : 0.0;
@@ -7670,7 +7663,7 @@ private:
                             const double w_v_brk_rc = smoothstep((v_xy_mag_now - 0.18) / 0.22);
                             const double rc_base_deg =
                                 (vehicle.rcs_proportional_mode
-                                     ? (1.15 + 0.40 * smoothstep((v_xy_mag_now - 0.15) / 0.15))
+                                     ? (1.28 + 0.27 * smoothstep((v_xy_mag_now - 0.15) / 0.15))
                                      : 1.55) +
                                 0.70 * w_v_brk_rc;
                             rel_cap = std::min(
@@ -7726,7 +7719,7 @@ private:
                     vb_cap_deg = std::min(
                         vb_cap_deg,
                         (vehicle.rcs_proportional_mode
-                             ? (2.15 + 0.40 * smoothstep((v_xy_mag_now - 0.15) / 0.15))
+                             ? (2.25 + 0.30 * smoothstep((v_xy_mag_now - 0.15) / 0.15))
                              : 2.55) +
                             1.50 * smoothstep((h_vref - 0.50) / 0.90) +
                             2.00 * w_hi_ov_asds + 1.50 * smoothstep((h_vref - 2.60) / 2.20) +
@@ -7743,7 +7736,7 @@ private:
                 }
                 if (vehicle.rcs_proportional_mode && (!asds_mode_active_)) {
                     const double vb_td_cap_r =
-                        1.65 + 1.85 * smoothstep((h_vref - 0.80) / 1.40) +
+                        1.50 + 1.85 * smoothstep((h_vref - 0.80) / 1.40) +
                         1.40 * smoothstep((v_xy_mag_now - 0.25) / 0.25) +
                         1.80 * smoothstep((r_xy - 1.90) / 0.70);
                     vb_cap_deg = std::min(vb_cap_deg, vb_td_cap_r);
