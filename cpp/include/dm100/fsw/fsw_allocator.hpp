@@ -785,7 +785,7 @@ public:
             }
             if (vehicle.rcs_proportional_mode && (!has_jam) && inp.has_nominal_fin_deflection &&
                 inp.dynamic_pressure_pa > 4'000.0) {
-                eff_rcs_z = std::min(eff_rcs_z, 850.0);
+                eff_rcs_z = std::min(eff_rcs_z, 500.0);
             }
             const Vec3 lims{eff_rcs_xy, eff_rcs_xy, eff_rcs_z};
             const double i_ref = std::max(i_vec[0], 1.0);
