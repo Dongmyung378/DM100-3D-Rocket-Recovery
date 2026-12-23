@@ -1205,7 +1205,7 @@ public:
                             plan_boostback_3d(est);
                             if (boost_end_s <=
                                 est.time_s +
-                                    ((vehicle.rcs_proportional_mode && flip_el > 27.0) ? 1.10
+                                    ((vehicle.rcs_proportional_mode && flip_el > 23.0) ? 1.10
                                                                                        : 0.15)) {
                                 phase = abi::PhaseId::Coast;
                             } else {
