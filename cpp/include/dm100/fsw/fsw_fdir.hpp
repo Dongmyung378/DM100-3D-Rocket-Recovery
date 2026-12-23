@@ -517,14 +517,27 @@ public:
                             kFinRollSignP[j] * err_signed_j * raw_om_z_acc_2step_deg_s2;
                         const bool powered_growing =
                             ((err_signed_j * prev_err_j) > 0.0) &&
-                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.45));
+                            (std::abs(err_signed_j) >
+                             std::abs(prev_err_j) +
+                                 deg2rad(vehicle.rcs_proportional_mode ? 0.14 : 0.45));
                         const bool powered_roll_runaway =
                             (!already_jammed) && (q_pa > 4'500.0) &&
-                            (err_min > std::max(deg2rad(1.25), 1.50 * slew_step_j)) &&
+                            (err_min > std::max(
+                                           deg2rad(vehicle.rcs_proportional_mode ? 0.95 : 1.25),
+                                           (vehicle.rcs_proportional_mode ? 1.45 : 1.50) *
+                                               slew_step_j
+                                       )) &&
                             powered_growing &&
                             (roll_proj_p1 > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 7.5) &&
                             (roll_proj_p2 > 0.0) && (std::abs(raw_om_z_acc_2step_deg_s2) > 4.0);
-                        fast_corrob = (fin_steady_count_[j] >= 3) || powered_roll_runaway;
+                        const bool powered_hi_err_runaway =
+                            vehicle.rcs_proportional_mode && (!already_jammed) && (q_pa > 4'500.0) &&
+                            (slew_step_j < deg2rad(0.80)) &&
+                            (err_min > std::max(deg2rad(1.50), 1.50 * slew_step_j)) &&
+                            (roll_proj_p1 > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 4.2) &&
+                            (roll_proj_p2 > 0.0) && (std::abs(raw_om_z_acc_2step_deg_s2) > 2.2);
+                        fast_corrob = (fin_steady_count_[j] >= 3) || powered_roll_runaway ||
+                                      powered_hi_err_runaway;
                         err_req = 4;
                     } else {
                         thresh = mult_j * std::max(deg2rad(1.5), 1.5 * slew_step_j);
@@ -551,7 +564,9 @@ public:
                             kFinRollSign[j] * err_signed_j * raw_om_z_acc_deg_s2;
                         const bool runaway_growing =
                             ((err_signed_j * prev_err_j) > 0.0) &&
-                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.35));
+                            (std::abs(err_signed_j) >
+                             std::abs(prev_err_j) +
+                                 deg2rad(vehicle.rcs_proportional_mode ? 0.14 : 0.35));
                         const bool sustained_roll_runaway =
                             (roll_proj_2s > 0.0 && std::abs(raw_om_z_acc_2step_deg_s2) > 6.5) ||
                             (runaway_growing && (err_min > std::max(deg2rad(0.85), 1.50 * slew_step_j)) &&
@@ -562,11 +577,24 @@ public:
                             (roll_proj_1s > 0.0 && std::abs(raw_om_z_acc_deg_s2) > 9.5 &&
                              (raw_om_z_acc_deg_s2 * prev_raw_acc_z > 0.0) &&
                              std::abs(prev_raw_acc_z) > 4.5);
+                        const double hiq_acc_thr =
+                            vehicle.rcs_proportional_mode
+                                ? ((q_pa <= 11'000.0)
+                                       ? 6.5
+                                       : ((err_min > std::max(deg2rad(1.05), 1.50 * slew_step_j))
+                                              ? 3.0
+                                              : 5.0))
+                                : 5.0;
                         const bool hiq_immediate_runaway =
-                            (!already_jammed) && (q_pa > 11'000.0) &&
+                            (!already_jammed) &&
+                            (q_pa > (vehicle.rcs_proportional_mode ? 8'000.0 : 11'000.0)) &&
                             (slew_step_j < deg2rad(0.80)) &&
-                            (err_min > std::max(deg2rad(0.75), 1.50 * slew_step_j)) &&
-                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 5.0);
+                            (err_min > std::max(
+                                           deg2rad(0.75),
+                                           (vehicle.rcs_proportional_mode ? 1.45 : 1.50) *
+                                               slew_step_j
+                                       )) &&
+                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > hiq_acc_thr);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
                              (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
