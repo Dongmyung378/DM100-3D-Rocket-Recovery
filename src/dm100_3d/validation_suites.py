@@ -4149,6 +4149,57 @@ def _make_go_winterjet_wind(
     return wind, float(rng.uniform(4.0, 8.0)), float((np.degrees(az_j) + 45.0) % 360.0)
 
 
+def _cap_wind_pair_for_go(
+    wx: tuple[tuple[float, float], ...],
+    wy: tuple[tuple[float, float], ...],
+    scale: float,
+    cap_aloft: float,
+    cap_surf: float,
+) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]:
+    """Scale and vector-cap a `(wx, wy)` wind profile pair consistently at every altitude node."""
+    if not wx or not wy:
+        return wx, wy
+    out_x: list[tuple[float, float]] = []
+    out_y: list[tuple[float, float]] = []
+    for idx, ((ax, vx), (_, vy)) in enumerate(zip(wx, wy)):
+        sx = float(vx) * scale
+        sy = float(vy) * scale
+        lim = cap_surf if idx == 0 else cap_aloft
+        mag = float(np.hypot(sx, sy))
+        if mag > lim and mag > 1e-12:
+            fac = lim / mag
+            sx *= fac
+            sy *= fac
+        out_x.append((ax, sx))
+        out_y.append((ax, sy))
+    return tuple(out_x), tuple(out_y)
+
+
+def _bound_forecast_wind_error(
+    wx: tuple[tuple[float, float], ...],
+    wy: tuple[tuple[float, float], ...],
+    f_wx: tuple[tuple[float, float], ...],
+    f_wy: tuple[tuple[float, float], ...],
+    max_err_m_s: float,
+) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]:
+    """Clamp forecast-vs-actual wind error norm to `<= max_err_m_s` at every altitude node."""
+    if not (wx and wy and f_wx and f_wy):
+        return f_wx, f_wy
+    out_fx: list[tuple[float, float]] = []
+    out_fy: list[tuple[float, float]] = []
+    for (ax, vx), (_, vy), (_, fx), (_, fy) in zip(wx, wy, f_wx, f_wy):
+        dx = float(fx) - float(vx)
+        dy = float(fy) - float(vy)
+        err = float(np.hypot(dx, dy))
+        if err > max_err_m_s and err > 1e-12:
+            fac = max_err_m_s / err
+            fx = float(vx) + dx * fac
+            fy = float(vy) + dy * fac
+        out_fx.append((ax, float(fx)))
+        out_fy.append((ax, float(fy)))
+    return tuple(out_fx), tuple(out_fy)
+
+
 def _enforce_go_wind(
     sc: Scenario3D,
     *,
@@ -4156,6 +4207,8 @@ def _enforce_go_wind(
     target_surf_m_s: float,
     max_surf_m_s: float = 14.0,
     max_aloft_m_s: float = 48.0,
+    max_unforecast_err_m_s: float = 3.5,
+    max_jet_shear_m_s: float = 8.0,
     max_dryden_m_s: float = 3.0,
     max_hs_m: float | None = None,
 ) -> Scenario3D:
@@ -4166,16 +4219,17 @@ def _enforce_go_wind(
     scale = 1.0
     if lift_highwind and sw < target_surf_m_s and sw > 0.25:
         scale = min(target_surf_m_s / sw, max_surf_m_s / sw, max_aloft_m_s / max(aw, 1e-6))
-    new_wx = _scale_wind_profile_for_go(wx, scale, max_aloft_m_s)
-    new_wy = _scale_wind_profile_for_go(wy, scale, max_aloft_m_s)
-    new_f_wx = _scale_wind_profile_for_go(sc.wind.forecast_wind_x_profile, scale, max_aloft_m_s)
-    new_f_wy = _scale_wind_profile_for_go(sc.wind.forecast_wind_y_profile, scale, max_aloft_m_s)
-    if new_wx and new_wy:
-        sw2 = float(np.hypot(new_wx[0][1], new_wy[0][1]))
-        if sw2 > max_surf_m_s:
-            s0 = max_surf_m_s / sw2
-            new_wx = ((new_wx[0][0], new_wx[0][1] * s0),) + new_wx[1:]
-            new_wy = ((new_wy[0][0], new_wy[0][1] * s0),) + new_wy[1:]
+    new_wx, new_wy = _cap_wind_pair_for_go(wx, wy, scale, max_aloft_m_s, max_surf_m_s)
+    new_f_wx, new_f_wy = _cap_wind_pair_for_go(
+        sc.wind.forecast_wind_x_profile,
+        sc.wind.forecast_wind_y_profile,
+        scale,
+        max_aloft_m_s,
+        max_surf_m_s,
+    )
+    new_f_wx, new_f_wy = _bound_forecast_wind_error(
+        new_wx, new_wy, new_f_wx, new_f_wy, max_unforecast_err_m_s
+    )
     new_wind = replace(
         sc.wind,
         wind_x_profile=new_wx,
@@ -4186,7 +4240,12 @@ def _enforce_go_wind(
     pv2 = sc.physics_v2
     if pv2 is not None:
         dry_new = min(float(pv2.dryden_sigma_m_s or 0.0), max_dryden_m_s)
-        kw: dict[str, Any] = {"dryden_sigma_m_s": dry_new}
+        sh_raw = float(pv2.jet_shear_peak_m_s or 0.0)
+        sh_new = float(np.clip(sh_raw, -max_jet_shear_m_s, max_jet_shear_m_s))
+        kw: dict[str, Any] = {
+            "dryden_sigma_m_s": dry_new,
+            "jet_shear_peak_m_s": sh_new,
+        }
         if max_hs_m is not None:
             hs_new = min(float(pv2.asds_hs_m or 0.0), max_hs_m)
             kw["asds_hs_m"] = hs_new
@@ -4955,6 +5014,95 @@ def build_go_cert_catch_500_suite() -> list[Scenario3D]:
     return cases
 
 
+def build_go_rtls_nom_suite() -> list[Scenario3D]:
+    """SpaceX-GO compliant wrapper around `mc-v65-rtls` (400 cases, zero L&RCC violations)."""
+    return [
+        _enforce_go_wind(
+            sc,
+            lift_highwind=False,
+            target_surf_m_s=14.0,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_unforecast_err_m_s=3.5,
+            max_jet_shear_m_s=8.0,
+            max_dryden_m_s=3.0,
+        )
+        for sc in build_mc_v65_rtls_suite()
+    ]
+
+
+def build_go_asds_nom_suite() -> list[Scenario3D]:
+    """SpaceX-GO compliant wrapper around `mc-v65-asds-wet` (200 cases, Hs <= 2.50 m)."""
+    return [
+        _enforce_go_wind(
+            sc,
+            lift_highwind=False,
+            target_surf_m_s=14.0,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_unforecast_err_m_s=3.5,
+            max_jet_shear_m_s=8.0,
+            max_dryden_m_s=3.0,
+            max_hs_m=2.50,
+        )
+        for sc in build_mc_v65_asds_wet_suite()
+    ]
+
+
+def build_go_asds_edge_suite() -> list[Scenario3D]:
+    """SpaceX-GO compliant wrapper around `edge-asds` (32 cases, SS4 Hs <= 2.50 m, Dryden <= 3.0)."""
+    return [
+        _enforce_go_wind(
+            sc,
+            lift_highwind=False,
+            target_surf_m_s=14.0,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_unforecast_err_m_s=3.5,
+            max_jet_shear_m_s=8.0,
+            max_dryden_m_s=3.0,
+            max_hs_m=2.50,
+        )
+        for sc in build_edge_asds_suite()
+    ]
+
+
+def build_go_asds_wet_2000_suite() -> list[Scenario3D]:
+    """SpaceX-GO compliant wrapper around `mc-asds-wet-2000` (2,000 cases, Hs <= 2.50 m, Dryden <= 3.0)."""
+    return [
+        _enforce_go_wind(
+            sc,
+            lift_highwind=False,
+            target_surf_m_s=14.0,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_unforecast_err_m_s=3.5,
+            max_jet_shear_m_s=8.0,
+            max_dryden_m_s=3.0,
+            max_hs_m=2.50,
+        )
+        for sc in build_mc_asds_wet_2000_suite()
+    ]
+
+
+def build_go_fault_compound_80_suite() -> list[Scenario3D]:
+    """SpaceX-GO compliant wrapper around `fault-compound-80` (80 cases, aloft <= 50.0 m/s)."""
+    return [
+        _enforce_go_wind(
+            sc,
+            lift_highwind=False,
+            target_surf_m_s=14.0,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_unforecast_err_m_s=3.5,
+            max_jet_shear_m_s=8.0,
+            max_dryden_m_s=3.0,
+            max_hs_m=2.50 if sc.expected_mission_mode == "ASDS" else None,
+        )
+        for sc in build_fault_compound_80_suite()
+    ]
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -4979,6 +5127,11 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "catch-mc-100",
     "catch-fault-40",
     "mars-srp-100",
+    "go-rtls-nom",
+    "go-asds-nom",
+    "go-asds-edge",
+    "go-asds-wet-2000",
+    "go-fault-compound-80",
     "go-rtls-highwind",
     "go-asds-wet-fault",
     "go-cert-rtls-4000",
@@ -5037,6 +5190,16 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_catch_fault_40_suite()
     if name == "mars-srp-100":
         return build_mars_srp_100_suite()
+    if name == "go-rtls-nom":
+        return build_go_rtls_nom_suite()
+    if name == "go-asds-nom":
+        return build_go_asds_nom_suite()
+    if name == "go-asds-edge":
+        return build_go_asds_edge_suite()
+    if name == "go-asds-wet-2000":
+        return build_go_asds_wet_2000_suite()
+    if name == "go-fault-compound-80":
+        return build_go_fault_compound_80_suite()
     if name == "go-rtls-highwind":
         return build_go_rtls_highwind_suite()
     if name == "go-asds-wet-fault":

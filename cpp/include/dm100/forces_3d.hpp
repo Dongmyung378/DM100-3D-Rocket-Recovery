@@ -22,6 +22,7 @@ struct VehicleForceParams {
     double pressure_center_ascent_m;
     double pressure_center_descent_m;
     double slender_lift_slope;
+    double ascent_slender_lift_slope{0.0};
     double rotation_damping;
     double roll_damping;
     // Propulsion
@@ -215,11 +216,13 @@ struct ForcesTorquesOut {
             const double f_cross = q_fac * corr_norm * p.normal_cd * normal_area * v_perp * v_perp;
             fx_cross = f_cross * ux;
             fy_cross = f_cross * uy;
-            if (!upper_attached && p.slender_lift_slope > 0.0) {
+            const double c_n_slope =
+                upper_attached ? p.ascent_slender_lift_slope : p.slender_lift_slope;
+            if (c_n_slope > 0.0) {
                 const double sin_a = v_perp / speed;
                 const double cos_a = std::abs(vz_b) / speed;
                 const double f_pot =
-                    q_fac * corr_norm * p.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a;
+                    q_fac * corr_norm * c_n_slope * axial_area * speed * speed * sin_a * cos_a;
                 fx_pot = f_pot * ux;
                 fy_pot = f_pot * uy;
             }
@@ -246,10 +249,12 @@ struct ForcesTorquesOut {
 
         if (v_perp > 1e-12) {
             double f_perp = scale * p.normal_cd * normal_area * v_perp * v_perp;
-            if (!upper_attached && p.slender_lift_slope > 0.0) {
+            const double c_n_slope =
+                upper_attached ? p.ascent_slender_lift_slope : p.slender_lift_slope;
+            if (c_n_slope > 0.0) {
                 const double sin_a = v_perp / speed;
                 const double cos_a = std::abs(vz_b) / speed;
-                f_perp += scale * p.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a;
+                f_perp += scale * c_n_slope * axial_area * speed * speed * sin_a * cos_a;
             }
             const double inv_vp = 1.0 / v_perp;
             fx_b = f_perp * (vx_b * inv_vp);

@@ -344,10 +344,25 @@ def build_full_diag_matrix() -> dict[int, list[dict[str, object]]]:
     }
 
 
-def _cert_suite_specs() -> list[dict[str, object]]:
-    """Return 13-suite 10,620-flight SpaceX-GO 3-Sigma certification manifest specs."""
+V90_SUITE_REMAP: dict[str, str] = {
+    "mc-v65-rtls": "go-rtls-nom",
+    "mc-v65-asds-wet": "go-asds-nom",
+    "edge-asds": "go-asds-edge",
+    "mc-asds-wet-2000": "go-asds-wet-2000",
+    "fault-compound-80": "go-fault-compound-80",
+}
+
+
+def _is_catch_job(job: dict[str, object]) -> bool:
+    dom = str(job.get("domain", ""))
+    suite = str(job.get("suite", ""))
+    return ("Catch" in dom) or ("catch" in suite)
+
+
+def _cert_suite_specs(*, include_catch: bool = True, vehicle_gen: str = "v82") -> list[dict[str, object]]:
+    """Return SpaceX-GO 3-Sigma certification manifest specs (10,620 v82 / 10,120 v90 no-catch)."""
     hard100_csv = _load_case_list(ASDS_HARD100_FILE, 100)
-    return [
+    specs: list[dict[str, object]] = [
         {
             "job_id": "cert_rtls_4000",
             "domain": "1_RTLS_Cert_4000",
@@ -492,11 +507,32 @@ def _cert_suite_specs() -> list[dict[str, object]]:
             "cases": hard100_csv,
         },
     ]
+    if not include_catch:
+        specs = [sp for sp in specs if not _is_catch_job(sp)]
+    if vehicle_gen == "v90":
+        v_remap = {
+            "dm100_r_v82": "dm100_r_v90",
+            "dm100_r_asds_v82": "dm100_r_asds_v90",
+        }
+        specs = [
+            {
+                **sp,
+                "suite": V90_SUITE_REMAP.get(str(sp["suite"]), sp["suite"]),
+                "vehicle_preset": v_remap.get(str(sp["vehicle_preset"]), sp["vehicle_preset"]),
+            }
+            for sp in specs
+        ]
+    return specs
 
 
-def build_cert_waves(num_workers: int = 4) -> list[dict[int, list[dict[str, object]]]]:
-    """Pack all 10,620 certification shards into balanced 4-worker Kaggle waves (~400-445 flights/wave)."""
-    specs = _cert_suite_specs()
+def build_cert_waves(
+    num_workers: int = 4,
+    *,
+    include_catch: bool = True,
+    vehicle_gen: str = "v82",
+) -> list[dict[int, list[dict[str, object]]]]:
+    """Pack certification shards into balanced 4-worker Kaggle waves (~400-445 flights/wave)."""
+    specs = _cert_suite_specs(include_catch=include_catch, vehicle_gen=vehicle_gen)
     # Expand specs into shard jobs
     shards: list[dict[str, object]] = []
     for sp in specs:
@@ -603,13 +639,18 @@ def _push_with_retry(kaggle_exe: str, sdir: Path, *, max_retries: int = 3) -> No
     raise RuntimeError(f"Failed to push Kaggle kernel after {max_retries} attempts: {sdir}")
 
 
-def _print_cert_manifest(waves: list[dict[int, list[dict[str, object]]]]) -> None:
+def _print_cert_manifest(
+    waves: list[dict[int, list[dict[str, object]]]],
+    *,
+    include_catch: bool = True,
+    vehicle_gen: str = "v82",
+) -> None:
     total_all = sum(
         int(j["expected_n"]) for w in waves for jobs in w.values() for j in jobs
     )
     print(f"[GO-CERT MANIFEST] Total={total_all} flights across {len(waves)} waves (4 workers/wave)")
     print("-" * 88)
-    for sp in _cert_suite_specs():
+    for sp in _cert_suite_specs(include_catch=include_catch, vehicle_gen=vehicle_gen):
         print(
             f"  {str(sp['suite']):26s} | N={int(sp['total_n']):5d} | shards={int(sp['num_shards']):2d} | {sp['domain']}"
         )
@@ -664,10 +705,12 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
+    include_catch = args.vehicle_gen != "v90"
+
     if args.tier == "cert":
-        waves = build_cert_waves(4)
+        waves = build_cert_waves(4, include_catch=include_catch, vehicle_gen=args.vehicle_gen)
         if args.print_manifest or args.wave is None:
-            _print_cert_manifest(waves)
+            _print_cert_manifest(waves, include_catch=include_catch, vehicle_gen=args.vehicle_gen)
             if args.wave is None:
                 return
         assert args.wave is not None
@@ -679,6 +722,8 @@ def main() -> None:
             raise ValueError(f"Wave {k}/{m} out of range (expected M={len(waves)}, 1 <= k <= {len(waves)})")
         matrix = waves[k - 1]
         tier_label = f"GO-CERT wave {k}/{m}"
+        if args.vehicle_gen == "v90":
+            tier_label = f"{tier_label}-V90"
         staging_dir = args.staging_dir or Path(f"artifacts/kaggle_go_cert_w{k:02d}_staging")
     elif args.tier == "full-diag":
         matrix = build_full_diag_matrix()
@@ -689,15 +734,20 @@ def main() -> None:
         tier_label = "GO-FAST"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
 
-    if args.vehicle_gen == "v90":
+    if args.vehicle_gen == "v90" and args.tier != "cert":
         remap = {
             "dm100_r_v82": "dm100_r_v90",
             "dm100_r_asds_v82": "dm100_r_asds_v90",
         }
         matrix = {
             slot: [
-                {**j, "vehicle_preset": remap.get(str(j["vehicle_preset"]), j["vehicle_preset"])}
+                {
+                    **j,
+                    "suite": V90_SUITE_REMAP.get(str(j["suite"]), j["suite"]),
+                    "vehicle_preset": remap.get(str(j["vehicle_preset"]), j["vehicle_preset"]),
+                }
                 for j in jobs
+                if not _is_catch_job(j)
             ]
             for slot, jobs in matrix.items()
         }

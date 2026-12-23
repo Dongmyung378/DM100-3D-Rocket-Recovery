@@ -48,8 +48,24 @@ def test_go_suite_counts_uniqueness_and_determinism() -> None:
         assert [_surf_wind(c) for c in a] == [_surf_wind(c) for c in b]
 
 
+def _max_unforecast(sc) -> float:
+    wx, wy = sc.wind.wind_x_profile, sc.wind.wind_y_profile
+    fx, fy = sc.wind.forecast_wind_x_profile, sc.wind.forecast_wind_y_profile
+    if not (wx and wy and fx and fy):
+        return 0.0
+    return max(
+        (math.hypot(ax - bx, ay - by) for (_, ax), (_, ay), (_, bx), (_, by) in zip(wx, wy, fx, fy)),
+        default=0.0,
+    )
+
+
 def test_go_suites_strictly_obey_spacex_go_weather_bounds() -> None:
     suite_names = (
+        "go-rtls-nom",
+        "go-asds-nom",
+        "go-asds-edge",
+        "go-asds-wet-2000",
+        "go-fault-compound-80",
         "go-rtls-highwind",
         "go-asds-wet-fault",
         "go-cert-rtls-4000",
@@ -63,10 +79,14 @@ def test_go_suites_strictly_obey_spacex_go_weather_bounds() -> None:
         for sc in cases:
             sw = _surf_wind(sc)
             aw = _max_aloft(sc)
+            unfc = _max_unforecast(sc)
             dry = float(sc.physics_v2.dryden_sigma_m_s or 0.0)
-            assert sw <= 14.2, f"{name}/{sc.name}: surface wind {sw:.2f} > 14.2 m/s"
-            assert aw <= 52.0, f"{name}/{sc.name}: aloft wind {aw:.2f} > 52.0 m/s"
+            shear = abs(float(sc.physics_v2.jet_shear_peak_m_s or 0.0))
+            assert sw <= 14.05, f"{name}/{sc.name}: surface wind {sw:.2f} > 14.05 m/s"
+            assert aw <= 50.05, f"{name}/{sc.name}: aloft wind {aw:.2f} > 50.05 m/s"
+            assert unfc <= 3.55, f"{name}/{sc.name}: unforecast wind err {unfc:.2f} > 3.55 m/s"
             assert dry <= 3.05, f"{name}/{sc.name}: dryden {dry:.2f} > 3.05 m/s"
+            assert shear <= 8.05, f"{name}/{sc.name}: jet shear {shear:.2f} > 8.05 m/s"
             if sc.expected_mission_mode == "ASDS":
                 hs = float(sc.physics_v2.asds_hs_m or 0.0)
                 ss = int(sc.physics_v2.asds_sea_state or 0)
@@ -103,3 +123,16 @@ def test_push_go_benchmark_cli_tiers_and_manifest() -> None:
 
     r_cert = subprocess.run([py, script, "--tier", "cert", "--print-manifest"], capture_output=True, text=True, check=True)
     assert "Total=10620 flights" in r_cert.stdout
+
+    # v9.0 RTLS+ASDS-only benchmark (Catch excluded, SpaceX-GO clean suites)
+    r_fast_v90 = subprocess.run([py, script, "--tier", "fast", "--vehicle-gen", "v90", "--dry-run"], capture_output=True, text=True, check=True)
+    assert "305 total flights" in r_fast_v90.stdout
+    assert "catch" not in r_fast_v90.stdout.lower()
+
+    r_full_v90 = subprocess.run([py, script, "--tier", "full-diag", "--vehicle-gen", "v90", "--dry-run"], capture_output=True, text=True, check=True)
+    assert "520 total flights" in r_full_v90.stdout
+    assert "catch" not in r_full_v90.stdout.lower()
+
+    r_cert_v90 = subprocess.run([py, script, "--tier", "cert", "--vehicle-gen", "v90", "--print-manifest"], capture_output=True, text=True, check=True)
+    assert "Total=10120 flights" in r_cert_v90.stdout
+    assert "catch" not in r_cert_v90.stdout.lower()

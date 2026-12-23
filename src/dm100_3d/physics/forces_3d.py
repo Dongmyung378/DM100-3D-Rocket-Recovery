@@ -56,6 +56,8 @@ def _vehicle_force_params_cpp(vehicle: DM100VehicleConfig) -> Any:
     p.pressure_center_ascent_m = float(a.pressure_center_ascent_m)
     p.pressure_center_descent_m = float(a.pressure_center_descent_m)
     p.slender_lift_slope = float(a.slender_lift_slope)
+    if hasattr(p, "ascent_slender_lift_slope"):
+        p.ascent_slender_lift_slope = float(a.ascent_slender_lift_slope)
     p.rotation_damping = float(a.rotation_damping)
     p.roll_damping = float(a.roll_damping)
     p.sea_level_thrust_n = float(pr.sea_level_thrust_n)
@@ -274,13 +276,14 @@ def compute_body_aero_3d(
             f_cross = q_fac * corr_norm * aero.normal_cd * normal_area * v_perp * v_perp
             fx_cross = f_cross * ux
             fy_cross = f_cross * uy
-            if not upper_attached and aero.slender_lift_slope > 0.0:
+            c_n_slope = aero.ascent_slender_lift_slope if upper_attached else aero.slender_lift_slope
+            if c_n_slope > 0.0:
                 sin_a = v_perp / speed
                 cos_a = abs(vz_b) / speed
                 f_pot = (
                     q_fac
                     * corr_norm
-                    * aero.slender_lift_slope
+                    * c_n_slope
                     * axial_area
                     * speed
                     * speed
@@ -315,11 +318,12 @@ def compute_body_aero_3d(
 
         if v_perp > 1e-12:
             f_perp = scale * aero.normal_cd * normal_area * v_perp * v_perp
-            if not upper_attached and aero.slender_lift_slope > 0.0:
+            c_n_slope = aero.ascent_slender_lift_slope if upper_attached else aero.slender_lift_slope
+            if c_n_slope > 0.0:
                 sin_a = v_perp / speed
                 cos_a = abs(vz_b) / speed
                 f_perp += (
-                    scale * aero.slender_lift_slope * axial_area * speed * speed * sin_a * cos_a
+                    scale * c_n_slope * axial_area * speed * speed * sin_a * cos_a
                 )
             ux = vx_b / v_perp
             uy = vy_b / v_perp

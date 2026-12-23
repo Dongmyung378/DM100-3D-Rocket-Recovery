@@ -3283,7 +3283,7 @@ private:
             if (upper_attached) {
                 const double qa = (ft.dynamic_pressure_pa / 1'000.0) * std::abs(ft.total_alpha_deg);
                 res.max_q_alpha_kpa_deg = std::max(res.max_q_alpha_kpa_deg, qa);
-                if (ft.dynamic_pressure_pa >= 10'000.0) {
+                if (ft.dynamic_pressure_pa >= vehicle.safety_high_q_alpha_min_q_pa) {
                     const double abs_a_hqa = std::abs(ft.total_alpha_deg);
                     if (abs_a_hqa > res.max_ascent_high_q_alpha_deg) {
                         res.max_ascent_high_q_alpha_deg = abs_a_hqa;

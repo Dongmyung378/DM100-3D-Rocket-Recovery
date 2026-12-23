@@ -469,6 +469,7 @@ NB_MODULE(_dm100_cpp, m) {
         .def_rw("pressure_center_ascent_m", &forces::VehicleForceParams::pressure_center_ascent_m)
         .def_rw("pressure_center_descent_m", &forces::VehicleForceParams::pressure_center_descent_m)
         .def_rw("slender_lift_slope", &forces::VehicleForceParams::slender_lift_slope)
+        .def_rw("ascent_slender_lift_slope", &forces::VehicleForceParams::ascent_slender_lift_slope)
         .def_rw("rotation_damping", &forces::VehicleForceParams::rotation_damping)
         .def_rw("roll_damping", &forces::VehicleForceParams::roll_damping)
         .def_rw("sea_level_thrust_n", &forces::VehicleForceParams::sea_level_thrust_n)

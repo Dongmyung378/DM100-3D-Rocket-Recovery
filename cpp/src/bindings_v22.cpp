@@ -186,6 +186,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.pressure_center_ascent_m = nb::cast<double>(aero.attr("pressure_center_ascent_m"));
     v.pressure_center_descent_m = nb::cast<double>(aero.attr("pressure_center_descent_m"));
     v.slender_lift_slope = nb::cast<double>(aero.attr("slender_lift_slope"));
+    v.ascent_slender_lift_slope = nb::cast<double>(aero.attr("ascent_slender_lift_slope"));
     v.rotation_damping = nb::cast<double>(aero.attr("rotation_damping"));
     v.roll_damping = nb::cast<double>(aero.attr("roll_damping"));
 
@@ -224,6 +225,7 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     nb::object saf = v_obj.attr("safety");
     v.safety_max_q_pa = nb::cast<double>(saf.attr("max_q_pa"));
     v.safety_max_q_alpha_kpa_deg = nb::cast<double>(saf.attr("max_q_alpha_kpa_deg"));
+    v.safety_high_q_alpha_min_q_pa = nb::cast<double>(saf.attr("high_q_alpha_min_q_pa"));
 
     nb::object ag = v_obj.attr("ascent_gate");
     v.ascent_separation_altitude_m = nb::cast<double>(ag.attr("separation_altitude_m"));

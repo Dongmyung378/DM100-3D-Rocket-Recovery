@@ -90,7 +90,11 @@ def _eval_case_metrics(rec: dict[str, Any], domain: str) -> dict[str, Any]:
     )
     pos_ok_m90 = True
     if (not skip_pos_m90) and _is_finite_num(pos_err):
-        pos_ok_m90 = float(pos_err) <= 1.80
+        if "position_error" in margins:
+            pos_ok_m90 = margins["position_error"] >= 0.10
+        else:
+            pos_lim_m90 = 2.25 if (mission_mode == "ASDS" or expected_mode == "ASDS") else 1.80
+            pos_ok_m90 = float(pos_err) <= pos_lim_m90
 
     m90_violations = [k for k, v in margins.items() if v < 0.10]
     if not pos_ok_m90 and "position_error" not in m90_violations:

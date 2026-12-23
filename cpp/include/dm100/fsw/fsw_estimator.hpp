@@ -42,6 +42,7 @@ namespace dm100::fsw {
     p.pressure_center_ascent_m = v.pressure_center_ascent_m;
     p.pressure_center_descent_m = v.pressure_center_descent_m;
     p.slender_lift_slope = v.slender_lift_slope;
+    p.ascent_slender_lift_slope = v.ascent_slender_lift_slope;
     p.rotation_damping = v.rotation_damping;
     p.roll_damping = v.roll_damping;
     p.sea_level_thrust_n = v.sea_level_thrust_n;

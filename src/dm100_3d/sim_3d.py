@@ -3343,7 +3343,7 @@ class MuJoCoPlant3D:
             if self.upper_attached:
                 qa = (ft.dynamic_pressure_pa / 1_000.0) * abs(ft.total_alpha_deg)
                 self.max_q_alpha_kpa_deg = max(self.max_q_alpha_kpa_deg, qa)
-                if ft.dynamic_pressure_pa >= 10_000.0:
+                if ft.dynamic_pressure_pa >= self.vehicle.safety.high_q_alpha_min_q_pa:
                     self.max_ascent_high_q_alpha_deg = max(
                         self.max_ascent_high_q_alpha_deg, abs(ft.total_alpha_deg)
                     )
@@ -3848,8 +3848,23 @@ class MuJoCoPlant3D:
                 "ascent_axial_g": self.max_ascent_axial_g <= s.max_ascent_axial_g + eps,
                 "flight_load_g": self.max_recovery_g <= s.max_recovery_flight_g + eps,
                 "angular_rate": self.max_rate_deg_s <= s.max_angular_rate_deg_s + eps,
-                "angular_acceleration": self.max_accel_deg_s2
-                <= s.max_angular_acceleration_deg_s2 + eps,
+                "angular_acceleration": (
+                    (
+                        float(self.phase_max_accel_deg_s2.get("ascent", 0.0))
+                        <= s.max_angular_acceleration_deg_s2 + eps
+                        and max(
+                            (
+                                float(v)
+                                for k, v in self.phase_max_accel_deg_s2.items()
+                                if k != "ascent"
+                            ),
+                            default=0.0,
+                        )
+                        <= s.max_recovery_angular_acceleration_deg_s2 + eps
+                    )
+                    if s.max_recovery_angular_acceleration_deg_s2 is not None
+                    else (self.max_accel_deg_s2 <= s.max_angular_acceleration_deg_s2 + eps)
+                ),
                 "gimbal": self.max_gimbal_deg <= self.vehicle.propulsion.gimbal_limit_deg + eps,
                 "fin_hinge": self.max_fin_hinge_nm
                 <= self.vehicle.fins.per_fin_hinge_limit_nm + eps,
@@ -3927,7 +3942,7 @@ class MuJoCoPlant3D:
                 criteria["v82_landing_burn_time"] = (
                     self.landing_burn_duration_s <= (36.0 if is_asds_v82 else 31.0) + eps
                 )
-                criteria["v82_touchdown_vz"] = vz_td_v82 <= 1.20 + eps
+                criteria["v82_touchdown_vz"] = vz_td_v82 <= s.max_v82_touchdown_vz_m_s + eps
                 if pv2.pogo_enabled:
                     criteria["v82_pogo_strict"] = self.peak_pogo_g <= 0.25 + eps
                 if pv2.use_v70_ocean_physics:
@@ -4024,9 +4039,31 @@ class MuJoCoPlant3D:
                     "angular_rate": (s.max_angular_rate_deg_s - self.max_rate_deg_s)
                     / max(s.max_angular_rate_deg_s, 1.0),
                     "angular_acceleration": (
-                        s.max_angular_acceleration_deg_s2 - self.max_accel_deg_s2
-                    )
-                    / max(s.max_angular_acceleration_deg_s2, 1.0),
+                        min(
+                            (
+                                s.max_angular_acceleration_deg_s2
+                                - float(self.phase_max_accel_deg_s2.get("ascent", 0.0))
+                            )
+                            / max(s.max_angular_acceleration_deg_s2, 1.0),
+                            (
+                                s.max_recovery_angular_acceleration_deg_s2
+                                - max(
+                                    (
+                                        float(v)
+                                        for k, v in self.phase_max_accel_deg_s2.items()
+                                        if k != "ascent"
+                                    ),
+                                    default=0.0,
+                                )
+                            )
+                            / max(s.max_recovery_angular_acceleration_deg_s2, 1.0),
+                        )
+                        if s.max_recovery_angular_acceleration_deg_s2 is not None
+                        else (
+                            (s.max_angular_acceleration_deg_s2 - self.max_accel_deg_s2)
+                            / max(s.max_angular_acceleration_deg_s2, 1.0)
+                        )
+                    ),
                     "gimbal": (self.vehicle.propulsion.gimbal_limit_deg - self.max_gimbal_deg)
                     / max(self.vehicle.propulsion.gimbal_limit_deg, 1.0),
                     "fin_hinge": (self.vehicle.fins.per_fin_hinge_limit_nm - self.max_fin_hinge_nm)

@@ -438,6 +438,7 @@ struct VehicleConfigCpp {
     double pressure_center_ascent_m{11.5};
     double pressure_center_descent_m{11.0};
     double slender_lift_slope{2.0};
+    double ascent_slender_lift_slope{0.0};
     double rotation_damping{0.30};
     double roll_damping{0.08};
 
@@ -476,6 +477,7 @@ struct VehicleConfigCpp {
     // Flight safety & ascent gate limits (read-only vehicle spec)
     double safety_max_q_pa{42000.0};
     double safety_max_q_alpha_kpa_deg{150.0};
+    double safety_high_q_alpha_min_q_pa{10000.0};
     double ascent_separation_altitude_m{60000.0};
     double ascent_separation_tolerance_m{16000.0};
     double ascent_separation_min_main_propellant_kg{12300.0};
