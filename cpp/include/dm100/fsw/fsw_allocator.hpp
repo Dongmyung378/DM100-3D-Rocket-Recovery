@@ -384,7 +384,7 @@ public:
                 eff_pitch = 2.0 * az * f_gain;
                 eff_roll = 4.0 * rc * f_gain;
             }
-            if (inp.use_v65_allocator && (!vehicle.rcs_proportional_mode)) {
+            if (inp.use_v65_allocator) {
                 // L9.3: Unified always-ON zero-heap 3x4 Fin Box QP with 10x roll priority,
                 // hinge/thermal stiffness weighting, and rate-slew protection (zero roll kick!)
                 const std::array<std::pair<double, double>, 4> base_b4{{
