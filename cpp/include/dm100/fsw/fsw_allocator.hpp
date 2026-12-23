@@ -780,12 +780,16 @@ public:
                     ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
                     : vehicle.rcs_roll_torque_limit_nm;
             if (has_jam && vehicle.fin_per_area_m2 > 1.05 && inp.has_fin_jam_elapsed &&
-                inp.fin_jam_elapsed_s < (vehicle.rcs_proportional_mode ? 0.40 : 0.30)) {
-                eff_rcs_z = std::min(eff_rcs_z, vehicle.rcs_proportional_mode ? 3'500.0 : 7'500.0);
+                inp.fin_jam_elapsed_s < (vehicle.rcs_proportional_mode ? 0.45 : 0.30)) {
+                const double fj_rcs_lim =
+                    vehicle.rcs_proportional_mode
+                        ? ((inp.dynamic_pressure_pa > 3'500.0) ? 550.0 : 3'500.0)
+                        : 7'500.0;
+                eff_rcs_z = std::min(eff_rcs_z, fj_rcs_lim);
             }
             if (vehicle.rcs_proportional_mode && (!has_jam) && inp.has_nominal_fin_deflection &&
                 inp.dynamic_pressure_pa > 4'000.0) {
-                eff_rcs_z = std::min(eff_rcs_z, 500.0);
+                eff_rcs_z = std::min(eff_rcs_z, 850.0);
             }
             const Vec3 lims{eff_rcs_xy, eff_rcs_xy, eff_rcs_z};
             const double i_ref = std::max(i_vec[0], 1.0);
