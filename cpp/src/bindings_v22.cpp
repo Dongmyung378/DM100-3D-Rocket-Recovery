@@ -1289,6 +1289,14 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     plant_obj.attr("max_heat_flux_w_m2") = r.max_heat_flux_w_m2;
     plant_obj.attr("max_q_alpha_kpa_deg") = r.max_q_alpha_kpa_deg;
     plant_obj.attr("max_ascent_high_q_alpha_deg") = r.max_ascent_high_q_alpha_deg;
+    plant_obj.attr("max_hqa_time_s") = r.max_hqa_time_s;
+    plant_obj.attr("max_hqa_alt_m") = r.max_hqa_alt_m;
+    plant_obj.attr("max_hqa_q_pa") = r.max_hqa_q_pa;
+    plant_obj.attr("max_hqa_mach") = r.max_hqa_mach;
+    plant_obj.attr("max_hqa_vz_m_s") = r.max_hqa_vz_m_s;
+    plant_obj.attr("max_fts_time_s") = r.max_fts_time_s;
+    plant_obj.attr("max_fts_alt_m") = r.max_fts_alt_m;
+    plant_obj.attr("max_fts_q_pa") = r.max_fts_q_pa;
     plant_obj.attr("max_ascent_axial_g") = r.max_ascent_axial_g;
     plant_obj.attr("max_recovery_g") = r.max_recovery_g;
     plant_obj.attr("max_rate_deg_s") = r.max_rate_deg_s;

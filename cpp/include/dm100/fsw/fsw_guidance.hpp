@@ -1483,9 +1483,12 @@ public:
                     }
                     if (vehicle.rcs_proportional_mode &&
                         !(fdir_enabled && fdir.any_engine_failed())) {
-                        // Soft ignition gimbal ramp matched to 25 ms FFSC valves & 95 deg/s electric TVC
+                        // ASDS soft ignition gimbal ramp matched to 25 ms FFSC valves & 95 deg/s
+                        // electric TVC (keeps RTLS EO boostback immediate full 4 deg authority).
                         const double bb_gim_deg =
-                            0.75 + 3.25 * smoothstep((bb_el_opt - 0.15) / 0.70);
+                            asds_mode_active_
+                                ? (0.75 + 3.25 * smoothstep((bb_el_opt - 0.15) / 0.70))
+                                : 4.0;
                         opts.gimbal_soft_limit_rad = deg2rad(bb_gim_deg);
                     }
                     if (vehicle.use_v60_core_physics) {
@@ -4979,17 +4982,16 @@ private:
                 (vz_fb + std::sqrt(std::max(0.0, vz_fb * vz_fb + 2.0 * kG0 * z_fb))) / kG0;
             const double abs_iip_cr = std::abs(p_cr_b + v_in_cr * t_imp_fb);
             if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
-                q_pa > (asds_mode_active_ ? 14'000.0 : 25'500.0)) {
+                q_pa > 25'500.0) {
                 const double w_maxq_tight =
-                    smoothstep((q_pa - (asds_mode_active_ ? 14'000.0 : 25'500.0)) /
-                               (asds_mode_active_ ? 4'000.0 : 3'000.0)) *
+                    smoothstep((q_pa - 25'500.0) / 3'000.0) *
                     (1.0 - smoothstep(
-                               (abs_iip_cr - (asds_mode_active_ ? 6'000.0 : 1'400.0)) /
+                               (abs_iip_cr - (asds_mode_active_ ? 7'000.0 : 1'400.0)) /
                                (asds_mode_active_ ? 3'000.0 : 800.0)
                            ));
                 if (w_maxq_tight > 1e-6) {
                     const double maxq_cap =
-                        asds_mode_active_ ? (2.50 - 1.25 * w_maxq_tight)
+                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
                                           : (1.40 - 0.25 * w_maxq_tight);
                     ang_budget = std::min(ang_budget, maxq_cap);
                 }
@@ -5112,24 +5114,31 @@ private:
             double flow_y_eff = flow_y;
             if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
                 t_asc >= t_kick_end && q_pa > 4'000.0 && est.vel_enu_m_s[2] > 80.0 &&
-                est.pos_enu_m[2] < 18'000.0 && forecast_wind != nullptr) {
-                // Pure exogenous forecast-wind shear lead (zero closed-loop feedback; cancels
-                // Type-1 phase lag ahead of known jetstream shear without moving closed-loop poles).
+                est.pos_enu_m[2] > 5'200.0 && est.pos_enu_m[2] < 18'000.0 &&
+                forecast_wind != nullptr) {
+                // Pure exogenous forecast-wind shear lead gated strictly to sharp jetstream shear
+                // layers (|dw/dz| > 3.5 m/s/km above 5.2 km) so gentle linear winds & FTS stay clean.
                 const double w_sh_q =
                     smoothstep((q_pa - 4'000.0) / 3'000.0) *
+                    smoothstep((est.pos_enu_m[2] - 5'200.0) / 1'200.0) *
                     (1.0 - smoothstep((est.pos_enu_m[2] - 14'500.0) / 3'500.0));
                 if (w_sh_q > 1e-6) {
-                    const double z_lead = est.pos_enu_m[2] + est.vel_enu_m_s[2] * 1.60;
+                    const double dz_lead = est.vel_enu_m_s[2] * 1.60;
                     const Vec3 w_now_fc = forecast_wind->at(est.pos_enu_m[2], est.time_s);
-                    const Vec3 w_fwd_fc = forecast_wind->at(z_lead, est.time_s);
+                    const Vec3 w_fwd_fc = forecast_wind->at(est.pos_enu_m[2] + dz_lead, est.time_s);
                     const double dw_x = w_fwd_fc[0] - w_now_fc[0];
                     const double dw_y = w_fwd_fc[1] - w_now_fc[1];
-                    const double dw_dr = has_custom_az ? (dw_x * u_dr_x + dw_y * u_dr_y) : dw_x;
-                    const double dw_cr = has_custom_az ? (dw_x * u_cr_x + dw_y * u_cr_y) : dw_y;
-                    const double vz_ref = std::max(v_air[2], 80.0);
-                    const double sh_cap = deg2rad(1.50);
-                    flow_x_eff += clamp_val(-w_sh_q * (dw_dr / vz_ref), -sh_cap, sh_cap);
-                    flow_y_eff += clamp_val(-w_sh_q * (dw_cr / vz_ref), -sh_cap, sh_cap);
+                    const double shear_grad = std::hypot(dw_x, dw_y) / std::max(dz_lead, 1.0);
+                    const double w_sharp = smoothstep((shear_grad - 0.0032) / 0.0018);
+                    if (w_sharp > 1e-6) {
+                        const double dw_dr = has_custom_az ? (dw_x * u_dr_x + dw_y * u_dr_y) : dw_x;
+                        const double dw_cr = has_custom_az ? (dw_x * u_cr_x + dw_y * u_cr_y) : dw_y;
+                        const double vz_ref = std::max(v_air[2], 80.0);
+                        const double sh_cap = deg2rad(1.50);
+                        const double w_sh_eff = w_sh_q * w_sharp;
+                        flow_x_eff += clamp_val(-w_sh_eff * (dw_dr / vz_ref), -sh_cap, sh_cap);
+                        flow_y_eff += clamp_val(-w_sh_eff * (dw_cr / vz_ref), -sh_cap, sh_cap);
+                    }
                 }
             }
             const double lr_q_min =

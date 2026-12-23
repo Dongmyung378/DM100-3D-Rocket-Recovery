@@ -644,6 +644,14 @@ class MuJoCoPlant3D:
         self.max_heat_flux_w_m2: float = 0.0
         self.max_q_alpha_kpa_deg: float = 0.0
         self.max_ascent_high_q_alpha_deg: float = 0.0
+        self.max_hqa_time_s: float = 0.0
+        self.max_hqa_alt_m: float = 0.0
+        self.max_hqa_q_pa: float = 0.0
+        self.max_hqa_mach: float = 0.0
+        self.max_hqa_vz_m_s: float = 0.0
+        self.max_fts_time_s: float = 0.0
+        self.max_fts_alt_m: float = 0.0
+        self.max_fts_q_pa: float = 0.0
         self.max_ascent_axial_g: float = 0.0
         self.max_recovery_g: float = 0.0
         self.max_rate_deg_s: float = 0.0
@@ -4125,6 +4133,17 @@ class MuJoCoPlant3D:
             "peak_recovery_g": self.max_recovery_g,
             "peak_angular_rate_deg_s": self.max_rate_deg_s,
             "peak_angular_acceleration_deg_s2": self.max_accel_deg_s2,
+            "peak_ascent_xray": {
+                "hqa_deg": self.max_ascent_high_q_alpha_deg,
+                "hqa_time_s": self.max_hqa_time_s,
+                "hqa_alt_m": self.max_hqa_alt_m,
+                "hqa_q_pa": self.max_hqa_q_pa,
+                "hqa_mach": self.max_hqa_mach,
+                "hqa_vz_m_s": self.max_hqa_vz_m_s,
+                "fts_time_s": self.max_fts_time_s,
+                "fts_alt_m": self.max_fts_alt_m,
+                "fts_q_pa": self.max_fts_q_pa,
+            },
             "peak_angular_acceleration_info": {
                 "time_s": self.max_accel_time_s,
                 "phase": self.max_accel_phase,

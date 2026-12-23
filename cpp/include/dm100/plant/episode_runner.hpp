@@ -364,6 +364,14 @@ struct EpisodeResultCpp {
     double max_heat_flux_w_m2{0.0};
     double max_q_alpha_kpa_deg{0.0};
     double max_ascent_high_q_alpha_deg{0.0};
+    double max_hqa_time_s{0.0};
+    double max_hqa_alt_m{0.0};
+    double max_hqa_q_pa{0.0};
+    double max_hqa_mach{0.0};
+    double max_hqa_vz_m_s{0.0};
+    double max_fts_time_s{0.0};
+    double max_fts_alt_m{0.0};
+    double max_fts_q_pa{0.0};
     double max_ascent_axial_g{0.0};
     double max_recovery_g{0.0};
     double max_rate_deg_s{0.0};
@@ -3223,6 +3231,9 @@ private:
                     );
                     if (fts_err > res.max_fts_corridor_err_m) {
                         res.max_fts_corridor_err_m = fts_err;
+                        res.max_fts_time_s = time_s;
+                        res.max_fts_alt_m = p_after[2];
+                        res.max_fts_q_pa = ft.dynamic_pressure_pa;
                     }
                 }
             }
@@ -3273,8 +3284,15 @@ private:
                 const double qa = (ft.dynamic_pressure_pa / 1'000.0) * std::abs(ft.total_alpha_deg);
                 res.max_q_alpha_kpa_deg = std::max(res.max_q_alpha_kpa_deg, qa);
                 if (ft.dynamic_pressure_pa >= 10'000.0) {
-                    res.max_ascent_high_q_alpha_deg =
-                        std::max(res.max_ascent_high_q_alpha_deg, std::abs(ft.total_alpha_deg));
+                    const double abs_a_hqa = std::abs(ft.total_alpha_deg);
+                    if (abs_a_hqa > res.max_ascent_high_q_alpha_deg) {
+                        res.max_ascent_high_q_alpha_deg = abs_a_hqa;
+                        res.max_hqa_time_s = time_s;
+                        res.max_hqa_alt_m = p_after[2];
+                        res.max_hqa_q_pa = ft.dynamic_pressure_pa;
+                        res.max_hqa_mach = ft.mach;
+                        res.max_hqa_vz_m_s = v_after[2];
+                    }
                 }
                 res.max_ascent_axial_g = std::max(res.max_ascent_axial_g, norm3(a_proper_b) / kG0);
                 if (pv2_any) {

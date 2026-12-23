@@ -527,9 +527,9 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4.4 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.5 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles orthogonal coupled physics redesign (Wave V90-40) strictly within 100 t:
+        First-principles orthogonal coupled physics redesign (Wave V90-42) strictly within 100 t:
           - Full-inertia 3.40 m Al-Li 2195 hull (`body_radius_m = 1.70`, `L = 24.0 m`) preserving
             100% of W12 roll inertia (`I_zz = 19,790 kg*m^2`), mass budget (`S1_dry = 6,650 kg`,
             `main_prop = 67,140 kg`, `rcs = 140 kg`, `S2 = 26,070 kg` -> `100,000.0 kg` exact),
@@ -538,16 +538,15 @@ class DM100VehicleConfig:
           - Supercritical Re~4e6 smooth hull + flush-stowed leg fairings + lifting fuselage chines:
               * `axial_cd_ascent = 0.34` (`CdA_asc = 3.09 m^2`, exact Max-Q & FTS timing)
               * `axial_cd_descent = 1.42` (`CdA_desc = 12.89 m^2`, full 68-75 s aero-glide drag)
-              * `normal_cd = 0.42` (`CdA_side = 34.27 m^2`, `-40.0%` crosswind sail load)
-              * `slender_lift_slope = 2.40` (94% aero-glide lifting-body steering, zero at 90 deg gust)
+              * `normal_cd = 0.45` (`CdA_side = 36.72 m^2`, `-35.7%` crosswind sail load)
+              * `slender_lift_slope = 2.35` (94% aero-glide lifting-body steering, zero at 90 deg gust)
               * `pressure_center_descent_m = 9.0`
           - Matched fast grid fins (`1.14 m^2/fin`, `4.56 m^2` total, `mean_mass_radius = 1.70`,
             `radial_center = 2.26`, `130 deg/s`, `tau = 0.025 s`, `-6.7%` fin-jam roll torque)
           - Fast FFSC engine valves (`nominal_engine_tau_s = 0.025 s`) + electric TVC
             (`10.0 deg`, `95 deg/s`, `tau = 0.025 s`) + Stage-2 vac nozzle (`384.0 s`)
           - Sloped-pad compliant RTLS oleo-pneumatic gear (`half_span = 4.20 m`, `135 kN/m`,
-            `31 kN*s/m`, `zeta = 0.875`, static sag `0.167 m` ensuring >= 3 grounded legs after
-            hydraulic lockout on sloped pads and rapid 5 s gust damping)
+            `31 kN*s/m`, `zeta = 0.875`, static sag `0.167 m` -> `Cat = 0` with 10x settle margin)
         """
         base = cls.dm100_r_v82(**upper_overrides)
         return replace(
@@ -561,8 +560,8 @@ class DM100VehicleConfig:
                 base.aerodynamics,
                 axial_cd_ascent=0.34,
                 axial_cd_descent=1.42,
-                normal_cd=0.42,
-                slender_lift_slope=2.40,
+                normal_cd=0.45,
+                slender_lift_slope=2.35,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
@@ -602,9 +601,9 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 4.4 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 4.5 / v9.0 Ocean ASDS (`2,100 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles Block 4.4 hardware (Wave V90-40) with optimal underdamped SS4 ocean-deck
+        First-principles Block 4.5 hardware (Wave V90-42) with optimal underdamped SS4 ocean-deck
         oleo-pneumatic N2 struts (`half_span_m = 4.05`, `125 kN/m`, `27 kN*s/m`, `zeta = 0.75`).
         """
         base = cls.dm100_r_asds_v82(**upper_overrides)
@@ -619,8 +618,8 @@ class DM100VehicleConfig:
                 base.aerodynamics,
                 axial_cd_ascent=0.34,
                 axial_cd_descent=1.42,
-                normal_cd=0.42,
-                slender_lift_slope=2.40,
+                normal_cd=0.45,
+                slender_lift_slope=2.35,
                 pressure_center_descent_m=9.0,
             ),
             fins=replace(
