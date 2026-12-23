@@ -561,7 +561,7 @@ class DM100VehicleConfig:
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=65_874.0,
+                main_propellant_kg=66_401.0,
                 rcs_propellant_kg=140.0,
             ),
             aerodynamics=replace(
@@ -607,15 +607,15 @@ class DM100VehicleConfig:
             ),
             upper_stage=replace(
                 base.upper_stage,
-                dry_mass_kg=1_616.0,
-                propellant_mass_kg=23_800.0,
+                dry_mass_kg=1_589.0,
+                propellant_mass_kg=23_300.0,
                 payload_mass_kg=1_700.0,
                 vacuum_thrust_n=275_000.0,
                 vacuum_isp_s=380.0,
             ),
             ascent_gate=replace(
                 base.ascent_gate,
-                separation_min_main_propellant_kg=11_500.0,
+                separation_min_main_propellant_kg=10_800.0,
                 separation_min_speed_m_s=1_420.0,
             ),
             safety=replace(
@@ -649,7 +649,7 @@ class DM100VehicleConfig:
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=65_474.0,
+                main_propellant_kg=66_001.0,
                 rcs_propellant_kg=140.0,
             ),
             aerodynamics=replace(
@@ -695,8 +695,8 @@ class DM100VehicleConfig:
             ),
             upper_stage=replace(
                 base.upper_stage,
-                dry_mass_kg=1_616.0,
-                propellant_mass_kg=23_800.0,
+                dry_mass_kg=1_589.0,
+                propellant_mass_kg=23_300.0,
                 payload_mass_kg=2_100.0,
                 vacuum_thrust_n=275_000.0,
                 vacuum_isp_s=380.0,

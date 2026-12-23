@@ -1704,19 +1704,24 @@ public:
             const double pq = cached_unpowered_q_pa;
             const double pqd = cached_unpowered_qdot_w_m2;
             const double eff_entry_q_cutoff =
-                (asds_mode_active_ && est.main_propellant_kg > 3'800.0)
-                    ? (vehicle.use_v50_full_thermo_tvc
-                           ? std::min(s.entry_q_cutoff_pa, 17'000.0)
-                           : std::min(s.entry_q_cutoff_pa, 18'000.0))
+                (asds_mode_active_ &&
+                 est.main_propellant_kg > (vehicle.rcs_proportional_mode ? 3'000.0 : 3'800.0))
+                    ? (vehicle.rcs_proportional_mode
+                           ? std::min(s.entry_q_cutoff_pa, 15'800.0)
+                           : (vehicle.use_v50_full_thermo_tvc
+                                  ? std::min(s.entry_q_cutoff_pa, 17'000.0)
+                                  : std::min(s.entry_q_cutoff_pa, 18'000.0)))
                     : ((vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
                         est.main_propellant_kg >
-                            (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0))
+                            (vehicle.rcs_proportional_mode
+                                 ? 3'000.0
+                                 : (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0)))
                            ? std::min(
                                  s.entry_q_cutoff_pa,
                                  (gnc_v2.use_v82_zerohover_glide &&
                                   m_mode != abi::MissionModeId::DownrangeSplashdownAbort)
                                      ? 16'500.0
-                                     : 19'000.0
+                                     : (vehicle.rcs_proportional_mode ? 17'000.0 : 19'000.0)
                              )
                            : s.entry_q_cutoff_pa);
             const bool eb_cut_cond =
@@ -1863,8 +1868,11 @@ public:
                     vehicle.booster_dry_mass_kg() - 1'000.0,
                     mass - 0.01 * vehicle.launch_mass_kg()
                 );
+                const double entry_g_cap_eff =
+                    vehicle.rcs_proportional_mode ? std::min(s.entry_max_load_g, 4.45)
+                                                  : s.entry_max_load_g;
                 const double max_t =
-                    std::max(0.0, (s.entry_max_load_g * kG0 * min_m - 1.15 * aero_mag) / 1.03);
+                    std::max(0.0, (entry_g_cap_eff * kG0 * min_m - 1.15 * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
                 if (q_pa > 12'000.0 && raw_thr < lo3) {
@@ -2729,11 +2737,12 @@ public:
                     gl_acc_lim = std::min(gl_acc_lim, 1.25);
                     gl_acc_guard = std::min(gl_acc_guard, 1.75);
                 }
-                if (vehicle.rcs_proportional_mode && (!has_fj_gl) && (!nav_degraded_gl)) {
+                if (vehicle.rcs_proportional_mode && (!has_fj_gl) && (!nav_degraded_gl) &&
+                    q_pa < 12'000.0) {
                     // Phase 2 v9.0 (SpaceX 15 deg/s^2 recovery limit): remove legacy 5 deg/s^2
-                    // aero-glide choke while staying > 70% below M90 (13.5 deg/s^2).
-                    gl_acc_lim = std::max(gl_acc_lim, 2.20);
-                    gl_acc_guard = std::max(gl_acc_guard, 3.20);
+                    // low-q aero-glide choke while staying > 75% below M90 (13.5 deg/s^2).
+                    gl_acc_lim = std::max(gl_acc_lim, 1.80);
+                    gl_acc_guard = std::max(gl_acc_guard, 2.80);
                 }
 
                 AttAllocOpts opts{};
@@ -3014,19 +3023,24 @@ private:
             tp_eff.boostback_engines =
                 fdir_enabled ? std::clamp(fdir.select_3eng_mask().second, 1, 3) : 3;
         }
-        if (asds_mode_active_ && est.main_propellant_kg > 3'800.0) {
+        if (asds_mode_active_ &&
+            est.main_propellant_kg > (vehicle.rcs_proportional_mode ? 3'000.0 : 3'800.0)) {
             tp_eff.entry_q_cutoff_pa = std::min(
                 tp_eff.entry_q_cutoff_pa,
-                vehicle.use_v50_full_thermo_tvc ? 17'000.0 : 18'000.0
+                vehicle.rcs_proportional_mode
+                    ? 15'800.0
+                    : (vehicle.use_v50_full_thermo_tvc ? 17'000.0 : 18'000.0)
             );
         } else if (vehicle.use_v50_full_thermo_tvc && (!asds_mode_active_) &&
                    est.main_propellant_kg >
-                       (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0)) {
+                       (vehicle.rcs_proportional_mode
+                            ? 3'000.0
+                            : (gnc_v2.use_v82_zerohover_glide ? 3'800.0 : 5'000.0))) {
             const double q_rtls_iip =
                 (gnc_v2.use_v82_zerohover_glide &&
                  effective_mission_mode() != abi::MissionModeId::DownrangeSplashdownAbort)
                     ? 16'500.0
-                    : 19'000.0;
+                    : (vehicle.rcs_proportional_mode ? 17'000.0 : 19'000.0);
             tp_eff.entry_q_cutoff_pa = std::min(tp_eff.entry_q_cutoff_pa, q_rtls_iip);
         }
         if (asds_mode_active_ && phase == abi::PhaseId::EntryBurn) {
@@ -3546,13 +3560,14 @@ private:
         const double alpha_norm = norm3(des_alpha);
         double max_vec_acc_deg = std::min(opts.accel_guard_deg_s2, 3.6);
         if (vehicle.rcs_proportional_mode && (!est.upper_attached)) {
-            // Phase 2 v9.0 (SpaceX 15 deg/s^2 recovery limit, M90=13.5 deg/s^2): crisp
-            // recovery attitude authority (~4.5-5.5 deg/s^2, > 60% M90 headroom).
+            // Phase 2 v9.0 (SpaceX 15 deg/s^2 recovery limit, M90=13.5 deg/s^2): NEVER override
+            // phase-specific opts.accel_guard_deg_s2 upward (protects vacuum flip rate <= 13.5 d/s),
+            // only remove the legacy 1.7-2.0 deg/s^2 high-q powered-descent choke.
             const double hi_q_pwr_v90 =
                 (throttle_cmd > 0.05 && q_pa >= 1'500.0)
                     ? smoothstep((q_pa - 1'500.0) / 3'500.0)
                     : 0.0;
-            max_vec_acc_deg = std::min(std::max(opts.accel_guard_deg_s2, 4.5), 5.5 - 1.0 * hi_q_pwr_v90);
+            max_vec_acc_deg = std::min(opts.accel_guard_deg_s2, 5.5 - 1.0 * hi_q_pwr_v90);
         } else {
             const double thr_hiq_min = vehicle.use_v50_full_thermo_tvc ? 0.05 : 0.20;
             if (gnc_v2.use_block2_margin_hardening && (!est.upper_attached) &&
@@ -4393,7 +4408,7 @@ private:
             t_3 = engine_thrust_n(thr_3, p_pa, n_stage_a);
             f_3 = engine_flow_kg_s(thr_3);
             a_lo = vehicle.rcs_proportional_mode
-                       ? clamp_val(std::max(1.65, a_lo_safe), 1.65, std::max(1.65, a_max_1 - 3.0))
+                       ? clamp_val(std::max(1.55, a_lo_safe), 1.55, std::max(1.55, a_max_1 - 3.0))
                        : a_lo_safe;
             const double a_hi_fast = std::min(
                 a_max_1 - 1.80,
@@ -4401,16 +4416,16 @@ private:
             );
             a_hi = (1.0 - wd) * a_hi_fast + wd * a_hi_safe;
             const double h_sh_nom = vehicle.rcs_proportional_mode
-                                        ? (asds_mode_active_ ? 520.0 : 480.0)
+                                        ? (asds_mode_active_ ? 560.0 : 530.0)
                                         : (asds_mode_active_ ? 600.0 : 540.0);
             const double h_sh_div =
                 vehicle.rcs_proportional_mode
-                    ? (asds_mode_active_ ? 560.0 : (has_fault_ig ? 560.0 : 520.0))
+                    ? (asds_mode_active_ ? 600.0 : (has_fault_ig ? 590.0 : 560.0))
                     : ((!asds_mode_active_) ? (has_fj_ig ? 590.0 : (has_fault_ig ? 660.0 : 600.0)) : 660.0);
             h_shape = (1.0 - wd) * h_sh_nom + wd * h_sh_div;
             ign_margin = vehicle.rcs_proportional_mode
-                             ? ((asds_mode_active_ ? 80.0 : 72.0) +
-                                (has_fault_ig ? 22.0 : 10.0) * wd)
+                             ? ((asds_mode_active_ ? 90.0 : 82.0) +
+                                (has_fault_ig ? 24.0 : 12.0) * wd)
                              : ((asds_mode_active_ ? 95.0 : 88.0) +
                                 ((!asds_mode_active_) ? (has_fj_ig ? 14.0 : (has_fault_ig ? 30.0 : 15.0))
                                                       : 30.0) *
@@ -4612,7 +4627,8 @@ private:
                 cutoff_pending = true;
             }
         } else {
-            if (gnc_v2.use_v70_ground_vortex_ff && base_sep_min_prop > 10'000.0) {
+            if (gnc_v2.use_v70_ground_vortex_ff && (!vehicle.rcs_proportional_mode) &&
+                base_sep_min_prop > 10'000.0) {
                 const double east_frac = std::sin(deg2rad(gnc_v2.launch_azimuth_deg));
                 if (east_frac > 0.50 && (!gnc_v2.use_asds_landing)) {
                     sep_min_prop_target =
@@ -4774,12 +4790,19 @@ private:
                            std::abs(w10_cr) > 14.0)
                               ? 4.2
                               : 3.0));
-        const double kick_y_deg = clamp_val(
-            0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
-                v90_cr_lead_deg,
-            -kick_y_lim,
-            kick_y_lim
-        );
+        const double kick_y_deg =
+            (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
+                ? clamp_val(
+                      0.14 * w1_cr + 0.09 * w4_cr + 0.07 * w10_cr,
+                      -7.5,
+                      7.5
+                  )
+                : clamp_val(
+                      0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
+                          v90_cr_lead_deg,
+                      -kick_y_lim,
+                      kick_y_lim
+                  );
         const double t_asc =
             (gnc_v2.use_hold_down_sequencer && has_liftoff_time_)
                 ? std::max(0.0, est.time_s - liftoff_time_s_)
