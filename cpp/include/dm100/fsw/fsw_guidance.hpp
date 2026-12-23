@@ -4902,14 +4902,14 @@ private:
                 (vz_fb + std::sqrt(std::max(0.0, vz_fb * vz_fb + 2.0 * kG0 * z_fb))) / kG0;
             const double abs_iip_cr = std::abs(p_cr_b + v_in_cr * t_imp_fb);
             if (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
-                q_pa > 17'000.0) {
+                q_pa > 25'500.0) {
                 const double w_maxq_tight =
-                    smoothstep((q_pa - 17'000.0) / 6'000.0) *
-                    (1.0 - smoothstep((abs_iip_cr - 2'000.0) / 1'500.0));
+                    smoothstep((q_pa - 25'500.0) / 3'000.0) *
+                    (1.0 - smoothstep((abs_iip_cr - 1'400.0) / 800.0));
                 if (w_maxq_tight > 1e-6) {
                     const double maxq_cap =
-                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
-                                          : (1.40 - 0.55 * w_maxq_tight);
+                        asds_mode_active_ ? (2.50 - 0.55 * w_maxq_tight)
+                                          : (1.40 - 0.25 * w_maxq_tight);
                     ang_budget = std::min(ang_budget, maxq_cap);
                 }
             }
@@ -4961,7 +4961,7 @@ private:
                         ang_budget = std::max(
                             ang_budget,
                             3.65 + 0.55 * w_fts_emg_b +
-                                ((q_pa >= 9'950.0) ? (0.40 * w_fts_hi_cr_b) : 0.0)
+                                ((q_pa >= 9'950.0) ? (0.55 * w_fts_hi_cr_b) : 0.0)
                         );
                     }
                 } else {
