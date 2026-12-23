@@ -649,9 +649,10 @@ public:
             double gy_raw = std::asin(clamp_val(-res_after_fin[1] / t_lev, -1.0, 1.0));
             double gx_raw = std::asin(clamp_val(res_after_fin[0] / t_lev, -1.0, 1.0));
             if (inp.has_thrust_tilt_cmd) {
-                const double rcs_lim = vehicle.rcs_proportional_mode
-                                           ? std::min(vehicle.eff_rcs_xy_max(), 48'000.0)
-                                           : vehicle.eff_rcs_xy_max();
+                const double rcs_lim =
+                    (vehicle.rcs_proportional_mode && inp.dynamic_pressure_pa > 500.0)
+                        ? std::min(vehicle.eff_rcs_xy_max(), 48'000.0)
+                        : vehicle.eff_rcs_xy_max();
                 const double des_gy = inp.thrust_tilt_cmd_body_xy[0];
                 const double des_gx = inp.thrust_tilt_cmd_body_xy[1];
                 const double max_step = deg2rad(inp.vb_gimbal_max_step_deg);
@@ -735,9 +736,11 @@ public:
                                  (inp.sizing_thrust_n <= 1.0 && t_cur > 1.0) ||
                                  (inp.sizing_thrust_n > 1.0 && t_cur < 0.85 * inp.sizing_thrust_n);
             const Vec3 eff_tvc = use_mid ? tvc_tau_mid : tvc_tau;
+            const bool xy_spool_guard =
+                vehicle.rcs_proportional_mode && use_mid && (inp.dynamic_pressure_pa > 500.0);
             Vec3 tvc_tau_cur = tvc_tau_mid;
             Vec3 tvc_tau_end = tvc_tau_mid;
-            if (vehicle.rcs_proportional_mode && use_mid) {
+            if (xy_spool_guard) {
                 const double g_cur_mag = std::hypot(g_ref_rcs[0], g_ref_rcs[1]);
                 if (g_cur_mag > 1e-12 && t_cur > 1.0) {
                     const double sc_c = std::sin(g_cur_mag) / g_cur_mag;
@@ -810,7 +813,7 @@ public:
                 const double sup = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + eff_tvc[ax_i];
                 double lo = std::max(-lims[ax_i], -g_tau_i - bg[ax_i] - sup);
                 double hi = std::min(lims[ax_i], g_tau_i - bg[ax_i] - sup);
-                if (ax_i < 2 && vehicle.rcs_proportional_mode && use_mid) {
+                if (ax_i < 2 && xy_spool_guard) {
                     // Prevent fast proportional XY RCS from stacking on start/end TVC torque during ignition/spool
                     const double sup_cur = fin_tau_for_rcs[ax_i] + diff_tau[ax_i] + tvc_tau_cur[ax_i];
                     const double sup_end = fin_tau[ax_i] + diff_tau[ax_i] + tvc_tau_end[ax_i];
