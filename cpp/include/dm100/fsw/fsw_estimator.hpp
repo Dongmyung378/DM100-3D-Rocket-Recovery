@@ -107,6 +107,7 @@ public:
 
     Vec3 torque_bias_body_nm{0.0, 0.0, 0.0};
     Vec3 last_omega_filt_{0.0, 0.0, 0.0};
+    Vec3 dob_rcs_valve_nm_{0.0, 0.0, 0.0};
 
     struct AngSample {
         double t{0.0};
@@ -428,6 +429,7 @@ public:
             }
         }
         torque_bias_body_nm = {0.0, 0.0, 0.0};
+        dob_rcs_valve_nm_ = {0.0, 0.0, 0.0};
         has_prev_ang_ = false;
         has_mom_dob_ = false;
         has_sep_time_ = true;
@@ -703,6 +705,7 @@ private:
             acc_gust_df_slow_ = {0.0, 0.0};
             acc_gust_tau_nm_ = {0.0, 0.0};
             torque_bias_body_nm = {0.0, 0.0, 0.0};
+            dob_rcs_valve_nm_ = {0.0, 0.0, 0.0};
             if (csi_dob_torque_filter_.has_value()) {
                 csi_dob_torque_filter_->reset(0.0, 0.0, pkt.upper_attached ? 1 : 0);
             }
@@ -789,7 +792,26 @@ private:
         const double fext_mid = 0.5 * (prev.fext + cur.fext);
         const double t_mid = 0.5 * (prev.t + pkt.measurement_time_s);
 
-        if (gnc_v2.use_v65_smooth_gnc && gnc_v2.use_v65_allocator) {
+        if (vehicle.rcs_proportional_mode) {
+            // Exact proportional vernier RCS deadband + analytical 1st-order valve-lag average
+            const double b_xy = vehicle.eff_rcs_xy_max();
+            const double b_z = std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0);
+            const double v_tau = vehicle.eff_rcs_valve_tau();
+            const double e_v = std::exp(-dt / std::max(v_tau, 1e-4));
+            const double tau_over_dt = v_tau / std::max(dt, 1e-4);
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                const double b_max = (ax < 2) ? b_xy : b_z;
+                const double db_p = (ax < 2) ? 15.0 : 5.0;
+                double u_p = clamp_val(rcs_avg[ax], -b_max, b_max);
+                if (std::abs(u_p) < db_p) {
+                    u_p = 0.0;
+                }
+                const double y0 = dob_rcs_valve_nm_[ax];
+                const double y1 = u_p + (y0 - u_p) * e_v;
+                dob_rcs_valve_nm_[ax] = y1;
+                rcs_avg[ax] = u_p + tau_over_dt * (y0 - y1);
+            }
+        } else if (gnc_v2.use_v65_smooth_gnc && gnc_v2.use_v65_allocator) {
             // L8.4: PWM RCS quantization awareness for sub-MIB deadband
             for (std::size_t ax = 0; ax < 3; ++ax) {
                 const double lo_pwm = (ax < 2) ? 250.0 : 60.0;
