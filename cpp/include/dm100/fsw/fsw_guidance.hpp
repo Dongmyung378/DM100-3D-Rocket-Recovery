@@ -4798,7 +4798,7 @@ private:
                             ? 950.0
                             : (gnc_v2.use_block2_margin_hardening
                                    ? (550.0 - 100.0 * w_fts_emg_r - 220.0 * w_fts_cl_loq -
-                                      120.0 * w_fts_hi_cr_v90)
+                                      160.0 * w_fts_hi_cr_v90)
                                    : 1'800.0);
                     const double fts_trim = clamp_val(
                         -deg2rad(iip_cr / fts_div_m), -deg2rad(fts_lim_deg), deg2rad(fts_lim_deg)
@@ -4892,12 +4892,12 @@ private:
                     : 1.0;
             const double q_lo_asds_start =
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
-                    ? (vehicle.rcs_proportional_mode ? (4'800.0 + 250.0 * w_tw_asds)
+                    ? (vehicle.rcs_proportional_mode ? (4'300.0 + 200.0 * w_tw_asds)
                                                      : (6'000.0 + 1'000.0 * w_tw_asds))
                     : 7'500.0;
             if (w_lo_alt > 1e-6 && q_pa > q_lo_asds_start) {
                 const double tw_fl_asds =
-                    (vehicle.rcs_proportional_mode ? 0.85 : 1.85) * w_tw_asds *
+                    (vehicle.rcs_proportional_mode ? 0.50 : 1.85) * w_tw_asds *
                     (1.0 - smoothstep((rad2deg(flow_x) - 1.5) / 2.5)) *
                     (1.0 - smoothstep((q_pa - 6'800.0) / 1'500.0));
                 const double asds_lo_floor = std::max(0.15 + 0.45 * w_cr_asds, tw_fl_asds);
@@ -5148,7 +5148,7 @@ private:
                                   (1.0 - smoothstep((q_pa - qa_knee) / (q_fts_hi - qa_knee))))
                     : 0.55,
                 0.88 * w_fts_cl_loq_b,
-                0.72 * w_fts_hi_cr_b,
+                0.78 * w_fts_hi_cr_b,
             });
             const double allow = deg2rad(
                 std::min(
@@ -5158,20 +5158,20 @@ private:
             );
             double dx_a = pitch_x - dep * flow_x_eff;
             const double dy_a = pitch_y - dep * flow_y_eff;
-            const double dx_q_start = vehicle.rcs_proportional_mode ? 5'500.0 : 7'500.0;
+            const bool v90_asds_dx = vehicle.rcs_proportional_mode && asds_mode_active_;
+            const double dx_q_start = v90_asds_dx ? 4'800.0 : 7'500.0;
+            const double dx_q_span = v90_asds_dx ? 1'800.0 : 2'200.0;
             if (gnc_v2.use_block2_margin_hardening && q_pa > dx_q_start &&
                 est.pos_enu_m[2] < 2'900.0) {
                 const double w_lo_dx =
                     (1.0 - smoothstep((est.pos_enu_m[2] - 2'350.0) / 550.0)) *
-                    smoothstep((q_pa - dx_q_start) / 2'200.0);
+                    smoothstep((q_pa - dx_q_start) / dx_q_span);
                 const double dx_lim = deg2rad(
                     asds_mode_active_
-                        ? (2.50 - (vehicle.rcs_proportional_mode ? (2.15 - 0.50 * w_tw_asds)
-                                                                 : (2.15 - 1.50 * w_tw_asds)) *
+                        ? (2.50 - (v90_asds_dx ? (2.25 - 0.35 * w_tw_asds)
+                                               : (2.15 - 1.50 * w_tw_asds)) *
                                       w_lo_dx)
-                        : (1.70 - (vehicle.rcs_proportional_mode ? (1.25 - 0.30 * w_tw_rtls)
-                                                                 : (1.25 - 0.65 * w_tw_rtls)) *
-                                      w_lo_dx)
+                        : (1.70 - (1.25 - 0.65 * w_tw_rtls) * w_lo_dx)
                 );
                 dx_a = clamp_val(dx_a, -dx_lim, dx_lim);
                 pitch_x = dep * flow_x_eff + dx_a;
