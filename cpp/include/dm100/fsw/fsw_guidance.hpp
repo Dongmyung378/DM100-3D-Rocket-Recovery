@@ -2479,7 +2479,7 @@ public:
                             (!asds_mode_active_);
                         const bool sign_ok =
                             v90_rtls_wl
-                                ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0 || std::abs(w_gnd[ax_i]) >= 8.5)
+                                ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0 || std::abs(w_gnd[ax_i]) >= 3.0)
                                 : (gnc_v2.use_block2_margin_hardening
                                        ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0)
                                        : (w_gnd[ax_i] * w_mid[ax_i] > 0.0 &&
