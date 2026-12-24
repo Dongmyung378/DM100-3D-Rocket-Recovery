@@ -8034,8 +8034,8 @@ private:
                         : 0.0;
                 const double vb_fast_cap =
                     gnc_v2.use_v82_zerohover_glide
-                        ? ((asds_mode_active_ ? 1.0 : w_hw_env_vb) * 5.20 *
-                           smoothstep((v_xy_mag_now - 1.6) / 1.1) *
+                        ? (((asds_mode_active_ || vehicle.rcs_proportional_mode) ? 1.0 : w_hw_env_vb) *
+                           5.20 * smoothstep((v_xy_mag_now - 1.6) / 1.1) *
                            smoothstep((h_vref - 1.8) / 1.4))
                         : 0.0;
                 const double vb_wt_pad_rtls =
@@ -8074,7 +8074,9 @@ private:
                     const double vb_td_cap_r =
                         1.45 + 1.95 * smoothstep((h_vref - 1.50) / 1.80) +
                         1.40 * smoothstep((v_xy_mag_now - 0.25) / 0.25) +
-                        1.80 * smoothstep((r_xy - 1.90) / 0.70);
+                        1.80 * smoothstep((r_xy - 1.90) / 0.70) +
+                        vb_fast_cap + vb_wt_pad_rtls +
+                        4.50 * smoothstep((h_vref - 3.30) / 2.70);
                     vb_cap_deg = std::min(vb_cap_deg, vb_td_cap_r);
                 }
                 const double vb_cap_rad = deg2rad(vb_cap_deg);
