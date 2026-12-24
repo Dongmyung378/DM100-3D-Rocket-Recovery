@@ -1233,13 +1233,32 @@ private:
         bool last_pass_converged = false;
 
         // 5. Two outer sequential mass-linearization passes (L9.1)
+        const double w_wind_shift =
+            (cfg.use_v82_mode && req.v90_mode && (!req.moving_deck))
+                ? (1.0 - smoothstep((alt_rel - 140.0) / 100.0))
+                : 0.0;
         for (int pass = 0; pass < 2; ++pass) {
             VecM a_min_k{}, a_max_k{};
+            std::array<std::array<double, 2>, kMs> a_w_k{};
             for (std::size_t k = 0; k < kMs; ++k) {
                 const double mk = std::max(m_nodes[k], m_dry);
                 a_min_k[k] = req.t_min_n / mk;
                 const double a_max_raw = req.t_max_n / mk;
                 a_max_k[k] = std::max(a_min_k[k] + 0.1, a_max_raw);
+                if (w_wind_shift > 1e-6) {
+                    const double s_k = static_cast<double>(k) / static_cast<double>(kN);
+                    const double dec_k = w_wind_shift * std::exp(-1.5 * s_k);
+                    double awx = req.a_aero_now_enu_m_s2[0] * dec_k;
+                    double awy = req.a_aero_now_enu_m_s2[1] * dec_k;
+                    const double aw_n = std::hypot(awx, awy);
+                    const double aw_cap = 0.65 * a_min_k[k] * std::tan(theta_lim_rad[k]);
+                    if (aw_n > aw_cap && aw_n > 1e-12) {
+                        const double sc_aw = aw_cap / aw_n;
+                        awx *= sc_aw;
+                        awy *= sc_aw;
+                    }
+                    a_w_k[k] = {awx, awy};
+                }
             }
 
             const int max_it_pass =
@@ -1321,17 +1340,22 @@ private:
                     const double uh1 = alpha_or * u[1][ks] + (1.0 - alpha_or) * w[1][ks];
                     const double uh2 = alpha_or * u[2][ks] + (1.0 - alpha_or) * w[2][ks];
                     const Vec3 v_in{
-                        uh0 + lam_u[0][ks],
-                        uh1 + lam_u[1][ks],
+                        uh0 + lam_u[0][ks] - a_w_k[ks][0],
+                        uh1 + lam_u[1][ks] - a_w_k[ks][1],
                         uh2 + lam_u[2][ks],
                     };
                     const bool use_deck_axis =
                         req.moving_deck && (k >= k_vert) &&
                         ((!cfg.use_v82_mode) || alt_rel <= 12.0 || (v_xy_0 < 2.2 && r_xy_0 < 4.0));
                     const Vec3& axis_k = use_deck_axis ? n_hat : z_up;
-                    const Vec3 w_new = project_thrust_cone(
+                    const Vec3 w_th = project_thrust_cone(
                         v_in, a_min_k[ks], a_max_k[ks], theta_lim_rad[ks], axis_k
                     );
+                    const Vec3 w_new{
+                        w_th[0] + a_w_k[ks][0],
+                        w_th[1] + a_w_k[ks][1],
+                        w_th[2],
+                    };
                     const double u_hat_v[3]{uh0, uh1, uh2};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         const double dw = std::abs(w_new[ax] - w[ax][ks]);
@@ -1383,12 +1407,13 @@ private:
             m_nodes[0] = m0;
             for (int k = 0; k < kN; ++k) {
                 const auto ks = static_cast<std::size_t>(k);
-                const double wn0 =
-                    std::sqrt(w[0][ks] * w[0][ks] + w[1][ks] * w[1][ks] + w[2][ks] * w[2][ks]);
-                const double wn1 = std::sqrt(
-                    w[0][ks + 1] * w[0][ks + 1] + w[1][ks + 1] * w[1][ks + 1] +
-                    w[2][ks + 1] * w[2][ks + 1]
-                );
+                const double t0x = w[0][ks] - a_w_k[ks][0];
+                const double t0y = w[1][ks] - a_w_k[ks][1];
+                const double t1x = w[0][ks + 1] - a_w_k[ks + 1][0];
+                const double t1y = w[1][ks + 1] - a_w_k[ks + 1][1];
+                const double wn0 = std::sqrt(t0x * t0x + t0y * t0y + w[2][ks] * w[2][ks]);
+                const double wn1 =
+                    std::sqrt(t1x * t1x + t1y * t1y + w[2][ks + 1] * w[2][ks + 1]);
                 m_nodes[ks + 1] =
                     std::max(m_dry, m_nodes[ks] * std::exp(-alpha_isp * 0.5 * (wn0 + wn1) * dt));
             }

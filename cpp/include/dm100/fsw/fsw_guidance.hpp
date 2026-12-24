@@ -8726,12 +8726,7 @@ private:
                 (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                     ? (4.2 * smoothstep((v_xy_mag_mpc - 3.2) / 1.8) *
                        smoothstep((h_vref - 8.0) / 5.5))
-                    : ((gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
-                        (!asds_mode_active_))
-                           ? (5.5 * std::max(smoothstep((v_xy_mag_mpc - 1.8) / 1.4),
-                                             smoothstep((r_xy_now - 3.0) / 3.0)) *
-                              smoothstep((h_vref - 6.0) / 5.0))
-                           : 0.0);
+                    : 0.0;
             max_tilt = std::max(
                 deg2rad(2.0) + deg2rad(mpc_tilt_span_deg) * smoothstep((h_vref - mpc_h_base) / mpc_h_span),
                 deg2rad(2.0) + deg2rad(emg_mpc_span_deg) * smoothstep((r_err_mpc - r_emg_0) / r_emg_sp) *
@@ -8744,12 +8739,9 @@ private:
                     mass * land_bxy_smooth_[1] + aero_f[1]
                 );
                 const double w_wt_h =
-                    (gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
-                     (!asds_mode_active_))
-                        ? smoothstep((h_vref - 4.0) / 6.0)
-                        : (gnc_v2.use_v82_zerohover_glide
-                               ? smoothstep((h_vref - 9.0) / 11.0)
-                               : smoothstep((h_vref - 16.0) / 18.0));
+                    gnc_v2.use_v82_zerohover_glide
+                        ? smoothstep((h_vref - 9.0) / 11.0)
+                        : smoothstep((h_vref - 16.0) / 18.0);
                 const double theta_wind_trim =
                     std::min(
                         deg2rad(vehicle.rcs_proportional_mode ? 9.0 : 6.5),
