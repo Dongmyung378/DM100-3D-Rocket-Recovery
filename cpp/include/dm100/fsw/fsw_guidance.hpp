@@ -8034,8 +8034,8 @@ private:
                         : 0.0;
                 const double vb_fast_cap =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (((asds_mode_active_ || vehicle.rcs_proportional_mode) ? 1.0 : w_hw_env_vb) *
-                           5.20 * smoothstep((v_xy_mag_now - 1.6) / 1.1) *
+                        ? ((asds_mode_active_ ? 1.0 : w_hw_env_vb) * 5.20 *
+                           smoothstep((v_xy_mag_now - 1.6) / 1.1) *
                            smoothstep((h_vref - 1.8) / 1.4))
                         : 0.0;
                 const double vb_wt_pad_rtls =
@@ -8074,9 +8074,7 @@ private:
                     const double vb_td_cap_r =
                         1.45 + 1.95 * smoothstep((h_vref - 1.50) / 1.80) +
                         1.40 * smoothstep((v_xy_mag_now - 0.25) / 0.25) +
-                        1.80 * smoothstep((r_xy - 1.90) / 0.70) +
-                        vb_fast_cap + vb_wt_pad_rtls +
-                        4.50 * smoothstep((h_vref - 3.30) / 2.70);
+                        1.80 * smoothstep((r_xy - 1.90) / 0.70);
                     vb_cap_deg = std::min(vb_cap_deg, vb_td_cap_r);
                 }
                 const double vb_cap_rad = deg2rad(vb_cap_deg);
@@ -8199,9 +8197,12 @@ private:
                 }
                 if (gnc_v2.use_v82_zerohover_glide && (!is_abort)) {
                     // v8.2: Crisp monotonic terminal descent (h <= 8.0 m, zero hover / zero climb!)
-                    // RTLS 0.16 m leg-radius flare datum matches 3.5 m * sin(2.5 deg) sloped-pad contact
+                    // RTLS leg-radius flare datum matches sloped-pad downhill foot contact
+                    // (v8.2: 3.5 m leg -> 0.16 m; v9.0: 4.2 m leg -> 0.34 m).
                     const double h_vb_flare =
-                        asds_mode_active_ ? h_vref : std::max(0.0, h_vref - 0.16);
+                        asds_mode_active_
+                            ? h_vref
+                            : std::max(0.0, h_vref - (vehicle.rcs_proportional_mode ? 0.34 : 0.16));
                     const double v_vb_ref =
                         std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vb_flare);
                     const double a_vb_req = std::max(
@@ -9329,21 +9330,23 @@ private:
                     land_fb_rate_lim = 0.05 + 3.95 * smoothstep((h_vref - 2.00) / 4.50);
                 }
             } else if (gnc_v2.use_structural_filter) {
+                const double h_rl_r =
+                    vehicle.rcs_proportional_mode ? std::max(0.0, h_vref - 0.22) : h_vref;
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (0.06 + 5.94 * smoothstep((h_vref - 0.72) / 3.10))
+                        ? (0.06 + 5.94 * smoothstep((h_rl_r - 0.72) / 3.10))
                         : (0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50));
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double tl_rtls_vb = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                     const double tl_rec_floor =
                         2.6 * smoothstep((tl_rtls_vb - 2.20) / 1.00) *
-                        smoothstep((h_vref - 1.20) / 2.20);
+                        smoothstep((h_rl_r - 1.20) / 2.20);
                     const double v_rtls_vb = std::hypot(v_rel_xy[0], v_rel_xy[1]);
                     const double v_rec_floor =
                         0.16 * smoothstep((v_rtls_vb - 0.22) / 0.18) *
-                        smoothstep((h_vref - 0.35) / 0.50);
+                        smoothstep((h_rl_r - 0.35) / 0.50);
                     double ww_rtls_boost = 0.0;
-                    if (h_vref > 0.25) {
+                    if (h_rl_r > 0.25) {
                         const double wt_fl_rec_r =
                             0.68 +
                             0.24 * std::max(
@@ -9362,27 +9365,27 @@ private:
                         ww_rtls_boost =
                             1.35 * smoothstep((v_dot_a_r - 0.03) / 0.12) *
                             smoothstep((v_rtls_vb - 0.16) / 0.16) *
-                            smoothstep((h_vref - 0.25) / 0.55) +
+                            smoothstep((h_rl_r - 0.25) / 0.55) +
                             1.25 * smoothstep((e_wt_rad_r - deg2rad(0.60)) / deg2rad(0.65)) *
-                            smoothstep((h_vref - 0.35) / 0.60) +
+                            smoothstep((h_rl_r - 0.35) / 0.60) +
                             1.15 * smoothstep((v_rtls_vb - 0.38) / 0.18) *
-                            smoothstep((h_vref - 0.40) / 0.50) *
+                            smoothstep((h_rl_r - 0.40) / 0.50) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             0.85 * smoothstep((v_rtls_vb - 0.45) / 0.20) *
-                            smoothstep((h_vref - 0.35) / 0.45) *
+                            smoothstep((h_rl_r - 0.35) / 0.45) *
                             (1.0 - smoothstep((tl_rtls_vb - 2.35) / 0.55)) +
                             2.40 * smoothstep((v_dot_t_r - 0.005) / 0.012) *
                             smoothstep((v_rtls_vb - 0.24) / 0.16) *
-                            smoothstep((h_vref - 0.25) / 0.45);
+                            smoothstep((h_rl_r - 0.25) / 0.45);
                     }
                     land_rate_lim = std::max({land_rate_lim + ww_rtls_boost, tl_rec_floor, v_rec_floor});
                     if (w_hw_env_rl > 1e-6) {
                         const double w_tl_safe_r =
                             smoothstep((tl_rtls_vb - 2.05) / 0.80) *
-                            smoothstep((h_vref - 0.65) / 0.65);
+                            smoothstep((h_rl_r - 0.65) / 0.65);
                         const double w_tl_emg_r =
                             smoothstep((tl_rtls_vb - 2.25) / 0.50) *
-                            smoothstep((h_vref - 0.30) / 0.45);
+                            smoothstep((h_rl_r - 0.30) / 0.45);
                         land_rate_lim +=
                             w_hw_env_rl * (1.80 * std::max(w_tl_safe_r, w_tl_emg_r));
                     }
