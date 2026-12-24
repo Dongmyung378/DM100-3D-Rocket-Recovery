@@ -1111,7 +1111,7 @@ public:
                             : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
                         (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                            ? ((est.vel_enu_m_s[2] > 0.0) ? (asds_mode_active_ ? 240.0 : 520.0)
+                            ? ((est.vel_enu_m_s[2] > 0.0) ? (asds_mode_active_ ? 240.0 : 800.0)
                                                           : 800.0)
                             : (vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa);
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
@@ -1308,7 +1308,13 @@ public:
                         opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
                         opts.has_accel_limit = true;
                         double flip_acc_rtls = 2.40;
-                        if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
+                        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                            (!asds_mode_active_)) {
+                            // v9.0 (15 deg/s^2 recovery limit): give RCS full 4.2 deg/s^2 pitch/braking
+                            // authority during high-q RTLS Flip so aero torque cannot overdrive rate > 13.5 deg/s.
+                            flip_acc_rtls = 4.20;
+                            opts.accel_guard_deg_s2 = 5.50;
+                        } else if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
                             const double w_hiq_fl = smoothstep((q_pa - 120.0) / 140.0);
                             flip_acc_rtls = 2.40 - 0.90 * w_hiq_fl;
                         }
