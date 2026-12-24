@@ -8587,8 +8587,55 @@ private:
             };
             const double r_ov_min = asds_mode_active_ ? 0.35 : 1.5;
             const double r_ov_max = asds_mode_active_ ? 13.5 : 18.0;
-            if (gnc_v2.use_v82_zerohover_glide && (asds_mode_active_ || w_hw_env_mpc > 1e-6) &&
-                h_vref < 55.0 && r_xy_now > r_ov_min && r_xy_now < r_ov_max) {
+            if (gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
+                (!asds_mode_active_) && h_vref < 75.0) {
+                // v9.0 RTLS: Independent 2D per-axis stopping-distance overshoot guard so one
+                // fast axis (e.g. Y on sso-05) never blocks an orthogonal slow axis (X) from
+                // returning to pad center, and all RTLS shear/tailwind approaches (incl. edge3d-30,
+                // leo-07, sso-08) brake smoothly before crossing the pad.
+                const double tx_ov = clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0));
+                const double ty_ov = clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0));
+                const Vec2 a_cur_xy{
+                    a_t_sm * std::sin(tx_ov) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
+                    a_t_sm * std::sin(ty_ov) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
+                };
+                const double w_h_ov_r = 1.0 - smoothstep((h_vref - 55.0) / 20.0);
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    const double p_a = p_rel_xy[ax];
+                    const double r_a = std::abs(p_a);
+                    if (r_a > 0.35 && r_a < 26.0) {
+                        const double u_in_a = (p_a > 0.0) ? -1.0 : 1.0;
+                        const double v_in_a = v_rel_xy[ax] * u_in_a;
+                        const double a_cur_a = a_cur_xy[ax] * u_in_a;
+                        const double tau_ov_a = 0.95 + 0.30 * smoothstep(a_cur_a / 0.80);
+                        const double v_in_eff_a =
+                            v_in_a + tau_ov_a * clamp_val(a_cur_a, -1.8, 2.2);
+                        const double r_eff_a = std::max(
+                            0.0,
+                            r_a - tau_ov_a * std::max(0.0, v_in_a) -
+                                0.45 * tau_ov_a * tau_ov_a * std::max(0.0, a_cur_a)
+                        );
+                        const double v_safe_a = std::sqrt(2.0 * 0.52 * r_eff_a);
+                        const double dv_ov_a = v_in_eff_a - v_safe_a;
+                        const double w_r_ov_a = 1.0 - smoothstep((r_a - 18.0) / 8.0);
+                        const double w_v_ov_a = smoothstep((v_in_eff_a - 0.65) / 0.35);
+                        if (dv_ov_a > 0.0 && w_h_ov_r > 1e-6 && w_r_ov_a > 1e-6 &&
+                            w_v_ov_a > 1e-6) {
+                            const double a_cmd_in_a = a_xy_mpc[ax] * u_in_a;
+                            const double a_in_cap_a = clamp_val(-1.75 * dv_ov_a, -2.35, 0.0);
+                            if (a_cmd_in_a > a_in_cap_a) {
+                                const double w_ov_blend_a = w_h_ov_r * w_r_ov_a * w_v_ov_a;
+                                const double da_in_a = w_ov_blend_a * (a_in_cap_a - a_cmd_in_a);
+                                a_xy_mpc[ax] += da_in_a * u_in_a;
+                                w_mpc_ov_guard = std::max(
+                                    w_mpc_ov_guard, w_ov_blend_a * smoothstep(dv_ov_a / 0.45)
+                                );
+                            }
+                        }
+                    }
+                }
+            } else if (gnc_v2.use_v82_zerohover_glide && (asds_mode_active_ || w_hw_env_mpc > 1e-6) &&
+                       h_vref < 55.0 && r_xy_now > r_ov_min && r_xy_now < r_ov_max) {
                 const double ux_in = -p_rel_xy[0] / r_xy_now;
                 const double uy_in = -p_rel_xy[1] / r_xy_now;
                 const double v_in_now = v_rel_xy[0] * ux_in + v_rel_xy[1] * uy_in;
