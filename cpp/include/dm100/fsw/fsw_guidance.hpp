@@ -8941,15 +8941,18 @@ private:
                 const double v_in_safe = std::sqrt(2.0 * 0.52 * r_eff);
                 const double dv_ov = v_in_eff - v_in_safe;
                 const double w_h_ov =
-                    v90_rtls_mpc ? (1.0 - smoothstep((h_vref - 26.0) / 12.0))
+                    v90_rtls_mpc ? (1.0 - smoothstep((h_vref - 28.0) / 10.0))
                                  : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
                 const double w_r_ov =
-                    asds_mode_active_ ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
-                                      : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0));
+                    asds_mode_active_
+                        ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
+                        : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.0) / 3.0))
+                                        : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double w_v_ov =
                     v90_rtls_mpc
-                        ? (smoothstep((v_in_now - 0.65) / 0.55) *
-                           smoothstep((v_in_eff - 1.10) / 0.50))
+                        ? (smoothstep((v_in_now - 0.15) / 0.55) *
+                           smoothstep((v_in_eff - 1.35) / 0.55) *
+                           smoothstep((a_cur_in - 0.45) / 0.45))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
