@@ -1030,11 +1030,17 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_rtls))
                 : 0.0;
+        const double w_v_early_extreme =
+            (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f)
+                ? (smoothstep((brk_ratio_0 - 1.05) / 0.45) *
+                   smoothstep((v_brk_0 - 6.0) / 3.0) *
+                   smoothstep((alt_rel - 25.0) / 20.0))
+                : 0.0;
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (use_v90_wind_cone_f
-                       ? 10'000.0
+                       ? (10'000.0 * (1.0 - 0.55 * w_v_early_extreme))
                        : (10'000.0 *
                               (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
                           6'500.0 * w_drift_rtls));
@@ -1042,9 +1048,11 @@ private:
             req.moving_deck
                 ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                 : (use_v90_wind_cone_f
-                       ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early)
+                       ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early +
+                          450.0 * w_v_early_extreme)
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
-        const double w_v_early_node = use_v90_wind_cone_f ? (0.65 * w_v_early) : w_v_early;
+        const double w_v_early_node =
+            use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =

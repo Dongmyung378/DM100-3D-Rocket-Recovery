@@ -8501,7 +8501,7 @@ private:
                                    smoothstep((v_xy_mag_now - 0.18) / 0.20) *
                                    (1.0 - smoothstep((h_vref - 3.5) / 1.5)) +
                                    ((v90_vb_rtls && asds_mode_active_)
-                                        ? (1.2 * smoothstep((v_xy_mag_now - 0.22) / 0.16) *
+                                        ? (2.4 * smoothstep((v_xy_mag_now - 0.16) / 0.14) *
                                            (1.0 - smoothstep((h_vref - 2.0) / 1.5)))
                                         : 0.0))
                                 : 0.0) +
@@ -8952,7 +8952,11 @@ private:
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - 0.15) / 0.55) *
                            smoothstep((v_in_eff - 1.35) / 0.55) *
-                           smoothstep((a_cur_in - 0.45) / 0.45))
+                           std::max(
+                               smoothstep((a_cur_in - 0.45) / 0.45),
+                               smoothstep((v_in_now - 2.20) / 0.90) *
+                                   (1.0 - smoothstep((r_xy_now - 6.5) / 2.0))
+                           ))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
@@ -8969,10 +8973,12 @@ private:
                     }
                 }
             }
-            if (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc && h_vref < 45.0 && h_vref > 10.0) {
-                // v9.0 2D per-axis over-braking unwind lead: release braking tilt early on any
-                // horizontal axis (including cross-track) when current lateral accel will reverse
-                // velocity past zero near p_j ~ 0 within attitude-unwind horizon (tau=1.45 s).
+            const bool v90_mpc_any =
+                vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
+            if (gnc_v2.use_v82_zerohover_glide && v90_mpc_any && h_vref < 45.0 && h_vref > 10.0) {
+                // v9.0 2D per-axis over-braking unwind lead (both RTLS and ASDS): release braking
+                // tilt early on any horizontal axis (including cross-track) when current lateral
+                // accel will reverse velocity past zero near p_j ~ 0 within attitude-unwind horizon.
                 const double tx_uw =
                     clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0));
                 const double ty_uw =
@@ -8982,6 +8988,7 @@ private:
                     a_t_sm * std::sin(ty_uw) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
                 };
                 const double tau_rel = 1.45;
+                const double v_pred_thr = asds_mode_active_ ? 0.35 : 0.15;
                 for (std::size_t j = 0; j < 2; ++j) {
                     const double p_j = p_rel_xy[j];
                     const double v_j = v_rel_xy[j];
@@ -8990,9 +8997,9 @@ private:
                         const double v_pred_j = v_j + tau_rel * a_j;
                         const double p_pred_j =
                             p_j + tau_rel * v_j + 0.5 * tau_rel * tau_rel * a_j;
-                        if (v_pred_j * a_j > 0.15 && p_pred_j * a_j > -1.5) {
+                        if (v_pred_j * a_j > v_pred_thr && p_pred_j * a_j > -1.5) {
                             const double w_rel_j =
-                                smoothstep((std::abs(v_pred_j) - 0.15) / 0.55) *
+                                smoothstep((std::abs(v_pred_j) - v_pred_thr) / 0.55) *
                                 (1.0 - smoothstep((std::abs(p_j) - 3.5) / 3.0)) *
                                 (1.0 - smoothstep((h_vref - 32.0) / 13.0));
                             if (w_rel_j > 1e-6) {
@@ -9910,8 +9917,9 @@ private:
             const double ign_acc_ramp = smoothstep((el_lb - 0.42) / 0.55);
             land_acc_lim =
                 0.85 + 1.95 * ign_acc_ramp * smoothstep((est.engine_throttle - lit_thr) / 0.030) +
-                ((v90_vb_acc_mode && (!asds_mode_active_))
-                     ? std::max(1.80 * w_v90_unwind_acc, 2.20 * w_mpc_ov_guard)
+                (v90_vb_acc_mode
+                     ? std::max(1.80 * w_v90_unwind_acc,
+                                (!asds_mode_active_) ? (2.20 * w_mpc_ov_guard) : 0.0)
                      : 0.0);
         }
 
@@ -9973,18 +9981,25 @@ private:
             const double w_ov_acc_u =
                 (asds_mode_active_ && landing_single_engine && (q_lb_now < 400.0)) ? w_mpc_ov_guard
                                                                                    : 0.0;
+            const double v90_uw_asds_pad =
+                (v90_vb_acc_mode && landing_single_engine && (q_lb_now < 400.0))
+                    ? (1.80 * w_v90_unwind_acc)
+                    : 0.0;
             if (asds_mode_active_) {
-                land_acc_lim = std::min(land_acc_lim, 2.35 + 0.40 * w_td_acc_u + 0.20 * w_ov_acc_u);
+                land_acc_lim = std::min(
+                    land_acc_lim, 2.35 + 0.40 * w_td_acc_u + 0.20 * w_ov_acc_u + v90_uw_asds_pad
+                );
             }
             if (asds_mode_active_ && h_vref < 25.0) {
                 const double lo_asds_cap =
                     vehicle.rcs_proportional_mode
-                        ? std::min(2.20, 1.98 + 0.40 * w_td_acc_u + 0.25 * w_ov_acc_u)
+                        ? (std::min(2.20, 1.98 + 0.40 * w_td_acc_u + 0.25 * w_ov_acc_u) +
+                           v90_uw_asds_pad)
                         : (1.98 + 0.62 * w_td_acc_u + 0.35 * w_ov_acc_u);
                 land_acc_lim = std::min(land_acc_lim, lo_asds_cap);
             }
             if (asds_mode_active_ && est.gear_extension > 0.05 && est.gear_extension < 0.95) {
-                land_acc_lim = std::min(land_acc_lim, 2.25);
+                land_acc_lim = std::min(land_acc_lim, 2.25 + v90_uw_asds_pad);
             }
             if (q_lb_now > 2'000.0) {
                 const double q_mid_cap =
@@ -10151,6 +10166,9 @@ private:
                 smoothstep((tl_kp_deg - 2.35) / 0.65) *
                 (1.0 - smoothstep((r_xy_now - 1.05) / 0.30)) *
                 (1.0 - smoothstep((std::hypot(v_rel_xy[0], v_rel_xy[1]) - 1.50) / 0.70));
+        }
+        if (v90_vb_acc_mode && asds_mode_active_ && landing_single_engine && (!vertical_body)) {
+            opts.v90_term_kp_w = std::max(opts.v90_term_kp_w, w_v90_unwind_acc);
         }
         if (v90_vb_acc_mode && (!asds_mode_active_) && landing_single_engine) {
             if (!vertical_body) {
