@@ -615,7 +615,7 @@ class DM100VehicleConfig:
             ),
             ascent_gate=replace(
                 base.ascent_gate,
-                separation_min_main_propellant_kg=10_500.0,
+                separation_min_main_propellant_kg=10_600.0,
                 separation_min_speed_m_s=1_420.0,
             ),
             safety=replace(
