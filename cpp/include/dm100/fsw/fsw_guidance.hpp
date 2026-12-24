@@ -4792,7 +4792,7 @@ private:
         // v9.0 RTLS: compensate low-speed surface tailwind (> 3.0 m/s) that shifts relative
         // airflow vertical right after liftoff (prevents verticalization & S2 deorbit starvation).
         const double v90_rtls_surf_tw_deg =
-            (v90_asc && (!asds_mode_active_)) ? (0.56 * std::max(0.0, w1_dr - 3.0)) : 0.0;
+            (v90_asc && (!asds_mode_active_)) ? (0.72 * std::max(0.0, w1_dr - 3.0)) : 0.0;
         double kick_deg = 0.0;
         if (is_polar_kick) {
             // DOLILU Polar SSO jet-stream tailwind pitchover lead (> 12 m/s deadband) and
@@ -4830,7 +4830,7 @@ private:
                     : 0.0;
             const double v90_asds_hw_loft_deg =
                 (v90_asc && asds_mode_active_)
-                    ? std::min(2.4, 0.15 * std::max(0.0, -w10_dr - 6.0))
+                    ? std::min(2.4, 0.15 * std::max(0.0, -w10_dr - 11.0))
                     : 0.0;
             const double v90_rtls_surf_cap_add =
                 (v90_asc && (!asds_mode_active_)) ? (6.0 * smoothstep((w1_dr - 3.5) / 6.0)) : 0.0;
@@ -4902,12 +4902,16 @@ private:
                            std::abs(w10_cr) > 14.0)
                               ? 4.2
                               : 3.0));
+        const double v90_same_sign_cr =
+            (w1_cr * w10_cr > 0.0)
+                ? (0.12 * w1_cr * smoothstep((std::abs(w10_cr) - 32.0) / 8.0))
+                : 0.0;
         const double kick_y_deg =
             (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
                 ? clamp_val(
-                      0.32 * w1_cr + 0.12 * w4_cr + 0.08 * w10_cr,
-                      -13.0,
-                      13.0
+                      0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr + v90_same_sign_cr,
+                      -11.5,
+                      11.5
                   )
                 : clamp_val(
                       0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
@@ -5006,10 +5010,10 @@ private:
                         const double p_steep_def =
                             rad2deg(deg2rad(target_gt_deg) * frac - flow_inert_x);
                         const double p_steep_w =
-                            smoothstep((p_steep_def - 6.0) / 8.0) *
-                            smoothstep((frac - 0.35) / 0.15) *
+                            smoothstep((p_steep_def - 3.0) / 8.0) *
+                            smoothstep((frac - 0.32) / 0.15) *
                             smoothstep((18'000.0 - q_pa) / 8'000.0);
-                        target_gt_deg += 12.0 * p_steep_w;
+                        target_gt_deg += 18.0 * p_steep_w;
                     } else if (!is_polar_gt) {
                         // Closed-loop post-Max-Q steep-ascent guard (recovers East RTLS flights
                         // steepened by surface tailwind so S2 always receives full orbital energy).
@@ -5088,13 +5092,14 @@ private:
                         vehicle.rcs_proportional_mode
                             ? (vehicle.safety_high_q_alpha_min_q_pa - 800.0)
                             : 9'850.0;
+                    const double fts_v90_loq_thr = v90_asc ? 3'500.0 : 5'500.0;
                     const double w_fts_hi_cr_v90 =
                         (vehicle.rcs_proportional_mode && gnc_v2.use_block2_margin_hardening &&
                          (!use_asds_fts) &&
                          ((!is_polar_gt) ||
-                          std::abs(iip_cr) > (q_pa < q_fts_unlock ? 6'000.0 : 10'000.0)))
+                          std::abs(iip_cr) > (q_pa < q_fts_unlock ? fts_v90_loq_thr : 10'000.0)))
                             ? (smoothstep((est.pos_enu_m[2] - 10'000.0) / 2'500.0) *
-                               smoothstep((std::abs(iip_cr) - (q_pa < q_fts_unlock ? 5'500.0 : 9'500.0)) /
+                               smoothstep((std::abs(iip_cr) - (q_pa < q_fts_unlock ? fts_v90_loq_thr : 9'500.0)) /
                                           3'000.0) *
                                (1.0 - smoothstep((q_pa - 27'000.0) / 4'000.0)))
                             : 0.0;
@@ -5128,7 +5133,8 @@ private:
                         use_asds_fts
                             ? (950.0 - 250.0 * w_asds_midq_fts)
                             : (gnc_v2.use_block2_margin_hardening
-                                   ? (550.0 - 100.0 * w_fts_emg_r - 220.0 * w_fts_cl_loq -
+                                   ? (550.0 - 100.0 * w_fts_emg_r -
+                                      (v90_asc ? 260.0 : 220.0) * w_fts_cl_loq -
                                       160.0 * w_fts_hi_cr_v90)
                                    : 1'800.0);
                     const double fts_trim = clamp_val(
@@ -7203,6 +7209,53 @@ private:
                     req.high_wind_rtls =
                         (!asds_mode_active_) && (w_hw_env_req > 1e-6 || r_xy_now > 130.0);
                     req.v90_mode = vehicle.rcs_proportional_mode;
+                    if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                        (!asds_mode_active_)) {
+                        // Velocity-independent stationary near-ground wind accel (v_xy = 0, z = 15 m):
+                        // eliminates horizontal-airspeed coupling inside ADMM wind-cone dynamics.
+                        const auto ba_st = forces::compute_body_aero_3d(
+                            15.0,
+                            {0.0, 0.0, -6.0},
+                            {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                            {0.0, 0.0, 0.0},
+                            cg,
+                            *forecast_atmo,
+                            *forecast_wind,
+                            est.time_s,
+                            force_params,
+                            1.0,
+                            false,
+                            {0.0, 0.0, 0.0},
+                            1.0,
+                            0.0,
+                            {0.0, 0.0, 0.0}
+                        );
+                        Vec3 fa_st_fw{0.0, 0.0, 0.0};
+                        if (est.fin_extension >= 0.05) {
+                            const auto fa_st = forces::compute_fins_aero_3d(
+                                15.0,
+                                {0.0, 0.0, -6.0},
+                                {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+                                {0.0, 0.0, 0.0},
+                                cg,
+                                {0.0, 0.0, 0.0, 0.0},
+                                est.fin_extension,
+                                *forecast_atmo,
+                                *forecast_wind,
+                                est.time_s,
+                                force_params,
+                                1.0,
+                                false,
+                                {0.0, 0.0, 0.0},
+                                {0.0, 0.0, 0.0}
+                            );
+                            fa_st_fw = fa_st.f_world_n;
+                        }
+                        req.a_wind_stat_xy_m_s2 = {
+                            (ba_st.f_world_n[0] + fa_st_fw[0]) / mass + land_bxy_smooth_[0],
+                            (ba_st.f_world_n[1] + fa_st_fw[1]) / mass + land_bxy_smooth_[1],
+                        };
+                    }
                     if (vehicle.rcs_proportional_mode && gnc_v2.use_v82_zerohover_glide &&
                         (!asds_mode_active_) && has_landing_started) {
                         const double el_lb_r = std::max(0.0, est.time_s - landing_started_s);

@@ -165,9 +165,10 @@ public:
 
         // Pre-compute exponentially decaying 3D aero drag + terminal ground-effect acceleration
         // v8.2: h_aero_gain=0.0 because fsw_guidance subtracts land_bxy_smooth_ + aero_f/m once!
-        // v9.0 RTLS (Structural Fix 3 / RC1): embed true lateral wind accel inside ADMM dynamics
-        // so the thrust tilt-cone constraint reflects exact asymmetric upwind braking authority
-        // (exporting u + a_ext as inertial a_ref so fsw_guidance subtracts aero_f/m exactly once).
+        // v9.0 RTLS (Structural Fix 3b / RC1): transition lateral external accel smoothly from
+        // current aero (k=0, exact match with fsw_guidance) to stationary near-ground wind accel
+        // (v_xy=0, z=15 m) so ADMM sees true surface wind even when v_xy == w and never rebounds
+        // when braking upwind!
         const bool use_v90_wind_cone =
             cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
         double ax_w0_v90 = req.a_aero_now_enu_m_s2[0];
@@ -177,18 +178,25 @@ public:
             ax_w0_v90 *= 2.2 / aw_mag_v90;
             ay_w0_v90 *= 2.2 / aw_mag_v90;
         }
+        double ax_st_v90 = req.a_wind_stat_xy_m_s2[0];
+        double ay_st_v90 = req.a_wind_stat_xy_m_s2[1];
+        const double ast_mag_v90 = std::hypot(ax_st_v90, ay_st_v90);
+        if (ast_mag_v90 > 2.2) {
+            ax_st_v90 *= 2.2 / ast_mag_v90;
+            ay_st_v90 *= 2.2 / ast_mag_v90;
+        }
         const double h_aero_gain = cfg.use_v82_mode ? 0.0 : cfg.horiz_aero_decay_gain;
         std::array<Vec3, kN> a_ext{};
         for (int k = 0; k < kN; ++k) {
             const double s_mid = (static_cast<double>(k) + 0.5) / static_cast<double>(kN);
             const double frac = 1.0 - s_mid;
             const double exp_h = std::exp(-2.5 * s_mid);
-            const double w_v90_k = 0.72 + 0.28 * std::exp(-2.0 * s_mid);
+            const double w_now_k = std::exp(-3.0 * s_mid);
             const double ax_e =
-                use_v90_wind_cone ? (ax_w0_v90 * w_v90_k)
+                use_v90_wind_cone ? (w_now_k * ax_w0_v90 + (1.0 - w_now_k) * ax_st_v90)
                                   : (h_aero_gain * req.a_aero_now_enu_m_s2[0] * exp_h);
             const double ay_e =
-                use_v90_wind_cone ? (ay_w0_v90 * w_v90_k)
+                use_v90_wind_cone ? (w_now_k * ay_w0_v90 + (1.0 - w_now_k) * ay_st_v90)
                                   : (h_aero_gain * req.a_aero_now_enu_m_s2[1] * exp_h);
             double az_e = req.a_aero_now_enu_m_s2[2] * (frac * frac);
             const double h_est = req.z_target_m + dz * (frac * frac);
@@ -507,10 +515,10 @@ public:
                 out.vel_enu_m_s[k] = best.vel[k];
                 if (use_v90_wind_cone) {
                     const double s_nd = static_cast<double>(k) / static_cast<double>(kN);
-                    const double w_nd = 0.72 + 0.28 * std::exp(-2.0 * s_nd);
+                    const double w_nd = std::exp(-3.0 * s_nd);
                     out.accel_enu_m_s2[k] = {
-                        best.u[k][0] + ax_w0_v90 * w_nd,
-                        best.u[k][1] + ay_w0_v90 * w_nd,
+                        best.u[k][0] + w_nd * ax_w0_v90 + (1.0 - w_nd) * ax_st_v90,
+                        best.u[k][1] + w_nd * ay_w0_v90 + (1.0 - w_nd) * ay_st_v90,
                         best.u[k][2],
                     };
                 } else {
@@ -794,16 +802,16 @@ private:
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
         const bool use_v90_wind_cone_f =
             cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
-        const double a_wind_cone_f =
-            std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
+        const double a_wind_stat_f =
+            std::hypot(req.a_wind_stat_xy_m_s2[0], req.a_wind_stat_xy_m_s2[1]);
         const double final_tilt_eff =
             use_v90_wind_cone_f
                 ? std::max(
                       1.8,
                       std::min(
-                          4.2,
-                          rad2deg(std::atan2(0.80 * a_wind_cone_f, std::max(req.gravity_m_s2, 1.0))) +
-                              0.7
+                          3.8,
+                          rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0))) +
+                              0.55
                       )
                   )
                 : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
