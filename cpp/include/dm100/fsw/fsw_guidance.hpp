@@ -8499,11 +8499,7 @@ private:
                            (gnc_v2.use_v82_zerohover_glide
                                 ? ((asds_mode_active_ ? 1.0 : w_hw_ctrl_vb) * 3.2 *
                                    smoothstep((v_xy_mag_now - 0.18) / 0.20) *
-                                   (1.0 - smoothstep((h_vref - 3.5) / 1.5)) +
-                                   ((v90_vb_rtls && asds_mode_active_)
-                                        ? (2.4 * smoothstep((v_xy_mag_now - 0.16) / 0.14) *
-                                           (1.0 - smoothstep((h_vref - 2.0) / 1.5)))
-                                        : 0.0))
+                                   (1.0 - smoothstep((h_vref - 3.5) / 1.5)))
                                 : 0.0) +
                            0.9 * smoothstep((h_vref - 1.5) / 4.0))
                         : (3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0));
@@ -8940,23 +8936,30 @@ private:
                 );
                 const double v_in_safe = std::sqrt(2.0 * 0.52 * r_eff);
                 const double dv_ov = v_in_eff - v_in_safe;
+                const double brk_kin_ov =
+                    (v_in_now > 0.0) ? ((v_in_now * v_in_now) / (2.20 * std::max(r_xy_now, 1.5)))
+                                     : 0.0;
+                const double w_hi_kin_ov =
+                    v90_rtls_mpc
+                        ? (smoothstep((v_in_now - 2.60) / 0.90) *
+                           smoothstep((brk_kin_ov - 0.68) / 0.24) *
+                           (1.0 - smoothstep((r_xy_now - 8.5) / 2.5)))
+                        : 0.0;
                 const double w_h_ov =
-                    v90_rtls_mpc ? (1.0 - smoothstep((h_vref - 28.0) / 10.0))
-                                 : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
+                    v90_rtls_mpc
+                        ? (1.0 - smoothstep((h_vref - (28.0 + 14.0 * w_hi_kin_ov)) / 10.0))
+                        : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
                 const double w_r_ov =
                     asds_mode_active_
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
-                        : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.0) / 3.0))
-                                        : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
+                        : (v90_rtls_mpc
+                               ? (1.0 - smoothstep((r_xy_now - (7.0 + 2.0 * w_hi_kin_ov)) / 3.0))
+                               : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double w_v_ov =
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - 0.15) / 0.55) *
                            smoothstep((v_in_eff - 1.35) / 0.55) *
-                           std::max(
-                               smoothstep((a_cur_in - 0.45) / 0.45),
-                               smoothstep((v_in_now - 2.20) / 0.90) *
-                                   (1.0 - smoothstep((r_xy_now - 6.5) / 2.0))
-                           ))
+                           std::max(smoothstep((a_cur_in - 0.45) / 0.45), w_hi_kin_ov))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
@@ -8987,13 +8990,17 @@ private:
                     a_t_sm * std::sin(tx_uw) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
                     a_t_sm * std::sin(ty_uw) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
                 };
-                const double tau_rel = 1.45;
-                const double v_pred_thr = asds_mode_active_ ? 0.35 : 0.15;
+                const double tau_rel = asds_mode_active_ ? 1.65 : 1.45;
+                const double v_pred_thr = asds_mode_active_ ? 0.30 : 0.15;
                 for (std::size_t j = 0; j < 2; ++j) {
                     const double p_j = p_rel_xy[j];
                     const double v_j = v_rel_xy[j];
                     const double a_j = a_cur_uw[j];
-                    if (a_j * v_j < -0.15) {
+                    const bool brk_or_rev =
+                        (a_j * v_j < -0.15) ||
+                        (asds_mode_active_ && std::abs(a_j) > 0.65 && std::abs(p_j) < 2.2 &&
+                         (p_j * a_j > -0.6));
+                    if (brk_or_rev) {
                         const double v_pred_j = v_j + tau_rel * a_j;
                         const double p_pred_j =
                             p_j + tau_rel * v_j + 0.5 * tau_rel * tau_rel * a_j;
@@ -9001,7 +9008,7 @@ private:
                             const double w_rel_j =
                                 smoothstep((std::abs(v_pred_j) - v_pred_thr) / 0.55) *
                                 (1.0 - smoothstep((std::abs(p_j) - 3.5) / 3.0)) *
-                                (1.0 - smoothstep((h_vref - 32.0) / 13.0));
+                                (1.0 - smoothstep((h_vref - 34.0) / 13.0));
                             if (w_rel_j > 1e-6) {
                                 if (a_xy_mpc[j] * a_j > 0.0) {
                                     a_xy_mpc[j] *= (1.0 - w_rel_j);
@@ -9100,10 +9107,16 @@ private:
                         smoothstep((w_fc0_t_mag - 6.0) / 1.5)
                 );
             }
+            const double v90_fast_brk_tilt =
+                (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 7.5) / 3.5) *
+                       smoothstep((h_vref - 35.0) / 30.0))
+                    : 0.0;
             const double mpc_tilt_hw_rtls =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                     ? (5.5 * smoothstep((r_xy_now - 35.0) / 30.0) *
-                       smoothstep((h_vref - 38.0) / 35.0) * w_hw_env_tilt)
+                           smoothstep((h_vref - 38.0) / 35.0) * w_hw_env_tilt +
+                       v90_fast_brk_tilt)
                     : 0.0;
             const double mpc_tilt_span_deg =
                 gnc_v2.use_v82_zerohover_glide

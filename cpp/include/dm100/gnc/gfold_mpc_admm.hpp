@@ -907,7 +907,12 @@ private:
             std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
         const double a_tail_0 =
             ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
-        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_0, 0.68, 3.30);
+        const double a_tail_stat =
+            use_v90_wind_cone_f
+                ? (ux_to_pad * req.a_wind_stat_xy_m_s2[0] + uy_to_pad * req.a_wind_stat_xy_m_s2[1])
+                : a_tail_0;
+        const double a_tail_eff = use_v90_wind_cone_f ? std::max(a_tail_0, a_tail_stat) : a_tail_0;
+        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_eff, 0.68, 3.30);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =
