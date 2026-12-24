@@ -125,13 +125,29 @@ public:
             const double a_min_z_net = req.t_min_n / m0 - req.gravity_m_s2;
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
-            const double k_hi_v82 = 1.45 + 0.45 * smoothstep((r_xy_ref - 12.0) / 24.0);
-            const double tf_lat_eff = tf_lat_extra;
+            const bool v90_rtls_tf = req.v90_mode && (!req.moving_deck);
+            const double k_hi_v82 =
+                v90_rtls_tf
+                    ? (1.38 + 0.27 * smoothstep((r_xy_ref - 12.0) / 24.0))
+                    : (1.45 + 0.45 * smoothstep((r_xy_ref - 12.0) / 24.0));
+            const double tf_lat_eff = v90_rtls_tf ? std::min(tf_lat_extra, 3.5) : tf_lat_extra;
             const double tf_span_min = 0.80;
             tf_lo = std::max(0.85, std::max(dv_z / a_max_net, 0.78 * t_kin));
-            const double tf_hi_phys = std::min(
+            double tf_hi_phys = std::min(
                 {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
             );
+            if (v90_rtls_tf) {
+                // v9.0 RTLS Structural Fix 2 (RC2): cap time-of-flight at the exact monotonic
+                // non-crawl descent envelope v_z_floor(dz) so ADMM never stretches into hover.
+                const double a_fl_m = std::max(0.70, std::max(0.0, a_min_z_net) + 0.45);
+                const double v_td_m = std::max(std::abs(req.v_touchdown_m_s), 0.5);
+                const double vz_fl_m = std::sqrt(v_td_m * v_td_m + 2.0 * a_fl_m * dz);
+                const double t_max_noncrawl = 2.0 * dz / (vz_fl_m + v_td_m);
+                tf_hi_phys = std::min(tf_hi_phys, t_max_noncrawl);
+                if (dv_z / a_max_net < t_max_noncrawl - 0.40) {
+                    tf_lo = std::min(tf_lo, std::max(0.85, t_max_noncrawl - 0.50));
+                }
+            }
             tf_hi = std::max(tf_lo + tf_span_min, tf_hi_phys);
             if (req.rtls_tf_budget_s > 0.5) {
                 tf_hi = std::min(tf_hi, std::max(tf_lo + 0.30, req.rtls_tf_budget_s));

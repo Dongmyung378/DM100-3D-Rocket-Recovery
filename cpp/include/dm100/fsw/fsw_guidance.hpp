@@ -3379,8 +3379,8 @@ private:
                    vehicle.ascent_slender_lift_slope > 0.0) {
             // v9.0 RTLS: hard recovery propellant reserve floor + total boostback duration cap
             // so dispersed low-thrust flights can never drain Entry+Landing reserve or loop.
-            constexpr double kV90RtlsBbPropFloorKg = 2'650.0;
-            constexpr double kV90RtlsBbMaxDurS = 62.0;
+            constexpr double kV90RtlsBbPropFloorKg = 2'450.0;
+            constexpr double kV90RtlsBbMaxDurS = 68.0;
             if (est.main_propellant_kg < kV90RtlsBbPropFloorKg) {
                 dur = 0.0;
             } else if (has_boost_started) {
@@ -4789,16 +4789,22 @@ private:
             (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                 ? smoothstep((w10_dr - 18.1) / 8.0)
                 : 0.0;
-        // v9.0 RTLS: compensate low-speed surface tailwind (> 3.5 m/s) that shifts relative
+        // v9.0 RTLS: compensate low-speed surface tailwind (> 3.0 m/s) that shifts relative
         // airflow vertical right after liftoff (prevents verticalization & S2 deorbit starvation).
         const double v90_rtls_surf_tw_deg =
-            (v90_asc && (!asds_mode_active_)) ? (0.36 * std::max(0.0, w1_dr - 3.5)) : 0.0;
+            (v90_asc && (!asds_mode_active_)) ? (0.56 * std::max(0.0, w1_dr - 3.0)) : 0.0;
         double kick_deg = 0.0;
         if (is_polar_kick) {
             // DOLILU Polar SSO jet-stream tailwind pitchover lead (> 12 m/s deadband) and
             // headwind loft protection (< -14 m/s deadband): offsets extreme zero-AoA Max-Q
             // steepening/flattening without perturbing nominal or edge flights.
-            const double dolilu_tw_deg = 0.33 * std::max(0.0, w10_dr - 12.0);
+            // v9.0 exact 3D vector reconstruction follows pitchover cleanly without Euler loss,
+            // so cap aloft tailwind lead and suppress it under opposing surface headwind.
+            const double dolilu_tw_deg =
+                v90_asc
+                    ? (std::min(3.5, 0.11 * std::max(0.0, w10_dr - 15.0)) *
+                       (1.0 - smoothstep((-w1_dr - 1.0) / 5.0)))
+                    : (0.33 * std::max(0.0, w10_dr - 12.0));
             const double dolilu_hw_deg =
                 gnc_v2.use_v82_zerohover_glide ? (1.00 * std::max(0.0, -w10_dr - 14.0)) : 0.0;
             const double polar_kick_min =
@@ -4899,9 +4905,10 @@ private:
         const double kick_y_deg =
             (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
                 ? clamp_val(
-                      0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr,
-                      -10.5,
-                      10.5
+                      0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr +
+                          std::copysign(0.20 * std::max(0.0, std::abs(w10_cr) - 20.0), w10_cr),
+                      -16.0,
+                      16.0
                   )
                 : clamp_val(
                       0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
@@ -4985,17 +4992,25 @@ private:
                         const double retro_frac = clamp_val(-std::sin(az_rad), 0.0, 0.70);
                         target_gt_deg = 54.0 + 34.0 * retro_frac;
                         // Closed-loop altitude-lag & over-flat guard (prevents low-TWR th=0.95
-                        // flights from flattening downrange and exhausting RTLS boostback fuel).
+                        // or strong aloft-tailwind flights from flattening past RTLS boostback).
                         const double h_ref_p = 50'000.0 * frac * frac;
                         const double h_lag_w =
                             smoothstep((h_ref_p - est.pos_enu_m[2] - 1'200.0) / 4'500.0) *
-                            smoothstep((frac - 0.35) / 0.20);
+                            smoothstep((frac - 0.30) / 0.20);
                         const double px_max_p =
-                            deg2rad(26.0 + 36.0 * smoothstep((est.pos_enu_m[2] - 8'000.0) / 32'000.0));
+                            deg2rad(25.0 + 35.0 * smoothstep((est.pos_enu_m[2] - 8'000.0) / 32'000.0));
                         const double flat_p_w =
                             smoothstep((rad2deg(flow_inert_x - px_max_p) - 2.0) / 6.0) *
-                            smoothstep((frac - 0.35) / 0.20);
-                        target_gt_deg -= 14.0 * std::max(h_lag_w, flat_p_w);
+                            smoothstep((frac - 0.30) / 0.20);
+                        target_gt_deg -= 22.0 * std::max(h_lag_w, flat_p_w);
+                        // Closed-loop polar steep-ascent recovery (surface tailwind -> S2 deorbit).
+                        const double p_steep_def =
+                            rad2deg(deg2rad(target_gt_deg) * frac - flow_inert_x);
+                        const double p_steep_w =
+                            smoothstep((p_steep_def - 6.0) / 8.0) *
+                            smoothstep((frac - 0.35) / 0.15) *
+                            smoothstep((18'000.0 - q_pa) / 8'000.0);
+                        target_gt_deg += 12.0 * p_steep_w;
                     } else if (!is_polar_gt) {
                         // Closed-loop post-Max-Q steep-ascent guard (recovers East RTLS flights
                         // steepened by surface tailwind so S2 always receives full orbital energy).
@@ -7193,7 +7208,14 @@ private:
                         (!asds_mode_active_) && has_landing_started) {
                         const double el_lb_r = std::max(0.0, est.time_s - landing_started_s);
                         if (el_lb_r > 14.0) {
-                            req.rtls_tf_budget_s = std::max(1.8, 28.0 - el_lb_r);
+                            const double t_kin_r =
+                                2.0 * std::max(h_vref - z_tgt_mpc, 1.0) /
+                                (std::max(-est.vel_enu_m_s[2], 0.5) + std::max(v_tgt_mpc, 0.2));
+                            const double bud_r =
+                                (vehicle.ascent_slender_lift_slope > 0.0)
+                                    ? std::max(1.12 * t_kin_r, 29.0 - el_lb_r)
+                                    : std::max(1.8, 28.0 - el_lb_r);
+                            req.rtls_tf_budget_s = std::max(1.8, bud_r);
                         }
                     }
                     const auto sol = mpc_solver->solve_online_mpc(req);
@@ -8822,6 +8844,24 @@ private:
                     );
                     u_z = std::min(u_z, u_z_crawl_cap);
                 }
+            } else if (gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
+                       vehicle.ascent_slender_lift_slope > 0.0 && (!asds_mode_active_) &&
+                       (!is_abort) && (!wave_off_divert_) && h_vref > 4.0) {
+                // v9.0 RTLS Structural Fix 2 (RC2): exact positive-TWR hoverslam descent-speed
+                // floor v_z_floor(h) = sqrt(v_td^2 + 2 * a_fl * h) prevents early deceleration,
+                // crawl, m < m_crit hover trap, and propellant exhaustion.
+                const double a_min_v90 = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
+                const double a_fl_v90 = std::max(0.70, a_min_v90 + 0.45);
+                const double vz_floor_v90 =
+                    std::sqrt(v_td * v_td + 2.0 * a_fl_v90 * std::max(h_vref, 0.0));
+                if (vz_down < vz_floor_v90) {
+                    const double u_z_fl_cap = std::max(
+                        t_min / mass,
+                        (g_loc - b_z - a_cor[2]) - aero_f[2] / mass -
+                            2.4 * (vz_floor_v90 - vz_down)
+                    );
+                    u_z = std::min(u_z, u_z_fl_cap);
+                }
             }
             if (gnc_v2.use_v82_zerohover_glide && vz_down <= 0.55) {
                 fz_req = t_min;
@@ -8947,8 +8987,17 @@ private:
             };
             if (gnc_v2.use_v82_zerohover_glide && landing_single_engine && (!vertical_body) &&
                 (!is_abort) && (!wave_off_divert_)) {
-                const double v_fb_ref =
+                const double v_fb_nom =
                     std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * std::max(h_vref, 0.0));
+                double v_fb_ref = v_fb_nom;
+                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                    (!asds_mode_active_) && h_vref > 4.0) {
+                    const double a_min_fb = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
+                    const double a_fl_fb = std::max(0.70, a_min_fb + 0.45);
+                    v_fb_ref = std::max(
+                        v_fb_ref, std::sqrt(v_td * v_td + 2.0 * a_fl_fb * std::max(h_vref, 0.0))
+                    );
+                }
                 const double a_fb_req = std::max(
                     a_vb_nom_v82,
                     (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vref, 0.25))
@@ -8958,6 +9007,13 @@ private:
                     std::max(-3.0, t_min_1 / mass - g_loc),
                     a_max_1_net
                 );
+                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                    (!asds_mode_active_) && h_vref > 4.0 && vz_down < v_fb_ref) {
+                    az_net = std::min(
+                        az_net,
+                        std::max(t_min_1 / mass - g_loc, -2.4 * (v_fb_ref - vz_down))
+                    );
+                }
             }
             if (landing_single_engine && (!in_hover_capture) && (!asds_vh_hold) &&
                 vz_down <= 0.78 * v_td) {
