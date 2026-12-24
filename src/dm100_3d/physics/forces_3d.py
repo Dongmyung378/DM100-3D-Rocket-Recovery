@@ -262,8 +262,13 @@ def compute_body_aero_3d(
 
         w_sup = _sstep((mach - 1.15) / 0.85)
         cp_sup_perm = w_asc * (-0.65 * w_sup) + (1.0 - w_asc) * (0.45 * w_sup)
+        cp_fwd = (
+            aero.pressure_center_ascent_m
+            if upper_attached
+            else min(aero.pressure_center_ascent_m, 0.5 * length)
+        )
         cp_pot = (
-            w_asc * aero.pressure_center_ascent_m
+            w_asc * cp_fwd
             + (1.0 - w_asc) * aero.pressure_center_descent_m
             + cp_shift_m
             + cp_sup_perm
@@ -307,7 +312,12 @@ def compute_body_aero_3d(
     else:
         corr = 1.0 + aero.transonic_drag_rise * exp(-(((mach - 1.0) / 0.2) ** 2))
         axial_cd = aero.axial_cd_ascent if ascending_flow else aero.axial_cd_descent
-        cp_m = aero.pressure_center_ascent_m if ascending_flow else aero.pressure_center_descent_m
+        cp_fwd = (
+            aero.pressure_center_ascent_m
+            if upper_attached
+            else min(aero.pressure_center_ascent_m, 0.5 * length)
+        )
+        cp_m = cp_fwd if ascending_flow else aero.pressure_center_descent_m
         if axial_drag_multiplier != 1.0:
             axial_cd *= axial_drag_multiplier
         if cp_shift_m != 0.0:

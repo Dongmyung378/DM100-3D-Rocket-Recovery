@@ -203,7 +203,11 @@ struct ForcesTorquesOut {
 
         const double w_sup = smoothstep((mach - 1.15) / 0.85);
         const double cp_sup_perm = w_asc * (-0.65 * w_sup) + (1.0 - w_asc) * (0.45 * w_sup);
-        const double cp_pot = w_asc * p.pressure_center_ascent_m +
+        // Detached Stage-1 core has no Stage-2/fairing nose cone; cap forward-flow CP at 0.5*L.
+        const double cp_fwd =
+            upper_attached ? p.pressure_center_ascent_m
+                           : std::min(p.pressure_center_ascent_m, 0.5 * length);
+        const double cp_pot = w_asc * cp_fwd +
                               (1.0 - w_asc) * p.pressure_center_descent_m + cp_shift_m + cp_sup_perm;
         const double cp_cross = 0.5 * length;
 
@@ -240,7 +244,10 @@ struct ForcesTorquesOut {
         const double dm = (mach - 1.0) / 0.2;
         const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
         double axial_cd = ascending_flow ? p.axial_cd_ascent : p.axial_cd_descent;
-        double cp_m = ascending_flow ? p.pressure_center_ascent_m : p.pressure_center_descent_m;
+        const double cp_fwd =
+            upper_attached ? p.pressure_center_ascent_m
+                           : std::min(p.pressure_center_ascent_m, 0.5 * length);
+        double cp_m = ascending_flow ? cp_fwd : p.pressure_center_descent_m;
         axial_cd *= axial_drag_multiplier;
         cp_m += cp_shift_m;
 

@@ -1110,7 +1110,9 @@ public:
                             ? (sep_el < 1.25)
                             : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
-                        vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa;
+                        (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
+                            ? ((est.vel_enu_m_s[2] > 0.0) ? 180.0 : 800.0)
+                            : (vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa);
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
                         const Vec3 v_air = air_vel(est);
                         const Vec3 d_hold =
@@ -1137,6 +1139,14 @@ public:
                             opts_sep.accel_guard_deg_s2 = 1.8;
                             opts_sep.high_q_guard = false;
                             opts_sep.roll_rate_damp_only = true;
+                        } else if (vehicle.rcs_proportional_mode &&
+                                   vehicle.ascent_slender_lift_slope > 0.0) {
+                            // v9.0 low-q climb hold: stay prograde with active roll control until q <= 180 Pa
+                            opts_sep.has_accel_limit = true;
+                            opts_sep.accel_limit_deg_s2 = 2.0;
+                            opts_sep.accel_guard_deg_s2 = 2.6;
+                            opts_sep.high_q_guard = false;
+                            opts_sep.roll_rate_damp_only = false;
                         }
                         const auto att = attitude_allocate_3d(est, q_des, 0.0, opts_sep);
                         abi::ActuatorCommand3DCpp cmd{};
@@ -1721,7 +1731,7 @@ public:
                                  (gnc_v2.use_v82_zerohover_glide &&
                                   m_mode != abi::MissionModeId::DownrangeSplashdownAbort)
                                      ? 16'500.0
-                                     : (vehicle.rcs_proportional_mode ? 17'000.0 : 19'000.0)
+                                     : (vehicle.rcs_proportional_mode ? 15'800.0 : 19'000.0)
                              )
                            : s.entry_q_cutoff_pa);
             const bool eb_cut_cond =
@@ -1863,19 +1873,47 @@ public:
 
                 const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
                 const double full_t = engine_thrust_n(1.0, p_pa);
-                const double aero_mag = norm3(ba_now.f_world_n);
+                Vec3 eb_aero_f = ba_now.f_world_n;
+                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                    est.fin_extension >= 0.05) {
+                    const auto fa_eb = forces::compute_fins_aero_3d(
+                        est.pos_enu_m[2],
+                        est.vel_enu_m_s,
+                        r_wb,
+                        est.omega_body_rad_s,
+                        cg,
+                        est.fin_deflection_rad,
+                        est.fin_extension,
+                        *forecast_atmo,
+                        *forecast_wind,
+                        est.time_s,
+                        force_params,
+                        1.0,
+                        false,
+                        {0.0, 0.0, 0.0},
+                        {0.0, 0.0, 0.0}
+                    );
+                    eb_aero_f = v3_add(eb_aero_f, fa_eb.f_world_n);
+                }
+                const double aero_mag = norm3(eb_aero_f);
                 const double min_m = std::max(
                     vehicle.booster_dry_mass_kg() - 1'000.0,
                     mass - 0.01 * vehicle.launch_mass_kg()
                 );
                 const double entry_g_cap_eff =
-                    vehicle.rcs_proportional_mode ? std::min(s.entry_max_load_g, 4.45)
-                                                  : s.entry_max_load_g;
+                    (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
+                        ? std::min(s.entry_max_load_g, 3.95)
+                        : (vehicle.rcs_proportional_mode ? std::min(s.entry_max_load_g, 4.45)
+                                                         : s.entry_max_load_g);
                 const double max_t =
                     std::max(0.0, (entry_g_cap_eff * kG0 * min_m - 1.15 * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
-                if (q_pa > 12'000.0 && raw_thr < lo3) {
+                const double eb_1eng_q_thr =
+                    (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
+                        ? 5'000.0
+                        : 12'000.0;
+                if (q_pa > eb_1eng_q_thr && raw_thr < lo3) {
                     entry_single_engine = true;
                 }
                 bool has_eb_mask = false;
@@ -2072,8 +2110,9 @@ public:
                     const Vec3 w_fc10_hw = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_hw_mag = std::hypot(w_fc0_hw[0], w_fc0_hw[1]);
                     const double w_fc10_hw_mag = std::hypot(w_fc10_hw[0], w_fc10_hw[1]);
+                    const double w_hw_thr_gl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_gl = std::max(
-                        smoothstep((w_fc0_hw_mag - 11.1) / 1.2),
+                        smoothstep((w_fc0_hw_mag - w_hw_thr_gl) / 1.2),
                         smoothstep((w_fc10_hw_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_hw_mag - 6.0) / 1.5)
                     );
@@ -2425,18 +2464,30 @@ public:
                     const Vec3 w_mid = forecast_wind->at(2'000.0, est.time_s);
                     const Vec3 w_hi = forecast_wind->at(5'000.0, est.time_s);
                     for (std::size_t ax_i = 0; ax_i < 2; ++ax_i) {
+                        const bool v90_rtls_wl =
+                            vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                            (!asds_mode_active_);
                         const bool sign_ok =
-                            gnc_v2.use_block2_margin_hardening
-                                ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0)
-                                : (w_gnd[ax_i] * w_mid[ax_i] > 0.0 &&
-                                   w_gnd[ax_i] * w_hi[ax_i] > 0.0);
+                            v90_rtls_wl
+                                ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0 || std::abs(w_gnd[ax_i]) >= 8.5)
+                                : (gnc_v2.use_block2_margin_hardening
+                                       ? (w_gnd[ax_i] * w_mid[ax_i] > 0.0)
+                                       : (w_gnd[ax_i] * w_mid[ax_i] > 0.0 &&
+                                          w_gnd[ax_i] * w_hi[ax_i] > 0.0));
                         if (sign_ok) {
                             const double w_low =
-                                (0.65 - 0.15 * w_hw_env_gl) * w_gnd[ax_i] + 0.35 * w_mid[ax_i] +
-                                0.15 * w_hw_env_gl * w_hi[ax_i];
+                                (v90_rtls_wl && (w_gnd[ax_i] * w_mid[ax_i] <= 0.0))
+                                    ? (0.85 * w_gnd[ax_i])
+                                    : ((0.65 - 0.15 * w_hw_env_gl) * w_gnd[ax_i] +
+                                       0.35 * w_mid[ax_i] + 0.15 * w_hw_env_gl * w_hi[ax_i]);
                             const double w_lead_k =
-                                (vehicle.use_v43_hoverslam_sep ? -3.6 : -4.5) - 1.8 * w_hw_env_gl;
-                            const double w_lead_lim = 55.0 + 80.0 * w_hw_env_gl;
+                                v90_rtls_wl
+                                    ? (-5.0 - 2.4 * w_hw_env_gl)
+                                    : ((vehicle.use_v43_hoverslam_sep ? -3.6 : -4.5) -
+                                       1.8 * w_hw_env_gl);
+                            const double w_lead_lim =
+                                v90_rtls_wl ? (75.0 + 95.0 * w_hw_env_gl)
+                                            : (55.0 + 80.0 * w_hw_env_gl);
                             glide_target_xy[ax_i] +=
                                 w_wl_gl * clamp_val(w_lead_k * w_low * dense_w, -w_lead_lim, w_lead_lim);
                         }
@@ -3596,7 +3647,7 @@ private:
             tb[0] = 0.0;
             tb[1] = 0.0;
         }
-        if (vehicle.rcs_proportional_mode && est.upper_attached) {
+        if (vehicle.rcs_proportional_mode && est.upper_attached && (!any_eo)) {
             tb[2] = 0.0;
         }
         if ((fdir_enabled && any_fj && fdir.has_fj_time &&
@@ -3947,7 +3998,7 @@ private:
         const double vac_bg_lim_i = vehicle.use_v60_core_physics ? 2'600.0 : 1'700.0;
         const double vac_q_lim_i = gnc_v2.use_v70_ground_vortex_ff ? 350.0 : 250.0;
         const bool apply_vac_roll_cap =
-            ((!vehicle.rcs_proportional_mode) || est.upper_attached) &&
+            ((!vehicle.rcs_proportional_mode) || (est.upper_attached && (!any_eo))) &&
             ((!alloc_in.allow_fin_allocation) || q_pa < vac_q_lim_i) &&
             (sizing_t <= 1.0 || est.fin_extension < 0.05) && (!any_fj) &&
             std::abs(bg_tau[2]) < vac_bg_lim_i;
@@ -4793,9 +4844,9 @@ private:
         const double kick_y_deg =
             (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
                 ? clamp_val(
-                      0.14 * w1_cr + 0.09 * w4_cr + 0.07 * w10_cr,
-                      -7.5,
-                      7.5
+                      0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr,
+                      -10.5,
+                      10.5
                   )
                 : clamp_val(
                       0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
@@ -5720,7 +5771,7 @@ private:
         }
         if (vehicle.rcs_proportional_mode) {
             opts.has_roll_accel_limit = true;
-            opts.roll_accel_limit_deg_s2 = 1.8;
+            opts.roll_accel_limit_deg_s2 = fdir_eo_ascent ? 3.2 : 1.8;
             if (gnc_v2.use_block2_margin_hardening && (!est.on_pad) &&
                 t_asc >= t_kick_end - 0.3 && est.pos_enu_m[2] < 2'200.0 &&
                 q_pa > 6'500.0 && q_pa < 12'500.0) {
@@ -6361,8 +6412,9 @@ private:
                 const Vec3 w_fc10_3 = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_3_mag = std::hypot(w_fc0_3[0], w_fc0_3[1]);
                 const double w_fc10_3_mag = std::hypot(w_fc10_3[0], w_fc10_3[1]);
+                const double w_hw_thr_3 = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_3 = std::max(
-                    smoothstep((w_fc0_3_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_3_mag - w_hw_thr_3) / 1.2),
                     smoothstep((w_fc10_3_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_3_mag - 6.0) / 1.5)
                 );
@@ -6979,8 +7031,9 @@ private:
                         const Vec3 w_fc10_req = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_req_mag = std::hypot(w_fc0_req[0], w_fc0_req[1]);
                         const double w_fc10_req_mag = std::hypot(w_fc10_req[0], w_fc10_req[1]);
+                        const double w_hw_thr_req = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_req = std::max(
-                            smoothstep((w_fc0_req_mag - 11.1) / 1.2),
+                            smoothstep((w_fc0_req_mag - w_hw_thr_req) / 1.2),
                             smoothstep((w_fc10_req_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_req_mag - 6.0) / 1.5)
                         );
@@ -7043,8 +7096,9 @@ private:
                         const Vec3 w_fc10_tr = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_tr_mag = std::hypot(w_fc0_tr[0], w_fc0_tr[1]);
                         const double w_fc10_tr_mag = std::hypot(w_fc10_tr[0], w_fc10_tr[1]);
+                        const double w_hw_thr_tr = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_tr = std::max(
-                            smoothstep((w_fc0_tr_mag - 11.1) / 1.2),
+                            smoothstep((w_fc0_tr_mag - w_hw_thr_tr) / 1.2),
                             smoothstep((w_fc10_tr_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_tr_mag - 6.0) / 1.5)
                         );
@@ -7197,8 +7251,9 @@ private:
                     const Vec3 w_fc10_vb = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_vb_mag = std::hypot(w_fc0_vb[0], w_fc0_vb[1]);
                     const double w_fc10_vb_mag = std::hypot(w_fc10_vb[0], w_fc10_vb[1]);
+                    const double w_hw_thr_vb = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_vb = std::max(
-                        smoothstep((w_fc0_vb_mag - 11.1) / 1.2),
+                        smoothstep((w_fc0_vb_mag - w_hw_thr_vb) / 1.2),
                         smoothstep((w_fc10_vb_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_vb_mag - 6.0) / 1.5)
                     );
@@ -7207,7 +7262,11 @@ private:
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
                                ? (2.55 + 1.95 * smoothstep((h_vref - 3.5) / 3.5))
-                               : (2.15 + w_hw_env_vb * (2.25 * smoothstep((h_vref - 1.8) / 2.8))))
+                               : (vehicle.rcs_proportional_mode
+                                      ? (2.15 + w_hw_env_vb *
+                                                    (2.60 * smoothstep((h_vref - 1.2) / 2.2)))
+                                      : (2.15 + w_hw_env_vb *
+                                                    (2.25 * smoothstep((h_vref - 1.8) / 2.8)))))
                         : (vehicle.use_v50_full_thermo_tvc ? 2.15 : 1.8)
                 );
                 const Vec2 raw_wt{
@@ -8494,8 +8553,9 @@ private:
                 const Vec3 w_fc10_mpc = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_mpc_mag = std::hypot(w_fc0_mpc[0], w_fc0_mpc[1]);
                 const double w_fc10_mpc_mag = std::hypot(w_fc10_mpc[0], w_fc10_mpc[1]);
+                const double w_hw_thr_mpc = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_mpc = std::max(
-                    smoothstep((w_fc0_mpc_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_mpc_mag - w_hw_thr_mpc) / 1.2),
                     smoothstep((w_fc10_mpc_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_mpc_mag - 6.0) / 1.5)
                 );
@@ -8610,8 +8670,9 @@ private:
                 const Vec3 w_fc10_t = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_t_mag = std::hypot(w_fc0_t[0], w_fc0_t[1]);
                 const double w_fc10_t_mag = std::hypot(w_fc10_t[0], w_fc10_t[1]);
+                const double w_hw_thr_t = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_tilt = std::max(
-                    smoothstep((w_fc0_t_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_t_mag - w_hw_thr_t) / 1.2),
                     smoothstep((w_fc10_t_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_t_mag - 6.0) / 1.5)
                 );
@@ -8679,7 +8740,10 @@ private:
                         ? smoothstep((h_vref - 9.0) / 11.0)
                         : smoothstep((h_vref - 16.0) / 18.0);
                 const double theta_wind_trim =
-                    std::min(deg2rad(6.5), std::atan2(f_wind_lat, std::max(fz_req, 1.0))) * w_wt_h;
+                    std::min(
+                        deg2rad(vehicle.rcs_proportional_mode ? 9.0 : 6.5),
+                        std::atan2(f_wind_lat, std::max(fz_req, 1.0))
+                    ) * w_wt_h;
                 const double max_tilt_ceil_deg =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -9120,18 +9184,24 @@ private:
                      : (gnc_v2.use_v82_zerohover_glide
                             ? 0.210
                             : (gnc_v2.use_v70_ground_vortex_ff ? 0.220 : 0.185)))) {
+            const bool v90_fast_spool =
+                vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
             const double kick_g_lb =
-                gnc_v2.use_v82_zerohover_glide
-                    ? (asds_mode_active_ ? 4.90 : 4.75)
-                    : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90);
+                v90_fast_spool
+                    ? 4.05
+                    : (gnc_v2.use_v82_zerohover_glide
+                           ? (asds_mode_active_ ? 4.90 : 4.75)
+                           : (gnc_v2.use_v70_ground_vortex_ff ? 4.10 : 3.90));
             const double kick_cap =
                 gnc_v2.use_v82_zerohover_glide
                     ? (asds_mode_active_ ? 0.34 : 0.330)
                     : (gnc_v2.use_v70_ground_vortex_ff ? 0.35 : 0.32);
             const double aero_drag_kick_n =
-                (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
-                    ? (0.72 * norm3(aero_f))
-                    : 0.0;
+                v90_fast_spool
+                    ? norm3(aero_f)
+                    : ((gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
+                           ? (0.72 * norm3(aero_f))
+                           : 0.0);
             const double kick_f_n = std::max(0.0, kick_g_lb * mass * 9.80665 - aero_drag_kick_n);
             const double kick_thr = std::min(kick_cap, kick_f_n / std::max(full_t, 1.0));
             throttle = std::max(throttle, vehicle.quantize_throttle(kick_thr, active_engines));
@@ -9176,8 +9246,9 @@ private:
             const Vec3 w_fc10_rl = forecast_wind->at(10'000.0, est.time_s);
             const double w_fc0_rl_mag = std::hypot(w_fc0_rl[0], w_fc0_rl[1]);
             const double w_fc10_rl_mag = std::hypot(w_fc10_rl[0], w_fc10_rl[1]);
+            const double w_hw_thr_rl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
             w_hw_env_rl = std::max(
-                smoothstep((w_fc0_rl_mag - 11.1) / 1.2),
+                smoothstep((w_fc0_rl_mag - w_hw_thr_rl) / 1.2),
                 smoothstep((w_fc10_rl_mag - 21.6) / 0.75) *
                     smoothstep((w_fc0_rl_mag - 6.0) / 1.5)
             );
@@ -9191,7 +9262,10 @@ private:
                 if (gnc_v2.use_block2_margin_hardening) {
                     land_rate_lim = 2.8 + 3.2 * smoothstep((h_vref - 2.00) / 4.50);
                     has_land_fb_rate_lim = true;
-                    const double v_fb_gain = gnc_v2.use_v82_zerohover_glide ? 0.20 : 0.32;
+                    const double v_fb_gain =
+                        gnc_v2.use_v82_zerohover_glide
+                            ? (vehicle.rcs_proportional_mode ? 0.28 : 0.20)
+                            : 0.32;
                     const double v_fb_h0 = gnc_v2.use_v82_zerohover_glide ? 0.18 : 0.10;
                     const double fb_amp_asds = gnc_v2.use_v82_zerohover_glide ? 5.15 : 3.95;
                     const double fb_h0_asds = gnc_v2.use_v82_zerohover_glide ? 1.10 : 1.35;
@@ -9217,12 +9291,19 @@ private:
                                 1.65 * smoothstep((rel_tl_now - 2.75) / 0.75) *
                                 smoothstep((h_vref - 1.15) / 1.15);
                         }
-                        if (gnc_v2.use_v82_zerohover_glide && rel_tl_now > 2.20) {
+                        const double rel_tl_v82_thr = vehicle.rcs_proportional_mode ? 2.05 : 2.20;
+                        if (gnc_v2.use_v82_zerohover_glide && rel_tl_now > rel_tl_v82_thr) {
                             const double w_tl_safe =
-                                smoothstep((rel_tl_now - 2.20) / 0.85) *
+                                smoothstep(
+                                    (rel_tl_now - rel_tl_v82_thr) /
+                                    (vehicle.rcs_proportional_mode ? 0.75 : 0.85)
+                                ) *
                                 smoothstep((h_vref - 0.75) / 0.65);
                             const double w_tl_emg =
-                                smoothstep((rel_tl_now - 2.40) / 0.50) *
+                                smoothstep(
+                                    (rel_tl_now - (rel_tl_v82_thr + 0.20)) /
+                                    (vehicle.rcs_proportional_mode ? 0.45 : 0.50)
+                                ) *
                                 smoothstep((h_vref - 0.35) / 0.50);
                             land_fb_rate_lim += 3.00 * std::max(w_tl_safe, w_tl_emg);
                         }
@@ -9263,7 +9344,9 @@ private:
             } else if (gnc_v2.use_structural_filter) {
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
-                        ? (0.06 + 5.94 * smoothstep((h_vref - 0.72) / 3.10))
+                        ? (vehicle.rcs_proportional_mode
+                               ? (0.05 + 5.95 * smoothstep((h_vref - 0.85) / 3.10))
+                               : (0.06 + 5.94 * smoothstep((h_vref - 0.72) / 3.10)))
                         : (0.06 + 5.94 * smoothstep((h_vref - 2.00) / 4.50));
                 if (gnc_v2.use_v82_zerohover_glide) {
                     const double tl_rtls_vb = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
@@ -9601,7 +9684,8 @@ private:
             }
             const double w_om_ff =
                 gnc_v2.use_v82_zerohover_glide
-                    ? smoothstep((3.8 - h_vref) / 2.2)
+                    ? (vehicle.rcs_proportional_mode ? smoothstep((4.5 - h_vref) / 2.5)
+                                                     : smoothstep((3.8 - h_vref) / 2.2))
                     : (vehicle.use_v50_full_thermo_tvc
                            ? smoothstep((10.0 - h_vref) / 6.0)
                            : smoothstep((26.0 - h_vref) / 14.0));

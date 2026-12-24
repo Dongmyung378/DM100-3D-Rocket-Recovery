@@ -821,7 +821,10 @@ private:
                 : (req.high_wind_rtls
                        ? 1.0
                        : std::max(smoothstep((v_xy_0 - 2.0) / 1.5), smoothstep((r_xy_0 - 3.0) / 2.5)));
-        const double wind_cone_cap_deg = (req.moving_deck || req.high_wind_rtls) ? 6.5 : 5.0;
+        const double wind_cone_cap_deg =
+            (req.high_wind_rtls && a_wind_cone > 1.1)
+                ? 8.5
+                : ((req.moving_deck || req.high_wind_rtls) ? 6.5 : 5.0);
         const double wind_cone_pad_deg =
             cfg.use_v82_mode
                 ? (clamp_val(

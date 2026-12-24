@@ -787,7 +787,8 @@ public:
                         : 7'500.0;
                 eff_rcs_z = std::min(eff_rcs_z, fj_rcs_lim);
             }
-            if (vehicle.rcs_proportional_mode && (!has_jam) && inp.has_nominal_fin_deflection &&
+            if (vehicle.rcs_proportional_mode && (!has_jam) && inp.allow_fin_allocation &&
+                inp.fin_extension >= 0.05 && inp.has_nominal_fin_deflection &&
                 inp.dynamic_pressure_pa > 4'000.0) {
                 eff_rcs_z = std::min(eff_rcs_z, 850.0);
             }
