@@ -8620,7 +8620,11 @@ private:
                 const double w_v_ov = smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
-                    const double a_in_cap = clamp_val(-1.75 * dv_ov, -1.55, 0.0);
+                    const double a_in_cap_lim =
+                        (vehicle.rcs_proportional_mode && (!asds_mode_active_))
+                            ? (-1.55 - 0.80 * smoothstep((dv_ov - 0.65) / 0.85))
+                            : -1.55;
+                    const double a_in_cap = clamp_val(-1.75 * dv_ov, a_in_cap_lim, 0.0);
                     if (a_cmd_in > a_in_cap) {
                         const double w_ov_blend =
                             w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_env_mpc);
