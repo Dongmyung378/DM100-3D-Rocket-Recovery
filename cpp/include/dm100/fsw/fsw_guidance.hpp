@@ -931,16 +931,17 @@ public:
             }
             Vec3 td_rcs{0.0, 0.0, 0.0};
             const double dt_td = est.time_s - td_started_s_;
+            const bool v90_td_settle =
+                vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
             const double td_rcs_dur =
                 asds_mode_active_
-                    ? 4.98
-                    : ((vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                           ? 4.95
-                           : (vehicle.rcs_proportional_mode ? 2.60 : 3.50));
+                    ? (v90_td_settle ? 5.20 : 4.98)
+                    : (v90_td_settle ? 5.20 : (vehicle.rcs_proportional_mode ? 2.60 : 3.50));
             if (gnc_v2.use_online_mpc && dt_td <= td_rcs_dur && est.rcs_propellant_kg > 0.0) {
-                const double fade_end = asds_mode_active_
-                                            ? (1.0 - smoothstep((dt_td - 4.90) / 0.08))
-                                            : (1.0 - smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25));
+                const double fade_end =
+                    asds_mode_active_
+                        ? (1.0 - smoothstep((dt_td - (td_rcs_dur - 0.08)) / 0.08))
+                        : (1.0 - smoothstep((dt_td - (td_rcs_dur - 0.25)) / 0.25));
                 const double ramp_freeze = smoothstep((dt_td - 1.85) / 0.55);
                 double om_rel_x = est.omega_body_rad_s[0];
                 double om_rel_y = est.omega_body_rad_s[1];
@@ -972,12 +973,17 @@ public:
                     smoothstep((om_xy_deg_s - 0.85) / 0.75),
                     smoothstep((tilt_td_deg - 3.30) / 0.70),
                 });
-                const double k_td_damp = (850'000.0 + 1'350'000.0 * w_guard) * fade_end;
+                const double k_td_damp =
+                    (v90_td_settle ? (1'150'000.0 + 1'550'000.0 * w_guard)
+                                   : (850'000.0 + 1'350'000.0 * w_guard)) *
+                    fade_end;
                 const double k_td_att = asds_mode_active_ ? (550'000.0 * fade_end) : 0.0;
                 const double td_cap_xy =
-                    vehicle.use_v50_full_thermo_tvc
-                        ? std::min(38'000.0, vehicle.rcs_torque_limit_nm)
-                        : std::min(45'000.0 + 50'000.0 * w_guard, vehicle.rcs_torque_limit_nm);
+                    v90_td_settle
+                        ? vehicle.eff_rcs_xy_max()
+                        : (vehicle.use_v50_full_thermo_tvc
+                               ? std::min(38'000.0, vehicle.rcs_torque_limit_nm)
+                               : std::min(45'000.0 + 50'000.0 * w_guard, vehicle.rcs_torque_limit_nm));
                 const double td_lim = td_cap_xy * fade_end;
                 td_rcs = {
                     clamp_val(-k_td_damp * om_rel_x + k_td_att * err_att_x, -td_lim, td_lim),
@@ -8947,7 +8953,7 @@ private:
                 const double w_r_ov =
                     asds_mode_active_
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
-                        : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.0) / 3.0))
+                        : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.5) / 3.0))
                                         : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double w_v_ov =
                     v90_rtls_mpc
@@ -8955,8 +8961,8 @@ private:
                            smoothstep((v_in_eff - 1.35) / 0.55) *
                            std::max(
                                smoothstep((a_cur_in - 0.45) / 0.45),
-                               smoothstep((v_in_now - 3.10) / 0.70) *
-                                   (1.0 - smoothstep((r_xy_now - 5.0) / 1.5))
+                               smoothstep((v_in_now - 3.25) / 0.60) *
+                                   (1.0 - smoothstep((r_xy_now - 7.0) / 1.5))
                            ))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
