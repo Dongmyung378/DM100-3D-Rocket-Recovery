@@ -1110,7 +1110,8 @@ public:
                             ? (sep_el < 1.25)
                             : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
-                        (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
+                        (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                         asds_mode_active_)
                             ? ((est.vel_enu_m_s[2] > 0.0) ? 240.0 : 800.0)
                             : (vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa);
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
@@ -1341,6 +1342,14 @@ public:
                                 opts.has_roll_accel_limit = true;
                                 opts.roll_accel_limit_deg_s2 = 1.6;
                             }
+                        }
+                        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                            (!asds_mode_active_) && q_pa >= 180.0) {
+                            opts.roll_rate_damp_only = false;
+                            opts.has_roll_rate_limit = true;
+                            opts.roll_rate_limit_deg_s = 6.5;
+                            opts.has_roll_accel_limit = true;
+                            opts.roll_accel_limit_deg_s2 = 2.0;
                         }
                         if (use_mer_flip) {
                             const double mer_gain = meridian_roll_gain(est.quat_wxyz);
@@ -7037,6 +7046,7 @@ private:
                     }
                     req.high_wind_rtls =
                         (!asds_mode_active_) && (w_hw_env_req > 1e-6 || r_xy_now > 130.0);
+                    req.v90_mode = vehicle.rcs_proportional_mode;
                     if (vehicle.rcs_proportional_mode && gnc_v2.use_v82_zerohover_glide &&
                         (!asds_mode_active_) && has_landing_started) {
                         const double el_lb_r = std::max(0.0, est.time_s - landing_started_s);
@@ -9561,7 +9571,7 @@ private:
                     const double asds_gim_soft =
                         (vehicle.rcs_proportional_mode && landing_single_engine && h_vref < 25.0)
                             ? 4.30
-                            : 5.20;
+                            : (vehicle.rcs_proportional_mode ? 5.20 : 5.22);
                     opts.gimbal_soft_limit_rad = deg2rad(asds_gim_soft);
                 }
                 const double roll_abs_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));

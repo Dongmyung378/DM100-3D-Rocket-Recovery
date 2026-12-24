@@ -246,6 +246,7 @@ struct MpcRequestCpp {
     double wave_sync_weight{12.0};
     bool high_wind_rtls{false};
     double rtls_tf_budget_s{0.0};
+    bool v90_mode{false};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
