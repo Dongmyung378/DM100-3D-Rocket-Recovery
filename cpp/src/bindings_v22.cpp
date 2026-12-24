@@ -1556,6 +1556,18 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
             fd["vb_handoff_tilt_deg"] = r.vb_handoff_tilt_deg;
             fd["vb_handoff_prop_kg"] = r.vb_handoff_prop_kg;
         }
+        if (r.lb_gate_count > 0) {
+            nb::list gl;
+            for (int gi = 0; gi < r.lb_gate_count; ++gi) {
+                const auto& row = r.lb_gates[static_cast<std::size_t>(gi)];
+                nb::list rlist;
+                for (std::size_t gj = 0; gj < row.size(); ++gj) {
+                    rlist.append(row[gj]);
+                }
+                gl.append(rlist);
+            }
+            fd["lb_gates"] = gl;
+        }
         plant_obj.attr("v90_flight_diag") = fd;
     }
 

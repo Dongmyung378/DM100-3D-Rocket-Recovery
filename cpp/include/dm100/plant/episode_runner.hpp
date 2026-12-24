@@ -526,6 +526,9 @@ struct EpisodeResultCpp {
     Vec3 vb_handoff_vel_enu_m_s{0.0, 0.0, 0.0};
     double vb_handoff_tilt_deg{0.0};
     double vb_handoff_prop_kg{0.0};
+    static constexpr int kNumLbGates = 8;
+    int lb_gate_count{0};
+    std::array<std::array<double, 11>, kNumLbGates> lb_gates{};
 
     // Records
     bool has_separation_time{false};
@@ -868,6 +871,42 @@ public:
                 res.vb_handoff_vel_enu_m_s = v_rel_vb;
                 res.vb_handoff_tilt_deg = rad2deg(coords::tilt_angle_rad(q_vb));
                 res.vb_handoff_prop_kg = main_prop_kg;
+            }
+            if (vehicle.rcs_proportional_mode && cmd.phase == abi::PhaseId::LandingBurn &&
+                res.lb_gate_count < EpisodeResultCpp::kNumLbGates) {
+                static constexpr std::array<double, EpisodeResultCpp::kNumLbGates> kGateH{
+                    200.0, 100.0, 50.0, 25.0, 15.0, 8.0, 3.0, 1.0
+                };
+                Vec3 p_g{}, v_g{}, om_g{};
+                Vec4 q_g{};
+                body.get_com_state(p_g, v_g, q_g, om_g);
+                double z_surf_g = 0.0;
+                Vec2 p_rel_g{p_g[0], p_g[1]};
+                Vec3 v_rel_g = v_g;
+                if (has_asds && mission_mode == abi::MissionModeId::Asds) {
+                    const asds::DeckStateCpp dk_g = current_deck_state(time_s);
+                    z_surf_g = dk_g.pos_enu_m[2];
+                    p_rel_g = {p_g[0] - dk_g.pos_enu_m[0], p_g[1] - dk_g.pos_enu_m[1]};
+                    v_rel_g = v_g - dk_g.vel_enu_m_s;
+                }
+                const double h_g =
+                    (p_g[2] - body.current_mp.cg_station_m + vehicle.gear_foot_station_m) -
+                    z_surf_g;
+                while (res.lb_gate_count < EpisodeResultCpp::kNumLbGates &&
+                       h_g <= kGateH[static_cast<std::size_t>(res.lb_gate_count)]) {
+                    const Mat3 r_g = coords::quat_to_rotmat(q_g);
+                    const double tx_deg = rad2deg(std::atan2(r_g[2], std::max(r_g[8], 1e-6)));
+                    const double ty_deg = rad2deg(std::atan2(r_g[5], std::max(r_g[8], 1e-6)));
+                    const double t_lb_rel =
+                        res.has_lb_ign_diag ? (time_s - res.lb_ign_time_s) : 0.0;
+                    res.lb_gates[static_cast<std::size_t>(res.lb_gate_count)] = {
+                        t_lb_rel, h_g, p_rel_g[0], p_rel_g[1],
+                        v_rel_g[0], v_rel_g[1], v_rel_g[2],
+                        tx_deg, ty_deg, cmd.throttle_cmd,
+                        ctrl->last_diag.vertical_body ? 1.0 : 0.0
+                    };
+                    ++res.lb_gate_count;
+                }
             }
             step_plant(cmd, dt_ctrl);
         }

@@ -1361,6 +1361,11 @@ public:
                                 0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
                             };
                         }
+                        if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
+                            // v9.0 high-q RTLS Flip: enable XY momentum DOB feedforward so 60 kN*m
+                            // proportional RCS cancels unmodeled hot-day/dispersion aero pitch-up torque.
+                            opts.use_xy_torque_bias = true;
+                        }
                         const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
                         abi::ActuatorCommand3DCpp cmd{};
                         cmd.gimbal_rad = att.gimbal_rad;
