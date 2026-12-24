@@ -1308,13 +1308,7 @@ public:
                         opts.rate_limit_deg_s = s.flip_rate_limit_deg_s;
                         opts.has_accel_limit = true;
                         double flip_acc_rtls = 2.40;
-                        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                            (!asds_mode_active_)) {
-                            // v9.0 (15 deg/s^2 recovery limit): give RCS full 4.2 deg/s^2 pitch/braking
-                            // authority during high-q RTLS Flip so aero torque cannot overdrive rate > 13.5 deg/s.
-                            flip_acc_rtls = 4.20;
-                            opts.accel_guard_deg_s2 = 5.50;
-                        } else if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
+                        if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
                             const double w_hiq_fl = smoothstep((q_pa - 120.0) / 140.0);
                             flip_acc_rtls = 2.40 - 0.90 * w_hiq_fl;
                         }
@@ -2116,9 +2110,8 @@ public:
                     const Vec3 w_fc10_hw = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_hw_mag = std::hypot(w_fc0_hw[0], w_fc0_hw[1]);
                     const double w_fc10_hw_mag = std::hypot(w_fc10_hw[0], w_fc10_hw[1]);
-                    const double w_hw_thr_gl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_gl = std::max(
-                        smoothstep((w_fc0_hw_mag - w_hw_thr_gl) / 1.2),
+                        smoothstep((w_fc0_hw_mag - 11.1) / 1.2),
                         smoothstep((w_fc10_hw_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_hw_mag - 6.0) / 1.5)
                     );
@@ -6424,9 +6417,8 @@ private:
                 const Vec3 w_fc10_3 = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_3_mag = std::hypot(w_fc0_3[0], w_fc0_3[1]);
                 const double w_fc10_3_mag = std::hypot(w_fc10_3[0], w_fc10_3[1]);
-                const double w_hw_thr_3 = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_3 = std::max(
-                    smoothstep((w_fc0_3_mag - w_hw_thr_3) / 1.2),
+                    smoothstep((w_fc0_3_mag - 11.1) / 1.2),
                     smoothstep((w_fc10_3_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_3_mag - 6.0) / 1.5)
                 );
@@ -7043,9 +7035,8 @@ private:
                         const Vec3 w_fc10_req = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_req_mag = std::hypot(w_fc0_req[0], w_fc0_req[1]);
                         const double w_fc10_req_mag = std::hypot(w_fc10_req[0], w_fc10_req[1]);
-                        const double w_hw_thr_req = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_req = std::max(
-                            smoothstep((w_fc0_req_mag - w_hw_thr_req) / 1.2),
+                            smoothstep((w_fc0_req_mag - 11.1) / 1.2),
                             smoothstep((w_fc10_req_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_req_mag - 6.0) / 1.5)
                         );
@@ -7109,9 +7100,8 @@ private:
                         const Vec3 w_fc10_tr = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_tr_mag = std::hypot(w_fc0_tr[0], w_fc0_tr[1]);
                         const double w_fc10_tr_mag = std::hypot(w_fc10_tr[0], w_fc10_tr[1]);
-                        const double w_hw_thr_tr = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_tr = std::max(
-                            smoothstep((w_fc0_tr_mag - w_hw_thr_tr) / 1.2),
+                            smoothstep((w_fc0_tr_mag - 11.1) / 1.2),
                             smoothstep((w_fc10_tr_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_tr_mag - 6.0) / 1.5)
                         );
@@ -7264,9 +7254,8 @@ private:
                     const Vec3 w_fc10_vb = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_vb_mag = std::hypot(w_fc0_vb[0], w_fc0_vb[1]);
                     const double w_fc10_vb_mag = std::hypot(w_fc10_vb[0], w_fc10_vb[1]);
-                    const double w_hw_thr_vb = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_vb = std::max(
-                        smoothstep((w_fc0_vb_mag - w_hw_thr_vb) / 1.2),
+                        smoothstep((w_fc0_vb_mag - 11.1) / 1.2),
                         smoothstep((w_fc10_vb_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_vb_mag - 6.0) / 1.5)
                     );
@@ -8562,9 +8551,8 @@ private:
                 const Vec3 w_fc10_mpc = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_mpc_mag = std::hypot(w_fc0_mpc[0], w_fc0_mpc[1]);
                 const double w_fc10_mpc_mag = std::hypot(w_fc10_mpc[0], w_fc10_mpc[1]);
-                const double w_hw_thr_mpc = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_mpc = std::max(
-                    smoothstep((w_fc0_mpc_mag - w_hw_thr_mpc) / 1.2),
+                    smoothstep((w_fc0_mpc_mag - 11.1) / 1.2),
                     smoothstep((w_fc10_mpc_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_mpc_mag - 6.0) / 1.5)
                 );
@@ -8679,9 +8667,8 @@ private:
                 const Vec3 w_fc10_t = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_t_mag = std::hypot(w_fc0_t[0], w_fc0_t[1]);
                 const double w_fc10_t_mag = std::hypot(w_fc10_t[0], w_fc10_t[1]);
-                const double w_hw_thr_t = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_tilt = std::max(
-                    smoothstep((w_fc0_t_mag - w_hw_thr_t) / 1.2),
+                    smoothstep((w_fc0_t_mag - 11.1) / 1.2),
                     smoothstep((w_fc10_t_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_t_mag - 6.0) / 1.5)
                 );
@@ -9255,9 +9242,8 @@ private:
             const Vec3 w_fc10_rl = forecast_wind->at(10'000.0, est.time_s);
             const double w_fc0_rl_mag = std::hypot(w_fc0_rl[0], w_fc0_rl[1]);
             const double w_fc10_rl_mag = std::hypot(w_fc10_rl[0], w_fc10_rl[1]);
-            const double w_hw_thr_rl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
             w_hw_env_rl = std::max(
-                smoothstep((w_fc0_rl_mag - w_hw_thr_rl) / 1.2),
+                smoothstep((w_fc0_rl_mag - 11.1) / 1.2),
                 smoothstep((w_fc10_rl_mag - 21.6) / 0.75) *
                     smoothstep((w_fc0_rl_mag - 6.0) / 1.5)
             );
