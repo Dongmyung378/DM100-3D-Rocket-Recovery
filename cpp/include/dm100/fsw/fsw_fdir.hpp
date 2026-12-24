@@ -459,6 +459,15 @@ public:
             if (fin_monitor_active) {
                 const double max_lead = f_rate * dt;
                 const bool already_jammed = any_fin_jammed();
+                std::array<double, 4> fin_err_all{};
+                for (int k = 0; k < 4; ++k) {
+                    const double mk = pkt.fin_deflection_rad[k];
+                    fin_err_all[k] = std::min({
+                        std::abs(mk - prev2_pred[k]),
+                        std::abs(mk - prev_pred[k]),
+                        std::abs(mk - fin_hat_[k]),
+                    });
+                }
                 for (int j = 0; j < 4; ++j) {
                     const double meas_j = pkt.fin_deflection_rad[j];
                     const double prev1_j = prev_fin_meas_rad_[j];
@@ -573,11 +582,16 @@ public:
                             (slew_step_j < deg2rad(0.80)) &&
                             (err_min > std::max(deg2rad(0.75), 1.50 * slew_step_j)) &&
                             (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 5.0);
+                        double max_other_err = 0.0;
+                        for (int k = 0; k < 4; ++k) {
+                            if (k != j) max_other_err = std::max(max_other_err, fin_err_all[k]);
+                        }
                         const bool v90_hiq_fast_jam =
                             vehicle.rcs_proportional_mode && (!already_jammed) && (q_pa > 7'500.0) &&
-                            (slew_step_j < deg2rad(1.10)) &&
-                            (err_min > std::max(deg2rad(0.50), 1.45 * slew_step_j)) &&
-                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 3.6);
+                            (slew_step_j < deg2rad(0.80)) &&
+                            (err_min > std::max({deg2rad(0.55), 1.45 * slew_step_j, 2.2 * max_other_err})) &&
+                            runaway_growing &&
+                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 4.2);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
                              (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
