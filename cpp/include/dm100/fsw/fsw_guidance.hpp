@@ -7265,11 +7265,19 @@ private:
                     const Vec3 w_fc10_vb = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_vb_mag = std::hypot(w_fc0_vb[0], w_fc0_vb[1]);
                     const double w_fc10_vb_mag = std::hypot(w_fc10_vb[0], w_fc10_vb[1]);
-                    w_hw_env_vb = std::max(
+                    const double w_shear_vb_mag =
+                        vehicle.rcs_proportional_mode
+                            ? std::hypot(w_fc10_vb[0] - w_fc0_vb[0], w_fc10_vb[1] - w_fc0_vb[1])
+                            : 0.0;
+                    w_hw_env_vb = std::max({
                         smoothstep((w_fc0_vb_mag - 11.1) / 1.2),
                         smoothstep((w_fc10_vb_mag - 21.6) / 0.75) *
-                            smoothstep((w_fc0_vb_mag - 6.0) / 1.5)
-                    );
+                            smoothstep((w_fc0_vb_mag - 6.0) / 1.5),
+                        vehicle.rcs_proportional_mode
+                            ? (smoothstep((w_shear_vb_mag - 22.0) / 3.0) *
+                               smoothstep((w_fc0_vb_mag - 6.0) / 1.5))
+                            : 0.0,
+                    });
                 }
                 const double wt_lim = deg2rad(
                     gnc_v2.use_v82_zerohover_glide
