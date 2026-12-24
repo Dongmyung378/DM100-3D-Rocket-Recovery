@@ -4476,12 +4476,15 @@ private:
                                         : (asds_mode_active_ ? 600.0 : 540.0);
             const double h_sh_div =
                 vehicle.rcs_proportional_mode
-                    ? (asds_mode_active_ ? 600.0 : (has_fault_ig ? 590.0 : 560.0))
+                    ? (asds_mode_active_ ? 600.0 : (has_fault_ig ? 590.0 : 630.0))
                     : ((!asds_mode_active_) ? (has_fj_ig ? 590.0 : (has_fault_ig ? 660.0 : 600.0)) : 660.0);
             h_shape = (1.0 - wd) * h_sh_nom + wd * h_sh_div;
             ign_margin = vehicle.rcs_proportional_mode
                              ? ((asds_mode_active_ ? 90.0 : 82.0) +
-                                (has_fault_ig ? 24.0 : 12.0) * wd)
+                                (asds_mode_active_
+                                     ? (has_fault_ig ? 24.0 : 12.0)
+                                     : (has_fault_ig ? 24.0 : 85.0)) *
+                                    wd)
                              : ((asds_mode_active_ ? 95.0 : 88.0) +
                                 ((!asds_mode_active_) ? (has_fj_ig ? 14.0 : (has_fault_ig ? 30.0 : 15.0))
                                                       : 30.0) *
