@@ -1361,10 +1361,16 @@ public:
                                 0.0, 0.0, meridian_roll_rate_ff(est.quat_wxyz, est.omega_body_rad_s)
                             };
                         }
-                        if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 120.0) {
-                            // v9.0 high-q RTLS Flip: enable XY momentum DOB feedforward so 60 kN*m
-                            // proportional RCS cancels unmodeled hot-day/dispersion aero pitch-up torque.
-                            opts.use_xy_torque_bias = true;
+                        if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && q_pa > 200.0) {
+                            const double om_xy_fl =
+                                std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]);
+                            const double tb_xy_fl =
+                                std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
+                            if (om_xy_fl > deg2rad(11.3) || tb_xy_fl > 18'000.0) {
+                                // v9.0 high-q RTLS Flip: engage XY momentum DOB when unmodeled
+                                // hot-day/dispersion aero pitch-up torque overpowers rate control.
+                                opts.use_xy_torque_bias = true;
+                            }
                         }
                         const auto att = attitude_allocate_3d(est, q_des, 0.0, opts);
                         abi::ActuatorCommand3DCpp cmd{};
