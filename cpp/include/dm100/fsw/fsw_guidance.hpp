@@ -8966,16 +8966,18 @@ private:
                            ))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
+                    const double w_ov_blend =
+                        w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_ov_mpc);
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
                     const double a_in_cap = clamp_val(
                         (v90_rtls_mpc ? -1.45 : -1.75) * dv_ov, -1.55, 0.0
                     );
                     if (a_cmd_in > a_in_cap) {
-                        const double w_ov_blend =
-                            w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_ov_mpc);
                         const double da_in = w_ov_blend * (a_in_cap - a_cmd_in);
                         a_xy_mpc[0] += da_in * ux_in;
                         a_xy_mpc[1] += da_in * uy_in;
+                        w_mpc_ov_guard = w_ov_blend * smoothstep(dv_ov / 0.45);
+                    } else if (v90_rtls_mpc) {
                         w_mpc_ov_guard = w_ov_blend * smoothstep(dv_ov / 0.45);
                     }
                 }

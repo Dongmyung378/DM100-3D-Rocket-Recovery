@@ -1052,7 +1052,7 @@ private:
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (use_v90_wind_cone_f
-                       ? (10'000.0 * (1.0 - 0.35 * w_v_early_extreme))
+                       ? (10'000.0 * (1.0 - 0.60 * w_v_early_extreme))
                        : (10'000.0 *
                               (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
                           6'500.0 * w_drift_rtls));
@@ -1061,7 +1061,7 @@ private:
                 ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                 : (use_v90_wind_cone_f
                        ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early +
-                          450.0 * w_v_early_extreme)
+                          680.0 * w_v_early_extreme)
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
         const double w_v_early_node =
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
