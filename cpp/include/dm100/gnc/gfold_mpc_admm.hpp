@@ -1033,7 +1033,7 @@ private:
             req.moving_deck
                 ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                 : (use_v90_wind_cone_f
-                       ? (220.0 + 180.0 * w_fast_rtls)
+                       ? (340.0 + 260.0 * w_fast_rtls)
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
         const double w_v_early_node = use_v90_wind_cone_f ? 0.0 : w_v_early;
         const double w_cp_base =
@@ -1128,10 +1128,18 @@ private:
         int k_xy_int = kN;
         if (cfg.use_v82_mode && (!relaxed)) {
             if (!req.moving_deck) {
-                if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
-                    k_xy_int = kN - 4;
-                } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
-                    k_xy_int = kN - 3;
+                if (use_v90_wind_cone_f) {
+                    if (alt_rel >= 28.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
+                        k_xy_int = kN - 4;
+                    } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
+                        k_xy_int = kN - 2;
+                    }
+                } else {
+                    if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
+                        k_xy_int = kN - 4;
+                    } else if (alt_rel >= 16.0 && (r_xy_0 > 2.5 || v_xy_0 > 2.0)) {
+                        k_xy_int = kN - 3;
+                    }
                 }
             } else {
                 if (alt_rel >= 22.0 && alt_rel <= 80.0 &&
