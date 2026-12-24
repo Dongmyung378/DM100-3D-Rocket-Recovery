@@ -8499,7 +8499,11 @@ private:
                            (gnc_v2.use_v82_zerohover_glide
                                 ? ((asds_mode_active_ ? 1.0 : w_hw_ctrl_vb) * 3.2 *
                                    smoothstep((v_xy_mag_now - 0.18) / 0.20) *
-                                   (1.0 - smoothstep((h_vref - 3.5) / 1.5)))
+                                   (1.0 - smoothstep((h_vref - 3.5) / 1.5)) +
+                                   ((v90_vb_rtls && asds_mode_active_)
+                                        ? (2.4 * smoothstep((v_xy_mag_now - 0.16) / 0.14) *
+                                           (1.0 - smoothstep((h_vref - 2.0) / 1.5)))
+                                        : 0.0))
                                 : 0.0) +
                            0.9 * smoothstep((h_vref - 1.5) / 4.0))
                         : (3.2 + 0.8 * smoothstep((h_vref - 1.5) / 4.0));
@@ -8941,19 +8945,19 @@ private:
                                      : 0.0;
                 const double w_hi_kin_ov =
                     v90_rtls_mpc
-                        ? (smoothstep((v_in_now - 2.60) / 0.90) *
-                           smoothstep((brk_kin_ov - 0.68) / 0.24) *
+                        ? (smoothstep((v_in_now - 2.40) / 0.80) *
+                           smoothstep((brk_kin_ov - 0.56) / 0.20) *
                            (1.0 - smoothstep((r_xy_now - 8.5) / 2.5)))
                         : 0.0;
                 const double w_h_ov =
                     v90_rtls_mpc
-                        ? (1.0 - smoothstep((h_vref - (28.0 + 14.0 * w_hi_kin_ov)) / 10.0))
+                        ? (1.0 - smoothstep((h_vref - (28.0 + 16.0 * w_hi_kin_ov)) / 10.0))
                         : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
                 const double w_r_ov =
                     asds_mode_active_
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
                         : (v90_rtls_mpc
-                               ? (1.0 - smoothstep((r_xy_now - (7.0 + 2.0 * w_hi_kin_ov)) / 3.0))
+                               ? (1.0 - smoothstep((r_xy_now - (7.0 + 2.5 * w_hi_kin_ov)) / 3.0))
                                : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double w_v_ov =
                     v90_rtls_mpc
@@ -8964,7 +8968,9 @@ private:
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
                     const double a_in_cap = clamp_val(
-                        (v90_rtls_mpc ? -1.45 : -1.75) * dv_ov, -1.55, 0.0
+                        (v90_rtls_mpc ? (-1.45 - 0.60 * w_hi_kin_ov) : -1.75) * dv_ov,
+                        -1.55 - 0.85 * w_hi_kin_ov,
+                        0.0
                     );
                     if (a_cmd_in > a_in_cap) {
                         const double w_ov_blend =
@@ -8978,7 +8984,7 @@ private:
             }
             const bool v90_mpc_any =
                 vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
-            if (gnc_v2.use_v82_zerohover_glide && v90_mpc_any && h_vref < 45.0 && h_vref > 10.0) {
+            if (gnc_v2.use_v82_zerohover_glide && v90_mpc_any && h_vref < 52.0 && h_vref > 10.0) {
                 // v9.0 2D per-axis over-braking unwind lead (both RTLS and ASDS): release braking
                 // tilt early on any horizontal axis (including cross-track) when current lateral
                 // accel will reverse velocity past zero near p_j ~ 0 within attitude-unwind horizon.
@@ -8990,16 +8996,18 @@ private:
                     a_t_sm * std::sin(tx_uw) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
                     a_t_sm * std::sin(ty_uw) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
                 };
-                const double tau_rel = asds_mode_active_ ? 1.65 : 1.45;
+                const double tau_rel = asds_mode_active_ ? 1.85 : 1.45;
                 const double v_pred_thr = asds_mode_active_ ? 0.30 : 0.15;
                 for (std::size_t j = 0; j < 2; ++j) {
                     const double p_j = p_rel_xy[j];
                     const double v_j = v_rel_xy[j];
                     const double a_j = a_cur_uw[j];
                     const bool brk_or_rev =
-                        (a_j * v_j < -0.15) ||
-                        (asds_mode_active_ && std::abs(a_j) > 0.65 && std::abs(p_j) < 2.2 &&
-                         (p_j * a_j > -0.6));
+                        asds_mode_active_
+                            ? (std::abs(a_j) > 1.15 &&
+                               ((a_j * v_j < -0.15) ||
+                                (std::abs(p_j) < 2.2 && (p_j * a_j > -0.6))))
+                            : (a_j * v_j < -0.15);
                     if (brk_or_rev) {
                         const double v_pred_j = v_j + tau_rel * a_j;
                         const double p_pred_j =
@@ -9008,7 +9016,8 @@ private:
                             const double w_rel_j =
                                 smoothstep((std::abs(v_pred_j) - v_pred_thr) / 0.55) *
                                 (1.0 - smoothstep((std::abs(p_j) - 3.5) / 3.0)) *
-                                (1.0 - smoothstep((h_vref - 34.0) / 13.0));
+                                (1.0 - smoothstep((h_vref - (asds_mode_active_ ? 40.0 : 32.0)) /
+                                                  12.0));
                             if (w_rel_j > 1e-6) {
                                 if (a_xy_mpc[j] * a_j > 0.0) {
                                     a_xy_mpc[j] *= (1.0 - w_rel_j);
@@ -9109,7 +9118,7 @@ private:
             }
             const double v90_fast_brk_tilt =
                 (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
-                    ? (5.5 * smoothstep((v_xy_mag_mpc - 7.5) / 3.5) *
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 9.0) / 3.5) *
                        smoothstep((h_vref - 35.0) / 30.0))
                     : 0.0;
             const double mpc_tilt_hw_rtls =
@@ -9996,7 +10005,7 @@ private:
                                                                                    : 0.0;
             const double v90_uw_asds_pad =
                 (v90_vb_acc_mode && landing_single_engine && (q_lb_now < 400.0))
-                    ? (1.80 * w_v90_unwind_acc)
+                    ? (2.60 * w_v90_unwind_acc)
                     : 0.0;
             if (asds_mode_active_) {
                 land_acc_lim = std::min(

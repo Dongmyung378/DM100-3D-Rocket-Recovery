@@ -1037,15 +1037,15 @@ private:
                 : 0.0;
         const double w_v_early_extreme =
             (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f)
-                ? (smoothstep((brk_ratio_0 - 1.05) / 0.45) *
-                   smoothstep((v_brk_0 - 6.0) / 3.0) *
-                   smoothstep((alt_rel - 25.0) / 20.0))
+                ? (smoothstep((brk_ratio_0 - 1.55) / 0.55) *
+                   smoothstep((v_brk_0 - 9.5) / 3.0) *
+                   smoothstep((alt_rel - 45.0) / 25.0))
                 : 0.0;
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (use_v90_wind_cone_f
-                       ? (10'000.0 * (1.0 - 0.55 * w_v_early_extreme))
+                       ? (10'000.0 * (1.0 - 0.35 * w_v_early_extreme))
                        : (10'000.0 *
                               (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
                           6'500.0 * w_drift_rtls));
