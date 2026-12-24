@@ -7549,6 +7549,13 @@ private:
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_err_v5 = v_xy;
                     const double w_far_vb_a_lo = smoothstep((r_xy - 2.45) / 0.85);
+                    const double w_far_rtls_v90 =
+                        (gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
+                         (!asds_mode_active_))
+                            ? w_hw_env_vb
+                            : 0.0;
+                    const double w_far_r_lo_gate =
+                        w_far_rtls_v90 * smoothstep((r_xy - 2.10) / 0.55);
                     const double h_vin_lo =
                         gnc_v2.use_v82_zerohover_glide
                             ? (asds_mode_active_
@@ -7557,7 +7564,8 @@ private:
                                                           smoothstep((r_xy - 1.45) / 0.45),
                                                       0.90 * w_far_vb_a_lo
                                                   ))
-                                   : (4.8 - 3.2 * smoothstep((r_xy - 1.45) / 0.55)))
+                                   : (4.8 - 3.2 * smoothstep((r_xy - 1.45) / 0.55) -
+                                      1.05 * w_far_r_lo_gate))
                             : 1.5;
                     const double h_vin_sp =
                         gnc_v2.use_v82_zerohover_glide ? (asds_mode_active_ ? 2.2 : 2.8) : 2.5;
@@ -7573,14 +7581,22 @@ private:
                                    smoothstep((h_vref - 0.40) / 0.55) *
                                    (1.0 - smoothstep((h_vref - 1.80) / 0.80)))
                                 : 0.0;
+                        const double w_far_vb_r =
+                            w_far_rtls_v90 * smoothstep((r_xy - 2.20) / 1.10) *
+                            smoothstep((h_vref - 1.30) / 1.50);
+                        const double w_far_lo_r =
+                            w_far_r_lo_gate * smoothstep((h_vref - 0.45) / 0.55) *
+                            (1.0 - smoothstep((h_vref - 1.80) / 0.80));
+                        const double w_far_vb = std::max(w_far_vb_a, w_far_vb_r);
+                        const double w_far_lo = std::max(w_far_lo_a, w_far_lo_r);
                         const double v_in_max_cap =
-                            1.40 + 1.20 * w_far_vb_a +
+                            1.40 + 1.20 * w_far_vb +
                             0.80 * w_hw_env_vb * smoothstep((h_vref - 3.0) / 2.5) *
                                 smoothstep((r_xy - 3.0) / 2.5);
                         const double v_trem_cap =
-                            0.35 + 0.34 * w_far_lo_a +
-                            (0.25 + 0.55 * w_far_vb_a) *
-                                std::max(t_rem - (1.0 - 0.55 * w_far_vb_a), 0.0);
+                            0.35 + 0.34 * w_far_lo +
+                            (0.25 + 0.55 * w_far_vb) *
+                                std::max(t_rem - (1.0 - 0.55 * w_far_vb), 0.0);
                         double v_in_cap =
                             std::min({0.50 * r_xy, v_trem_cap, v_in_max_cap}) *
                             smoothstep((h_vref - h_vin_lo) / h_vin_sp);
@@ -7611,7 +7627,7 @@ private:
                                     0.32 * w_slow_asds_vb * smoothstep((r_xy - 2.0) / 0.8) *
                                         smoothstep((h_vref - 1.4) / 1.0) +
                                     0.85 * smoothstep((h_vref - 3.6) / 3.0) +
-                                    hw_vin_add
+                                    hw_vin_add + 1.15 * w_far_vb_r + 0.35 * w_far_lo_r
                             );
                         }
                         v_err_v5 = {
