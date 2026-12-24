@@ -931,8 +931,13 @@ private:
                 ? (req.moving_deck
                        ? (final_tilt_eff + 3.4 * u_asds_trk + 3.6 * u_asds_trk_hi +
                           4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds + wind_cone_pad_deg)
-                       : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
-                          3.5 * u_v_fast_rtls + wind_cone_pad_deg))
+                       : (use_v90_wind_cone_f
+                              ? (final_tilt_eff +
+                                 (3.8 + 3.0 * smoothstep((alt_rel - 16.0) / 14.0)) * u_rtls_trk +
+                                 3.2 * u_v_emg_rtls + 3.0 * u_v_fast_rtls +
+                                 wind_cone_pad_deg * smoothstep((alt_rel - 14.0) / 14.0))
+                              : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
+                                 3.5 * u_v_fast_rtls + wind_cone_pad_deg)))
                 : final_tilt_eff;
         const double w_early_cone = w_v_early * smoothstep((alt_rel - 18.0) / 18.0);
         const double wind_early_pad = wind_cone_pad_deg * w_early_cone;
