@@ -907,12 +907,7 @@ private:
             std::max(0.0, ux_to_pad * (v0[0] - v_targ[0]) + uy_to_pad * (v0[1] - v_targ[1]));
         const double a_tail_0 =
             ux_to_pad * req.a_aero_now_enu_m_s2[0] + uy_to_pad * req.a_aero_now_enu_m_s2[1];
-        const double a_tail_stat =
-            use_v90_wind_cone_f
-                ? (ux_to_pad * req.a_wind_stat_xy_m_s2[0] + uy_to_pad * req.a_wind_stat_xy_m_s2[1])
-                : a_tail_0;
-        const double a_tail_eff = use_v90_wind_cone_f ? std::max(a_tail_0, a_tail_stat) : a_tail_0;
-        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_eff, 0.68, 3.30);
+        const double a_brk_eff = clamp_val(1.68 - 1.35 * a_tail_0, 0.68, 3.30);
         const double v_brk_0 =
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =
@@ -1016,10 +1011,11 @@ private:
         const double wp_xy = cfg.w_term_p_xy / tf2;
         const double wv_xy = cfg.w_term_v_xy;
 
+        const bool corr_near_mode = req.moving_deck || req.high_wind_rtls || use_v90_wind_cone_f;
         const double w_corr_env =
             cfg.use_v82_mode
-                ? smoothstep((alt_rel - ((req.moving_deck || req.high_wind_rtls) ? 12.0 : 28.0)) /
-                             ((req.moving_deck || req.high_wind_rtls) ? 22.0 : 26.0))
+                ? smoothstep((alt_rel - (corr_near_mode ? 12.0 : 28.0)) /
+                             (corr_near_mode ? 22.0 : 26.0))
                 : 0.0;
         const double w_fast_rtls =
             (!req.moving_deck)
@@ -1035,12 +1031,22 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_rtls))
                 : 0.0;
-        const double w_v_early_extreme =
-            (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f)
-                ? (smoothstep((brk_ratio_0 - 1.55) / 0.55) *
-                   smoothstep((v_brk_0 - 9.5) / 3.0) *
-                   smoothstep((alt_rel - 45.0) / 25.0))
-                : 0.0;
+        double w_v_early_extreme = 0.0;
+        if (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f) {
+            const double a_tail_stat =
+                ux_to_pad * req.a_wind_stat_xy_m_s2[0] + uy_to_pad * req.a_wind_stat_xy_m_s2[1];
+            const double a_brk_stat =
+                clamp_val(1.68 - 1.35 * std::max(a_tail_0, a_tail_stat), 0.68, 3.30);
+            const double brk_ratio_stat =
+                (v_brk_0 * v_brk_0) / (2.0 * a_brk_stat * std::max(r_xy_0, 5.0));
+            const double w_v_ext_gate = std::max(
+                smoothstep((v_brk_0 - 11.2) / 1.8),
+                smoothstep((v_brk_0 - 9.0) / 1.8) * (1.0 - smoothstep((alt_rel - 120.0) / 30.0))
+            );
+            w_v_early_extreme =
+                smoothstep((brk_ratio_stat - 1.55) / 0.55) * w_v_ext_gate *
+                smoothstep((alt_rel - 45.0) / 25.0);
+        }
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))

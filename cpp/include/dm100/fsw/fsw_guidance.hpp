@@ -8501,7 +8501,7 @@ private:
                                    smoothstep((v_xy_mag_now - 0.18) / 0.20) *
                                    (1.0 - smoothstep((h_vref - 3.5) / 1.5)) +
                                    ((v90_vb_rtls && asds_mode_active_)
-                                        ? (2.4 * smoothstep((v_xy_mag_now - 0.16) / 0.14) *
+                                        ? (3.0 * smoothstep((v_xy_mag_now - 0.14) / 0.14) *
                                            (1.0 - smoothstep((h_vref - 2.0) / 1.5)))
                                         : 0.0))
                                 : 0.0) +
@@ -8940,37 +8940,24 @@ private:
                 );
                 const double v_in_safe = std::sqrt(2.0 * 0.52 * r_eff);
                 const double dv_ov = v_in_eff - v_in_safe;
-                const double brk_kin_ov =
-                    (v_in_now > 0.0) ? ((v_in_now * v_in_now) / (2.20 * std::max(r_xy_now, 1.5)))
-                                     : 0.0;
-                const double w_hi_kin_ov =
-                    v90_rtls_mpc
-                        ? (smoothstep((v_in_now - 2.40) / 0.80) *
-                           smoothstep((brk_kin_ov - 0.56) / 0.20) *
-                           (1.0 - smoothstep((r_xy_now - 8.5) / 2.5)))
-                        : 0.0;
                 const double w_h_ov =
-                    v90_rtls_mpc
-                        ? (1.0 - smoothstep((h_vref - (28.0 + 16.0 * w_hi_kin_ov)) / 10.0))
-                        : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
+                    v90_rtls_mpc ? (1.0 - smoothstep((h_vref - 28.0) / 10.0))
+                                 : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
                 const double w_r_ov =
                     asds_mode_active_
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
-                        : (v90_rtls_mpc
-                               ? (1.0 - smoothstep((r_xy_now - (7.0 + 2.5 * w_hi_kin_ov)) / 3.0))
-                               : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
+                        : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.0) / 3.0))
+                                        : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double w_v_ov =
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - 0.15) / 0.55) *
                            smoothstep((v_in_eff - 1.35) / 0.55) *
-                           std::max(smoothstep((a_cur_in - 0.45) / 0.45), w_hi_kin_ov))
+                           smoothstep((a_cur_in - 0.45) / 0.45))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
                     const double a_in_cap = clamp_val(
-                        (v90_rtls_mpc ? (-1.45 - 0.60 * w_hi_kin_ov) : -1.75) * dv_ov,
-                        -1.55 - 0.85 * w_hi_kin_ov,
-                        0.0
+                        (v90_rtls_mpc ? -1.45 : -1.75) * dv_ov, -1.55, 0.0
                     );
                     if (a_cmd_in > a_in_cap) {
                         const double w_ov_blend =
