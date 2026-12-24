@@ -8603,12 +8603,9 @@ private:
                 mpc_ref.a_ref[1] + kp_mpc_xy * p_err_xy[1] + kd_mpc_xy * v_err_xy[1],
             };
             const double r_ov_min = asds_mode_active_ ? 0.35 : 1.5;
-            const double r_ov_max =
-                asds_mode_active_ ? 13.5 : (vehicle.rcs_proportional_mode ? 26.0 : 18.0);
-            const double h_ov_max =
-                (vehicle.rcs_proportional_mode && (!asds_mode_active_)) ? 75.0 : 55.0;
+            const double r_ov_max = asds_mode_active_ ? 13.5 : 18.0;
             if (gnc_v2.use_v82_zerohover_glide && (asds_mode_active_ || w_hw_env_mpc > 1e-6) &&
-                h_vref < h_ov_max && r_xy_now > r_ov_min && r_xy_now < r_ov_max) {
+                h_vref < 55.0 && r_xy_now > r_ov_min && r_xy_now < r_ov_max) {
                 const double ux_in = -p_rel_xy[0] / r_xy_now;
                 const double uy_in = -p_rel_xy[1] / r_xy_now;
                 const double v_in_now = v_rel_xy[0] * ux_in + v_rel_xy[1] * uy_in;
@@ -8628,16 +8625,10 @@ private:
                 );
                 const double v_in_safe = std::sqrt(2.0 * 0.52 * r_eff);
                 const double dv_ov = v_in_eff - v_in_safe;
-                const double w_h_ov =
-                    (vehicle.rcs_proportional_mode && (!asds_mode_active_))
-                        ? (1.0 - smoothstep((h_vref - 55.0) / 20.0))
-                        : (1.0 - smoothstep((h_vref - 42.0) / 18.0));
+                const double w_h_ov = 1.0 - smoothstep((h_vref - 42.0) / 18.0);
                 const double w_r_ov =
-                    asds_mode_active_
-                        ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
-                        : (vehicle.rcs_proportional_mode
-                               ? (1.0 - smoothstep((r_xy_now - 18.0) / 8.0))
-                               : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
+                    asds_mode_active_ ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
+                                      : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0));
                 const double w_v_ov = smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
