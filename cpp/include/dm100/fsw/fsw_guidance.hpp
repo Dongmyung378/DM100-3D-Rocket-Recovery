@@ -2494,11 +2494,11 @@ public:
                                        0.35 * w_mid[ax_i] + 0.15 * w_hw_env_gl * w_hi[ax_i]);
                             const double w_lead_k =
                                 v90_rtls_wl
-                                    ? (-4.2 - 1.8 * w_hw_env_gl)
+                                    ? (-2.4 - 0.6 * w_hw_env_gl)
                                     : ((vehicle.use_v43_hoverslam_sep ? -3.6 : -4.5) -
                                        1.8 * w_hw_env_gl);
                             const double w_lead_lim =
-                                v90_rtls_wl ? (65.0 + 75.0 * w_hw_env_gl)
+                                v90_rtls_wl ? (45.0 + 18.0 * w_hw_env_gl)
                                             : (55.0 + 80.0 * w_hw_env_gl);
                             glide_target_xy[ax_i] +=
                                 w_wl_gl * clamp_val(w_lead_k * w_low * dense_w, -w_lead_lim, w_lead_lim);
@@ -4905,10 +4905,9 @@ private:
         const double kick_y_deg =
             (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
                 ? clamp_val(
-                      0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr +
-                          std::copysign(0.20 * std::max(0.0, std::abs(w10_cr) - 20.0), w10_cr),
-                      -16.0,
-                      16.0
+                      0.32 * w1_cr + 0.12 * w4_cr + 0.08 * w10_cr,
+                      -13.0,
+                      13.0
                   )
                 : clamp_val(
                       0.16 * (0.65 * w1_cr + 0.35 * w4_cr) + jet_cr_lead_deg + low_alt_wc_deg +
@@ -7998,22 +7997,22 @@ private:
                         vb_wind_trim_xy_[1] * wt_taper_rtls + th_eq_xy[1] * (1.0 - wt_taper_rtls) +
                             th_vb_mid[1] + th_v_brake_v5[1],
                     };
-                    if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && h_vref < 6.5) {
-                        // Smooth final-6.5m vector-norm verticalization when centered & settled
-                        // over pad (floor 1.45 deg by h=2.0m -> M90 tilt & contact_rate margin).
+                    if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && h_vref < 8.5) {
+                        // Smooth final-8.5m vector-norm verticalization when centered & settled
+                        // over pad (floor 1.20 deg by h=2.5m -> M90 tilt & contact_rate margin).
                         // Unchoke above h=1.5m when off-pad (r_xy > 1.55m) so high-wind return
                         // trajectories are not strangled below wind-trim tilt.
                         const double w_td_vert =
-                            (1.0 - smoothstep((h_vref - 1.2) / 3.2)) *
-                            (1.0 - smoothstep((v_xy_mag_now - 0.22) / 0.24));
+                            (1.0 - smoothstep((h_vref - 1.4) / 3.8)) *
+                            (1.0 - smoothstep((v_xy_mag_now - 0.24) / 0.24));
                         const double w_td_settled =
-                            (1.0 - smoothstep((h_vref - 2.0) / 4.5)) *
-                            (1.0 - smoothstep((v_xy_mag_now - 0.20) / 0.20)) *
-                            (1.0 - smoothstep((r_xy - 0.90) / 0.55));
+                            (1.0 - smoothstep((h_vref - 2.5) / 6.0)) *
+                            (1.0 - smoothstep((v_xy_mag_now - 0.22) / 0.22)) *
+                            (1.0 - smoothstep((r_xy - 0.95) / 0.55));
                         const double w_off_pad =
                             smoothstep((r_xy - 1.55) / 0.55) * smoothstep((h_vref - 1.50) / 1.20);
                         const double td_tilt_cap = deg2rad(
-                            std::min(2.90 - 1.15 * w_td_vert, 2.90 - 1.45 * w_td_settled) +
+                            std::min(2.90 - 1.25 * w_td_vert, 2.90 - 1.70 * w_td_settled) +
                             6.0 * w_off_pad
                         );
                         const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);

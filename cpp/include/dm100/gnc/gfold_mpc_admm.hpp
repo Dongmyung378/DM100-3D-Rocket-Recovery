@@ -165,14 +165,31 @@ public:
 
         // Pre-compute exponentially decaying 3D aero drag + terminal ground-effect acceleration
         // v8.2: h_aero_gain=0.0 because fsw_guidance subtracts land_bxy_smooth_ + aero_f/m once!
+        // v9.0 RTLS (Structural Fix 3 / RC1): embed true lateral wind accel inside ADMM dynamics
+        // so the thrust tilt-cone constraint reflects exact asymmetric upwind braking authority
+        // (exporting u + a_ext as inertial a_ref so fsw_guidance subtracts aero_f/m exactly once).
+        const bool use_v90_wind_cone =
+            cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
+        double ax_w0_v90 = req.a_aero_now_enu_m_s2[0];
+        double ay_w0_v90 = req.a_aero_now_enu_m_s2[1];
+        const double aw_mag_v90 = std::hypot(ax_w0_v90, ay_w0_v90);
+        if (aw_mag_v90 > 2.2) {
+            ax_w0_v90 *= 2.2 / aw_mag_v90;
+            ay_w0_v90 *= 2.2 / aw_mag_v90;
+        }
         const double h_aero_gain = cfg.use_v82_mode ? 0.0 : cfg.horiz_aero_decay_gain;
         std::array<Vec3, kN> a_ext{};
         for (int k = 0; k < kN; ++k) {
             const double s_mid = (static_cast<double>(k) + 0.5) / static_cast<double>(kN);
             const double frac = 1.0 - s_mid;
             const double exp_h = std::exp(-2.5 * s_mid);
-            const double ax_e = h_aero_gain * req.a_aero_now_enu_m_s2[0] * exp_h;
-            const double ay_e = h_aero_gain * req.a_aero_now_enu_m_s2[1] * exp_h;
+            const double w_v90_k = 0.72 + 0.28 * std::exp(-2.0 * s_mid);
+            const double ax_e =
+                use_v90_wind_cone ? (ax_w0_v90 * w_v90_k)
+                                  : (h_aero_gain * req.a_aero_now_enu_m_s2[0] * exp_h);
+            const double ay_e =
+                use_v90_wind_cone ? (ay_w0_v90 * w_v90_k)
+                                  : (h_aero_gain * req.a_aero_now_enu_m_s2[1] * exp_h);
             double az_e = req.a_aero_now_enu_m_s2[2] * (frac * frac);
             const double h_est = req.z_target_m + dz * (frac * frac);
             if (req.ground_effect_coeff > 0.0 && h_est < 15.0) {
@@ -488,7 +505,17 @@ public:
             for (std::size_t k = 0; k < kMs; ++k) {
                 out.pos_enu_m[k] = best.pos[k];
                 out.vel_enu_m_s[k] = best.vel[k];
-                out.accel_enu_m_s2[k] = best.u[k];
+                if (use_v90_wind_cone) {
+                    const double s_nd = static_cast<double>(k) / static_cast<double>(kN);
+                    const double w_nd = 0.72 + 0.28 * std::exp(-2.0 * s_nd);
+                    out.accel_enu_m_s2[k] = {
+                        best.u[k][0] + ax_w0_v90 * w_nd,
+                        best.u[k][1] + ay_w0_v90 * w_nd,
+                        best.u[k][2],
+                    };
+                } else {
+                    out.accel_enu_m_s2[k] = best.u[k];
+                }
             }
             has_last_valid = true;
             last_valid = out;
@@ -765,7 +792,21 @@ private:
                 ? clamp_val((alt_rel - 30.0) / 56.0, 0.0, 1.0)
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
-        const double final_tilt_eff = cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg;
+        const bool use_v90_wind_cone_f =
+            cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
+        const double a_wind_cone_f =
+            std::hypot(req.a_aero_now_enu_m_s2[0], req.a_aero_now_enu_m_s2[1]);
+        const double final_tilt_eff =
+            use_v90_wind_cone_f
+                ? std::max(
+                      1.8,
+                      std::min(
+                          4.2,
+                          rad2deg(std::atan2(0.80 * a_wind_cone_f, std::max(req.gravity_m_s2, 1.0))) +
+                              0.7
+                      )
+                  )
+                : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
         const double top_tilt_deg =
             std::max((cfg.use_v82_mode ? 2.5 : 3.0) +
                          (eff_max_tilt_deg - (cfg.use_v82_mode ? 2.5 : 3.0)) * alt_frac,
@@ -975,11 +1016,18 @@ private:
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
-                : (10'000.0 * (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
-                   6'500.0 * w_drift_rtls);
+                : (use_v90_wind_cone_f
+                       ? 10'000.0
+                       : (10'000.0 *
+                              (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
+                          6'500.0 * w_drift_rtls));
         const double cv_corr_gain =
-            req.moving_deck ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
-                            : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early);
+            req.moving_deck
+                ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
+                : (use_v90_wind_cone_f
+                       ? (220.0 + 180.0 * w_fast_rtls)
+                       : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
+        const double w_v_early_node = use_v90_wind_cone_f ? 0.0 : w_v_early;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
@@ -1003,7 +1051,7 @@ private:
                         const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                         const double wp_k = w_cp_base * (fk * fk * fk);
                         const double wv_k =
-                            w_cv_base * (0.44 * w_v_early + (1.0 - 0.44 * w_v_early) * fk * fk);
+                            w_cv_base * (0.44 * w_v_early_node + (1.0 - 0.44 * w_v_early_node) * fk * fk);
                         corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
                                      wv_k * Mv[kcs][i] * Mv[kcs][j];
                     }
@@ -1138,7 +1186,7 @@ private:
                     const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                     const double wp_k = w_cp_base * (fk * fk * fk);
                     const double wv_k =
-                        w_cv_base * (0.44 * w_v_early + (1.0 - 0.44 * w_v_early) * fk * fk);
+                        w_cv_base * (0.44 * w_v_early_node + (1.0 - 0.44 * w_v_early_node) * fk * fk);
                     const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
                     const double ec = p_targ_kc - p_free[ax][kcs];
                     const double evc = v_targ[ax] - v_free[ax][kcs];
@@ -1207,6 +1255,13 @@ private:
                     last_valid.accel_enu_m_s2[i0][2] +
                         frac_ws * (last_valid.accel_enu_m_s2[i1][2] - last_valid.accel_enu_m_s2[i0][2]),
                 };
+                if (use_v90_wind_cone_f) {
+                    const std::size_t ka = (k < static_cast<std::size_t>(kN))
+                                               ? k
+                                               : static_cast<std::size_t>(kN - 1);
+                    u_init[0] -= a_ext[ka][0];
+                    u_init[1] -= a_ext[ka][1];
+                }
                 if (lam_rho_sc > 0.0) {
                     lam_init = {
                         lam_rho_sc * (last_lam_u[0][i0] + frac_ws * (last_lam_u[0][i1] - last_lam_u[0][i0])),
