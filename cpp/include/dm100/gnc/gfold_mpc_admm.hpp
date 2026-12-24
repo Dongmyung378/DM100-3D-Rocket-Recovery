@@ -947,13 +947,12 @@ private:
                 clamp_val(1.68 - 1.35 * std::max(a_tail_0, a_tail_stat), 0.68, 3.30);
             const double brk_ratio_stat =
                 (v_brk_0 * v_brk_0) / (2.0 * a_brk_stat * std::max(r_xy_0, 5.0));
-            const double w_v_ext_gate = std::max(
-                smoothstep((v_brk_0 - 9.2) / 1.4),
-                smoothstep((v_brk_0 - 6.0) / 1.5) * (1.0 - smoothstep((alt_rel - 115.0) / 30.0))
-            );
+            const double w_v_ext_gate =
+                smoothstep((v_brk_0 - 6.2) / 1.6) *
+                (1.0 - smoothstep((alt_rel - 145.0) / 35.0));
             w_v_early_extreme =
                 smoothstep((brk_ratio_stat - 0.90) / 0.35) * w_v_ext_gate *
-                smoothstep((alt_rel - 45.0) / 25.0);
+                smoothstep((alt_rel - 25.0) / 20.0);
         }
         const double w_early_cone =
             std::max(w_v_early, w_v_early_extreme) * smoothstep((alt_rel - 18.0) / 18.0);
@@ -1052,7 +1051,7 @@ private:
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
                 : (use_v90_wind_cone_f
-                       ? (10'000.0 * (1.0 - 0.60 * w_v_early_extreme))
+                       ? (10'000.0 * (1.0 - 0.50 * w_v_early_extreme))
                        : (10'000.0 *
                               (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
                           6'500.0 * w_drift_rtls));
@@ -1061,7 +1060,7 @@ private:
                 ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                 : (use_v90_wind_cone_f
                        ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early +
-                          680.0 * w_v_early_extreme)
+                          480.0 * w_v_early_extreme)
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
         const double w_v_early_node =
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;

@@ -9120,8 +9120,9 @@ private:
             }
             const double v90_fast_brk_tilt =
                 (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
-                    ? (5.5 * smoothstep((v_xy_mag_mpc - 11.4) / 2.2) *
-                       smoothstep((h_vref - 35.0) / 30.0))
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 8.2) / 2.2) *
+                       smoothstep((h_vref - 35.0) / 25.0) *
+                       (1.0 - smoothstep((h_vref - 145.0) / 35.0)))
                     : 0.0;
             const double mpc_tilt_hw_rtls =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
@@ -10198,12 +10199,12 @@ private:
             if (!vertical_body) {
                 opts.v90_term_kp_w =
                     std::max({opts.v90_term_kp_w, w_mpc_ov_guard, w_v90_unwind_acc});
-            } else if (h_vref > 2.5) {
+            } else if (h_vref > 1.0) {
                 const double tl_err_kp_r =
                     rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                 opts.v90_term_kp_w = std::max(
                     opts.v90_term_kp_w,
-                    smoothstep((tl_err_kp_r - 2.5) / 2.0) * smoothstep((h_vref - 2.5) / 2.5)
+                    smoothstep((tl_err_kp_r - 1.8) / 1.8) * smoothstep((h_vref - 1.0) / 1.8)
                 );
             }
         }
