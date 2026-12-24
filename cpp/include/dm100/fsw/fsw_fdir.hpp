@@ -575,9 +575,9 @@ public:
                             (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 5.0);
                         const bool v90_hiq_fast_jam =
                             vehicle.rcs_proportional_mode && (!already_jammed) && (q_pa > 7'500.0) &&
-                            (slew_step_j < deg2rad(0.80)) &&
-                            (err_min > std::max(deg2rad(0.55), 1.45 * slew_step_j)) &&
-                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 6.0);
+                            (slew_step_j < deg2rad(1.10)) &&
+                            (err_min > std::max(deg2rad(0.50), 1.45 * slew_step_j)) &&
+                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 3.6);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
                              (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
