@@ -7820,16 +7820,20 @@ private:
                     };
                     if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && h_vref < 6.5) {
                         // Smooth final-6.5m vector-norm verticalization when centered & settled
-                        // over pad (gives extra settling margin for M90 tilt <= 2.70 deg).
+                        // over pad (floor 1.45 deg by h=2.0m -> M90 tilt & contact_rate margin).
                         const double w_td_vert =
                             (1.0 - smoothstep((h_vref - 1.2) / 3.2)) *
                             (1.0 - smoothstep((v_xy_mag_now - 0.22) / 0.24));
                         const double w_td_settled =
-                            (1.0 - smoothstep((h_vref - 1.5) / 4.8)) *
+                            (1.0 - smoothstep((h_vref - 2.0) / 4.5)) *
                             (1.0 - smoothstep((v_xy_mag_now - 0.20) / 0.20)) *
                             (1.0 - smoothstep((r_xy - 0.90) / 0.55));
-                        const double td_tilt_cap =
-                            deg2rad(std::min(2.90 - 1.15 * w_td_vert, 2.90 - 1.90 * w_td_settled));
+                        const double w_hi_cap = 1.0 - smoothstep((h_vref - 4.5) / 0.8);
+                        const double cap_base =
+                            2.90 + 6.0 * (1.0 - w_hi_cap) * smoothstep((r_xy - 2.10) / 0.50);
+                        const double td_tilt_cap = deg2rad(
+                            std::min(cap_base - 1.15 * w_td_vert, 2.90 - 1.45 * w_td_settled)
+                        );
                         const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
                         if (vb_nrm_td > td_tilt_cap && vb_nrm_td > 1e-12) {
                             vb_dir_xy[0] *= td_tilt_cap / vb_nrm_td;
@@ -8620,11 +8624,7 @@ private:
                 const double w_v_ov = smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
-                    const double a_in_cap_lim =
-                        (vehicle.rcs_proportional_mode && (!asds_mode_active_))
-                            ? (-1.55 - 0.80 * smoothstep((dv_ov - 0.65) / 0.85))
-                            : -1.55;
-                    const double a_in_cap = clamp_val(-1.75 * dv_ov, a_in_cap_lim, 0.0);
+                    const double a_in_cap = clamp_val(-1.75 * dv_ov, -1.55, 0.0);
                     if (a_cmd_in > a_in_cap) {
                         const double w_ov_blend =
                             w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_env_mpc);
