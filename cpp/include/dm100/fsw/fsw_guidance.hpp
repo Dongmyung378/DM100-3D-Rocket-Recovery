@@ -8197,12 +8197,9 @@ private:
                 }
                 if (gnc_v2.use_v82_zerohover_glide && (!is_abort)) {
                     // v8.2: Crisp monotonic terminal descent (h <= 8.0 m, zero hover / zero climb!)
-                    // RTLS leg-radius flare datum matches sloped-pad downhill foot contact
-                    // (v8.2: 3.5 m leg -> 0.16 m; v9.0: 4.2 m leg -> 0.34 m).
+                    // RTLS 0.16 m leg-radius flare datum matches 3.5 m * sin(2.5 deg) sloped-pad contact
                     const double h_vb_flare =
-                        asds_mode_active_
-                            ? h_vref
-                            : std::max(0.0, h_vref - (vehicle.rcs_proportional_mode ? 0.34 : 0.16));
+                        asds_mode_active_ ? h_vref : std::max(0.0, h_vref - 0.16);
                     const double v_vb_ref =
                         std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vb_flare);
                     const double a_vb_req = std::max(
