@@ -1111,7 +1111,7 @@ public:
                             : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
                         (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                            ? ((est.vel_enu_m_s[2] > 0.0) ? (asds_mode_active_ ? 240.0 : 680.0)
+                            ? ((est.vel_enu_m_s[2] > 0.0) ? (asds_mode_active_ ? 240.0 : 520.0)
                                                           : 800.0)
                             : (vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa);
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
