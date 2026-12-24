@@ -7875,8 +7875,13 @@ private:
                                     -(p_xy[0] * a_pred_xy[0] + p_xy[1] * a_pred_xy[1]) / r_xy;
                                 const double v_in_pred =
                                     v_in_now + 0.85 * std::max(0.0, a_in_pred);
+                                const double k_r_stop =
+                                    (!asds_mode_active_)
+                                        ? (0.68 - 0.26 * (1.0 - smoothstep((h_vref - 1.5) / 3.5)) *
+                                                      (1.0 - smoothstep((r_xy - 2.0) / 0.8)))
+                                        : 0.68;
                                 const double v_stop_lim =
-                                    std::min(0.68 * r_xy, std::sqrt(1.60 * r_xy));
+                                    std::min(k_r_stop * r_xy, std::sqrt(1.60 * r_xy));
                                 const double w_overspd =
                                     smoothstep((v_in_pred - 0.92 * v_stop_lim) / 0.45);
                                 v_in_cap = std::min(v_in_cap, v_stop_lim) * (1.0 - w_overspd);
@@ -9120,9 +9125,8 @@ private:
             }
             const double v90_fast_brk_tilt =
                 (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
-                    ? (5.5 * smoothstep((v_xy_mag_mpc - 8.2) / 2.2) *
-                       smoothstep((h_vref - 35.0) / 25.0) *
-                       (1.0 - smoothstep((h_vref - 145.0) / 35.0)))
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 9.2) / 2.0) *
+                       smoothstep((h_vref - 35.0) / 25.0))
                     : 0.0;
             const double mpc_tilt_hw_rtls =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
@@ -10199,12 +10203,12 @@ private:
             if (!vertical_body) {
                 opts.v90_term_kp_w =
                     std::max({opts.v90_term_kp_w, w_mpc_ov_guard, w_v90_unwind_acc});
-            } else if (h_vref > 1.0) {
+            } else if (h_vref > 2.5) {
                 const double tl_err_kp_r =
                     rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                 opts.v90_term_kp_w = std::max(
                     opts.v90_term_kp_w,
-                    smoothstep((tl_err_kp_r - 1.8) / 1.8) * smoothstep((h_vref - 1.0) / 1.8)
+                    smoothstep((tl_err_kp_r - 2.5) / 2.0) * smoothstep((h_vref - 2.5) / 2.5)
                 );
             }
         }
