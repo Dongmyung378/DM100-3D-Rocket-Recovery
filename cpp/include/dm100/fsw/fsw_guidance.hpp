@@ -8197,13 +8197,20 @@ private:
                 }
                 if (gnc_v2.use_v82_zerohover_glide && (!is_abort)) {
                     // v8.2: Crisp monotonic terminal descent (h <= 8.0 m, zero hover / zero climb!)
-                    // RTLS 0.16 m leg-radius flare datum matches 3.5 m * sin(2.5 deg) sloped-pad contact
+                    // v9.0 RTLS (4.2 m leg): flare datum 0.34 m with smoothstep a_vb_ff->0 at h_vb_flare=0
+                    // so constant-vz final 0.34 m descent never commands +1.45 m/s^2 upward climb!
                     const double h_vb_flare =
-                        asds_mode_active_ ? h_vref : std::max(0.0, h_vref - 0.16);
+                        asds_mode_active_
+                            ? h_vref
+                            : std::max(0.0, h_vref - (vehicle.rcs_proportional_mode ? 0.34 : 0.16));
                     const double v_vb_ref =
                         std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * h_vb_flare);
+                    const double a_vb_ff =
+                        (vehicle.rcs_proportional_mode && (!asds_mode_active_))
+                            ? (a_vb_nom_v82 * smoothstep(h_vb_flare / 0.20))
+                            : a_vb_nom_v82;
                     const double a_vb_req = std::max(
-                        a_vb_nom_v82,
+                        a_vb_ff,
                         (vz_down * vz_down - v_td * v_td) / (2.0 * std::max(h_vb_flare, 0.25))
                     );
                     az_net = clamp_val(
@@ -9328,7 +9335,7 @@ private:
                 }
             } else if (gnc_v2.use_structural_filter) {
                 const double h_rl_r =
-                    vehicle.rcs_proportional_mode ? std::max(0.0, h_vref - 0.22) : h_vref;
+                    vehicle.rcs_proportional_mode ? std::max(0.0, h_vref - 0.14) : h_vref;
                 land_rate_lim =
                     gnc_v2.use_v82_zerohover_glide
                         ? (0.06 + 5.94 * smoothstep((h_rl_r - 0.72) / 3.10))
