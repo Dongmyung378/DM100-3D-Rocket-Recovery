@@ -8482,9 +8482,10 @@ private:
                     const double w_ff =
                         (1.0 - smoothstep((h_vref - 1.2) / 1.8)) *
                         (1.0 - smoothstep((r_xy - 1.15) / 0.35));
-                    const double v_ff_cap = 0.28;
-                    const double vx_ff = clamp_val(0.85 * arm_ft * om_td[1], -v_ff_cap, v_ff_cap);
-                    const double vy_ff = clamp_val(-0.85 * arm_ft * om_td[0], -v_ff_cap, v_ff_cap);
+                    const double v_ff_cap = v90_vb_rtls ? 0.36 : 0.28;
+                    const double k_ff_arm = v90_vb_rtls ? 0.95 : 0.85;
+                    const double vx_ff = clamp_val(k_ff_arm * arm_ft * om_td[1], -v_ff_cap, v_ff_cap);
+                    const double vy_ff = clamp_val(-k_ff_arm * arm_ft * om_td[0], -v_ff_cap, v_ff_cap);
                     des_v_xy[0] += w_ff * vx_ff;
                     des_v_xy[1] += w_ff * vy_ff;
                 }
@@ -8952,7 +8953,11 @@ private:
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - 0.15) / 0.55) *
                            smoothstep((v_in_eff - 1.35) / 0.55) *
-                           smoothstep((a_cur_in - 0.45) / 0.45))
+                           std::max(
+                               smoothstep((a_cur_in - 0.45) / 0.45),
+                               smoothstep((v_in_now - 3.10) / 0.70) *
+                                   (1.0 - smoothstep((r_xy_now - 5.0) / 1.5))
+                           ))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
@@ -9105,7 +9110,7 @@ private:
             }
             const double v90_fast_brk_tilt =
                 (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
-                    ? (5.5 * smoothstep((v_xy_mag_mpc - 9.0) / 3.5) *
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 11.4) / 2.2) *
                        smoothstep((h_vref - 35.0) / 30.0))
                     : 0.0;
             const double mpc_tilt_hw_rtls =

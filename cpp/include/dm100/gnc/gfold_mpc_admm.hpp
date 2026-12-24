@@ -939,7 +939,24 @@ private:
                               : (final_tilt_eff + 6.8 * u_rtls_trk + 4.5 * u_v_emg_rtls +
                                  3.5 * u_v_fast_rtls + wind_cone_pad_deg)))
                 : final_tilt_eff;
-        const double w_early_cone = w_v_early * smoothstep((alt_rel - 18.0) / 18.0);
+        double w_v_early_extreme = 0.0;
+        if (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f) {
+            const double a_tail_stat =
+                ux_to_pad * req.a_wind_stat_xy_m_s2[0] + uy_to_pad * req.a_wind_stat_xy_m_s2[1];
+            const double a_brk_stat =
+                clamp_val(1.68 - 1.35 * std::max(a_tail_0, a_tail_stat), 0.68, 3.30);
+            const double brk_ratio_stat =
+                (v_brk_0 * v_brk_0) / (2.0 * a_brk_stat * std::max(r_xy_0, 5.0));
+            const double w_v_ext_gate = std::max(
+                smoothstep((v_brk_0 - 11.4) / 1.8),
+                smoothstep((v_brk_0 - 9.0) / 1.8) * (1.0 - smoothstep((alt_rel - 120.0) / 30.0))
+            );
+            w_v_early_extreme =
+                smoothstep((brk_ratio_stat - 1.55) / 0.55) * w_v_ext_gate *
+                smoothstep((alt_rel - 45.0) / 25.0);
+        }
+        const double w_early_cone =
+            std::max(w_v_early, w_v_early_extreme) * smoothstep((alt_rel - 18.0) / 18.0);
         const double wind_early_pad = wind_cone_pad_deg * w_early_cone;
         const double top_tilt_eff =
             std::max(top_tilt_deg + 4.5 * w_early_cone + wind_early_pad, th_kv_v82);
@@ -1031,22 +1048,6 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_rtls))
                 : 0.0;
-        double w_v_early_extreme = 0.0;
-        if (cfg.use_v82_mode && (!req.moving_deck) && use_v90_wind_cone_f) {
-            const double a_tail_stat =
-                ux_to_pad * req.a_wind_stat_xy_m_s2[0] + uy_to_pad * req.a_wind_stat_xy_m_s2[1];
-            const double a_brk_stat =
-                clamp_val(1.68 - 1.35 * std::max(a_tail_0, a_tail_stat), 0.68, 3.30);
-            const double brk_ratio_stat =
-                (v_brk_0 * v_brk_0) / (2.0 * a_brk_stat * std::max(r_xy_0, 5.0));
-            const double w_v_ext_gate = std::max(
-                smoothstep((v_brk_0 - 11.2) / 1.8),
-                smoothstep((v_brk_0 - 9.0) / 1.8) * (1.0 - smoothstep((alt_rel - 120.0) / 30.0))
-            );
-            w_v_early_extreme =
-                smoothstep((brk_ratio_stat - 1.55) / 0.55) * w_v_ext_gate *
-                smoothstep((alt_rel - 45.0) / 25.0);
-        }
         const double cp_corr_gain =
             req.moving_deck
                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
