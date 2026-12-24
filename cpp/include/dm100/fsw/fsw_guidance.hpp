@@ -3280,15 +3280,24 @@ private:
             double prev_t = 0.0;
             double prev_val = eval_proj(0.0);
             if (!asds_mode_active_) {
+                const bool v90_bb =
+                    vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
+                double best_t = 0.0;
+                double best_abs = std::abs(prev_val);
                 for (double lim : kLimsRtls) {
                     const double val = eval_proj(lim);
+                    if (std::abs(val) < best_abs) {
+                        best_abs = std::abs(val);
+                        best_t = lim;
+                    }
                     if (prev_val * val <= 0.0) {
                         return brentq_cpp(eval_proj, prev_t, lim, prev_val, val, 0.02, 20);
                     }
                     prev_t = lim;
                     prev_val = val;
                 }
-                return 28.0;
+                // v9.0: never return an infinite-loop 28 s fallback when IIP cannot cross zero
+                return v90_bb ? best_t : 28.0;
             }
             double best_t = 0.0;
             double best_abs = std::abs(prev_val);
@@ -3365,6 +3374,20 @@ private:
                 dur = std::min(dur, std::max(0.0, 32.0 - bb_used));
             } else {
                 dur = std::min(dur, 32.0);
+            }
+        } else if ((!asds_mode_active_) && vehicle.rcs_proportional_mode &&
+                   vehicle.ascent_slender_lift_slope > 0.0) {
+            // v9.0 RTLS: hard recovery propellant reserve floor + total boostback duration cap
+            // so dispersed low-thrust flights can never drain Entry+Landing reserve or loop.
+            constexpr double kV90RtlsBbPropFloorKg = 2'650.0;
+            constexpr double kV90RtlsBbMaxDurS = 62.0;
+            if (est.main_propellant_kg < kV90RtlsBbPropFloorKg) {
+                dur = 0.0;
+            } else if (has_boost_started) {
+                const double bb_used = std::max(0.0, est.time_s - boost_started_s);
+                dur = std::min(dur, std::max(0.0, kV90RtlsBbMaxDurS - bb_used));
+            } else {
+                dur = std::min(dur, kV90RtlsBbMaxDurS);
             }
         }
         boost_end_s = est.time_s + dur;
@@ -4749,17 +4772,27 @@ private:
         const Vec3 w10k = forecast_wind->at(10'000.0, 0.0);
         const double w10_dr = has_custom_az ? (w10k[0] * u_dr_x + w10k[1] * u_dr_y) : w10k[0];
         const double w10_cr = has_custom_az ? (w10k[0] * u_cr_x + w10k[1] * u_cr_y) : w10k[1];
+        const bool v90_asc =
+            vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
         const bool is_polar_kick =
             vehicle.use_v50_full_thermo_tvc && gnc_v2.use_v70_ground_vortex_ff &&
             std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 25.0;
-        const double w_tw_asds =
+        const double w_tw_asds_raw =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                 ? smoothstep((w1_dr - 1.0) / 3.0)
                 : 0.0;
+        // v9.0 ASDS: do not pitch early/flat on surface tailwind when strong headwind sits aloft
+        const double w_tw_asds =
+            v90_asc ? (w_tw_asds_raw * (1.0 - smoothstep((-w10_dr - 2.0) / 8.0)))
+                    : w_tw_asds_raw;
         const double w_tw_rtls =
             (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                 ? smoothstep((w10_dr - 18.1) / 8.0)
                 : 0.0;
+        // v9.0 RTLS: compensate low-speed surface tailwind (> 3.5 m/s) that shifts relative
+        // airflow vertical right after liftoff (prevents verticalization & S2 deorbit starvation).
+        const double v90_rtls_surf_tw_deg =
+            (v90_asc && (!asds_mode_active_)) ? (0.36 * std::max(0.0, w1_dr - 3.5)) : 0.0;
         double kick_deg = 0.0;
         if (is_polar_kick) {
             // DOLILU Polar SSO jet-stream tailwind pitchover lead (> 12 m/s deadband) and
@@ -4774,8 +4807,8 @@ private:
                     : 6.2;
             const double polar_kick_max = gnc_v2.use_v82_zerohover_glide ? 20.0 : 11.0;
             kick_deg = clamp_val(
-                s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_tw_deg -
-                    dolilu_hw_deg,
+                s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_tw_deg +
+                    v90_rtls_surf_tw_deg - dolilu_hw_deg,
                 polar_kick_min,
                 polar_kick_max
             );
@@ -4789,11 +4822,17 @@ private:
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
                     ? (9.5 * smoothstep((w10_dr - 18.1) / 10.0))
                     : 0.0;
+            const double v90_asds_hw_loft_deg =
+                (v90_asc && asds_mode_active_)
+                    ? std::min(2.4, 0.15 * std::max(0.0, -w10_dr - 6.0))
+                    : 0.0;
+            const double v90_rtls_surf_cap_add =
+                (v90_asc && (!asds_mode_active_)) ? (6.0 * smoothstep((w1_dr - 3.5) / 6.0)) : 0.0;
             kick_deg = clamp_val(
                 s.final_pitch_deg + (0.16 + 0.22 * w_tw_asds) * (0.65 * w1_dr + 0.35 * w4_dr) +
-                    rtls_tw_lead_deg,
+                    rtls_tw_lead_deg + v90_rtls_surf_tw_deg - v90_asds_hw_loft_deg,
                 3.5,
-                9.5 + 2.5 * w_tw_asds + rtls_tw_cap_add
+                9.5 + 2.5 * w_tw_asds + rtls_tw_cap_add + v90_rtls_surf_cap_add
             );
         }
         // WinterJet crosswind pitchover lead strictly above edge-v2 max crosswind (18.0 m/s).
@@ -4878,6 +4917,7 @@ private:
             s.pitch_start_s - 2.2 * w_tw_asds - 1.1 * w_tw_rtls;
         const double t_kick_end = pitch_start_eff + s.pitch_duration_s;
 
+        double v90_asds_flat_w = 0.0;
         double pitch_x = 0.0, pitch_y = 0.0;
         if (t_asc < pitch_start_eff) {
             pitch_x = 0.0;
@@ -4934,28 +4974,76 @@ private:
                         ? (smoothstep((back_v_thr - v_in_dr) / (60.0 + 10.0 * w_hw_env_asc)) *
                            smoothstep((20'000.0 - q_pa) / 10'000.0))
                         : 0.0;
-                const double target_gt_deg =
+                double target_gt_deg =
                     is_polar_gt ? (gnc_v2.use_v70_ground_vortex_ff ? 72.0 : 42.0)
                                 : (38.5 + 24.0 * w_back_asc);
-                const double target_gt = deg2rad(target_gt_deg) * frac;
+                double v90_steep_w = 0.0;
+                if (v90_asc && (!asds_mode_active_)) {
+                    if (is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) {
+                        // Scale polar pitchover continuously by Earth-rotation retrograde penalty:
+                        // az=180 deg (0 m/s penalty) -> 54 deg; az=212 deg (-190 m/s) -> 72 deg.
+                        const double retro_frac = clamp_val(-std::sin(az_rad), 0.0, 0.70);
+                        target_gt_deg = 54.0 + 34.0 * retro_frac;
+                        // Closed-loop altitude-lag & over-flat guard (prevents low-TWR th=0.95
+                        // flights from flattening downrange and exhausting RTLS boostback fuel).
+                        const double h_ref_p = 50'000.0 * frac * frac;
+                        const double h_lag_w =
+                            smoothstep((h_ref_p - est.pos_enu_m[2] - 1'200.0) / 4'500.0) *
+                            smoothstep((frac - 0.35) / 0.20);
+                        const double px_max_p =
+                            deg2rad(26.0 + 36.0 * smoothstep((est.pos_enu_m[2] - 8'000.0) / 32'000.0));
+                        const double flat_p_w =
+                            smoothstep((rad2deg(flow_inert_x - px_max_p) - 2.0) / 6.0) *
+                            smoothstep((frac - 0.35) / 0.20);
+                        target_gt_deg -= 14.0 * std::max(h_lag_w, flat_p_w);
+                    } else if (!is_polar_gt) {
+                        // Closed-loop post-Max-Q steep-ascent guard (recovers East RTLS flights
+                        // steepened by surface tailwind so S2 always receives full orbital energy).
+                        const double steep_def_deg =
+                            rad2deg(deg2rad(38.5) * frac - flow_inert_x);
+                        v90_steep_w =
+                            smoothstep((steep_def_deg - 4.0) / 8.0) *
+                            smoothstep((frac - 0.35) / 0.15) *
+                            smoothstep((18'000.0 - q_pa) / 8'000.0);
+                        target_gt_deg += 16.0 * v90_steep_w;
+                    }
+                }
+                double target_gt = deg2rad(target_gt_deg) * frac;
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
+                if (v90_asc && asds_b2 && est.pos_enu_m[2] > 4'000.0) {
+                    // Closed-loop ASDS climb-angle floor: prevents low-TWR / high-drag / aloft
+                    // headwind flights from flattening horizontally into dense atmosphere.
+                    const double px_max_a =
+                        deg2rad(20.0 + 42.0 * smoothstep((est.pos_enu_m[2] - 4'000.0) / 30'000.0));
+                    const double exc_flat_deg = rad2deg(flow_inert_x - px_max_a);
+                    if (exc_flat_deg > 0.0) {
+                        v90_asds_flat_w = smoothstep((exc_flat_deg - 1.5) / 4.5);
+                        const double pull_tgt = px_max_a - 0.60 * (flow_inert_x - px_max_a);
+                        target_gt = std::min(target_gt, pull_tgt);
+                    }
+                }
                 const double trim_span_deg =
                     (asds_b2 ? 22.7
                              : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 38.0 : 14.7)) +
-                    28.0 * w_back_asc;
+                    28.0 * w_back_asc + 18.0 * v90_steep_w;
                 const double trim_q_top =
                     (is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 16'500.0 : 13'500.0;
                 const double trim_q_span =
                     (is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) ? 10'000.0 : 8'500.0;
-                const double trim_lim =
+                double trim_lim =
                     deg2rad(2.3 + trim_span_deg * smoothstep((trim_q_top - q_pa) / trim_q_span));
+                if (v90_asds_flat_w > 1e-6) {
+                    const double flat_lim_deg =
+                        3.15 + 10.85 * smoothstep((20'000.0 - q_pa) / 8'000.0);
+                    trim_lim = std::max(trim_lim, deg2rad(flat_lim_deg) * v90_asds_flat_w);
+                }
                 const double gt_gain =
                     ((asds_b2 && q_pa < 9'500.0)
                          ? 2.60
                          : ((is_polar_gt && gnc_v2.use_v70_ground_vortex_ff && q_pa < 9'500.0)
                                 ? 2.80
                                 : 1.60)) +
-                    2.40 * w_back_asc;
+                    2.40 * w_back_asc + 1.40 * v90_steep_w + 1.20 * v90_asds_flat_w;
                 pitch_x = flow_inert_x +
                           clamp_val(gt_gain * (target_gt - flow_inert_x), -trim_lim, trim_lim);
                 const bool use_asds_fts =
@@ -5181,10 +5269,15 @@ private:
                            ));
                 if (w_maxq_tight > 1e-6) {
                     const double maxq_cap =
-                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight)
+                        asds_mode_active_ ? (2.50 - 1.35 * w_maxq_tight * (1.0 - v90_asds_flat_w))
                                           : (1.40 - 0.25 * w_maxq_tight);
                     ang_budget = std::min(ang_budget, maxq_cap);
                 }
+            }
+            if (v90_asds_flat_w > 1e-6) {
+                const double flat_ang_deg =
+                    3.15 + 10.85 * smoothstep((20'000.0 - q_pa) / 8'000.0);
+                ang_budget = std::max(ang_budget, flat_ang_deg * v90_asds_flat_w);
             }
             const bool is_polar_fts =
                 vehicle.use_v50_full_thermo_tvc &&
@@ -5561,7 +5654,7 @@ private:
             pitch_y += blend * (flow_y - pitch_y);
         }
 
-        if (has_custom_az) {
+        if (has_custom_az && (!v90_asc)) {
             const double px_enu = pitch_x * u_dr_x + pitch_y * u_cr_x;
             const double py_enu = pitch_x * u_dr_y + pitch_y * u_cr_y;
             pitch_x = px_enu;
@@ -5590,6 +5683,27 @@ private:
                 pitch_y = asc_pitch_filt_xy_[1];
             }
         }
+        auto build_ascent_dir_enu = [&](double px, double py) noexcept -> Vec3 {
+            if (v90_asc) {
+                // Exact 3D tangent reconstruction in launch-azimuth frame rotated orthogonally
+                // to ENU: eliminates the 6.4 deg non-commutative Euler distortion at oblique
+                // SSO azimuths (az ~ 212 deg) and high pitch angles (pitch ~ 60 deg).
+                const double t_dr = std::tan(clamp_val(px, -1.48, 1.48));
+                const double t_cr = std::tan(clamp_val(py, -1.48, 1.48));
+                const double de = has_custom_az ? (t_dr * u_dr_x + t_cr * u_cr_x) : t_dr;
+                const double dn = has_custom_az ? (t_dr * u_dr_y + t_cr * u_cr_y) : t_cr;
+                const double du = 1.0;
+                const double nrm = std::max(std::sqrt(de * de + dn * dn + du * du), 1e-12);
+                return {de / nrm, dn / nrm, du / nrm};
+            }
+            const Vec3 dv{
+                std::sin(px),
+                std::sin(py) * std::cos(px),
+                std::cos(px) * std::cos(py),
+            };
+            const double dn = std::max(norm3(dv), 1e-12);
+            return {dv[0] / dn, dv[1] / dn, dv[2] / dn};
+        };
 
         const double mach_asc =
             (speed > 1.0) ? (speed / std::sqrt(1.4 * kRAir * std::max(atm[0], 150.0))) : 0.0;
@@ -5662,13 +5776,7 @@ private:
                     ((bf_w[0] / mass) * v_air[0] + (bf_w[1] / mass) * v_air[1] +
                      (bf_w[2] / mass - gravity_at(est.pos_enu_m[2])) * v_air[2]) /
                     speed;
-                Vec3 d_vec{
-                    std::sin(pitch_x),
-                    std::sin(pitch_y) * std::cos(pitch_x),
-                    std::cos(pitch_x) * std::cos(pitch_y),
-                };
-                const double dn = norm3(d_vec);
-                d_vec = {d_vec[0] / dn, d_vec[1] / dn, d_vec[2] / dn};
+                const Vec3 d_vec = build_ascent_dir_enu(pitch_x, pitch_y);
                 const double proj = v3_dot(d_vec, v_air) / speed;
                 if (proj > 0.05) {
                     const double min_asc_thr =
@@ -5742,11 +5850,13 @@ private:
             }
         }
 
-        const Vec3 dir_des{
-            std::sin(pitch_x),
-            std::sin(pitch_y) * std::cos(pitch_x),
-            std::cos(pitch_x) * std::cos(pitch_y),
-        };
+        const Vec3 dir_des =
+            v90_asc ? build_ascent_dir_enu(pitch_x, pitch_y)
+                    : Vec3{
+                          std::sin(pitch_x),
+                          std::sin(pitch_y) * std::cos(pitch_x),
+                          std::cos(pitch_x) * std::cos(pitch_y),
+                      };
         const Vec4 q_des =
             vehicle.use_v60_core_physics
                 ? coords::pointing_dir_to_quat_az_wxyz(dir_des, gnc_v2.launch_azimuth_deg)
