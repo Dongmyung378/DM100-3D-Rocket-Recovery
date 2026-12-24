@@ -918,9 +918,13 @@ private:
                        ? (smoothstep((brk_ratio_0 - 0.54) / 0.24) *
                           smoothstep((v_brk_0 - 3.6) / 2.2) *
                           smoothstep((alt_rel - 14.0) / 14.0))
-                       : (smoothstep((brk_ratio_0 - 0.46) / 0.22) *
-                          smoothstep((v_brk_0 - 2.7) / 1.8) *
-                          smoothstep((alt_rel - 14.0) / 14.0)))
+                       : (use_v90_wind_cone_f
+                              ? (smoothstep((brk_ratio_0 - 0.72) / 0.30) *
+                                 smoothstep((v_brk_0 - 4.2) / 2.2) *
+                                 smoothstep((alt_rel - 16.0) / 14.0))
+                              : (smoothstep((brk_ratio_0 - 0.46) / 0.22) *
+                                 smoothstep((v_brk_0 - 2.7) / 1.8) *
+                                 smoothstep((alt_rel - 14.0) / 14.0))))
                 : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
@@ -1033,9 +1037,9 @@ private:
             req.moving_deck
                 ? (180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early)
                 : (use_v90_wind_cone_f
-                       ? (180.0 + 220.0 * w_fast_rtls + 380.0 * w_v_early)
+                       ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early)
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
-        const double w_v_early_node = w_v_early;
+        const double w_v_early_node = use_v90_wind_cone_f ? (0.65 * w_v_early) : w_v_early;
         const double w_cp_base =
             (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
