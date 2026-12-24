@@ -8978,7 +8978,9 @@ private:
                         a_xy_mpc[1] += da_in * uy_in;
                         w_mpc_ov_guard = w_ov_blend * smoothstep(dv_ov / 0.45);
                     } else if (v90_rtls_mpc) {
-                        w_mpc_ov_guard = w_ov_blend * smoothstep(dv_ov / 0.45);
+                        w_mpc_ov_guard =
+                            0.42 * w_ov_blend * smoothstep(dv_ov / 0.45) *
+                            smoothstep((h_vref - 15.0) / 5.0);
                     }
                 }
             }

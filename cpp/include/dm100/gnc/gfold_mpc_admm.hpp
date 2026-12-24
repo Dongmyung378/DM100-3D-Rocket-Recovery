@@ -948,8 +948,8 @@ private:
             const double brk_ratio_stat =
                 (v_brk_0 * v_brk_0) / (2.0 * a_brk_stat * std::max(r_xy_0, 5.0));
             const double w_v_ext_gate = std::max(
-                smoothstep((v_brk_0 - 11.4) / 1.4),
-                smoothstep((v_brk_0 - 9.0) / 1.4) * (1.0 - smoothstep((alt_rel - 120.0) / 30.0))
+                smoothstep((v_brk_0 - 9.2) / 1.4),
+                smoothstep((v_brk_0 - 6.0) / 1.5) * (1.0 - smoothstep((alt_rel - 115.0) / 30.0))
             );
             w_v_early_extreme =
                 smoothstep((brk_ratio_stat - 0.90) / 0.35) * w_v_ext_gate *
