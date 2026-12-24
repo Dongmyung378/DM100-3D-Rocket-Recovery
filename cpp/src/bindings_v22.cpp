@@ -138,6 +138,8 @@ abi::VehicleConfigCpp extract_vehicle_config(nb::handle v_obj, nb::handle dtg_ov
     v.rcs_arm_m = nb::cast<double>(g.attr("rcs_arm_m"));
     v.upper_station_m = nb::cast<double>(g.attr("upper_station_m"));
     v.upper_length_m = nb::cast<double>(g.attr("upper_length_m"));
+    v.skin_eq_thickness_m = nb::cast<double>(g.attr("skin_eq_thickness_m"));
+    v.fatigue_shell_thickness_m = nb::cast<double>(g.attr("fatigue_shell_thickness_m"));
 
     nb::object prop = v_obj.attr("propellant");
     v.main_propellant_kg = nb::cast<double>(prop.attr("main_propellant_kg"));
@@ -1524,10 +1526,38 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
             d["max_throttle"] = ps.max_throttle;
             d["max_throttle_cmd"] = ps.max_throttle_cmd;
             d["steps"] = ps.steps;
+            d["start_prop_kg"] = ps.start_prop_kg;
+            d["end_prop_kg"] = ps.end_prop_kg;
+            d["start_q_pa"] = ps.start_q_pa;
+            d["max_q_pa"] = ps.max_q_pa;
             pstats[phase_to_str(static_cast<abi::PhaseId>(i))] = d;
         }
     }
     plant_obj.attr("phase_stats") = pstats;
+    if (r.has_lb_ign_diag || r.has_vb_handoff_diag) {
+        nb::dict fd;
+        if (r.has_lb_ign_diag) {
+            fd["lb_ign_time_s"] = r.lb_ign_time_s;
+            fd["lb_ign_h_m"] = r.lb_ign_h_m;
+            fd["lb_ign_pos_xy_m"] = std::make_tuple(r.lb_ign_pos_xy_m[0], r.lb_ign_pos_xy_m[1]);
+            fd["lb_ign_vel_enu_m_s"] = std::make_tuple(
+                r.lb_ign_vel_enu_m_s[0], r.lb_ign_vel_enu_m_s[1], r.lb_ign_vel_enu_m_s[2]
+            );
+            fd["lb_ign_prop_kg"] = r.lb_ign_prop_kg;
+        }
+        if (r.has_vb_handoff_diag) {
+            fd["vb_handoff_time_s"] = r.vb_handoff_time_s;
+            fd["vb_handoff_h_m"] = r.vb_handoff_h_m;
+            fd["vb_handoff_pos_xy_m"] =
+                std::make_tuple(r.vb_handoff_pos_xy_m[0], r.vb_handoff_pos_xy_m[1]);
+            fd["vb_handoff_vel_enu_m_s"] = std::make_tuple(
+                r.vb_handoff_vel_enu_m_s[0], r.vb_handoff_vel_enu_m_s[1], r.vb_handoff_vel_enu_m_s[2]
+            );
+            fd["vb_handoff_tilt_deg"] = r.vb_handoff_tilt_deg;
+            fd["vb_handoff_prop_kg"] = r.vb_handoff_prop_kg;
+        }
+        plant_obj.attr("v90_flight_diag") = fd;
+    }
 
     // Optional 50 Hz replay frames
     if (!r.replay_frames.empty()) {

@@ -180,6 +180,15 @@ class RtlsController3D:
     ) -> None:
         self.vehicle = vehicle or DM100VehicleConfig()
         self.gnc_v2 = gnc_v2 or GncV2Config()
+        if (
+            self.vehicle.geometry.body_radius_m > 1.60
+            and self.gnc_v2.dual_tank_geometry.tank_inner_radius_m == 1.50
+        ):
+            from dm100_3d.config import DualTankGeometry
+
+            self.gnc_v2 = replace(
+                self.gnc_v2, dual_tank_geometry=DualTankGeometry.dm100_r_v90()
+            )
         base_atmo = atmo_settings or Atmosphere3DSettings()
         # Causal forecast atmosphere NEVER sees hidden density_scale or upper_air_density_scale != 1
         self.forecast_atmo_settings = Atmosphere3DSettings(

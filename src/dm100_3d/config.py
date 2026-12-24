@@ -62,6 +62,8 @@ class VehicleGeometry:
     rcs_arm_m: float = 9.5
     upper_station_m: float = 28.0
     upper_length_m: float = 9.0
+    skin_eq_thickness_m: float = 0.0052
+    fatigue_shell_thickness_m: float = 0.0038
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,18 +535,17 @@ class DM100VehicleConfig:
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 5 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles 8-axis SpaceX Raptor 3 hardware redesign (Phase 1):
-          - Authentic SpaceX Raptor 3 propulsion: S1 `Isp_SL = 330.0 s / Isp_vac = 350.0 s`
+        First-principles SpaceX Raptor 3 hardware redesign (synchronized with design spec):
+          - Raptor 3 class propulsion: S1 `Isp_SL = 330.0 s / Isp_vac = 350.0 s`
             via exact `nozzle_exit_area_m2 = 0.9271 m^2` (`F_SL = 1,550 kN`, `F_vac = 1,644 kN`,
-            `TWR_0 = 1.581`), S2 RVac `Isp_vac = 380.0 s` (`275 kN`, `TWR_2 = 1.026`).
+            `TWR_0 = 1.581`, `min_engine_throttle = 0.36`), S2 RVac `Isp_vac = 380.0 s` (`275 kN`).
           - Exact `100,000.0 kg` GLOW staging closure:
-              * Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `65,874 kg` (`72,664 kg`)
-              * Stage 2 Dry `1,616 kg` (+5.5% honest Al-Li tank growth) + Fairing `220 kg`
-                + Prop `23,800 kg` + Payload `1,700 kg` (`27,336 kg`)
-              * MECO reserve `11,500 kg` (`3,067 m/s` RTLS recovery capacity, `v_MECO ~ 1,590 m/s`)
+              * Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `66,560 kg` (`73,350 kg`)
+              * Stage 2 Dry `1,580 kg` + Fairing `220 kg` + Prop `23,150 kg` + Payload `1,700 kg` (`26,650 kg`)
+              * MECO reserve `10,600 kg`, dual-tank inner radius `1.66 m`, mass-neutral wall thickness
+                (`skin_eq = 4.68 mm`, `fatigue_shell = 3.42 mm` for `R = 1.70 m` cylinder + 3 domes).
           - Realistic ascent linear-lift aero (`ascent_slender_lift_slope = 2.0`, nose-fairing
-            `pressure_center_ascent_m = 25.5 m` ahead of CG -> closed-loop ALR observable)
-            + supercritical 3.40 m Al-Li 2195 lifting booster hull (`body_radius_m = 1.70 m`).
+            `pressure_center_ascent_m = 25.5 m` ahead of CG -> closed-loop ALR observable).
           - Fast FFSC engine valves (`0.025 s`), electric TVC (`10 deg`, `95 deg/s`, `0.025 s`),
             fast grid fins (`1.14 m^2/fin`, `130 deg/s`, `0.025 s`), proportional hot-gas RCS,
             and sloped-pad compliant RTLS gear (`half_span = 4.20 m`, `135 kN/m`, `31 kN*s/m`).
@@ -558,6 +559,8 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.70,
+                skin_eq_thickness_m=0.00468,
+                fatigue_shell_thickness_m=0.00342,
             ),
             propellant=replace(
                 base.propellant,
@@ -630,12 +633,12 @@ class DM100VehicleConfig:
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 5 / v9.0 Ocean ASDS (`2,100 kg @ 700 km` East, exact `100,000.0 kg` GLOW).
 
-        First-principles 8-axis SpaceX Raptor 3 hardware redesign (Phase 1):
-          - Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `65,474 kg` (`72,264 kg`)
-          - Stage 2 Dry `1,616 kg` + Fairing `220 kg` + Prop `23,800 kg` + Payload `2,100 kg`
-            (`27,736 kg`, `275 kN`, `Isp_vac = 380.0 s`, `TWR_2 = 1.011`)
-          - MECO reserve `9,500 kg` (`2,681 m/s` recovery cap vs `2,250 m/s` worst EO+SS4,
-            `v_MECO ~ 1,710 m/s` matched to `315 km` ASDS barge station)
+        First-principles SpaceX Raptor 3 hardware redesign (synchronized with design spec):
+          - Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `66,160 kg` (`72,950 kg`)
+          - Stage 2 Dry `1,580 kg` + Fairing `220 kg` + Prop `23,150 kg` + Payload `2,100 kg`
+            (`27,050 kg`, `275 kN`, `Isp_vac = 380.0 s`)
+          - MECO reserve `9,500 kg`, dual-tank inner radius `1.66 m`, mass-neutral wall thickness
+            (`skin_eq = 4.68 mm`, `fatigue_shell = 3.42 mm` for `R = 1.70 m` cylinder + 3 domes)
           - Underdamped SS4 ocean-deck oleo-pneumatic N2 struts (`half_span = 4.05 m`,
             `125 kN/m`, `27 kN*s/m`, `zeta = 0.82`).
         """
@@ -646,6 +649,8 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.70,
+                skin_eq_thickness_m=0.00468,
+                fatigue_shell_thickness_m=0.00342,
             ),
             propellant=replace(
                 base.propellant,
@@ -745,6 +750,18 @@ class DualTankGeometry:
         f_lox = self.lox_mass_fraction
         f_ch4 = 1.0 - f_lox
         return 1.0 / (f_lox / self.lox_density_kg_m3 + f_ch4 / self.ch4_density_kg_m3)
+
+    @classmethod
+    def dm100_r_v90(cls) -> DualTankGeometry:
+        """v9.0 dual-tank geometry reconciled with `body_radius_m = 1.70 m` (`r_in = 1.66 m`)."""
+        return cls(
+            tank_inner_radius_m=1.66,
+            ch4_bottom_m=2.60,
+            lox_bottom_m=8.30,
+            ch4_tank_volume_m3=39.0,
+            lox_tank_volume_m3=52.0,
+            common_bulkhead_dome_depth_m=1.174,
+        )
 
 
 @dataclass(frozen=True, slots=True)

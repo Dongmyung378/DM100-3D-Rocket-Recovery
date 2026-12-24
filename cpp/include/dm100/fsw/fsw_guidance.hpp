@@ -1111,8 +1111,7 @@ public:
                             : (vehicle.use_v43_hoverslam_sep && (sep_el < 1.0));
                     const double eff_flip_max_q =
                         (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                            ? ((est.vel_enu_m_s[2] > 0.0) ? (asds_mode_active_ ? 240.0 : 430.0)
-                                                          : 800.0)
+                            ? ((est.vel_enu_m_s[2] > 0.0) ? 240.0 : 800.0)
                             : (vehicle.use_v43_hoverslam_sep ? 800.0 : s.flip_max_q_pa);
                     if (hold_for_sep_clear || q_pa > eff_flip_max_q) {
                         const Vec3 v_air = air_vel(est);
@@ -1342,14 +1341,6 @@ public:
                                 opts.has_roll_accel_limit = true;
                                 opts.roll_accel_limit_deg_s2 = 1.6;
                             }
-                        }
-                        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                            (!asds_mode_active_) && q_pa >= 200.0) {
-                            opts.roll_rate_damp_only = false;
-                            opts.has_roll_rate_limit = true;
-                            opts.roll_rate_limit_deg_s = 6.5;
-                            opts.has_roll_accel_limit = true;
-                            opts.roll_accel_limit_deg_s2 = 2.0;
                         }
                         if (use_mer_flip) {
                             const double mer_gain = meridian_roll_gain(est.quat_wxyz);
@@ -2110,8 +2101,9 @@ public:
                     const Vec3 w_fc10_hw = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_hw_mag = std::hypot(w_fc0_hw[0], w_fc0_hw[1]);
                     const double w_fc10_hw_mag = std::hypot(w_fc10_hw[0], w_fc10_hw[1]);
+                    const double w_hw_thr_gl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_gl = std::max(
-                        smoothstep((w_fc0_hw_mag - 11.1) / 1.2),
+                        smoothstep((w_fc0_hw_mag - w_hw_thr_gl) / 1.2),
                         smoothstep((w_fc10_hw_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_hw_mag - 6.0) / 1.5)
                     );
@@ -2474,15 +2466,11 @@ public:
                                        : (w_gnd[ax_i] * w_mid[ax_i] > 0.0 &&
                                           w_gnd[ax_i] * w_hi[ax_i] > 0.0));
                         if (sign_ok) {
-                            const double w_hi_term =
-                                (w_gnd[ax_i] * w_hi[ax_i] > 0.0)
-                                    ? (0.12 * w_hw_env_gl * clamp_val(w_hi[ax_i], -24.0, 24.0))
-                                    : 0.0;
                             const double w_low =
                                 v90_rtls_wl
                                     ? ((w_gnd[ax_i] * w_mid[ax_i] <= 0.0)
                                            ? (0.85 * w_gnd[ax_i])
-                                           : (0.65 * w_gnd[ax_i] + 0.35 * w_mid[ax_i] + w_hi_term))
+                                           : (0.70 * w_gnd[ax_i] + 0.30 * w_mid[ax_i]))
                                     : ((0.65 - 0.15 * w_hw_env_gl) * w_gnd[ax_i] +
                                        0.35 * w_mid[ax_i] + 0.15 * w_hw_env_gl * w_hi[ax_i]);
                             const double w_lead_k =
@@ -6421,8 +6409,9 @@ private:
                 const Vec3 w_fc10_3 = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_3_mag = std::hypot(w_fc0_3[0], w_fc0_3[1]);
                 const double w_fc10_3_mag = std::hypot(w_fc10_3[0], w_fc10_3[1]);
+                const double w_hw_thr_3 = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_3 = std::max(
-                    smoothstep((w_fc0_3_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_3_mag - w_hw_thr_3) / 1.2),
                     smoothstep((w_fc10_3_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_3_mag - 6.0) / 1.5)
                 );
@@ -7033,36 +7022,18 @@ private:
                     }
 
                     double w_hw_env_req = 0.0;
-                    Vec2 upwind_handoff_xy{0.0, 0.0};
                     if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) &&
                         forecast_wind != nullptr) {
                         const Vec3 w_fc0_req = forecast_wind->at(10.0, est.time_s);
                         const Vec3 w_fc10_req = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_req_mag = std::hypot(w_fc0_req[0], w_fc0_req[1]);
                         const double w_fc10_req_mag = std::hypot(w_fc10_req[0], w_fc10_req[1]);
+                        const double w_hw_thr_req = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_req = std::max(
-                            smoothstep((w_fc0_req_mag - 11.1) / 1.2),
+                            smoothstep((w_fc0_req_mag - w_hw_thr_req) / 1.2),
                             smoothstep((w_fc10_req_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_req_mag - 6.0) / 1.5)
                         );
-                        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                            w_hw_env_req > 1e-6) {
-                            // v9.0 high-wind RTLS upwind handoff bias: enter vertical_body ~1-2 m
-                            // upwind to cancel final-14m downwind drift during smooth verticalization.
-                            const double w_up_sc =
-                                w_hw_env_req * smoothstep((w_fc0_req_mag - 8.5) / 2.0);
-                            upwind_handoff_xy = {
-                                -0.14 * w_fc0_req[0] * w_up_sc,
-                                -0.14 * w_fc0_req[1] * w_up_sc,
-                            };
-                            const double up_nrm = std::hypot(upwind_handoff_xy[0], upwind_handoff_xy[1]);
-                            if (up_nrm > 2.2 && up_nrm > 1e-9) {
-                                upwind_handoff_xy[0] *= 2.2 / up_nrm;
-                                upwind_handoff_xy[1] *= 2.2 / up_nrm;
-                            }
-                            req.pos0_enu_m[0] -= upwind_handoff_xy[0];
-                            req.pos0_enu_m[1] -= upwind_handoff_xy[1];
-                        }
                     }
                     req.high_wind_rtls =
                         (!asds_mode_active_) && (w_hw_env_req > 1e-6 || r_xy_now > 130.0);
@@ -7073,16 +7044,7 @@ private:
                             req.rtls_tf_budget_s = std::max(1.8, 28.0 - el_lb_r);
                         }
                     }
-                    auto sol = mpc_solver->solve_online_mpc(req);
-                    if (sol.feasible && (upwind_handoff_xy[0] != 0.0 || upwind_handoff_xy[1] != 0.0)) {
-                        const int n_sh = std::min(
-                            sol.n_steps + 1, static_cast<int>(sol.pos_enu_m.size())
-                        );
-                        for (int k = 0; k < n_sh; ++k) {
-                            sol.pos_enu_m[static_cast<std::size_t>(k)][0] += upwind_handoff_xy[0];
-                            sol.pos_enu_m[static_cast<std::size_t>(k)][1] += upwind_handoff_xy[1];
-                        }
-                    }
+                    const auto sol = mpc_solver->solve_online_mpc(req);
                     mpc_last_solve_time_s = est.time_s;
                     mpc_total_solves = sol.total_solves;
                     mpc_total_valid_solves = sol.total_valid_solves;
@@ -7131,8 +7093,9 @@ private:
                         const Vec3 w_fc10_tr = forecast_wind->at(10'000.0, est.time_s);
                         const double w_fc0_tr_mag = std::hypot(w_fc0_tr[0], w_fc0_tr[1]);
                         const double w_fc10_tr_mag = std::hypot(w_fc10_tr[0], w_fc10_tr[1]);
+                        const double w_hw_thr_tr = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                         w_hw_env_tr = std::max(
-                            smoothstep((w_fc0_tr_mag - 11.1) / 1.2),
+                            smoothstep((w_fc0_tr_mag - w_hw_thr_tr) / 1.2),
                             smoothstep((w_fc10_tr_mag - 21.6) / 0.75) *
                                 smoothstep((w_fc0_tr_mag - 6.0) / 1.5)
                         );
@@ -7285,8 +7248,9 @@ private:
                     const Vec3 w_fc10_vb = forecast_wind->at(10'000.0, est.time_s);
                     const double w_fc0_vb_mag = std::hypot(w_fc0_vb[0], w_fc0_vb[1]);
                     const double w_fc10_vb_mag = std::hypot(w_fc10_vb[0], w_fc10_vb[1]);
+                    const double w_hw_thr_vb = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                     w_hw_env_vb = std::max(
-                        smoothstep((w_fc0_vb_mag - 11.1) / 1.2),
+                        smoothstep((w_fc0_vb_mag - w_hw_thr_vb) / 1.2),
                         smoothstep((w_fc10_vb_mag - 21.6) / 0.75) *
                             smoothstep((w_fc0_vb_mag - 6.0) / 1.5)
                     );
@@ -7838,32 +7802,17 @@ private:
                         vb_wind_trim_xy_[1] * wt_taper_rtls + th_eq_xy[1] * (1.0 - wt_taper_rtls) +
                             th_vb_mid[1] + th_v_brake_v5[1],
                     };
-                    if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && h_vref < 8.5) {
-                        if (vehicle.ascent_slender_lift_slope > 0.0) {
-                            // v9.0 RTLS: smooth final-8.5m verticalization so high-wind boosters
-                            // (theta_trim ~ 4 deg) finish un-leaning well before touchdown (M90 tilt <= 2.4 deg).
-                            const double h_ramp_td = smoothstep((h_vref - 1.5) / 5.5);
-                            const double v_relax_td =
-                                0.85 * smoothstep((v_xy_mag_now - 0.32) / 0.28) *
-                                smoothstep((h_vref - 1.0) / 1.8);
-                            const double td_tilt_cap = deg2rad(1.65 + 1.75 * h_ramp_td + v_relax_td);
-                            const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
-                            if (vb_nrm_td > td_tilt_cap && vb_nrm_td > 1e-12) {
-                                vb_dir_xy[0] *= td_tilt_cap / vb_nrm_td;
-                                vb_dir_xy[1] *= td_tilt_cap / vb_nrm_td;
-                            }
-                        } else if (h_vref < 4.5) {
-                            // Smooth final-4.5m vector-norm verticalization when horizontal velocity is
-                            // already settled (gives ~2.2 s attitude settling margin for M90 tilt <= 2.2 deg).
-                            const double w_td_vert =
-                                (1.0 - smoothstep((h_vref - 1.2) / 3.2)) *
-                                (1.0 - smoothstep((v_xy_mag_now - 0.22) / 0.24));
-                            const double td_tilt_cap = deg2rad(2.90 - 1.15 * w_td_vert);
-                            const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
-                            if (vb_nrm_td > td_tilt_cap && vb_nrm_td > 1e-12) {
-                                vb_dir_xy[0] *= td_tilt_cap / vb_nrm_td;
-                                vb_dir_xy[1] *= td_tilt_cap / vb_nrm_td;
-                            }
+                    if (vehicle.rcs_proportional_mode && (!asds_mode_active_) && h_vref < 4.5) {
+                        // Smooth final-4.5m vector-norm verticalization when horizontal velocity is
+                        // already settled (gives ~2.2 s attitude settling margin for M90 tilt <= 2.2 deg).
+                        const double w_td_vert =
+                            (1.0 - smoothstep((h_vref - 1.2) / 3.2)) *
+                            (1.0 - smoothstep((v_xy_mag_now - 0.22) / 0.24));
+                        const double td_tilt_cap = deg2rad(2.90 - 1.15 * w_td_vert);
+                        const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
+                        if (vb_nrm_td > td_tilt_cap && vb_nrm_td > 1e-12) {
+                            vb_dir_xy[0] *= td_tilt_cap / vb_nrm_td;
+                            vb_dir_xy[1] *= td_tilt_cap / vb_nrm_td;
                         }
                     }
                 } else if (gnc_v2.use_dual_tank_mass_props) {
@@ -8597,8 +8546,9 @@ private:
                 const Vec3 w_fc10_mpc = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_mpc_mag = std::hypot(w_fc0_mpc[0], w_fc0_mpc[1]);
                 const double w_fc10_mpc_mag = std::hypot(w_fc10_mpc[0], w_fc10_mpc[1]);
+                const double w_hw_thr_mpc = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_mpc = std::max(
-                    smoothstep((w_fc0_mpc_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_mpc_mag - w_hw_thr_mpc) / 1.2),
                     smoothstep((w_fc10_mpc_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_mpc_mag - 6.0) / 1.5)
                 );
@@ -8713,8 +8663,9 @@ private:
                 const Vec3 w_fc10_t = forecast_wind->at(10'000.0, est.time_s);
                 const double w_fc0_t_mag = std::hypot(w_fc0_t[0], w_fc0_t[1]);
                 const double w_fc10_t_mag = std::hypot(w_fc10_t[0], w_fc10_t[1]);
+                const double w_hw_thr_t = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
                 w_hw_env_tilt = std::max(
-                    smoothstep((w_fc0_t_mag - 11.1) / 1.2),
+                    smoothstep((w_fc0_t_mag - w_hw_thr_t) / 1.2),
                     smoothstep((w_fc10_t_mag - 21.6) / 0.75) *
                         smoothstep((w_fc0_t_mag - 6.0) / 1.5)
                 );
@@ -9288,8 +9239,9 @@ private:
             const Vec3 w_fc10_rl = forecast_wind->at(10'000.0, est.time_s);
             const double w_fc0_rl_mag = std::hypot(w_fc0_rl[0], w_fc0_rl[1]);
             const double w_fc10_rl_mag = std::hypot(w_fc10_rl[0], w_fc10_rl[1]);
+            const double w_hw_thr_rl = vehicle.rcs_proportional_mode ? 8.8 : 11.1;
             w_hw_env_rl = std::max(
-                smoothstep((w_fc0_rl_mag - 11.1) / 1.2),
+                smoothstep((w_fc0_rl_mag - w_hw_thr_rl) / 1.2),
                 smoothstep((w_fc10_rl_mag - 21.6) / 0.75) *
                     smoothstep((w_fc0_rl_mag - 6.0) / 1.5)
             );

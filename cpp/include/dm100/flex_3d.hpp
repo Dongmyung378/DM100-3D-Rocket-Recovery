@@ -854,11 +854,13 @@ public:
         double roll_torque_nm,
         double roll_inertia_kg_m2,
         double nozzle_temp_k,
-        double fin_temp_k
+        double fin_temp_k,
+        double shell_thickness_m = 0.0038
     ) noexcept {
         const double dt = clamp_val(dt_s, 1e-4, 0.05);
-        // Al-Li 2195 section modulus Z = pi * R^2 * t_shell (t_shell = 3.8 mm)
-        const double z_sec = kPi * body_radius_m * body_radius_m * 0.0038;
+        // Al-Li 2195 section modulus Z = pi * R^2 * t_shell (v8.2: 3.8 mm, v9.0 mass-neutral: 3.42 mm)
+        const double z_sec =
+            kPi * body_radius_m * body_radius_m * std::max(shell_thickness_m, 0.001);
         const double sig_bend_mpa = (std::abs(bending_moment_nm) / std::max(z_sec, 1e-4)) * 1e-6;
         const double sig_pogo_mpa = 22.0 * std::abs(pogo_g);
         const double sig_tot = sig_bend_mpa + sig_pogo_mpa;

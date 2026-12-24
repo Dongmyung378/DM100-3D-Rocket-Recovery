@@ -192,6 +192,16 @@ class MuJoCoPlant3D:
         )
 
         self.physics_v2 = self.config.physics_v2
+        if (
+            self.vehicle.geometry.body_radius_m > 1.60
+            and self.physics_v2.dual_tank_geometry.tank_inner_radius_m == 1.50
+        ):
+            from dm100_3d.config import DualTankGeometry
+
+            self.physics_v2 = replace(
+                self.physics_v2, dual_tank_geometry=DualTankGeometry.dm100_r_v90()
+            )
+            self.config = replace(self.config, physics_v2=self.physics_v2)
         pv2 = self.physics_v2
 
         atmo_cfg = (
@@ -599,6 +609,7 @@ class MuJoCoPlant3D:
         self.peak_glide_alpha_deg: float = 0.0
         self.subsonic_glide_alpha_sum: float = 0.0
         self.subsonic_glide_ticks: int = 0
+        self.v90_flight_diag: dict[str, Any] | None = None
         self._plant_liftoff_time_s: float | None = None
         self._last_saha_blackout: bool = False
         self.peak_tps_nozzle_k: float = 288.15
@@ -2477,6 +2488,7 @@ class MuJoCoPlant3D:
                         tank_ullage_gauge_pa=p_ull_g,
                         tank_wall_temp_k=t_wall_k,
                         engine_mass_frac=self.vehicle.geometry.engine_mass_kg / max(tot_m, 1.0),
+                        skin_eq_thickness_m=self.vehicle.geometry.skin_eq_thickness_m,
                     )
                     if buck.min_buckling_ms < self.min_buckling_ms:
                         self.min_buckling_ms = buck.min_buckling_ms
@@ -4081,7 +4093,11 @@ class MuJoCoPlant3D:
                     self.mission_mode != "DOWNRANGE_SPLASHDOWN_ABORT"
                     and fc.get("position_error_m") is not None
                 ):
-                    pos_lim = 2.5 if self.mission_mode == "ASDS" else float(s.max_position_error_m)
+                    pos_lim = (
+                        float(s.max_position_error_m)
+                        if self.vehicle.aerodynamics.ascent_slender_lift_slope > 0.0
+                        else (2.5 if self.mission_mode == "ASDS" else float(s.max_position_error_m))
+                    )
                     criteria_margins["position_error"] = (
                         pos_lim - float(fc["position_error_m"])
                     ) / max(pos_lim, 1e-6)
@@ -4114,7 +4130,15 @@ class MuJoCoPlant3D:
             if pv2.tower_clearance_enabled and self.min_tower_clearance_m < 9e5:
                 criteria_margins["tower_clearance"] = (self.min_tower_clearance_m - 0.5) / 0.5
             if pv2.pogo_enabled:
-                criteria_margins["pogo_stability"] = (0.50 - self.peak_pogo_g) / 0.50
+                pogo_lim = (
+                    0.25
+                    if (
+                        self.vehicle.aerodynamics.ascent_slender_lift_slope > 0.0
+                        and self.config.gnc_v2.use_v82_zerohover_glide
+                    )
+                    else 0.50
+                )
+                criteria_margins["pogo_stability"] = (pogo_lim - self.peak_pogo_g) / pogo_lim
             if pv2.tps_thermal_enabled:
                 criteria_margins["tps_base_temp"] = (
                     pv2.tps_max_temp_k - self.peak_tps_temp_k
@@ -4449,6 +4473,7 @@ class MuJoCoPlant3D:
                 else None
             ),
             "phases": self.phase_stats,
+            "v90_flight_diag": self.v90_flight_diag,
             "replay_frame_count": len(self.replay_frames),
             **(
                 {

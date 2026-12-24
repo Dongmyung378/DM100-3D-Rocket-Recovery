@@ -264,6 +264,10 @@ struct PhaseStatCpp {
     double max_throttle{0.0};
     double max_throttle_cmd{0.0};
     int steps{0};
+    double start_prop_kg{-1.0};
+    double end_prop_kg{-1.0};
+    double start_q_pa{0.0};
+    double max_q_pa{0.0};
 };
 
 struct SeparationRecordCpp {
@@ -508,6 +512,20 @@ struct EpisodeResultCpp {
     double peak_glide_alpha_deg{0.0};
     double subsonic_glide_alpha_sum{0.0};
     int subsonic_glide_ticks{0};
+    // Read-only forensic diagnostics (LandingBurn ignition & ADMM->vertical_body handoff)
+    bool has_lb_ign_diag{false};
+    double lb_ign_time_s{0.0};
+    double lb_ign_h_m{0.0};
+    Vec2 lb_ign_pos_xy_m{0.0, 0.0};
+    Vec3 lb_ign_vel_enu_m_s{0.0, 0.0, 0.0};
+    double lb_ign_prop_kg{0.0};
+    bool has_vb_handoff_diag{false};
+    double vb_handoff_time_s{0.0};
+    double vb_handoff_h_m{0.0};
+    Vec2 vb_handoff_pos_xy_m{0.0, 0.0};
+    Vec3 vb_handoff_vel_enu_m_s{0.0, 0.0, 0.0};
+    double vb_handoff_tilt_deg{0.0};
+    double vb_handoff_prop_kg{0.0};
 
     // Records
     bool has_separation_time{false};
@@ -827,6 +845,29 @@ public:
                 if (step_has_mpc_traj_) {
                     step_mpc_traj_enu_ = ctrl->last_diag.mpc_traj_enu;
                 }
+            }
+            if (ctrl->last_diag.vertical_body && (!res.has_vb_handoff_diag)) {
+                Vec3 p_vb{}, v_vb{}, om_vb{};
+                Vec4 q_vb{};
+                body.get_com_state(p_vb, v_vb, q_vb, om_vb);
+                double z_surf_vb = 0.0;
+                Vec2 p_rel_vb{p_vb[0], p_vb[1]};
+                Vec3 v_rel_vb = v_vb;
+                if (has_asds && mission_mode == abi::MissionModeId::Asds) {
+                    const asds::DeckStateCpp dk_vb = current_deck_state(time_s);
+                    z_surf_vb = dk_vb.pos_enu_m[2];
+                    p_rel_vb = {p_vb[0] - dk_vb.pos_enu_m[0], p_vb[1] - dk_vb.pos_enu_m[1]};
+                    v_rel_vb = v_vb - dk_vb.vel_enu_m_s;
+                }
+                res.has_vb_handoff_diag = true;
+                res.vb_handoff_time_s = time_s;
+                res.vb_handoff_h_m =
+                    (p_vb[2] - body.current_mp.cg_station_m + vehicle.gear_foot_station_m) -
+                    z_surf_vb;
+                res.vb_handoff_pos_xy_m = p_rel_vb;
+                res.vb_handoff_vel_enu_m_s = v_rel_vb;
+                res.vb_handoff_tilt_deg = rad2deg(coords::tilt_angle_rad(q_vb));
+                res.vb_handoff_prop_kg = main_prop_kg;
             }
             step_plant(cmd, dt_ctrl);
         }
@@ -2520,7 +2561,7 @@ private:
                         p_ull_g,
                         t_wall_k,
                         vehicle.engine_mass_kg / std::max(tot_m, 1.0),
-                        0.0052,
+                        vehicle.skin_eq_thickness_m,
                         &flex_cache_
                     );
                     if (buck.min_buckling_ms < res.min_buckling_ms) {
@@ -2568,7 +2609,8 @@ private:
                     tau_b[2],
                     mp.inertia_diag_kg_m2[2],
                     vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_nozzle_k : 288.15,
-                    vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_fin_le_k : 288.15
+                    vehicle.use_v50_full_thermo_tvc ? tps_5zone_.temp_fin_le_k : 288.15,
+                    vehicle.fatigue_shell_thickness_m
                 );
             } else {
                 last_torsion_omega_z_ = 0.0;
@@ -3570,8 +3612,14 @@ private:
             if (!ps.seen) {
                 ps.seen = true;
                 ps.start_s = time_s - duration_s;
+                ps.start_prop_kg = main_prop_kg;
+                ps.start_q_pa = has_last_ft ? last_ft.dynamic_pressure_pa : 0.0;
             }
             ps.end_s = time_s;
+            ps.end_prop_kg = main_prop_kg;
+            if (has_last_ft) {
+                ps.max_q_pa = std::max(ps.max_q_pa, last_ft.dynamic_pressure_pa);
+            }
             ps.max_throttle = std::max(ps.max_throttle, engine_throttle);
             ps.max_throttle_cmd = std::max(ps.max_throttle_cmd, cmd.throttle_cmd);
             ++ps.steps;
@@ -3599,13 +3647,25 @@ private:
                 res.landing_burn_duration_s += duration_s;
                 double z_surf_m = 0.0;
                 double vz_surf_m = 0.0;
+                Vec2 p_rel_lb{p_m[0], p_m[1]};
+                Vec3 v_rel_lb = v_m;
                 if (has_asds && mission_mode == abi::MissionModeId::Asds) {
                     const asds::DeckStateCpp dk_m = current_deck_state(time_s);
                     z_surf_m = dk_m.pos_enu_m[2];
                     vz_surf_m = dk_m.vel_enu_m_s[2];
+                    p_rel_lb = {p_m[0] - dk_m.pos_enu_m[0], p_m[1] - dk_m.pos_enu_m[1]};
+                    v_rel_lb = v_m - dk_m.vel_enu_m_s;
                 }
                 const double h_agl_rel =
                     (p_m[2] - body.current_mp.cg_station_m + vehicle.gear_foot_station_m) - z_surf_m;
+                if (!res.has_lb_ign_diag) {
+                    res.has_lb_ign_diag = true;
+                    res.lb_ign_time_s = time_s;
+                    res.lb_ign_h_m = h_agl_rel;
+                    res.lb_ign_pos_xy_m = p_rel_lb;
+                    res.lb_ign_vel_enu_m_s = v_rel_lb;
+                    res.lb_ign_prop_kg = main_prop_kg;
+                }
                 const double vz_rel = v_m[2] - vz_surf_m;
                 if (h_agl_rel < 150.0) {
                     if (vz_rel > 0.05) {

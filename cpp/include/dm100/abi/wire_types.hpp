@@ -374,6 +374,8 @@ struct VehicleConfigCpp {
     double rcs_arm_m{9.5};
     double upper_station_m{28.0};
     double upper_length_m{9.0};
+    double skin_eq_thickness_m{0.0052};
+    double fatigue_shell_thickness_m{0.0038};
 
     // Propellant
     double main_propellant_kg{69500.0};
