@@ -6761,17 +6761,30 @@ private:
                         const double tau_asds_cap =
                             (1.0 - w_near_lead) * tau_lead_mpc + w_near_lead * tau_near_lim;
                         tau_lead_mpc = std::min(tau_lead_mpc, tau_asds_cap);
-                    } else if (vehicle.rcs_proportional_mode) {
-                        // v9.0 RTLS: Cap near-pad MPC lead time (matching ASDS parity) so
-                        // quadratic 0.5*a*tau^2 extrapolation does not hallucinate pad arrival
-                        // in crossflow wind at h=15..35 m.
-                        const double r_xy_lead_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
-                        const double w_near_lead = 1.0 - smoothstep((r_xy_lead_now - 7.5) / 6.5);
-                        const double tau_near_lim =
-                            0.60 + 1.55 * smoothstep((h_vref - 18.0) / 26.0);
-                        const double tau_rtls_cap =
-                            (1.0 - w_near_lead) * tau_lead_mpc + w_near_lead * tau_near_lim;
-                        tau_lead_mpc = std::min(tau_lead_mpc, tau_rtls_cap);
+                    } else if (vehicle.rcs_proportional_mode && forecast_wind != nullptr) {
+                        // v9.0 high-wind RTLS: Cap near-pad MPC lead time (matching ASDS 0.85s
+                        // parity) only inside the high-wind envelope so crossflow wind at
+                        // h=15..35m does not hallucinate pad arrival, while keeping calm/shear
+                        // RTLS phase lead untouched.
+                        const Vec3 w_fc0_ld = forecast_wind->at(10.0, est.time_s);
+                        const Vec3 w_fc10_ld = forecast_wind->at(10'000.0, est.time_s);
+                        const double w_fc0_ld_mag = std::hypot(w_fc0_ld[0], w_fc0_ld[1]);
+                        const double w_fc10_ld_mag = std::hypot(w_fc10_ld[0], w_fc10_ld[1]);
+                        const double w_hw_env_ld = std::max(
+                            smoothstep((w_fc0_ld_mag - 11.1) / 1.2),
+                            smoothstep((w_fc10_ld_mag - 21.6) / 0.75) *
+                                smoothstep((w_fc0_ld_mag - 6.0) / 1.5)
+                        );
+                        if (w_hw_env_ld > 1e-6) {
+                            const double r_xy_lead_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
+                            const double w_near_lead =
+                                w_hw_env_ld * (1.0 - smoothstep((r_xy_lead_now - 7.5) / 6.5));
+                            const double tau_near_lim =
+                                0.78 + 1.37 * smoothstep((h_vref - 18.0) / 26.0);
+                            const double tau_rtls_cap =
+                                (1.0 - w_near_lead) * tau_lead_mpc + w_near_lead * tau_near_lim;
+                            tau_lead_mpc = std::min(tau_lead_mpc, tau_rtls_cap);
+                        }
                     }
                 }
                 const double dt_mid = std::min(0.70, 0.40 * tau_lead_mpc);
