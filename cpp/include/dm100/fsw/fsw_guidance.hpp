@@ -10110,7 +10110,8 @@ private:
                 smoothstep((h_vref - (v90_vb_acc_mode ? 1.0 : 4.5)) /
                            (v90_vb_acc_mode ? 1.5 : 2.5)) *
                 std::max(
-                    smoothstep((tl_err_vb - (v90_vb_acc_mode ? 2.0 : 2.8)) / 1.6),
+                    smoothstep((tl_err_vb - (v90_vb_acc_mode ? 2.0 : 2.8)) /
+                               (v90_vb_acc_mode ? 1.6 : 1.8)),
                     smoothstep((v_vb_now - 1.55) / 0.85)
                 );
         }
