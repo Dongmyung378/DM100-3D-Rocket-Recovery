@@ -99,6 +99,7 @@ public:
     double abort_triggered_time_s{0.0};
     bool has_last_meas_t_{false};
     double last_meas_t_{0.0};
+    int pkt_drop_cooldown_{0};
 
     void reset(
         const abi::VehicleConfigCpp& v,
@@ -453,6 +454,12 @@ public:
             prev_raw_roll_acc_deg_s2_ = raw_om_z_acc_deg_s2;
 
             const bool is_powered = pkt.engine_throttle >= 0.02;
+            if (pkt.packet_dropped) {
+                pkt_drop_cooldown_ = 2;
+            } else if (pkt_drop_cooldown_ > 0) {
+                --pkt_drop_cooldown_;
+            }
+            const bool pkt_fresh_v91 = (!pkt.packet_dropped) && (pkt_drop_cooldown_ == 0);
             const bool fin_monitor_active = !pkt.upper_attached && pkt.fin_extension >= 0.90 &&
                                             q_pa >= 400.0 &&
                                             (!is_powered || allow_powered_fin_jam_fdir);
@@ -589,26 +596,39 @@ public:
                         const bool v91_hiq_fin =
                             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                             (q_pa > 7'500.0);
-                        const double v90_slew_cap = deg2rad(v91_hiq_fin ? 2.20 : 1.10);
-                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.68 : 0.50);
-                        const double v90_roll_acc_thr = v91_hiq_fin ? 4.2 : 3.6;
-                        const double v90_other_pad = deg2rad(v91_hiq_fin ? 0.45 : 0.25);
-                        const double v90_other_mult = v91_hiq_fin ? 2.5 : 2.0;
-                        const double v90_slew_mult =
-                            (v91_hiq_fin && std::abs(raw_om_z_acc_deg_s2) > 7.0) ? 1.05 : 1.45;
+                        const double v90_slew_cap = deg2rad(v91_hiq_fin ? 2.65 : 1.10);
+                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.46 : 0.50);
+                        const double v90_roll_acc_thr = v91_hiq_fin ? 2.3 : 3.6;
+                        const double v90_other_pad = deg2rad(v91_hiq_fin ? 0.32 : 0.25);
+                        const double v90_other_mult = v91_hiq_fin ? 2.2 : 2.0;
+                        const bool v91_err_growing =
+                            (!v91_hiq_fin) ||
+                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.25));
+                        const bool v91_pkt_ok = (!v91_hiq_fin) || pkt_fresh_v91;
                         const bool v90_hiq_fast_jam =
                             vehicle.rcs_proportional_mode && (!already_jammed) && (q_pa > 7'500.0) &&
+                            v91_pkt_ok && v91_err_growing &&
                             (slew_step_j < v90_slew_cap) &&
-                            (err_min > std::max({v90_err_floor, v90_slew_mult * slew_step_j,
+                            (err_min > std::max({v90_err_floor, 1.45 * slew_step_j,
                                                  v90_other_mult * max_other_err + v90_other_pad})) &&
                             (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > v90_roll_acc_thr);
+                        const double err_12 =
+                            std::min(std::abs(meas_j - prev_pred[j]), std::abs(meas_j - fin_hat_[j]));
+                        const bool v91_hiq_hardover =
+                            v91_hiq_fin && pkt_fresh_v91 && (!already_jammed) && (q_pa > 10'000.0) &&
+                            (slew_step_j < v90_slew_cap) &&
+                            (err_12 > std::max({deg2rad(0.85), 1.15 * slew_step_j,
+                                                2.5 * max_other_err + deg2rad(0.55)})) &&
+                            (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.40)) &&
+                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 8.0);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
                              (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
                              ((err_signed_j * prev_err_j) > 0.0) &&
                              sustained_roll_runaway) ||
                             hiq_immediate_runaway ||
-                            v90_hiq_fast_jam;
+                            v90_hiq_fast_jam ||
+                            v91_hiq_hardover;
                         fast_corrob = (err_min > thresh_fast_1 && roll_kick_deg_s2 > 5.0) ||
                                       raw_fast_jam ||
                                       fin_fast_count_[j] >= 2 || fin_steady_count_[j] >= 2;
