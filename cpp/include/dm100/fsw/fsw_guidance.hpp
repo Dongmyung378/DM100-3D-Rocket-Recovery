@@ -8959,10 +8959,16 @@ private:
                 const double a_cur_in = a_cur_x * ux_in + a_cur_y * uy_in;
                 const double ti_ov_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 const double w_hi_ti_ov =
-                    v90_rtls_mpc ? smoothstep((ti_ov_deg - 5.8) / 2.6) : 0.0;
+                    v90_rtls_mpc ? smoothstep((ti_ov_deg - 6.8) / 3.8) : 0.0;
+                const double w_near_ov_r =
+                    v90_rtls_mpc
+                        ? ((1.0 - smoothstep((r_xy_now - 3.2) / 1.0)) *
+                           smoothstep((ti_ov_deg - 6.0) / 2.2))
+                        : 0.0;
                 const double tau_ov =
                     0.95 + 0.30 * smoothstep(a_cur_in / 0.80) +
-                    1.05 * w_hi_ti_ov * smoothstep((a_cur_in - 0.35) / 0.35);
+                    0.95 * w_hi_ti_ov * smoothstep((a_cur_in - 0.35) / 0.35) +
+                    1.25 * w_near_ov_r * smoothstep((a_cur_in - 0.55) / 0.30);
                 const double v_in_eff = v_in_now + tau_ov * clamp_val(a_cur_in, -1.8, 2.2);
                 const double r_eff = std::max(
                     0.0,
@@ -8979,8 +8985,10 @@ private:
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
                         : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.5) / 3.0))
                                         : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
-                const double v_in_ov_lo =
-                    0.15 - 0.60 * w_hi_ti_ov * smoothstep((a_cur_in - 0.55) / 0.30);
+                const double v_in_ov_lo = std::min(
+                    0.15 - 0.25 * w_hi_ti_ov * smoothstep((a_cur_in - 0.55) / 0.30),
+                    0.15 - 0.65 * w_near_ov_r * smoothstep((a_cur_in - 0.60) / 0.25)
+                );
                 const double w_v_ov =
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - v_in_ov_lo) / 0.55) *
@@ -8993,8 +9001,12 @@ private:
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
+                    const double a_in_floor_ov =
+                        -1.55 - 0.45 * w_near_ov_r * smoothstep((a_cur_in - 0.60) / 0.25);
+                    const double k_ov_gain =
+                        v90_rtls_mpc ? (1.45 + 0.45 * w_near_ov_r) : 1.75;
                     const double a_in_cap = clamp_val(
-                        (v90_rtls_mpc ? -1.45 : -1.75) * dv_ov, -1.55, 0.0
+                        -k_ov_gain * dv_ov, a_in_floor_ov, 0.0
                     );
                     if (a_cmd_in > a_in_cap) {
                         const double w_ov_blend =
