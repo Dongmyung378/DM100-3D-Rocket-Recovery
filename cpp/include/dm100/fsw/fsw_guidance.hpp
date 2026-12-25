@@ -1931,24 +1931,28 @@ public:
                 const double aero_mag = norm3(ba_now.f_world_n);
                 const bool v91_eb =
                     vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
-                const double min_m =
-                    v91_eb
-                        ? std::max(vehicle.booster_dry_mass_kg(), mass - 350.0)
-                        : std::max(
-                              vehicle.booster_dry_mass_kg() - 1'000.0,
-                              mass - 0.01 * vehicle.launch_mass_kg()
-                          );
+                const double w_v91_eb_hiq =
+                    (v91_eb && asds_mode_active_)
+                        ? smoothstep((q_pa - 5'800.0) / 2'200.0)
+                        : 0.0;
+                const double min_m_base = std::max(
+                    vehicle.booster_dry_mass_kg() - 1'000.0,
+                    mass - 0.01 * vehicle.launch_mass_kg()
+                );
+                const double min_m_hiq = std::max(vehicle.booster_dry_mass_kg(), mass - 350.0);
+                const double min_m = min_m_base + w_v91_eb_hiq * (min_m_hiq - min_m_base);
                 const bool v90_abort_g =
                     v91_eb && m_mode == abi::MissionModeId::DownrangeSplashdownAbort;
                 const double entry_g_cap_eff =
                     v90_abort_g
                         ? 4.30
-                        : (v91_eb ? std::min(s.entry_max_load_g, 4.60)
+                        : (v91_eb ? std::min(s.entry_max_load_g, 4.45 + 0.15 * w_v91_eb_hiq)
                                   : (vehicle.rcs_proportional_mode
                                          ? std::min(s.entry_max_load_g, 4.45)
                                          : s.entry_max_load_g));
+                const double aero_margin_eb = 1.15 - 0.07 * w_v91_eb_hiq;
                 const double max_t =
-                    std::max(0.0, (entry_g_cap_eff * kG0 * min_m - (v91_eb ? 1.08 : 1.15) * aero_mag) / 1.03);
+                    std::max(0.0, (entry_g_cap_eff * kG0 * min_m - aero_margin_eb * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
                 if (v91_eb ? (q_pa > 20'000.0 && raw_thr < 0.85 * lo3)
@@ -4883,17 +4887,23 @@ private:
                 (v90_asc && (!asds_mode_active_)) ? (6.0 * smoothstep((w1_dr - 3.5) / 6.0)) : 0.0;
             // v9.1 first-principles gravity-turn TWR_0 compensation: when online IMU thrust_scale
             // observer measures low thrust (< 0.985) during liftoff (t=0..12 s), reduce initial
-            // East-RTLS pitchover kick so the gravity turn naturally lofts to MECO q < 400 Pa
-            // with zero high-Q AoA penalty (0.000 deg on all nominal flights!).
-            const double v91_ts_loft_deg =
+            // East-RTLS pitchover kick (and suppress surface-tailwind over-pitch under opposing
+            // aloft headwind) so the gravity turn naturally lofts to MECO q < 500 Pa with zero
+            // high-Q AoA penalty (0.000 deg on all nominal flights!).
+            const double v91_ts_def =
                 (v90_asc && (!asds_mode_active_))
-                    ? std::min(2.6, 45.0 * std::max(0.0, 0.985 - est.thrust_scale_est))
+                    ? std::max(0.0, 0.985 - est.thrust_scale_est)
                     : 0.0;
-            const double east_kick_min = (v91_ts_loft_deg > 0.1) ? 2.0 : 3.5;
+            const double v91_ts_loft_deg = std::min(4.2, 95.0 * v91_ts_def);
+            const double v91_surf_tw_scale =
+                1.0 - smoothstep((v91_ts_def - 0.015) / 0.015) *
+                          smoothstep((-w10_dr - 2.0) / 8.0);
+            const double east_kick_min =
+                (v91_ts_def > 0.015) ? 0.6 : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5);
             kick_deg = clamp_val(
                 s.final_pitch_deg + (0.16 + 0.22 * w_tw_asds) * (0.65 * w1_dr + 0.35 * w4_dr) +
-                    rtls_tw_lead_deg + v90_rtls_surf_tw_deg - v90_asds_hw_loft_deg -
-                    v91_ts_loft_deg,
+                    rtls_tw_lead_deg + v91_surf_tw_scale * v90_rtls_surf_tw_deg -
+                    v90_asds_hw_loft_deg - v91_ts_loft_deg,
                 east_kick_min,
                 9.5 + 2.5 * w_tw_asds + rtls_tw_cap_add + v90_rtls_surf_cap_add
             );
