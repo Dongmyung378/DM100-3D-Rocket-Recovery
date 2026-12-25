@@ -7937,36 +7937,7 @@ private:
                                 tau_vb_lead * a_t_sm * (tilt_x - vb_wind_trim_xy_[0] * wt_lead_taper),
                                 tau_vb_lead * a_t_sm * (tilt_y - vb_wind_trim_xy_[1] * wt_lead_taper),
                             };
-                            if (v90_vb_rtls) {
-                                // v9.0 Structural Fix 5A (telemetry-proven): match VB lead horizon
-                                // to v9.0 RCS+TVC bandwidth (~0.95-1.20s, bounded jerk lead) and
-                                // prevent sign-flip anti-braking on high-speed VB handoffs.
-                                const double tau_v90_r =
-                                    (0.95 + 0.25 * smoothstep((h_vref - 3.0) / 3.0)) *
-                                    (0.35 + 0.65 * smoothstep((h_vref - 0.50) / 1.35)) *
-                                    (1.0 - 0.25 * r_in_tap);
-                                const double j_lead_v90_r =
-                                    0.28 * tau_v90_r * tau_v90_r * a_t_sm *
-                                    smoothstep((h_vref - 0.55) / 1.25);
-                                const Vec2 dv_v90{
-                                    tau_v90_r * a_pred_xy[0] +
-                                        clamp_val(j_lead_v90_r * rate_tx, -0.75, 0.75),
-                                    tau_v90_r * a_pred_xy[1] +
-                                        clamp_val(j_lead_v90_r * rate_ty, -0.75, 0.75),
-                                };
-                                for (std::size_t ax_l = 0; ax_l < 2; ++ax_l) {
-                                    const double vr = v_err_v5[ax_l];
-                                    double vn = vr + dv_v90[ax_l];
-                                    if (vr * vn < 0.0 && std::abs(vr) > 0.35) {
-                                        const double max_rev =
-                                            0.35 *
-                                            (1.0 - smoothstep((std::abs(vr) - 0.75) / 0.85));
-                                        vn = (vn > 0.0) ? std::min(vn, max_rev)
-                                                        : std::max(vn, -max_rev);
-                                    }
-                                    v_err_v5[ax_l] = vn;
-                                }
-                            } else if (w_hw_ctrl_vb > 1e-6) {
+                            if (w_hw_ctrl_vb > 1e-6) {
                                 const double tau_hw_lead =
                                     asds_lead_base *
                                     (0.35 + 0.65 * smoothstep((h_vref - 0.50) / 1.35)) *
@@ -10027,12 +9998,24 @@ private:
                                : ((el_lb < 0.35) && (q_lb_ig > 8'000.0)));
             }
         }
+        double w_v90_trk_err = 0.0;
         if (gnc_v2.use_v82_zerohover_glide && (!vertical_body)) {
             const double rho_lb_q = forecast_atmo->at(est.pos_enu_m[2])[2];
             const double v2_lb_q = est.vel_enu_m_s[0] * est.vel_enu_m_s[0] +
                                    est.vel_enu_m_s[1] * est.vel_enu_m_s[1] +
                                    est.vel_enu_m_s[2] * est.vel_enu_m_s[2];
             const double q_lb_now = 0.5 * rho_lb_q * v2_lb_q;
+            if (v90_vb_acc_mode && (!asds_mode_active_) && landing_single_engine && (!pre_ign) &&
+                el_lb > 1.0) {
+                const Mat3 r_des_tr = coords::quat_to_rotmat(q_des);
+                const double z_dot_tr =
+                    r_wb[2] * r_des_tr[2] + r_wb[5] * r_des_tr[5] + r_wb[8] * r_des_tr[8];
+                const double tl_err_mpc_deg = rad2deg(std::acos(clamp_val(z_dot_tr, -1.0, 1.0)));
+                w_v90_trk_err = smoothstep((tl_err_mpc_deg - 3.5) / 4.5) *
+                                smoothstep((el_lb - 1.0) / 0.6) *
+                                (1.0 - smoothstep((q_lb_now - 3'800.0) / 1'400.0));
+                land_acc_lim += 2.60 * w_v90_trk_err;
+            }
             const double w_td_acc_u =
                 (asds_mode_active_ && landing_single_engine && (q_lb_now < 400.0))
                     ? std::max(w_td_urg, w_mpc_ov_guard)
@@ -10065,7 +10048,8 @@ private:
                     asds_mode_active_
                         ? (2.25 - 0.85 * smoothstep((q_lb_now - 2'000.0) / 2'000.0) -
                            0.55 * smoothstep((q_lb_now - 5'500.0) / 2'000.0))
-                        : (2.45 - 0.95 * smoothstep((q_lb_now - 2'200.0) / 2'200.0));
+                        : (2.45 - 0.95 * smoothstep((q_lb_now - 2'200.0) / 2'200.0) +
+                           1.80 * w_v90_trk_err);
                 land_acc_lim = std::min(land_acc_lim, q_mid_cap);
             }
             if (has_se_started_ && q_lb_now > 2'000.0) {
@@ -10231,8 +10215,12 @@ private:
         }
         if (v90_vb_acc_mode && (!asds_mode_active_) && landing_single_engine) {
             if (!vertical_body) {
-                opts.v90_term_kp_w =
-                    std::max({opts.v90_term_kp_w, w_mpc_ov_guard, w_v90_unwind_acc});
+                opts.v90_term_kp_w = std::max({
+                    opts.v90_term_kp_w,
+                    w_mpc_ov_guard,
+                    w_v90_unwind_acc,
+                    0.85 * w_v90_trk_err,
+                });
             } else if (h_vref > 2.5) {
                 const double tl_err_kp_r =
                     rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
