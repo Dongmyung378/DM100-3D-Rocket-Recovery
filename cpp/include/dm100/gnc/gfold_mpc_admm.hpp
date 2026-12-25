@@ -928,18 +928,18 @@ private:
                 : 0.0;
         const double w_v91_asds_near_taper =
             (cfg.use_v82_mode && req.v90_mode && req.moving_deck)
-                ? ((1.0 - smoothstep((r_xy_0 - 6.0) / 4.0)) *
-                   (1.0 - smoothstep((v_xy_0 - 2.4) / 1.4)) *
-                   (1.0 - smoothstep((alt_rel - 14.0) / 14.0)))
+                ? ((1.0 - smoothstep((r_xy_0 - 6.5) / 4.5)) *
+                   (1.0 - smoothstep((v_xy_0 - 3.2) / 1.8)) *
+                   (1.0 - smoothstep((alt_rel - 18.0) / 16.0)))
                 : 0.0;
         const double th_kv_v82 =
             cfg.use_v82_mode
                 ? (req.moving_deck
                        ? (final_tilt_eff +
-                          (1.0 - 0.50 * w_v91_asds_near_taper) *
+                          (1.0 - 0.38 * w_v91_asds_near_taper) *
                               (3.4 * u_asds_trk + 3.6 * u_asds_trk_hi) +
                           4.5 * u_v_emg_asds + 2.8 * u_v_fast_asds +
-                          (1.0 - 0.45 * w_v91_asds_near_taper) * wind_cone_pad_deg)
+                          (1.0 - 0.35 * w_v91_asds_near_taper) * wind_cone_pad_deg)
                        : (use_v90_wind_cone_f
                               ? (final_tilt_eff +
                                  (3.8 + 3.0 * smoothstep((alt_rel - 16.0) / 14.0)) * u_rtls_trk +

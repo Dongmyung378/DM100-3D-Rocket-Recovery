@@ -1929,27 +1929,29 @@ public:
                 const double p_pa = forecast_atmo->at(est.pos_enu_m[2])[1];
                 const double full_t = engine_thrust_n(1.0, p_pa);
                 const double aero_mag = norm3(ba_now.f_world_n);
-                const double min_m = std::max(
-                    vehicle.booster_dry_mass_kg() - 1'000.0,
-                    mass - 0.01 * vehicle.launch_mass_kg()
-                );
-                const bool v90_abort_g =
-                    vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                    m_mode == abi::MissionModeId::DownrangeSplashdownAbort;
                 const bool v91_eb =
                     vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
+                const double min_m =
+                    v91_eb
+                        ? std::max(vehicle.booster_dry_mass_kg(), mass - 350.0)
+                        : std::max(
+                              vehicle.booster_dry_mass_kg() - 1'000.0,
+                              mass - 0.01 * vehicle.launch_mass_kg()
+                          );
+                const bool v90_abort_g =
+                    v91_eb && m_mode == abi::MissionModeId::DownrangeSplashdownAbort;
                 const double entry_g_cap_eff =
                     v90_abort_g
                         ? 4.30
-                        : (v91_eb ? std::min(s.entry_max_load_g, 4.70)
+                        : (v91_eb ? std::min(s.entry_max_load_g, 4.60)
                                   : (vehicle.rcs_proportional_mode
                                          ? std::min(s.entry_max_load_g, 4.45)
                                          : s.entry_max_load_g));
                 const double max_t =
-                    std::max(0.0, (entry_g_cap_eff * kG0 * min_m - 1.15 * aero_mag) / 1.03);
+                    std::max(0.0, (entry_g_cap_eff * kG0 * min_m - (v91_eb ? 1.08 : 1.15) * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
-                if (v91_eb ? (q_pa > 17'000.0 && raw_thr < 0.88 * lo3)
+                if (v91_eb ? (q_pa > 20'000.0 && raw_thr < 0.85 * lo3)
                            : (q_pa > 12'000.0 && raw_thr < lo3)) {
                     entry_single_engine = true;
                 }
@@ -5053,14 +5055,18 @@ private:
                             smoothstep((rad2deg(flow_inert_x - px_max_p) - 2.0) / 6.0) *
                             smoothstep((frac - 0.30) / 0.20);
                         target_gt_deg -= 22.0 * std::max(h_lag_w, flat_p_w);
-                        // Closed-loop polar steep-ascent recovery (surface tailwind -> S2 deorbit).
+                        // Closed-loop polar steep-ascent recovery (surface tailwind -> S2 deorbit)
+                        // plus v9.1 high-altitude separation-ceiling guard (prevents z > 78 km overshoot).
                         const double p_steep_def =
                             rad2deg(deg2rad(target_gt_deg) * frac - flow_inert_x);
                         const double p_steep_w =
                             smoothstep((p_steep_def - 3.0) / 8.0) *
                             smoothstep((frac - 0.32) / 0.15) *
                             smoothstep((18'000.0 - q_pa) / 8'000.0);
-                        target_gt_deg += 18.0 * p_steep_w;
+                        const double p_hi_z_w =
+                            smoothstep((est.pos_enu_m[2] - 48'000.0) / 10'000.0) *
+                            smoothstep((est.vel_enu_m_s[2] - 480.0) / 240.0);
+                        target_gt_deg += 18.0 * p_steep_w + 22.0 * p_hi_z_w;
                     } else if (!is_polar_gt) {
                         // Closed-loop post-Max-Q steep-ascent guard (recovers East RTLS flights
                         // steepened by surface tailwind so S2 always receives full orbital energy).
@@ -5072,21 +5078,21 @@ private:
                             smoothstep((18'000.0 - q_pa) / 8'000.0);
                         target_gt_deg += 16.0 * v90_steep_w;
                         // v9.1 East-RTLS closed-loop altitude-lag & over-flat guard (mirrors Polar
-                        // RTLS & ASDS guards: prevents S5 thr=0.95 / high-drag flights from
-                        // flattening into q=1,800-3,000 Pa at MECO; zero activation on nominal RTLS).
-                        const double h_ref_e = 52'000.0 * frac * frac;
+                        // RTLS & ASDS guards: ceiling 18->38 deg matches nominal 38.5 deg target so
+                        // zero activation on nominal RTLS while lifting S5 thr=0.95 to q < 400 Pa).
+                        const double h_ref_e = 56'000.0 * frac * frac;
                         const double h_lag_e =
-                            smoothstep((h_ref_e - est.pos_enu_m[2] - 1'800.0) / 4'500.0) *
-                            smoothstep((frac - 0.30) / 0.20);
+                            smoothstep((h_ref_e - est.pos_enu_m[2] - 1'600.0) / 4'500.0) *
+                            smoothstep((frac - 0.28) / 0.18);
                         const double px_max_e =
-                            deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                            deg2rad(18.0 + 20.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 34'000.0));
                         const double exc_flat_e = rad2deg(flow_inert_x - px_max_e);
                         const double flat_e_w =
-                            smoothstep((exc_flat_e - 1.5) / 4.5) *
-                            smoothstep((frac - 0.22) / 0.15);
+                            smoothstep((exc_flat_e - 1.2) / 4.0) *
+                            smoothstep((frac - 0.20) / 0.15);
                         const double v91_rtls_flat_w = std::max(h_lag_e, flat_e_w);
                         if (v91_rtls_flat_w > 1e-6) {
-                            target_gt_deg -= 24.0 * v91_rtls_flat_w;
+                            target_gt_deg -= 30.0 * v91_rtls_flat_w;
                             v90_asds_flat_w = std::max(v90_asds_flat_w, v91_rtls_flat_w);
                         }
                     }
@@ -5094,9 +5100,9 @@ private:
                 double target_gt = deg2rad(target_gt_deg) * frac;
                 if (v90_asc && (!asds_mode_active_) && (!is_polar_gt) && v90_asds_flat_w > 1e-6) {
                     const double px_max_e2 =
-                        deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                        deg2rad(18.0 + 20.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 34'000.0));
                     if (flow_inert_x > px_max_e2) {
-                        const double pull_e = px_max_e2 - 0.55 * (flow_inert_x - px_max_e2);
+                        const double pull_e = px_max_e2 - 0.70 * (flow_inert_x - px_max_e2);
                         target_gt = std::min(target_gt, pull_e);
                     }
                 }
@@ -5290,17 +5296,17 @@ private:
             if (v90_asc && (!asds_mode_active_) && (!is_polar_gt) &&
                 est.pos_enu_m[2] > 5'500.0 && est.pos_enu_m[2] <= gt_alt_start + 500.0) {
                 const double px_max_lo =
-                    deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                    deg2rad(18.0 + 20.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 34'000.0));
                 const double exc_lo = rad2deg(flow_inert_x - px_max_lo);
-                if (exc_lo > 1.5) {
+                if (exc_lo > 1.2) {
                     const double w_lo_flat =
-                        smoothstep((exc_lo - 1.5) / 4.0) *
+                        smoothstep((exc_lo - 1.2) / 3.8) *
                         (1.0 - smoothstep((est.pos_enu_m[2] - gt_alt_start) / 500.0));
                     const double lim_lo =
-                        deg2rad(3.0 + 6.0 * smoothstep((22'000.0 - q_pa) / 10'000.0));
-                    const double pull_lo = px_max_lo - 0.55 * (flow_inert_x - px_max_lo);
+                        deg2rad(3.2 + 6.8 * smoothstep((22'000.0 - q_pa) / 10'000.0));
+                    const double pull_lo = px_max_lo - 0.65 * (flow_inert_x - px_max_lo);
                     const double px_lo_tgt =
-                        flow_inert_x + clamp_val(2.2 * (pull_lo - flow_inert_x), -lim_lo, lim_lo);
+                        flow_inert_x + clamp_val(2.4 * (pull_lo - flow_inert_x), -lim_lo, lim_lo);
                     pitch_x = (1.0 - w_lo_flat) * pitch_x + w_lo_flat * px_lo_tgt;
                 }
             }

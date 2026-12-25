@@ -588,7 +588,7 @@ public:
                         }
                         const bool v91_hiq_fin =
                             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                            (q_pa > 10'000.0);
+                            (q_pa > 7'500.0);
                         const double v90_slew_cap = deg2rad(v91_hiq_fin ? 1.85 : 1.10);
                         const double v90_roll_acc_thr = v91_hiq_fin ? 2.4 : 3.6;
                         const bool v90_hiq_fast_jam =
