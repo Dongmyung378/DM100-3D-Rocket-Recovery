@@ -306,6 +306,9 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_v65_autonomy_fdir = nb::cast<bool>(gv2_obj.attr("use_v65_autonomy_fdir"));
     g.use_v70_ground_vortex_ff = nb::cast<bool>(gv2_obj.attr("use_v70_ground_vortex_ff"));
     g.use_v82_zerohover_glide = nb::cast<bool>(gv2_obj.attr("use_v82_zerohover_glide"));
+    g.use_v100_sota_gnc = nb::cast<bool>(gv2_obj.attr("use_v100_sota_gnc"));
+    g.use_v100_mr_gear = nb::cast<bool>(gv2_obj.attr("use_v100_mr_gear"));
+    g.use_v100_200hz_sprt_fdir = nb::cast<bool>(gv2_obj.attr("use_v100_200hz_sprt_fdir"));
     return g;
 }
 

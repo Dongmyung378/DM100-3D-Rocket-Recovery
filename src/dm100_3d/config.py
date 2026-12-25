@@ -645,6 +645,62 @@ class DM100VehicleConfig:
         )
 
     @classmethod
+    def dm100_r_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v10.0 SOTA RTLS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
+
+        Inherits v9.1 Raptor 3 baseline with verified +30.0 kg S1 hardware reinvestment
+        honestly deducted from S1 main propellant (zero magic dry-mass savings):
+          - `+25.0 kg` Skyhook-Rotational Semi-Active MR landing gear valves/sensors
+            (`gear_mass_kg: 1,100 -> 1,125 kg`)
+          - `+5.0 kg` Dedicated 200 Hz fin-resolver & triple-redundant FOG-IMU bus
+            (`airframe_mass_kg: 3,850 -> 3,855 kg`)
+          - `S1_dry = 6,980.0 kg` (`IMF1 = 9.52%`) + `RCS 110.0 kg` + `S1_prop 66,260.0 kg`
+            + `S2 26,650.0 kg` (`1,700 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
+        """
+        base = cls.dm100_r_v90(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v100",
+            geometry=replace(
+                base.geometry,
+                airframe_mass_kg=3_855.0,
+                gear_mass_kg=1_125.0,
+            ),
+            propellant=replace(
+                base.propellant,
+                main_propellant_kg=66_260.0,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_asds_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v10.0 SOTA Ocean ASDS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
+
+        - `S1_dry = 6,980.0 kg` (`IMF1 = 9.57%`) + `RCS 110.0 kg` + `S1_prop 65,860.0 kg`
+          + `S2 27,050.0 kg` (`2,100 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
+        - ASDS MECO gate `8,350 kg` (`-150 kg` vs v9.1 -> `+14.5 m/s` MECO dV, net `+25.7 kg`
+          worst-case S2 deorbit reserve after 3.60 g cap & FTS LQR while keeping S1 min >= 1,479 kg).
+        """
+        base = cls.dm100_r_asds_v90(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v100",
+            geometry=replace(
+                base.geometry,
+                airframe_mass_kg=3_855.0,
+                gear_mass_kg=1_125.0,
+            ),
+            propellant=replace(
+                base.propellant,
+                main_propellant_kg=65_860.0,
+            ),
+            ascent_gate=replace(
+                base.ascent_gate,
+                separation_min_main_propellant_kg=8_350.0,
+            ),
+        )
+
+    @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
         """DM100-R Block 5 / v9.1 Ocean ASDS (`2,100 kg @ 700 km` East, exact `100,000.0 kg` GLOW).
 
@@ -742,6 +798,62 @@ class DM100VehicleConfig:
                 high_q_alpha_min_q_pa=20_000.0,
                 max_recovery_angular_acceleration_deg_s2=15.0,
                 max_v82_touchdown_vz_m_s=1.50,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v10.0 SOTA RTLS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
+
+        Inherits v9.1 Raptor 3 baseline with verified +30.0 kg S1 hardware reinvestment
+        honestly deducted from S1 main propellant (zero magic dry-mass savings):
+          - `+25.0 kg` Skyhook-Rotational Semi-Active MR landing gear valves/sensors
+            (`gear_mass_kg: 1,100 -> 1,125 kg`)
+          - `+5.0 kg` Dedicated 200 Hz fin-resolver & triple-redundant FOG-IMU bus
+            (`airframe_mass_kg: 3,850 -> 3,855 kg`)
+          - `S1_dry = 6,980.0 kg` (`IMF1 = 9.52%`) + `RCS 110.0 kg` + `S1_prop 66,260.0 kg`
+            + `S2 26,650.0 kg` (`1,700 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
+        """
+        base = cls.dm100_r_v90(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-v100",
+            geometry=replace(
+                base.geometry,
+                airframe_mass_kg=3_855.0,
+                gear_mass_kg=1_125.0,
+            ),
+            propellant=replace(
+                base.propellant,
+                main_propellant_kg=66_260.0,
+            ),
+        )
+
+    @classmethod
+    def dm100_r_asds_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
+        """DM100-R v10.0 SOTA Ocean ASDS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
+
+        - `S1_dry = 6,980.0 kg` (`IMF1 = 9.57%`) + `RCS 110.0 kg` + `S1_prop 65,860.0 kg`
+          + `S2 27,050.0 kg` (`2,100 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
+        - ASDS MECO gate `8,350 kg` (`-150 kg` vs v9.1 -> `+14.5 m/s` MECO dV, net `+25.7 kg`
+          worst-case S2 deorbit reserve after 3.60 g cap & FTS LQR while keeping S1 min >= 1,479 kg).
+        """
+        base = cls.dm100_r_asds_v90(**upper_overrides)
+        return replace(
+            base,
+            vehicle_name="DM100-R-ASDS-v100",
+            geometry=replace(
+                base.geometry,
+                airframe_mass_kg=3_855.0,
+                gear_mass_kg=1_125.0,
+            ),
+            propellant=replace(
+                base.propellant,
+                main_propellant_kg=65_860.0,
+            ),
+            ascent_gate=replace(
+                base.ascent_gate,
+                separation_min_main_propellant_kg=8_350.0,
             ),
         )
 
@@ -1284,6 +1396,22 @@ class PhysicsV2Config:
         """v8.2 Full-Multiphysics Wet ASDS stack (exact v7.0 full ocean/barge physics)."""
         return cls.dm100r_asds_wet_v70(sea_state=sea_state, wave_seed=wave_seed, **overrides)
 
+    @classmethod
+    def dm100r_v100(cls, **overrides: object) -> PhysicsV2Config:
+        """v10.0 SOTA Full-Multiphysics RTLS stack (strictly isolated from v8.2/v9.1)."""
+        return cls.dm100r_v82(**overrides)
+
+    @classmethod
+    def dm100r_asds_wet_v100(
+        cls,
+        *,
+        sea_state: int = 3,
+        wave_seed: int = 31001,
+        **overrides: object,
+    ) -> PhysicsV2Config:
+        """v10.0 SOTA Full-Multiphysics Wet ASDS stack (strictly isolated from v8.2/v9.1)."""
+        return cls.dm100r_asds_wet_v82(sea_state=sea_state, wave_seed=wave_seed, **overrides)
+
 
 @dataclass(frozen=True, slots=True)
 class GncV2Config:
@@ -1346,6 +1474,10 @@ class GncV2Config:
     use_v70_ground_vortex_ff: bool = False
     # v8.2.0 True Zero-Hover Monotonic Hoverslam, 3-Axis Schur ADMM & 12-15 deg Lifting Glide
     use_v82_zerohover_glide: bool = False
+    # v10.0 SOTA opt-in stack (all False by default for 100% bit-identical v8.2/v9.0/v9.1 isolation)
+    use_v100_sota_gnc: bool = False
+    use_v100_mr_gear: bool = False
+    use_v100_200hz_sprt_fdir: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -1376,6 +1508,9 @@ class GncV2Config:
                 self.use_v65_autonomy_fdir,
                 self.use_v70_ground_vortex_ff,
                 self.use_v82_zerohover_glide,
+                self.use_v100_sota_gnc,
+                self.use_v100_mr_gear,
+                self.use_v100_200hz_sprt_fdir,
             )
         )
 
@@ -1642,6 +1777,34 @@ class GncV2Config:
         params: dict[str, object] = {"use_v82_zerohover_glide": True}
         params.update(overrides)
         return cls.dm100r_asds_wet_v70(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+            **params,
+        )
+
+    @classmethod
+    def dm100r_v100(cls, **overrides: object) -> GncV2Config:
+        """v10.0 SOTA RTLS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
+        params: dict[str, object] = {"use_v100_sota_gnc": True}
+        params.update(overrides)
+        return cls.dm100r_v82(**params)
+
+    @classmethod
+    def dm100r_asds_wet_v100(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v10.0 SOTA Wet-ASDS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
+        params: dict[str, object] = {"use_v100_sota_gnc": True}
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v82(
             anchor_xy_m=anchor_xy_m,
             auto_select=auto_select,
             deck_mean_z_m=deck_mean_z_m,

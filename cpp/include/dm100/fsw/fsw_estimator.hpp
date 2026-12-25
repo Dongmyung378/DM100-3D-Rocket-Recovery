@@ -205,6 +205,16 @@ public:
     Vec2 acc_gust_df_slow_{0.0, 0.0};
     Vec2 acc_gust_tau_nm_{0.0, 0.0};
 
+    // v10.0 SOTA Phase 1 (Loop 24): Zero-heap causal Ascent RLS (2-state thrust/mass + 16-knot wind)
+    bool v100_ts_rls_init_{false};
+    double v100_ts_hat_{1.0};
+    double v100_dm_hat_kg_{0.0};
+    std::array<double, 4> v100_ts_p_{0.05 * 0.05, 0.0, 0.0, 350.0 * 350.0};
+    bool v100_wind_rls_init_{false};
+    bool v100_wind_has_obs_{false};
+    std::array<Vec2, 16> v100_wind_knots_{};
+    std::array<double, 256> v100_wind_p_{};
+
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
     }
@@ -2007,6 +2017,152 @@ private:
                             );
                         }
                     }
+                    // v10.0 SOTA Phase 1 (Loop 24): Causal 2-state Thrust/Mass RLS & 16-knot Ascent Wind RLS
+                    if (gnc_v2.use_v100_sota_gnc && (!pkt.packet_dropped) && (!pkt.on_pad)) {
+                        if (!v100_ts_rls_init_) {
+                            v100_ts_hat_ = 1.0;
+                            v100_dm_hat_kg_ = 0.0;
+                            v100_ts_p_ = {0.05 * 0.05, 0.0, 0.0, 350.0 * 350.0};
+                            v100_ts_rls_init_ = true;
+                        }
+                        if (!v100_wind_rls_init_) {
+                            for (std::size_t i = 0; i < 16; ++i) {
+                                v100_wind_knots_[i] = {0.0, 0.0};
+                                for (std::size_t j = 0; j < 16; ++j) {
+                                    const double dz_ij =
+                                        std::abs(static_cast<double>(i) - static_cast<double>(j)) *
+                                        1'500.0;
+                                    v100_wind_p_[i * 16 + j] =
+                                        (8.0 * 8.0) * std::exp(-dz_ij / 3'000.0);
+                                }
+                            }
+                            v100_wind_has_obs_ = false;
+                            v100_wind_rls_init_ = true;
+                        }
+                        // A. 2-state [thrust_scale, dry_mass_bias_kg] RLS in low-drag powered flight
+                        const bool ts_rls_window =
+                            (pkt.upper_attached && pkt.engine_throttle > 0.35 && q_e < 12'000.0 &&
+                             (p[2] > 18'000.0 || p[2] < 4'000.0)) ||
+                            ((!pkt.upper_attached) && pkt.engine_throttle > 0.25 && q_e < 2'000.0);
+                        if (ts_rls_window) {
+                            const double m_nom_r =
+                                vehicle.booster_dry_mass_kg() + std::max(m_kf_kg_, 0.0) +
+                                std::max(pkt.rcs_propellant_kg, 0.0) +
+                                (pkt.upper_attached ? vehicle.upper_total_mass_kg : 0.0);
+                            const double n_frac_r =
+                                (pkt.active_engines > 0 && vehicle.total_engines > 0)
+                                    ? (static_cast<double>(pkt.active_engines) /
+                                       static_cast<double>(vehicle.total_engines))
+                                    : pkt.engine_throttle;
+                            const double t_nom_r =
+                                pkt.engine_throttle * vehicle.sea_level_thrust_n +
+                                n_frac_r * vehicle.nozzle_exit_area_m2 * (101'325.0 - p_e);
+                            const double fz_m = a_meas[2] - b_a[2];
+                            if (t_nom_r > 100'000.0 && fz_m > 6.0 && m_nom_r > 5'000.0) {
+                                const double s_ax_r = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                                const double cd_r = pkt.upper_attached ? vehicle.axial_cd_ascent
+                                                                       : vehicle.axial_cd_descent;
+                                const double d_nom_r =
+                                    q_e * cd_r * s_ax_r * (pkt.upper_attached ? 1.0 : -1.0);
+                                const double h0 = t_nom_r;
+                                const double h1 = -fz_m;
+                                const double y_r = m_nom_r * fz_m + d_nom_r;
+                                const double r_m =
+                                    (m_nom_r * 0.14) * (m_nom_r * 0.14) +
+                                    (0.14 * d_nom_r) * (0.14 * d_nom_r) + 1e4;
+                                const double ph0 = v100_ts_p_[0] * h0 + v100_ts_p_[1] * h1;
+                                const double ph1 = v100_ts_p_[2] * h0 + v100_ts_p_[3] * h1;
+                                const double s_inv = 1.0 / std::max(h0 * ph0 + h1 * ph1 + r_m, 1e-6);
+                                const double k0 = ph0 * s_inv;
+                                const double k1 = ph1 * s_inv;
+                                const double innov = y_r - (h0 * v100_ts_hat_ + h1 * v100_dm_hat_kg_);
+                                if (std::abs(innov) < 4.5 * std::sqrt(std::max(1.0 / s_inv, 1.0))) {
+                                    v100_ts_hat_ = clamp_val(v100_ts_hat_ + k0 * innov, 0.92, 1.08);
+                                    v100_dm_hat_kg_ =
+                                        clamp_val(v100_dm_hat_kg_ + k1 * innov, -450.0, 450.0);
+                                    const double p00 = v100_ts_p_[0] - k0 * ph0;
+                                    const double p01 = v100_ts_p_[1] - k0 * ph1;
+                                    const double p10 = v100_ts_p_[2] - k1 * ph0;
+                                    const double p11 = v100_ts_p_[3] - k1 * ph1;
+                                    v100_ts_p_[0] = std::max(1e-7, p00);
+                                    v100_ts_p_[1] = 0.5 * (p01 + p10);
+                                    v100_ts_p_[2] = v100_ts_p_[1];
+                                    v100_ts_p_[3] = std::max(25.0, p11);
+                                }
+                            }
+                        }
+                        // B. 16-knot Ascent Wind Profile RLS (b_z-orthogonal projection: 100% thrust-error immune!)
+                        if (pkt.upper_attached && q_e >= 2'500.0 && p[2] >= 400.0 &&
+                            p[2] <= 23'200.0 && spd_e >= 60.0 &&
+                            vehicle.ascent_slender_lift_slope > 0.1) {
+                            const Mat3 r_wb_w = coords::quat_to_rotmat(q);
+                            const Vec3 bz{r_wb_w[2], r_wb_w[5], r_wb_w[8]};
+                            const Vec3 a_res{
+                                sw.a_w[0] - a_w_nom[0],
+                                sw.a_w[1] - a_w_nom[1],
+                                sw.a_w[2] - a_w_nom[2],
+                            };
+                            const double a_par = v3_dot(a_res, bz);
+                            const Vec2 a_perp_xy{a_res[0] - a_par * bz[0], a_res[1] - a_par * bz[1]};
+                            const double m_asc_w = std::max(nominal_mass(pkt), 10'000.0);
+                            const double s_ref_w = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                            const double k_w_asc =
+                                (q_e * s_ref_w * vehicle.ascent_slender_lift_slope) /
+                                std::max(m_asc_w * spd_e, 1.0);
+                            // Effective horizontal observability factor (1 - bz_xy^2) >= 0.35
+                            const double hor_obs =
+                                std::max(0.35, 1.0 - (bz[0] * bz[0] + bz[1] * bz[1]));
+                            const double k_eff = k_w_asc * hor_obs;
+                            if (k_eff > 0.005) {
+                                const double u_z = clamp_val(p[2] / 1'500.0, 0.0, 14.9999);
+                                const auto i0 = static_cast<std::size_t>(u_z);
+                                const std::size_t i1 = i0 + 1u;
+                                const double f1 = u_z - static_cast<double>(i0);
+                                const double f0 = 1.0 - f1;
+                                const double h_i0 = k_eff * f0;
+                                const double h_i1 = k_eff * f1;
+                                const double r_var =
+                                    0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
+                                double ph[16]{};
+                                for (std::size_t kr_i = 0; kr_i < 16; ++kr_i) {
+                                    ph[kr_i] = v100_wind_p_[kr_i * 16 + i0] * h_i0 +
+                                               v100_wind_p_[kr_i * 16 + i1] * h_i1;
+                                }
+                                const double s_w = h_i0 * ph[i0] + h_i1 * ph[i1] + r_var;
+                                if (s_w > 1e-9) {
+                                    const double inv_s = 1.0 / s_w;
+                                    const double pred_e =
+                                        h_i0 * v100_wind_knots_[i0][0] +
+                                        h_i1 * v100_wind_knots_[i1][0];
+                                    const double pred_n =
+                                        h_i0 * v100_wind_knots_[i0][1] +
+                                        h_i1 * v100_wind_knots_[i1][1];
+                                    const double inn_e =
+                                        clamp_val(a_perp_xy[0] - pred_e, -2.5, 2.5);
+                                    const double inn_n =
+                                        clamp_val(a_perp_xy[1] - pred_n, -2.5, 2.5);
+                                    for (std::size_t kr_i = 0; kr_i < 16; ++kr_i) {
+                                        const double kr = ph[kr_i] * inv_s;
+                                        v100_wind_knots_[kr_i][0] = clamp_val(
+                                            v100_wind_knots_[kr_i][0] + kr * inn_e, -22.0, 22.0
+                                        );
+                                        v100_wind_knots_[kr_i][1] = clamp_val(
+                                            v100_wind_knots_[kr_i][1] + kr * inn_n, -22.0, 22.0
+                                        );
+                                        for (std::size_t kc_i = kr_i; kc_i < 16; ++kc_i) {
+                                            const double p_new =
+                                                v100_wind_p_[kr_i * 16 + kc_i] - kr * ph[kc_i];
+                                            const double p_cl =
+                                                (kr_i == kc_i) ? std::max(0.25, p_new) : p_new;
+                                            v100_wind_p_[kr_i * 16 + kc_i] = p_cl;
+                                            v100_wind_p_[kc_i * 16 + kr_i] = p_cl;
+                                        }
+                                    }
+                                    v100_wind_has_obs_ = true;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2086,7 +2242,17 @@ private:
         out.gps_blackout = in_gps_blackout_;
         out.has_radar_foot_height = has_radar_foot_height_;
         out.radar_foot_height_m = radar_foot_height_m_;
-        out.thrust_scale_est = has_m_kf_ ? thrust_scale_kf_ : 1.0;
+        out.thrust_scale_est =
+            (gnc_v2.use_v100_sota_gnc && v100_ts_rls_init_)
+                ? v100_ts_hat_
+                : (has_m_kf_ ? thrust_scale_kf_ : 1.0);
+        if (gnc_v2.use_v100_sota_gnc) {
+            out.mass_bias_est_kg = v100_ts_rls_init_ ? v100_dm_hat_kg_ : 0.0;
+            out.has_ascent_wind_profile = v100_wind_has_obs_;
+            if (v100_wind_has_obs_) {
+                out.ascent_wind_knots_xy_m_s = v100_wind_knots_;
+            }
+        }
         return out;
     }
 

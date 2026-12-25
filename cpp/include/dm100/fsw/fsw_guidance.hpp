@@ -4757,7 +4757,9 @@ private:
             }
         } else if (fdir_eo_ascent) {
             sep_min_prop_target =
-                (vehicle.rcs_proportional_mode && asds_mode_active_) ? 8'500.0 : 9'500.0;
+                (vehicle.rcs_proportional_mode && asds_mode_active_)
+                    ? std::min(8'500.0, base_sep_min_prop)
+                    : 9'500.0;
             if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
                 (prop_est_kg <= base_sep_min_prop + shutdown_res && eo_vel_reached) ||
                 est.pos_enu_m[2] >=
@@ -5276,6 +5278,39 @@ private:
                               clamp_val(
                                   2.80 * (0.0 - flow_inert_y) + fts_trim, -y_trim_lim, y_trim_lim
                               );
+                    // v10.0 SOTA Phase 1 (Loop 6): Continuous q*alpha-bounded post-Max-Q FTS LQR
+                    // Starts smoothly at z >= 8.5 km with zero IIP deadband, damping cross-track
+                    // drift early while keeping q*alpha <= 100 kPa*deg & AoA <= 2.6 deg at q >= 19.2 kPa.
+                    if (gnc_v2.use_v100_sota_gnc && (!use_asds_fts) &&
+                        est.pos_enu_m[2] > 8'500.0 && q_pa < 26'000.0) {
+                        const double w_lqr_z = smoothstep((est.pos_enu_m[2] - 8'500.0) / 2'000.0);
+                        const double ts_lqr = clamp_val(est.thrust_scale_est, 0.94, 1.08);
+                        const double a_ax_lqr =
+                            std::max(14.0, (full_t * ts_lqr) / std::max(mass, 10'000.0));
+                        constexpr double kWnFts = 0.068;
+                        constexpr double kZetaFts = 0.90;
+                        const double a_cr_lqr = -(kWnFts * kWnFts) * p_cr -
+                                                (2.0 * kZetaFts * kWnFts) * v_in_cr -
+                                                0.00055 * iip_cr_now;
+                        const double psi_lqr =
+                            std::asin(clamp_val(a_cr_lqr / a_ax_lqr, -0.55, 0.55));
+                        const double q_kpa_lqr = std::max(q_pa * 1e-3, 1.0);
+                        const double hiq_cap_deg = std::min(2.60, 92.0 / q_kpa_lqr);
+                        const double loq_cap_deg = std::min(
+                            28.0,
+                            std::min(
+                                102.0 / q_kpa_lqr,
+                                2.60 + 25.4 * smoothstep((19'200.0 - q_pa) / 5'500.0)
+                            )
+                        );
+                        const double lim_lqr =
+                            deg2rad((q_pa >= 19'200.0) ? hiq_cap_deg : std::max(hiq_cap_deg, loq_cap_deg));
+                        const double py_lqr = flow_inert_y + clamp_val(psi_lqr, -lim_lqr, lim_lqr);
+                        pitch_y = (1.0 - w_lqr_z) * pitch_y + w_lqr_z * py_lqr;
+                        if (q_pa < 19'200.0) {
+                            y_trim_lim = std::max(y_trim_lim, lim_lqr);
+                        }
+                    }
                 } else {
                     pitch_y =
                         flow_inert_y + clamp_val(1.60 * (0.0 - flow_inert_y), -trim_lim, trim_lim);
@@ -5752,6 +5787,10 @@ private:
             const double q_alpha_frac =
                 vehicle.rcs_proportional_mode ? std::min(q_alpha_frac_raw, v90_qa_fts_ceil)
                                               : q_alpha_frac_raw;
+            if (gnc_v2.use_v100_sota_gnc && q_pa >= 18'500.0) {
+                // v10.0 SOTA Phase 1 (Loop 6): Strict high-Q AoA cap (protects M90 ascent_high_q_alpha)
+                ang_budget = std::min(ang_budget, 3.35);
+            }
             const double allow = deg2rad(
                 std::min(
                     ang_budget,
@@ -5874,8 +5913,11 @@ private:
             }
         } else {
             const double min_m = mass - 0.01 * vehicle.launch_mass_kg();
-            const double g_cap_asc = vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55;
-            double thrust = std::min(full_t, g_cap_asc * kG0 * min_m / 1.03);
+            const double ts_rls_cap = clamp_val(est.thrust_scale_est, 0.94, 1.08);
+            const double g_cap_asc =
+                gnc_v2.use_v100_sota_gnc ? 3.60 : (vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55);
+            const double g_div_asc = gnc_v2.use_v100_sota_gnc ? (ts_rls_cap * 1.01) : 1.03;
+            double thrust = std::min(full_t, g_cap_asc * kG0 * min_m / g_div_asc);
             const double w_q_gate =
                 gnc_v2.use_v65_smooth_gnc
                     ? smoothstep((q_pa - 0.40 * vehicle.safety_max_q_pa) /

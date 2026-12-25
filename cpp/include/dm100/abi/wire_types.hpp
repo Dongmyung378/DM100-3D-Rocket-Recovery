@@ -192,6 +192,25 @@ struct EstimatedState3DCpp {
     bool has_radar_foot_height{false};
     double radar_foot_height_m{0.0};
     double thrust_scale_est{1.0};
+    // v10.0 SOTA: Causal Ascent RLS outputs (zero-heap, fixed-size)
+    double mass_bias_est_kg{0.0};
+    bool has_ascent_wind_profile{false};
+    std::array<Vec2, 16> ascent_wind_knots_xy_m_s{};
+
+    /// Piecewise-linear evaluation of causal ascent-learned unforecast wind residual [m/s] (z in [0, 22.5 km]).
+    [[nodiscard]] Vec2 eval_ascent_wind_residual_xy(double alt_m) const noexcept {
+        if (!has_ascent_wind_profile) return {0.0, 0.0};
+        if (alt_m <= 0.0) return ascent_wind_knots_xy_m_s[0];
+        constexpr double kDz = 1'500.0;
+        constexpr double kMaxZ = 15.0 * kDz;
+        if (alt_m >= kMaxZ) return ascent_wind_knots_xy_m_s[15];
+        const double u = alt_m / kDz;
+        const auto idx = static_cast<std::size_t>(u);
+        const double f = u - static_cast<double>(idx);
+        const Vec2& w0 = ascent_wind_knots_xy_m_s[idx];
+        const Vec2& w1 = ascent_wind_knots_xy_m_s[idx + 1u];
+        return {w0[0] + f * (w1[0] - w0[0]), w0[1] + f * (w1[1] - w0[1])};
+    }
 };
 
 /// Unified causal Sensor FDIR health bitmask (`L10.3`).
@@ -618,6 +637,10 @@ struct GncV2ConfigCpp {
     bool use_v70_ground_vortex_ff{false};
     // v8.2.0 True Zero-Hover Monotonic Hoverslam, 3-Axis Schur ADMM & 12-15 deg Lifting Glide
     bool use_v82_zerohover_glide{false};
+    // v10.0 SOTA opt-in stack (all default false == 100% bit-identical v8.2 / v9.0 / v9.1 isolation)
+    bool use_v100_sota_gnc{false};
+    bool use_v100_mr_gear{false};
+    bool use_v100_200hz_sprt_fdir{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

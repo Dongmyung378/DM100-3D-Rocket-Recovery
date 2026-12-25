@@ -509,16 +509,23 @@ def _cert_suite_specs(*, include_catch: bool = True, vehicle_gen: str = "v82") -
     ]
     if not include_catch:
         specs = [sp for sp in specs if not _is_catch_job(sp)]
-    if vehicle_gen == "v90":
+    if vehicle_gen in ("v90", "v100"):
+        is_v100 = vehicle_gen == "v100"
         v_remap = {
-            "dm100_r_v82": "dm100_r_v90",
-            "dm100_r_asds_v82": "dm100_r_asds_v90",
+            "dm100_r_v82": "dm100_r_v100" if is_v100 else "dm100_r_v90",
+            "dm100_r_asds_v82": "dm100_r_asds_v100" if is_v100 else "dm100_r_asds_v90",
         }
+        p_remap = {
+            "dm100r_v82": "dm100r_v100",
+            "dm100r_asds_wet_v82": "dm100r_asds_wet_v100",
+        } if is_v100 else {}
         specs = [
             {
                 **sp,
                 "suite": V90_SUITE_REMAP.get(str(sp["suite"]), sp["suite"]),
                 "vehicle_preset": v_remap.get(str(sp["vehicle_preset"]), sp["vehicle_preset"]),
+                "physics_v2_preset": p_remap.get(str(sp["physics_v2_preset"]), sp["physics_v2_preset"]),
+                "gnc_v2_preset": p_remap.get(str(sp["gnc_v2_preset"]), sp["gnc_v2_preset"]),
             }
             for sp in specs
         ]
@@ -634,6 +641,68 @@ def build_probe_matrix() -> dict[int, list[dict[str, object]]]:
     }
 
 
+def build_v100_stress_matrix() -> dict[int, list[dict[str, object]]]:
+    """Return balanced 4-worker S5-RTLS (150) + S5-ASDS (151) + fault-mc-160 (160) matrix (461 flights)."""
+    s5_rtls_cases = ",".join(f"gocfrtls-s5-disp-{i:03d}" for i in range(1, 151))
+    s5_asds_cases = ",".join(
+        ["gocfasds-s4-jet-129"] + [f"gocfasds-s5-disp-{i:03d}" for i in range(1, 151)]
+    )
+    return {
+        0: [
+            {
+                "job_id": "v100_s5_rtls_150",
+                "domain": "1_S5_RTLS_150",
+                "suite": "go-cert-fault-rtls-750",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v100",
+                "physics_v2_preset": "dm100r_v100",
+                "gnc_v2_preset": "dm100r_v100",
+                "cases": s5_rtls_cases,
+                "expected_n": 150,
+            },
+        ],
+        1: [
+            {
+                "job_id": "v100_s5_asds_151",
+                "domain": "2_S5_ASDS_151",
+                "suite": "go-cert-fault-asds-750",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v100",
+                "physics_v2_preset": "dm100r_asds_wet_v100",
+                "gnc_v2_preset": "dm100r_asds_wet_v100",
+                "cases": s5_asds_cases,
+                "expected_n": 151,
+            },
+        ],
+        2: [
+            {
+                "job_id": "v100_fault_mc_s0",
+                "domain": "3_Fault_MC_160",
+                "suite": "fault-mc-160",
+                "shard": "0/2",
+                "vehicle_preset": "dm100_r_v100",
+                "physics_v2_preset": "dm100r_v100",
+                "gnc_v2_preset": "dm100r_v100",
+                "cases": "",
+                "expected_n": 80,
+            },
+        ],
+        3: [
+            {
+                "job_id": "v100_fault_mc_s1",
+                "domain": "3_Fault_MC_160",
+                "suite": "fault-mc-160",
+                "shard": "1/2",
+                "vehicle_preset": "dm100_r_v100",
+                "physics_v2_preset": "dm100r_v100",
+                "gnc_v2_preset": "dm100r_v100",
+                "cases": "",
+                "expected_n": 80,
+            },
+        ],
+    }
+
+
 def build_worker_script(
     *,
     slot: int,
@@ -733,9 +802,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--tier",
-        choices=("fast", "full-diag", "cert", "probe"),
+        choices=("fast", "full-diag", "cert", "probe", "v100-stress"),
         default="fast",
-        help="Benchmark tier: fast (345), full-diag (565), cert (10,620 manifest/waves), probe (168 fast v90 dev)",
+        help="Benchmark tier: fast (345), full-diag (565/520), cert (10,620/10,120), probe (168), v100-stress (461)",
     )
     parser.add_argument(
         "--cert-seed-offset",
@@ -765,9 +834,9 @@ def main() -> None:
     parser.add_argument("--backend", default="cpp_full")
     parser.add_argument(
         "--vehicle-gen",
-        choices=("v82", "v90"),
+        choices=("v82", "v90", "v100"),
         default="v82",
-        help="Vehicle generation preset remap: v82 (default) or v90 (DM100-R Block 3 exact 100t)",
+        help="Vehicle generation preset remap: v82 (default), v90 (Block 3 100t), or v100 (SOTA Rev 2 100t)",
     )
     parser.add_argument(
         "--strict-fsw-isolation",
@@ -782,7 +851,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    include_catch = args.vehicle_gen != "v90"
+    include_catch = args.vehicle_gen == "v82"
 
     if args.tier == "cert":
         waves = build_cert_waves(4, include_catch=include_catch, vehicle_gen=args.vehicle_gen)
@@ -799,13 +868,17 @@ def main() -> None:
             raise ValueError(f"Wave {k}/{m} out of range (expected M={len(waves)}, 1 <= k <= {len(waves)})")
         matrix = waves[k - 1]
         tier_label = f"GO-CERT wave {k}/{m}"
-        if args.vehicle_gen == "v90":
-            tier_label = f"{tier_label}-V90"
+        if args.vehicle_gen in ("v90", "v100"):
+            tier_label = f"{tier_label}-{args.vehicle_gen.upper()}"
         staging_dir = args.staging_dir or Path(f"artifacts/kaggle_go_cert_w{k:02d}_staging")
     elif args.tier == "probe":
         matrix = build_probe_matrix()
         tier_label = "GO-PROBE-V90"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_probe_staging")
+    elif args.tier == "v100-stress":
+        matrix = build_v100_stress_matrix()
+        tier_label = "GO-V100-STRESS"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_v100_stress_staging")
     elif args.tier == "full-diag":
         matrix = build_full_diag_matrix()
         tier_label = "GO-FULL-DIAG"
@@ -815,24 +888,31 @@ def main() -> None:
         tier_label = "GO-FAST"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
 
-    if args.vehicle_gen == "v90" and args.tier not in ("cert", "probe"):
+    if args.vehicle_gen in ("v90", "v100") and args.tier not in ("cert", "probe", "v100-stress"):
+        is_v100 = args.vehicle_gen == "v100"
         remap = {
-            "dm100_r_v82": "dm100_r_v90",
-            "dm100_r_asds_v82": "dm100_r_asds_v90",
+            "dm100_r_v82": "dm100_r_v100" if is_v100 else "dm100_r_v90",
+            "dm100_r_asds_v82": "dm100_r_asds_v100" if is_v100 else "dm100_r_asds_v90",
         }
+        p_remap = {
+            "dm100r_v82": "dm100r_v100",
+            "dm100r_asds_wet_v82": "dm100r_asds_wet_v100",
+        } if is_v100 else {}
         matrix = {
             slot: [
                 {
                     **j,
                     "suite": V90_SUITE_REMAP.get(str(j["suite"]), j["suite"]),
                     "vehicle_preset": remap.get(str(j["vehicle_preset"]), j["vehicle_preset"]),
+                    "physics_v2_preset": p_remap.get(str(j["physics_v2_preset"]), j["physics_v2_preset"]),
+                    "gnc_v2_preset": p_remap.get(str(j["gnc_v2_preset"]), j["gnc_v2_preset"]),
                 }
                 for j in jobs
                 if not _is_catch_job(j)
             ]
             for slot, jobs in matrix.items()
         }
-        tier_label = f"{tier_label}-V90"
+        tier_label = f"{tier_label}-{args.vehicle_gen.upper()}"
 
     repo_ref = args.repo_ref or _resolve_head_sha()
     username = _resolve_username(args.username) if not args.dry_run else (args.username or "dryrun")
