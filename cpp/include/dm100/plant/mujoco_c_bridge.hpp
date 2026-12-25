@@ -985,7 +985,7 @@ public:
                 } else if (!has_touchdown) {
                     leg_collet_latched[i] = false;
                     leg_lockout_blend[i] = 0.0;
-                    mr_damp_mult_4[i] = 1.0;
+                    mr_damp_mult_4[i] = 0.85;
                 }
                 const double b_i = leg_lockout_blend[i];
                 if (b_i > max_blend) max_blend = b_i;
@@ -1000,39 +1000,42 @@ public:
                         (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_mult_i, 1.0);
                 }
                 if (use_v100_mr_gear) {
-                    // v10.0 SOTA Phase 4 (Loop 25): Strictly passive Skyhook-Rotational
-                    // Semi-Active MR Landing Gear (c_i in [0.42, 5.0] * c_nom, 15 ms coil lag).
-                    // Kills rising-wave rebound & body rocking without kicking wet-deck feet.
-                    const double vz_body = d->qvel[booster_dof_adr + 2];
-                    const double om_bx = d->qvel[booster_dof_adr + 3];
-                    const double om_by = d->qvel[booster_dof_adr + 4];
-                    const double span_mr = vehicle.gear_half_span_m;
-                    const double lx_i = abi::kLegUnitDirs[i][0] * span_mr;
-                    const double ly_i = abi::kLegUnitDirs[i][1] * span_mr;
-                    // Positive when body rocks INTO leg i (compressing leg i along +z_body)
-                    const double v_rock_comp = lx_i * om_by - ly_i * om_bx;
-                    double c_tgt_i = 1.0;
-                    if (sd_i < 0.0) {
-                        // Full MR check-valve rebound lockout: prevents leg bounce & liftoff
-                        c_tgt_i = 4.6 + std::min(0.40, 1.0 * (-sd_i));
-                    } else if (v_rock_comp > 0.015) {
-                        // Rotational Skyhook: high damping when rocking INTO leg i
-                        c_tgt_i = clamp_val(
-                            1.20 + 3.2 * v_rock_comp + 0.55 * std::max(0.0, -vz_body), 1.20, 4.20
-                        );
-                    } else if (v_rock_comp < -0.025) {
-                        // Soft unloading when rocking AWAY from leg i (keeps wet foot planted)
-                        c_tgt_i = 0.45;
+                    // v10.0 SOTA Phase 4b (Loop 25): Soft-Impact Skyhook-Rotational Semi-Active MR
+                    // Landing Gear (c_i in [0.65, 4.8] * c_nom, 15 ms coil lag, strictly passive).
+                    // 1) Pre-contact / initial high-speed impact (sd_i > 0.25 or t < 0.15 s):
+                    //    soften compression (0.85..1.05x) to lower peak contact_load_g.
+                    // 2) Rebound strictly after compression (s_i > 0.02 & sd_i < -0.015):
+                    //    full 4.2..4.8x MR check-valve kills bounce & rising-wave leg liftoff.
+                    // 3) Post-impact rocking (t >= 0.15 s & s_i > 0.02 & 0 < sd_i <= 0.30):
+                    //    rotational Skyhook up to 2.5x into rocking leg, 0.65x soft-unload opposite.
+                    double c_tgt_i = 0.85;
+                    if ((!has_touchdown) || s_i <= 0.01) {
+                        mr_damp_mult_4[i] = 0.85;
+                        c_tgt_i = 0.85;
+                    } else if (s_i > 0.02 && sd_i < -0.015) {
+                        c_tgt_i = 4.2 + std::min(0.60, 0.80 * (-sd_i));
+                    } else if (t_since_td_s < 0.15 || sd_i > 0.30) {
+                        // Plush impact stroke (lower peak G than passive oleo 1.0 + 0.35*sd)
+                        c_tgt_i = clamp_val(0.85 + 0.18 * std::max(0.0, sd_i), 0.85, 1.08);
                     } else {
-                        // Symmetric vertical impact energy absorption (reduces peak G)
-                        c_tgt_i = clamp_val(
-                            1.05 + 0.70 * sd_i + 0.35 * std::max(0.0, -vz_body), 1.00, 2.80
-                        );
+                        const double om_bx = d->qvel[booster_dof_adr + 3];
+                        const double om_by = d->qvel[booster_dof_adr + 4];
+                        const double span_mr = vehicle.gear_half_span_m;
+                        const double lx_i = abi::kLegUnitDirs[i][0] * span_mr;
+                        const double ly_i = abi::kLegUnitDirs[i][1] * span_mr;
+                        const double v_rock_comp = lx_i * om_by - ly_i * om_bx;
+                        if (sd_i >= 0.005 && v_rock_comp > 0.015) {
+                            c_tgt_i = clamp_val(1.05 + 2.4 * v_rock_comp, 1.05, 2.50);
+                        } else if (sd_i >= 0.0 && v_rock_comp < -0.025) {
+                            c_tgt_i = 0.65;
+                        } else {
+                            c_tgt_i = 1.00 + std::min(0.45, 0.25 * std::max(0.0, sd_i));
+                        }
                     }
                     const double dt_mr = std::max(m->opt.timestep, 1e-4);
                     const double a_mr = 1.0 - std::exp(-dt_mr / 0.015);
                     mr_damp_mult_4[i] = clamp_val(
-                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.42, 5.0
+                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.65, 4.8
                     );
                     m->dof_damping[leg_dof_adrs[i]] =
                         vehicle.gear_per_leg_damping_n_s_m * c_mult_i * mr_damp_mult_4[i];
