@@ -1933,7 +1933,7 @@ public:
                     vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
                 const double w_v91_eb_hiq =
                     (v91_eb && asds_mode_active_)
-                        ? smoothstep((q_pa - 5'800.0) / 2'200.0)
+                        ? smoothstep((q_pa - 16'500.0) / 3'500.0)
                         : 0.0;
                 const double min_m_base = std::max(
                     vehicle.booster_dry_mass_kg() - 1'000.0,
@@ -10233,7 +10233,7 @@ private:
             (vertical_body && v90_vb_acc_mode && asds_mode_active_ &&
              vehicle.gimbal_limit_deg >= 11.5)
                 ? (2.25 * smoothstep((h_vref - 3.0) / 3.0) *
-                   smoothstep((tl_err_vb_deg - 3.0) / 3.5))
+                   smoothstep((tl_err_vb_deg - 6.0) / 3.5))
                 : 0.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
@@ -10433,7 +10433,8 @@ private:
                         (vehicle.rcs_proportional_mode && landing_single_engine && h_vref < 25.0)
                             ? ((vehicle.ascent_slender_lift_slope > 0.0 &&
                                 vehicle.gimbal_limit_deg >= 11.5)
-                                   ? (4.30 + 1.15 * smoothstep((h_vref - 1.5) / 2.2))
+                                   ? (4.30 + 1.15 * smoothstep((h_vref - 2.0) / 2.5) *
+                                                 smoothstep((tl_err_vb_deg - 6.0) / 3.0))
                                    : 4.30)
                             : (vehicle.rcs_proportional_mode ? 5.20 : 5.22);
                     opts.gimbal_soft_limit_rad = deg2rad(asds_gim_soft);

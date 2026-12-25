@@ -99,7 +99,9 @@ public:
     double abort_triggered_time_s{0.0};
     bool has_last_meas_t_{false};
     double last_meas_t_{0.0};
-    int pkt_drop_cooldown_{0};
+    bool has_prev_valid_om_z_{false};
+    double prev_valid_raw_omega_z_{0.0};
+    double dt_since_valid_s_{0.02};
 
     void reset(
         const abi::VehicleConfigCpp& v,
@@ -454,12 +456,21 @@ public:
             prev_raw_roll_acc_deg_s2_ = raw_om_z_acc_deg_s2;
 
             const bool is_powered = pkt.engine_throttle >= 0.02;
+            double raw_om_z_acc_v91 = raw_om_z_acc_deg_s2;
             if (pkt.packet_dropped) {
-                pkt_drop_cooldown_ = 2;
-            } else if (pkt_drop_cooldown_ > 0) {
-                --pkt_drop_cooldown_;
+                dt_since_valid_s_ += dt;
+                raw_om_z_acc_v91 = 0.0;
+            } else {
+                raw_om_z_acc_v91 =
+                    has_prev_valid_om_z_
+                        ? (om_z_raw - prev_valid_raw_omega_z_) *
+                              (57.29577951308232 / std::max(dt_since_valid_s_, 1e-3))
+                        : 0.0;
+                has_prev_valid_om_z_ = true;
+                prev_valid_raw_omega_z_ = om_z_raw;
+                dt_since_valid_s_ = dt;
             }
-            const bool pkt_fresh_v91 = (!pkt.packet_dropped) && (pkt_drop_cooldown_ == 0);
+            const bool pkt_fresh_v91 = !pkt.packet_dropped;
             const bool fin_monitor_active = !pkt.upper_attached && pkt.fin_extension >= 0.90 &&
                                             q_pa >= 400.0 &&
                                             (!is_powered || allow_powered_fin_jam_fdir);
@@ -597,10 +608,14 @@ public:
                             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                             (q_pa > 7'500.0);
                         const double v90_slew_cap = deg2rad(v91_hiq_fin ? 2.65 : 1.10);
-                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.46 : 0.50);
-                        const double v90_roll_acc_thr = v91_hiq_fin ? 2.3 : 3.6;
-                        const double v90_other_pad = deg2rad(v91_hiq_fin ? 0.32 : 0.25);
+                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.50 : 0.50);
+                        const double v90_roll_acc_thr = v91_hiq_fin ? 2.8 : 3.6;
+                        const double v90_other_pad = deg2rad(v91_hiq_fin ? 0.34 : 0.25);
                         const double v90_other_mult = v91_hiq_fin ? 2.2 : 2.0;
+                        const double acc_z_eff = v91_hiq_fin ? raw_om_z_acc_v91 : raw_om_z_acc_deg_s2;
+                        const double roll_proj_eff =
+                            v91_hiq_fin ? (kFinRollSign[j] * err_signed_j * raw_om_z_acc_v91)
+                                        : roll_proj_1s;
                         const bool v91_err_growing =
                             (!v91_hiq_fin) ||
                             (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.25));
@@ -611,7 +626,7 @@ public:
                             (slew_step_j < v90_slew_cap) &&
                             (err_min > std::max({v90_err_floor, 1.45 * slew_step_j,
                                                  v90_other_mult * max_other_err + v90_other_pad})) &&
-                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > v90_roll_acc_thr);
+                            (roll_proj_eff > 0.0) && (std::abs(acc_z_eff) > v90_roll_acc_thr);
                         const double err_12 =
                             std::min(std::abs(meas_j - prev_pred[j]), std::abs(meas_j - fin_hat_[j]));
                         const bool v91_hiq_hardover =
@@ -620,7 +635,7 @@ public:
                             (err_12 > std::max({deg2rad(0.85), 1.15 * slew_step_j,
                                                 2.5 * max_other_err + deg2rad(0.55)})) &&
                             (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.40)) &&
-                            (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > 8.0);
+                            (roll_proj_eff > 0.0) && (std::abs(acc_z_eff) > 8.0);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
                              (err_min > std::max(deg2rad(0.62), 1.45 * slew_step_j)) &&
