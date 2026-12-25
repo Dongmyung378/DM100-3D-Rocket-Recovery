@@ -804,14 +804,17 @@ private:
             cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
         const double a_wind_stat_f =
             std::hypot(req.a_wind_stat_xy_m_s2[0], req.a_wind_stat_xy_m_s2[1]);
+        const double th_wind_stat_deg =
+            rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0)));
+        const double r0_upwind_extra =
+            4.8 * smoothstep((r_xy_0 - 2.8) / 2.6) * smoothstep((th_wind_stat_deg - 3.2) / 1.8);
         const double final_tilt_eff =
             use_v90_wind_cone_f
                 ? std::max(
                       1.8,
                       std::min(
-                          3.8,
-                          rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0))) +
-                              0.55
+                          3.8 + r0_upwind_extra,
+                          th_wind_stat_deg + 0.55 + 0.55 * r0_upwind_extra
                       )
                   )
                 : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
