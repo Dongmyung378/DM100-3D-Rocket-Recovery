@@ -9024,20 +9024,27 @@ private:
                 // v9.0 2D per-axis over-braking unwind lead (both RTLS and ASDS): release braking
                 // tilt early on any horizontal axis (including cross-track) when current lateral
                 // accel will reverse velocity past zero near p_j ~ 0 within attitude-unwind horizon.
+                const double w_lo_rtls_uw =
+                    (!asds_mode_active_) ? (1.0 - smoothstep((h_vref - 24.0) / 6.0)) : 0.0;
+                const double dt_rt_uw = 0.35 + 0.20 * w_lo_rtls_uw;
                 const double tx_uw =
-                    clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0));
+                    clamp_val(tilt_x + dt_rt_uw * rate_tx, -deg2rad(18.0), deg2rad(18.0));
                 const double ty_uw =
-                    clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0));
+                    clamp_val(tilt_y + dt_rt_uw * rate_ty, -deg2rad(18.0), deg2rad(18.0));
                 const Vec2 a_cur_uw{
                     a_t_sm * std::sin(tx_uw) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
                     a_t_sm * std::sin(ty_uw) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
                 };
-                const double tau_rel = asds_mode_active_ ? 1.85 : 1.45;
                 const double v_pred_thr = asds_mode_active_ ? 0.30 : 0.15;
                 for (std::size_t j = 0; j < 2; ++j) {
                     const double p_j = p_rel_xy[j];
                     const double v_j = v_rel_xy[j];
                     const double a_j = a_cur_uw[j];
+                    const double tau_rel =
+                        asds_mode_active_
+                            ? 1.85
+                            : (1.45 + 0.45 * w_lo_rtls_uw *
+                                          (1.0 - smoothstep((std::abs(p_j) - 1.2) / 1.0)));
                     const bool brk_or_rev =
                         asds_mode_active_
                             ? (std::abs(a_j) > 1.15 &&
