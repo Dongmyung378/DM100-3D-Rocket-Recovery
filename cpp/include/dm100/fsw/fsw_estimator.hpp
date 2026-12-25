@@ -205,11 +205,12 @@ public:
     Vec2 acc_gust_df_slow_{0.0, 0.0};
     Vec2 acc_gust_tau_nm_{0.0, 0.0};
 
-    // v10.0 SOTA Phase 1 (Loop 24): Zero-heap causal Ascent RLS (2-state thrust/mass + 16-knot wind)
+    // v10.0 SOTA Phase 1b (Loop 24): Zero-heap exact-physics 1-state Thrust-Scale KF + 16-knot wind RLS
     bool v100_ts_rls_init_{false};
     double v100_ts_hat_{1.0};
     double v100_dm_hat_kg_{0.0};
-    std::array<double, 4> v100_ts_p_{0.05 * 0.05, 0.0, 0.0, 350.0 * 350.0};
+    double v100_last_thr_{-1.0};
+    std::array<double, 4> v100_ts_p_{0.035 * 0.035, 0.0, 0.0, 1.0};
     bool v100_wind_rls_init_{false};
     bool v100_wind_has_obs_{false};
     std::array<Vec2, 16> v100_wind_knots_{};
@@ -2017,12 +2018,13 @@ private:
                             );
                         }
                     }
-                    // v10.0 SOTA Phase 1 (Loop 24): Causal 2-state Thrust/Mass RLS & 16-knot Ascent Wind RLS
+                    // v10.0 SOTA Phase 1b (Loop 24): Exact-physics 1-state Thrust-Scale KF & 16-knot Ascent Wind RLS
                     if (gnc_v2.use_v100_sota_gnc && (!pkt.packet_dropped) && (!pkt.on_pad)) {
                         if (!v100_ts_rls_init_) {
                             v100_ts_hat_ = 1.0;
                             v100_dm_hat_kg_ = 0.0;
-                            v100_ts_p_ = {0.05 * 0.05, 0.0, 0.0, 350.0 * 350.0};
+                            v100_last_thr_ = -1.0;
+                            v100_ts_p_ = {0.035 * 0.035, 0.0, 0.0, 1.0};
                             v100_ts_rls_init_ = true;
                         }
                         if (!v100_wind_rls_init_) {
@@ -2039,55 +2041,76 @@ private:
                             v100_wind_has_obs_ = false;
                             v100_wind_rls_init_ = true;
                         }
-                        // A. 2-state [thrust_scale, dry_mass_bias_kg] RLS in low-drag powered flight
-                        const bool ts_rls_window =
-                            (pkt.upper_attached && pkt.engine_throttle > 0.35 && q_e < 12'000.0 &&
-                             (p[2] > 18'000.0 || p[2] < 4'000.0)) ||
-                            ((!pkt.upper_attached) && pkt.engine_throttle > 0.25 && q_e < 2'000.0);
-                        if (ts_rls_window) {
+                        // A. Exact-physics 1-state thrust_scale KF (matches compute_single_engine_thrust_v60
+                        // to 0.00% model bias; active during steady post-liftoff t=1..12s & high-alt q<4kPa,
+                        // frozen after MECO and rejects unisolated engine-out outliers).
+                        const bool thr_steady =
+                            (v100_last_thr_ >= 0.0) &&
+                            (std::abs(pkt.engine_throttle - v100_last_thr_) < 0.03);
+                        v100_last_thr_ = pkt.engine_throttle;
+                        if (pkt.upper_attached && thr_steady && v[2] > 6.0 &&
+                            pkt.engine_throttle > 0.40 && q_e < 4'000.0) {
                             const double m_nom_r =
                                 vehicle.booster_dry_mass_kg() + std::max(m_kf_kg_, 0.0) +
-                                std::max(pkt.rcs_propellant_kg, 0.0) +
-                                (pkt.upper_attached ? vehicle.upper_total_mass_kg : 0.0);
-                            const double n_frac_r =
-                                (pkt.active_engines > 0 && vehicle.total_engines > 0)
-                                    ? (static_cast<double>(pkt.active_engines) /
-                                       static_cast<double>(vehicle.total_engines))
-                                    : pkt.engine_throttle;
-                            const double t_nom_r =
-                                pkt.engine_throttle * vehicle.sea_level_thrust_n +
-                                n_frac_r * vehicle.nozzle_exit_area_m2 * (101'325.0 - p_e);
-                            const double fz_m = a_meas[2] - b_a[2];
-                            if (t_nom_r > 100'000.0 && fz_m > 6.0 && m_nom_r > 5'000.0) {
-                                const double s_ax_r = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
-                                const double cd_r = pkt.upper_attached ? vehicle.axial_cd_ascent
-                                                                       : vehicle.axial_cd_descent;
-                                const double d_nom_r =
-                                    q_e * cd_r * s_ax_r * (pkt.upper_attached ? 1.0 : -1.0);
-                                const double h0 = t_nom_r;
-                                const double h1 = -fz_m;
-                                const double y_r = m_nom_r * fz_m + d_nom_r;
-                                const double r_m =
-                                    (m_nom_r * 0.14) * (m_nom_r * 0.14) +
-                                    (0.14 * d_nom_r) * (0.14 * d_nom_r) + 1e4;
-                                const double ph0 = v100_ts_p_[0] * h0 + v100_ts_p_[1] * h1;
-                                const double ph1 = v100_ts_p_[2] * h0 + v100_ts_p_[3] * h1;
-                                const double s_inv = 1.0 / std::max(h0 * ph0 + h1 * ph1 + r_m, 1e-6);
-                                const double k0 = ph0 * s_inv;
-                                const double k1 = ph1 * s_inv;
-                                const double innov = y_r - (h0 * v100_ts_hat_ + h1 * v100_dm_hat_kg_);
-                                if (std::abs(innov) < 4.5 * std::sqrt(std::max(1.0 / s_inv, 1.0))) {
-                                    v100_ts_hat_ = clamp_val(v100_ts_hat_ + k0 * innov, 0.92, 1.08);
-                                    v100_dm_hat_kg_ =
-                                        clamp_val(v100_dm_hat_kg_ + k1 * innov, -450.0, 450.0);
-                                    const double p00 = v100_ts_p_[0] - k0 * ph0;
-                                    const double p01 = v100_ts_p_[1] - k0 * ph1;
-                                    const double p10 = v100_ts_p_[2] - k1 * ph0;
-                                    const double p11 = v100_ts_p_[3] - k1 * ph1;
-                                    v100_ts_p_[0] = std::max(1e-7, p00);
-                                    v100_ts_p_[1] = 0.5 * (p01 + p10);
-                                    v100_ts_p_[2] = v100_ts_p_[1];
-                                    v100_ts_p_[3] = std::max(25.0, p11);
+                                std::max(pkt.rcs_propellant_kg, 0.0) + vehicle.upper_total_mass_kg;
+                            const int n_act_r =
+                                std::clamp(pkt.active_engines > 0 ? pkt.active_engines : 7, 1, 7);
+                            const double th_per_r = clamp_val(
+                                pkt.engine_throttle * (7.0 / static_cast<double>(n_act_r)),
+                                0.0,
+                                1.2
+                            );
+                            const auto eng_nom = forces::compute_single_engine_thrust_v60(
+                                th_per_r,
+                                p_e,
+                                vehicle.sea_level_thrust_n,
+                                vehicle.nozzle_exit_area_m2,
+                                vehicle.sea_level_isp_s,
+                                1.0,
+                                1.0
+                            );
+                            const double t_nom_r = static_cast<double>(n_act_r) * eng_nom.thrust_n;
+                            const double g_mag_r = std::min(
+                                deg2rad(vehicle.gimbal_limit_deg),
+                                std::hypot(pkt.gimbal_rad[0], pkt.gimbal_rad[1])
+                            );
+                            const double a_pred_z =
+                                (t_nom_r * std::cos(g_mag_r)) / std::max(m_nom_r, 1.0);
+                            if (a_pred_z > 8.0) {
+                                const double s_ax_r =
+                                    kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                                const double t_k_e = std::max(atm_e[0], 150.0);
+                                const double m_asc_e =
+                                    (spd_e > 1.0)
+                                        ? (spd_e / std::sqrt(1.4 * kRAir * t_k_e))
+                                        : 0.0;
+                                const double dm1_e = (m_asc_e - 1.05) / 0.22;
+                                const double dm_s_e = std::max(0.0, m_asc_e - 1.15);
+                                const double corr_asc_e =
+                                    1.0 + 0.35 * std::exp(-(dm1_e * dm1_e)) +
+                                    (0.12 + 0.14 / std::sqrt(1.0 + dm_s_e * dm_s_e)) *
+                                        smoothstep((m_asc_e - 0.95) / 0.45);
+                                const double base_red_e =
+                                    1.0 - 0.38 * smoothstep(pkt.engine_throttle / 0.30) *
+                                              (1.0 - 0.50 * smoothstep((m_asc_e - 2.0) / 2.5));
+                                const double a_drag_r =
+                                    q_e * (vehicle.axial_cd_ascent * corr_asc_e * base_red_e) *
+                                    s_ax_r / std::max(m_nom_r, 1.0);
+                                const double fz_m = a_meas[2] - b_a[2];
+                                const double raw_ratio = (fz_m + a_drag_r) / a_pred_z;
+                                // Strictly reject unisolated engine-out / ramp outliers
+                                if (raw_ratio >= 0.91 && raw_ratio <= 1.09) {
+                                    v100_ts_p_[0] += 1e-6 * dt;
+                                    const double q_frac_r = q_e / 4'000.0;
+                                    const double r_ts =
+                                        0.045 * 0.045 + (0.020 * q_frac_r) * (0.020 * q_frac_r);
+                                    const double k_ts = v100_ts_p_[0] / (v100_ts_p_[0] + r_ts);
+                                    v100_ts_hat_ = clamp_val(
+                                        v100_ts_hat_ + k_ts * (raw_ratio - v100_ts_hat_),
+                                        0.93,
+                                        1.07
+                                    );
+                                    v100_ts_p_[0] = std::max(1e-6, (1.0 - k_ts) * v100_ts_p_[0]);
                                 }
                             }
                         }
