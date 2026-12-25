@@ -308,10 +308,16 @@ public:
                         double u_cmd_j = u_sol[j];
                         if (el_j <= 0.90 && std::abs(df_lead) > deg2rad(0.10)) {
                             const double lead_taper = clamp_val((0.90 - el_j) / 0.22, 0.0, 1.0);
+                            const bool v91_fj_damp =
+                                vehicle.rcs_proportional_mode &&
+                                vehicle.ascent_slender_lift_slope > 0.0 &&
+                                el_j < 0.45 && inp.dynamic_pressure_pa > 8'000.0;
                             const double lead_k =
-                                vehicle.rcs_proportional_mode
-                                    ? 0.15
-                                    : ((vehicle.fin_per_area_m2 > 1.05) ? 0.85 : 1.20);
+                                v91_fj_damp
+                                    ? 0.0
+                                    : (vehicle.rcs_proportional_mode
+                                           ? 0.15
+                                           : ((vehicle.fin_per_area_m2 > 1.05) ? 0.85 : 1.20));
                             const double lead_gain = 1.0 + lead_k * lead_taper;
                             u_cmd_j = clamp_val(cur_j + lead_gain * df_lead, lo_j, hi_j);
                             fin_cmd[j] = u_cmd_j;

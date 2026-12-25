@@ -191,6 +191,7 @@ struct EstimatedState3DCpp {
     bool gps_blackout{false};
     bool has_radar_foot_height{false};
     double radar_foot_height_m{0.0};
+    double thrust_scale_est{1.0};
 };
 
 /// Unified causal Sensor FDIR health bitmask (`L10.3`).

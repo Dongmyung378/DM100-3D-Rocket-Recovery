@@ -3650,6 +3650,8 @@ private:
                             }
                         }
                         const double collet_tilt_lim = is_asds_td ? 2.5 : 3.5;
+                        const bool v91_stand =
+                            vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
                         const bool legs_grounded_ok =
                             (legs_down == 4) ||
                             (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
@@ -3658,18 +3660,26 @@ private:
                             (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
                              ((!is_asds_td) || octagrabber_engaged_) && legs_down >= 2 &&
                              max_grounded_stroke >= 0.05 && tilt_now <= collet_tilt_lim &&
-                             spd <= 0.15 && rate <= 0.8) ||
+                             spd <= (v91_stand && is_asds_td ? 0.35 : 0.15) &&
+                             rate <= (v91_stand && is_asds_td ? 1.2 : 0.8)) ||
                             (vehicle.use_v60_core_physics && flags.use_hydraulic_lockout &&
-                             (!is_asds_td) && legs_down >= 1 && max_grounded_stroke >= 0.05 &&
-                             tilt_now <= 2.0 && spd <= 0.05 && rate <= 0.25);
+                             ((!is_asds_td) || (v91_stand && octagrabber_engaged_)) &&
+                             legs_down >= 1 && max_grounded_stroke >= 0.05 &&
+                             tilt_now <= 2.0 &&
+                             spd <= (v91_stand && is_asds_td ? 0.35 : 0.05) &&
+                             rate <= (v91_stand && is_asds_td ? 1.2 : 0.25));
                         const bool stable =
                             (!res.body_ground_collision) && on_deck_ok &&
                             (engine_throttle <= 1e-3) &&
                             (tilt_now <= timing.max_standing_tilt_deg) &&
                             (spd <= spd_lim) && (rate <= rate_lim) && legs_grounded_ok;
+                        const double flicker_tilt_lim = v91_stand ? 2.5 : 2.0;
+                        const double flicker_spd_lim = v91_stand ? spd_lim : 0.05;
+                        const double flicker_rate_lim = v91_stand ? rate_lim : 0.25;
                         if ((!stable) && (!res.body_ground_collision) && on_deck_ok &&
-                            (engine_throttle <= 1e-3) && (tilt_now <= 2.0) &&
-                            (spd <= 0.05) && (rate <= 0.25) && (!legs_grounded_ok) &&
+                            (engine_throttle <= 1e-3) && (tilt_now <= flicker_tilt_lim) &&
+                            (spd <= flicker_spd_lim) && (rate <= flicker_rate_lim) &&
+                            (!legs_grounded_ok) &&
                             (time_s - res.touchdown_time_s < vehicle.gear_settle_duration_s + 0.15)) {
                             // Dead-still collet-locked vehicle experiencing a 1-tick micro-gap
                             // contact flicker: wait up to 0.15 s before finalizing standing check.

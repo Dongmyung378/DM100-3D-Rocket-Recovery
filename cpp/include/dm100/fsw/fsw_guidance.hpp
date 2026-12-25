@@ -1936,16 +1936,21 @@ public:
                 const bool v90_abort_g =
                     vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                     m_mode == abi::MissionModeId::DownrangeSplashdownAbort;
+                const bool v91_eb =
+                    vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
                 const double entry_g_cap_eff =
                     v90_abort_g
                         ? 4.30
-                        : (vehicle.rcs_proportional_mode ? std::min(s.entry_max_load_g, 4.45)
-                                                         : s.entry_max_load_g);
+                        : (v91_eb ? std::min(s.entry_max_load_g, 4.70)
+                                  : (vehicle.rcs_proportional_mode
+                                         ? std::min(s.entry_max_load_g, 4.45)
+                                         : s.entry_max_load_g));
                 const double max_t =
                     std::max(0.0, (entry_g_cap_eff * kG0 * min_m - 1.15 * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
-                if (q_pa > 12'000.0 && raw_thr < lo3) {
+                if (v91_eb ? (q_pa > 17'000.0 && raw_thr < 0.88 * lo3)
+                           : (q_pa > 12'000.0 && raw_thr < lo3)) {
                     entry_single_engine = true;
                 }
                 bool has_eb_mask = false;
@@ -3102,6 +3107,11 @@ private:
         }
 
         gnc::TrajectoryPredParams tp_eff = traj_params;
+        if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0) {
+            const double ts_iip = clamp_val(est.thrust_scale_est, 0.92, 1.08);
+            tp_eff.sea_level_thrust_n *= ts_iip;
+            tp_eff.nozzle_exit_area_m2 *= ts_iip;
+        }
         if (gnc_v2.use_v65_smooth_gnc) {
             tp_eff.use_v65_rk2 = true;
             tp_eff.boostback_engines =
@@ -3384,10 +3394,10 @@ private:
         }
         if (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) {
             // v9.1 ASDS carries 8,500 kg MECO reserve (Loop 10 optimal for fixed 315 km barge);
-            // scale boostback propellant floor proportionally (6,500 kg vs 8,800 kg v8.2).
+            // 5,800 kg floor preserves >= 800 kg landing reserve while finishing S5 boostbacks.
             const double bb_prop_floor =
                 (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                    ? 6'500.0
+                    ? 5'800.0
                     : (gnc_v2.use_v82_zerohover_glide ? 8'800.0 : 9'600.0);
             if (est.main_propellant_kg < bb_prop_floor) {
                 dur = 0.0;
@@ -3399,10 +3409,10 @@ private:
             }
         } else if ((!asds_mode_active_) && vehicle.rcs_proportional_mode &&
                    vehicle.ascent_slender_lift_slope > 0.0) {
-            // v9.0 RTLS: hard recovery propellant reserve floor + total boostback duration cap
-            // so dispersed low-thrust flights can never drain Entry+Landing reserve or loop.
+            // v9.1 RTLS: hard recovery propellant reserve floor + 78 s boostback cap
+            // so dispersed low-thrust flights complete return without draining Entry+Landing reserve.
             constexpr double kV90RtlsBbPropFloorKg = 2'450.0;
-            constexpr double kV90RtlsBbMaxDurS = 68.0;
+            constexpr double kV90RtlsBbMaxDurS = 78.0;
             if (est.main_propellant_kg < kV90RtlsBbPropFloorKg) {
                 dur = 0.0;
             } else if (has_boost_started) {
@@ -5061,9 +5071,35 @@ private:
                             smoothstep((frac - 0.35) / 0.15) *
                             smoothstep((18'000.0 - q_pa) / 8'000.0);
                         target_gt_deg += 16.0 * v90_steep_w;
+                        // v9.1 East-RTLS closed-loop altitude-lag & over-flat guard (mirrors Polar
+                        // RTLS & ASDS guards: prevents S5 thr=0.95 / high-drag flights from
+                        // flattening into q=1,800-3,000 Pa at MECO; zero activation on nominal RTLS).
+                        const double h_ref_e = 52'000.0 * frac * frac;
+                        const double h_lag_e =
+                            smoothstep((h_ref_e - est.pos_enu_m[2] - 1'800.0) / 4'500.0) *
+                            smoothstep((frac - 0.30) / 0.20);
+                        const double px_max_e =
+                            deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                        const double exc_flat_e = rad2deg(flow_inert_x - px_max_e);
+                        const double flat_e_w =
+                            smoothstep((exc_flat_e - 1.5) / 4.5) *
+                            smoothstep((frac - 0.22) / 0.15);
+                        const double v91_rtls_flat_w = std::max(h_lag_e, flat_e_w);
+                        if (v91_rtls_flat_w > 1e-6) {
+                            target_gt_deg -= 24.0 * v91_rtls_flat_w;
+                            v90_asds_flat_w = std::max(v90_asds_flat_w, v91_rtls_flat_w);
+                        }
                     }
                 }
                 double target_gt = deg2rad(target_gt_deg) * frac;
+                if (v90_asc && (!asds_mode_active_) && (!is_polar_gt) && v90_asds_flat_w > 1e-6) {
+                    const double px_max_e2 =
+                        deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                    if (flow_inert_x > px_max_e2) {
+                        const double pull_e = px_max_e2 - 0.55 * (flow_inert_x - px_max_e2);
+                        target_gt = std::min(target_gt, pull_e);
+                    }
+                }
                 const bool asds_b2 = gnc_v2.use_block2_margin_hardening && asds_mode_active_;
                 if (v90_asc && asds_b2 && est.pos_enu_m[2] > 4'000.0) {
                     // Closed-loop ASDS climb-angle floor: prevents low-TWR / high-drag / aloft
@@ -5221,9 +5257,10 @@ private:
                     pitch_y = (1.0 - w_gt_alt) * base_py_gt + w_gt_alt * pitch_y;
                 }
             }
-            // Early crossrange-only FTS guard strictly for severe jet-stream crosswind (> 18.1 m/s).
+            // Early crossrange-only FTS guard strictly for severe jet-stream crosswind (> 18.1 m/s),
+            // or closed-loop measured crossrange excursion (> 5.5 km) under v9.1 unforecast S5 shear.
             if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_) &&
-                gnc_v2.use_hold_down_sequencer && std::abs(w10_cr) > 18.1 &&
+                gnc_v2.use_hold_down_sequencer && (std::abs(w10_cr) > 18.1 || v90_asc) &&
                 est.pos_enu_m[2] > 4'500.0 && est.pos_enu_m[2] <= gt_alt_start + 1'500.0 &&
                 q_pa < 34'000.0) {
                 const double p_cr_e = has_custom_az
@@ -5234,8 +5271,9 @@ private:
                 const double t_imp_e =
                     (vz_e + std::sqrt(std::max(0.0, vz_e * vz_e + 2.0 * kG0 * z_e))) / kG0;
                 const double iip_cr_e = p_cr_e + v_in_cr * t_imp_e;
+                const double cr_gate_e = (std::abs(w10_cr) > 18.1) ? 4'500.0 : 5'800.0;
                 const double w_early_fts =
-                    smoothstep((std::abs(iip_cr_e) - 4'500.0) / 3'000.0) *
+                    smoothstep((std::abs(iip_cr_e) - cr_gate_e) / 3'000.0) *
                     smoothstep((est.pos_enu_m[2] - 4'500.0) / 1'200.0) *
                     (1.0 - smoothstep((est.pos_enu_m[2] - gt_alt_start) / 1'500.0));
                 if (w_early_fts > 1e-6) {
@@ -5245,6 +5283,25 @@ private:
                         flow_inert_y + clamp_val(1.80 * (0.0 - flow_inert_y) + fts_e_trim,
                                                  -deg2rad(6.0), deg2rad(6.0));
                     pitch_y = (1.0 - w_early_fts) * pitch_y + w_early_fts * target_py_e;
+                }
+            }
+            // v9.1 early East-RTLS over-flat safety floor (5.5..10 km): zero effect unless
+            // low-thrust dispersion pushes climb angle past safe ceiling before 10 km.
+            if (v90_asc && (!asds_mode_active_) && (!is_polar_gt) &&
+                est.pos_enu_m[2] > 5'500.0 && est.pos_enu_m[2] <= gt_alt_start + 500.0) {
+                const double px_max_lo =
+                    deg2rad(22.0 + 30.0 * smoothstep((est.pos_enu_m[2] - 6'000.0) / 30'000.0));
+                const double exc_lo = rad2deg(flow_inert_x - px_max_lo);
+                if (exc_lo > 1.5) {
+                    const double w_lo_flat =
+                        smoothstep((exc_lo - 1.5) / 4.0) *
+                        (1.0 - smoothstep((est.pos_enu_m[2] - gt_alt_start) / 500.0));
+                    const double lim_lo =
+                        deg2rad(3.0 + 6.0 * smoothstep((22'000.0 - q_pa) / 10'000.0));
+                    const double pull_lo = px_max_lo - 0.55 * (flow_inert_x - px_max_lo);
+                    const double px_lo_tgt =
+                        flow_inert_x + clamp_val(2.2 * (pull_lo - flow_inert_x), -lim_lo, lim_lo);
+                    pitch_x = (1.0 - w_lo_flat) * pitch_x + w_lo_flat * px_lo_tgt;
                 }
             }
         }

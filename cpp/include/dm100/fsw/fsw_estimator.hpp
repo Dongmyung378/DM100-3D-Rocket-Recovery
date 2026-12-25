@@ -1947,7 +1947,10 @@ private:
                     const Vec3 v_rel_e{v[0] - w_e[0], v[1] - w_e[1], v[2] - w_e[2]};
                     const double spd_e = norm3(v_rel_e);
                     const double q_e = 0.5 * rho_e * spd_e * spd_e;
-                    if (q_e < 250.0 && pkt.engine_throttle > 0.25) {
+                    const bool v91_ts_obs =
+                        vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
+                    if ((q_e < 250.0 || (v91_ts_obs && pkt.upper_attached && q_e < 4'000.0)) &&
+                        pkt.engine_throttle > 0.25) {
                         const double m_tot_kf =
                             vehicle.booster_dry_mass_kg() + std::max(m_kf_kg_, 0.0) +
                             std::max(pkt.rcs_propellant_kg, 0.0) +
@@ -1958,8 +1961,15 @@ private:
                              vehicle.nozzle_exit_area_m2 * (101'325.0 - p_e));
                         const double a_pred_z = t_nom_e / std::max(m_tot_kf, 1.0);
                         if (a_pred_z > 5.0) {
-                            const double meas_ratio =
-                                clamp_val((a_meas[2] - b_a[2]) / a_pred_z, 0.90, 1.10);
+                            const double a_drag_asc =
+                                (v91_ts_obs && pkt.upper_attached && q_e >= 250.0)
+                                    ? (q_e * vehicle.axial_cd_ascent * kPi *
+                                       vehicle.body_radius_m * vehicle.body_radius_m /
+                                       std::max(m_tot_kf, 1.0))
+                                    : 0.0;
+                            const double meas_ratio = clamp_val(
+                                (a_meas[2] - b_a[2] + a_drag_asc) / a_pred_z, 0.90, 1.10
+                            );
                             const double a_ts = 1.0 - std::exp(-dt / 1.8);
                             thrust_scale_kf_ = clamp_val(
                                 thrust_scale_kf_ + a_ts * (meas_ratio - thrust_scale_kf_),
@@ -2076,6 +2086,7 @@ private:
         out.gps_blackout = in_gps_blackout_;
         out.has_radar_foot_height = has_radar_foot_height_;
         out.radar_foot_height_m = radar_foot_height_m_;
+        out.thrust_scale_est = has_m_kf_ ? thrust_scale_kf_ : 1.0;
         return out;
     }
 
