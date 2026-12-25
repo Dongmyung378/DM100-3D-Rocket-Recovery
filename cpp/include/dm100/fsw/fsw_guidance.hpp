@@ -7638,30 +7638,9 @@ private:
                                     const double j_ps_hw =
                                         0.38 * tau_ps_hw * tau_ps_hw * a_t_sm *
                                         smoothstep((h_vref - 0.50) / 1.25);
-                                    double jx_ps_hw = j_ps_hw * rate_tx;
-                                    double jy_ps_hw = j_ps_hw * rate_ty;
-                                    const double vb_ps_x = v_xy[0] + tau_ps_hw * a_pred_xy[0];
-                                    const double vb_ps_y = v_xy[1] + tau_ps_hw * a_pred_xy[1];
-                                    if (v90_vb_rtls) {
-                                        const double vb_ps_n = std::hypot(vb_ps_x, vb_ps_y);
-                                        if (vb_ps_n > 0.25) {
-                                            const double ux_b = vb_ps_x / vb_ps_n;
-                                            const double uy_b = vb_ps_y / vb_ps_n;
-                                            const double j_par = jx_ps_hw * ux_b + jy_ps_hw * uy_b;
-                                            const double min_j_par = -(
-                                                0.75 * vb_ps_n +
-                                                0.20 * (1.0 - smoothstep((vb_ps_n - 0.25) / 0.40))
-                                            );
-                                            if (j_par < min_j_par) {
-                                                const double dj = min_j_par - j_par;
-                                                jx_ps_hw += dj * ux_b;
-                                                jy_ps_hw += dj * uy_b;
-                                            }
-                                        }
-                                    }
                                     const Vec2 v_stop_hw{
-                                        vb_ps_x + jx_ps_hw,
-                                        vb_ps_y + jy_ps_hw,
+                                        v_xy[0] + tau_ps_hw * a_pred_xy[0] + j_ps_hw * rate_tx,
+                                        v_xy[1] + tau_ps_hw * a_pred_xy[1] + j_ps_hw * rate_ty,
                                     };
                                     v_stop_r = {
                                         (1.0 - w_hw_ctrl_vb) * v_stop_r[0] +
@@ -7968,33 +7947,9 @@ private:
                                 const double j_lead_hw =
                                     0.72 * tau_hw_lead * tau_hw_lead * a_t_sm *
                                     smoothstep((h_vref - 0.55) / 1.25);
-                                double jx_hw = j_lead_hw * rate_tx;
-                                double jy_hw = j_lead_hw * rate_ty;
-                                if (v90_vb_rtls) {
-                                    // Preserve tau_hw_lead * a_pred phase lead 100%, but prevent
-                                    // the 2nd-order jerk damper from inverting a large braking
-                                    // velocity error across zero into opposite-sign anti-braking.
-                                    const double vb_x = v_err_v5[0] + tau_hw_lead * a_pred_xy[0];
-                                    const double vb_y = v_err_v5[1] + tau_hw_lead * a_pred_xy[1];
-                                    const double vb_n = std::hypot(vb_x, vb_y);
-                                    if (vb_n > 0.25) {
-                                        const double ux_b = vb_x / vb_n;
-                                        const double uy_b = vb_y / vb_n;
-                                        const double j_par = jx_hw * ux_b + jy_hw * uy_b;
-                                        const double min_j_par = -(
-                                            0.75 * vb_n +
-                                            0.20 * (1.0 - smoothstep((vb_n - 0.25) / 0.40))
-                                        );
-                                        if (j_par < min_j_par) {
-                                            const double dj = min_j_par - j_par;
-                                            jx_hw += dj * ux_b;
-                                            jy_hw += dj * uy_b;
-                                        }
-                                    }
-                                }
                                 const Vec2 dv_hw{
-                                    tau_hw_lead * a_pred_xy[0] + jx_hw,
-                                    tau_hw_lead * a_pred_xy[1] + jy_hw,
+                                    tau_hw_lead * a_pred_xy[0] + j_lead_hw * rate_tx,
+                                    tau_hw_lead * a_pred_xy[1] + j_lead_hw * rate_ty,
                                 };
                                 v_err_v5[0] +=
                                     (1.0 - w_hw_ctrl_vb) * dv_base[0] + w_hw_ctrl_vb * dv_hw[0];
@@ -9002,7 +8957,12 @@ private:
                 const double a_cur_y =
                     a_t_sm * std::sin(ty_ov) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1];
                 const double a_cur_in = a_cur_x * ux_in + a_cur_y * uy_in;
-                const double tau_ov = 0.95 + 0.30 * smoothstep(a_cur_in / 0.80);
+                const double ti_ov_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
+                const double w_hi_ti_ov =
+                    v90_rtls_mpc ? smoothstep((ti_ov_deg - 6.8) / 3.8) : 0.0;
+                const double tau_ov =
+                    0.95 + 0.30 * smoothstep(a_cur_in / 0.80) +
+                    0.95 * w_hi_ti_ov * smoothstep((a_cur_in - 0.35) / 0.35);
                 const double v_in_eff = v_in_now + tau_ov * clamp_val(a_cur_in, -1.8, 2.2);
                 const double r_eff = std::max(
                     0.0,
@@ -9019,9 +8979,11 @@ private:
                         ? (1.0 - smoothstep((r_xy_now - 9.0) / 4.5))
                         : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.5) / 3.0))
                                         : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
+                const double v_in_ov_lo =
+                    0.15 - 0.25 * w_hi_ti_ov * smoothstep((a_cur_in - 0.55) / 0.30);
                 const double w_v_ov =
                     v90_rtls_mpc
-                        ? (smoothstep((v_in_now - 0.15) / 0.55) *
+                        ? (smoothstep((v_in_now - v_in_ov_lo) / 0.55) *
                            smoothstep((v_in_eff - 1.35) / 0.55) *
                            std::max(
                                smoothstep((a_cur_in - 0.45) / 0.45),
@@ -9183,18 +9145,23 @@ private:
                     ? (5.5 * smoothstep((v_xy_mag_mpc - 11.4) / 2.2) *
                        smoothstep((h_vref - 35.0) / 30.0))
                     : 0.0;
-            if (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc && r_xy_now > 32.0 &&
-                h_vref > 55.0) {
-                const double v_out_mpc =
-                    (p_rel_xy[0] * v_rel_xy[0] + p_rel_xy[1] * v_rel_xy[1]) /
-                    std::max(r_xy_now, 1.0);
-                if (v_out_mpc > 1.0) {
-                    v90_fast_brk_tilt = std::max(
-                        v90_fast_brk_tilt,
-                        5.5 * smoothstep((r_xy_now - 32.0) / 20.0) *
-                            smoothstep((v_out_mpc - 1.0) / 3.5) *
-                            smoothstep((h_vref - 55.0) / 35.0)
-                    );
+            if (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc && r_xy_now > 30.0 &&
+                h_vref > 55.0 && w_hw_env_tilt > 1e-6 && forecast_wind != nullptr) {
+                const Vec3 w_fc0_dw = forecast_wind->at(10.0, est.time_s);
+                const double w_fc0_dw_mag = std::hypot(w_fc0_dw[0], w_fc0_dw[1]);
+                if (w_fc0_dw_mag > 1e-6) {
+                    const double ux_dw = w_fc0_dw[0] / w_fc0_dw_mag;
+                    const double uy_dw = w_fc0_dw[1] / w_fc0_dw_mag;
+                    const double p_dw_mpc = p_rel_xy[0] * ux_dw + p_rel_xy[1] * uy_dw;
+                    const double v_dw_mpc = v_rel_xy[0] * ux_dw + v_rel_xy[1] * uy_dw;
+                    if (p_dw_mpc > 12.0 && v_dw_mpc > 0.5) {
+                        v90_fast_brk_tilt = std::max(
+                            v90_fast_brk_tilt,
+                            6.0 * w_hw_env_tilt * smoothstep((p_dw_mpc - 12.0) / 16.0) *
+                                smoothstep((v_dw_mpc - 0.5) / 2.5) *
+                                smoothstep((h_vref - 55.0) / 35.0)
+                        );
+                    }
                 }
             }
             const double mpc_tilt_hw_rtls =
