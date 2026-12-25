@@ -7379,9 +7379,6 @@ private:
                                smoothstep((v_xy_mag_now - 1.2) / 0.8) *
                                (1.0 - smoothstep((r_xy_now - 4.0) / 2.0)))
                             : 0.0;
-                    const bool v90_rtls_tr =
-                        vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                        (!asds_mode_active_);
                     const double h_vb_lim_tr =
                         14.0 - 5.0 * std::max(
                                          smoothstep((r_xy_now - r_vb_tr) / 2.2),
@@ -7389,13 +7386,9 @@ private:
                                      ) -
                         (asds_mode_active_
                              ? (2.0 * smoothstep((v_xy_mag_now - 4.0) / 1.5))
-                             : (v90_rtls_tr
-                                    ? 0.0
-                                    : (2.0 * w_hw_env_tr *
-                                       smoothstep((v_xy_mag_now - 3.6) / 1.5)))) +
+                             : (2.0 * w_hw_env_tr * smoothstep((v_xy_mag_now - 3.6) / 1.5))) +
                         h_vb_fast_vz_asds;
                     vb_trigger = (h_vref <= h_vb_lim_tr) ||
-                                 (v90_rtls_tr && (!mpc_ref.valid) && h_vref <= 12.0) ||
                                  (h_vref <= 18.0 && r_xy_now < 1.10 && v_xy_mag_now < 0.55 &&
                                   tilt_now_deg < 2.5) ||
                                  ((!mpc_ref.valid) && h_vref <= 22.0 && r_xy_now < 2.20 &&
@@ -8170,11 +8163,14 @@ private:
                                      p_xy[1] * vb_wind_trim_xy_[1]) /
                                    (r_xy * deg2rad(wt_nrm_deg_r)))
                                 : 0.0;
+                        const double v_in_vb_stall =
+                            (r_xy > 1e-6) ? (-(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / r_xy) : 0.0;
                         const double td_upwind_pad_v90 =
                             v90_vb_rtls
                                 ? (2.20 * smoothstep((r_xy - 3.20) / 1.80) *
                                    smoothstep((wt_nrm_deg_r - 2.50) / 1.50) *
                                    smoothstep((dw_cos_vb - 0.20) / 0.35) *
+                                   (1.0 - smoothstep((v_in_vb_stall - 1.60) / 1.00)) *
                                    smoothstep((h_vref - 2.60) / 2.40))
                                 : 0.0;
                         const double td_tilt_cap = deg2rad(
@@ -8434,11 +8430,14 @@ private:
                         ? (-(p_xy[0] * vb_wind_trim_xy_[0] + p_xy[1] * vb_wind_trim_xy_[1]) /
                            (r_xy * deg2rad(wt_nrm_deg_r)))
                         : 0.0;
+                const double v_in_vb_cap_stall =
+                    (r_xy > 1e-6) ? (-(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / r_xy) : 0.0;
                 const double vb_upwind_pad_v90 =
                     (v90_vb_rtls && (!asds_mode_active_))
                         ? (3.20 * smoothstep((r_xy - 3.20) / 1.80) *
                            smoothstep((wt_nrm_deg_r - 2.50) / 1.50) *
                            smoothstep((dw_cos_vb_cap - 0.20) / 0.35) *
+                           (1.0 - smoothstep((v_in_vb_cap_stall - 1.60) / 1.00)) *
                            smoothstep((h_vref - 2.60) / 2.40))
                         : 0.0;
                 double vb_cap_deg =

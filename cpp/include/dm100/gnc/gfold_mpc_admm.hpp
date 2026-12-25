@@ -812,10 +812,16 @@ private:
                     p0_rel[1] * req.a_wind_stat_xy_m_s2[1]) /
                    (r_xy_0 * a_wind_stat_f))
                 : 0.0;
+        const double v_in_0_stall =
+            (r_xy_0 > 1e-6)
+                ? (-(p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1])) / r_xy_0)
+                : 0.0;
         const double r0_upwind_extra =
             4.8 * smoothstep((r_xy_0 - 2.8) / 2.6) *
-            smoothstep((th_wind_stat_deg - 3.2) / 1.8) *
-            smoothstep((dw_cos_0 - 0.20) / 0.35);
+            smoothstep((th_wind_stat_deg - 3.5) / 1.8) *
+            smoothstep((dw_cos_0 - 0.20) / 0.35) *
+            (1.0 - smoothstep((alt_rel - 18.0) / 8.0)) *
+            (1.0 - smoothstep((v_in_0_stall - 1.6) / 1.0));
         const double final_tilt_eff =
             use_v90_wind_cone_f
                 ? std::max(
