@@ -1955,8 +1955,9 @@ public:
                     std::max(0.0, (entry_g_cap_eff * kG0 * min_m - aero_margin_eb * aero_mag) / 1.03);
                 const auto [lo3, hi3] = vehicle.throttle_bounds(3);
                 const double raw_thr = std::min(hi3, max_t / std::max(full_t, 1.0));
-                if (v91_eb ? (q_pa > 20'000.0 && raw_thr < 0.85 * lo3)
-                           : (q_pa > 12'000.0 && raw_thr < lo3)) {
+                const bool v91_hold_3eng = v91_eb && asds_mode_active_ && (pq > 28'000.0);
+                if (v91_hold_3eng ? (q_pa > 20'000.0 && raw_thr < 0.85 * lo3)
+                                  : (q_pa > 12'000.0 && raw_thr < lo3)) {
                     entry_single_engine = true;
                 }
                 bool has_eb_mask = false;
@@ -10233,7 +10234,7 @@ private:
             (vertical_body && v90_vb_acc_mode && asds_mode_active_ &&
              vehicle.gimbal_limit_deg >= 11.5)
                 ? (2.25 * smoothstep((h_vref - 3.0) / 3.0) *
-                   smoothstep((tl_err_vb_deg - 6.0) / 3.5))
+                   smoothstep((tl_err_vb_deg - 4.5) / 3.5))
                 : 0.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
@@ -10434,7 +10435,7 @@ private:
                             ? ((vehicle.ascent_slender_lift_slope > 0.0 &&
                                 vehicle.gimbal_limit_deg >= 11.5)
                                    ? (4.30 + 1.15 * smoothstep((h_vref - 2.0) / 2.5) *
-                                                 smoothstep((tl_err_vb_deg - 6.0) / 3.0))
+                                                 smoothstep((tl_err_vb_deg - 4.5) / 3.0))
                                    : 4.30)
                             : (vehicle.rcs_proportional_mode ? 5.20 : 5.22);
                     opts.gimbal_soft_limit_rad = deg2rad(asds_gim_soft);

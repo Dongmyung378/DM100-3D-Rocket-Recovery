@@ -618,6 +618,8 @@ public:
                                         : roll_proj_1s;
                         const bool v91_err_growing =
                             (!v91_hiq_fin) ||
+                            (((err_signed_j * prev_err_j) > 0.0) &&
+                             (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.08))) ||
                             (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.25));
                         const bool v91_pkt_ok = (!v91_hiq_fin) || pkt_fresh_v91;
                         const bool v90_hiq_fast_jam =
