@@ -8959,10 +8959,10 @@ private:
                 const double a_cur_in = a_cur_x * ux_in + a_cur_y * uy_in;
                 const double ti_ov_deg = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 const double w_hi_ti_ov =
-                    v90_rtls_mpc ? smoothstep((ti_ov_deg - 6.8) / 3.8) : 0.0;
+                    v90_rtls_mpc ? smoothstep((ti_ov_deg - 5.8) / 2.6) : 0.0;
                 const double tau_ov =
                     0.95 + 0.30 * smoothstep(a_cur_in / 0.80) +
-                    0.95 * w_hi_ti_ov * smoothstep((a_cur_in - 0.35) / 0.35);
+                    1.05 * w_hi_ti_ov * smoothstep((a_cur_in - 0.35) / 0.35);
                 const double v_in_eff = v_in_now + tau_ov * clamp_val(a_cur_in, -1.8, 2.2);
                 const double r_eff = std::max(
                     0.0,
@@ -8980,7 +8980,7 @@ private:
                         : (v90_rtls_mpc ? (1.0 - smoothstep((r_xy_now - 7.5) / 3.0))
                                         : (1.0 - smoothstep((r_xy_now - 12.0) / 6.0)));
                 const double v_in_ov_lo =
-                    0.15 - 0.25 * w_hi_ti_ov * smoothstep((a_cur_in - 0.55) / 0.30);
+                    0.15 - 0.60 * w_hi_ti_ov * smoothstep((a_cur_in - 0.55) / 0.30);
                 const double w_v_ov =
                     v90_rtls_mpc
                         ? (smoothstep((v_in_now - v_in_ov_lo) / 0.55) *
@@ -9154,11 +9154,11 @@ private:
                     const double uy_dw = w_fc0_dw[1] / w_fc0_dw_mag;
                     const double p_dw_mpc = p_rel_xy[0] * ux_dw + p_rel_xy[1] * uy_dw;
                     const double v_dw_mpc = v_rel_xy[0] * ux_dw + v_rel_xy[1] * uy_dw;
-                    if (p_dw_mpc > 12.0 && v_dw_mpc > 0.5) {
+                    if (p_dw_mpc > 8.0 && v_dw_mpc > 0.0) {
                         v90_fast_brk_tilt = std::max(
                             v90_fast_brk_tilt,
-                            6.0 * w_hw_env_tilt * smoothstep((p_dw_mpc - 12.0) / 16.0) *
-                                smoothstep((v_dw_mpc - 0.5) / 2.5) *
+                            6.5 * w_hw_env_tilt * smoothstep((p_dw_mpc - 8.0) / 12.0) *
+                                smoothstep(v_dw_mpc / 2.2) *
                                 smoothstep((h_vref - 55.0) / 35.0)
                         );
                     }
