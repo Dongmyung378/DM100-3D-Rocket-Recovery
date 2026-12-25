@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <vector>
@@ -529,6 +530,7 @@ struct EpisodeResultCpp {
     static constexpr int kNumLbGates = 8;
     int lb_gate_count{0};
     std::array<std::array<double, 11>, kNumLbGates> lb_gates{};
+    std::vector<std::array<double, 21>> lb_trace{};
 
     // Records
     bool has_separation_time{false};
@@ -836,6 +838,13 @@ public:
         const double dt_ctrl = timing.control_dt_s;
         const bool v2_replay =
             timing.record_replay && (flags.any_physics_v2() || flags.gnc_v2_any);
+        const char* lb_trace_env = std::getenv("DM100_LB_TRACE_ENABLE");
+        const bool lb_trace_on =
+            vehicle.rcs_proportional_mode && (lb_trace_env != nullptr) && (lb_trace_env[0] == '1');
+        double next_lb_trace_s = -1.0;
+        if (lb_trace_on) {
+            res.lb_trace.reserve(300);
+        }
 
         while (outcome == "running") {
             const abi::TelemetryPacket3DCpp pkt = build_telemetry();
@@ -906,6 +915,45 @@ public:
                         ctrl->last_diag.vertical_body ? 1.0 : 0.0
                     };
                     ++res.lb_gate_count;
+                }
+            }
+            if (lb_trace_on && cmd.phase == abi::PhaseId::LandingBurn) {
+                Vec3 p_tr{}, v_tr{}, om_tr{};
+                Vec4 q_tr{};
+                body.get_com_state(p_tr, v_tr, q_tr, om_tr);
+                double z_surf_tr = 0.0;
+                Vec2 p_rel_tr{p_tr[0], p_tr[1]};
+                Vec3 v_rel_tr = v_tr;
+                if (has_asds && mission_mode == abi::MissionModeId::Asds) {
+                    const asds::DeckStateCpp dk_tr = current_deck_state(time_s);
+                    z_surf_tr = dk_tr.pos_enu_m[2];
+                    p_rel_tr = {p_tr[0] - dk_tr.pos_enu_m[0], p_tr[1] - dk_tr.pos_enu_m[1]};
+                    v_rel_tr = v_tr - dk_tr.vel_enu_m_s;
+                }
+                const double h_tr =
+                    (p_tr[2] - body.current_mp.cg_station_m + vehicle.gear_foot_station_m) -
+                    z_surf_tr;
+                const double dt_tr = (h_tr <= 25.0) ? 0.10 : 0.20;
+                if (next_lb_trace_s < 0.0 || time_s >= next_lb_trace_s - 1e-6) {
+                    const Mat3 r_tr = coords::quat_to_rotmat(q_tr);
+                    const double tx_tr = rad2deg(std::atan2(r_tr[2], std::max(r_tr[8], 1e-6)));
+                    const double ty_tr = rad2deg(std::atan2(r_tr[5], std::max(r_tr[8], 1e-6)));
+                    const double t_lb_tr =
+                        res.has_lb_ign_diag ? (time_s - res.lb_ign_time_s) : 0.0;
+                    const auto& ld = ctrl->last_diag;
+                    const double gimb_tr =
+                        rad2deg(std::hypot(cmd.gimbal_rad[0], cmd.gimbal_rad[1]));
+                    res.lb_trace.push_back({
+                        t_lb_tr, h_tr, p_rel_tr[0], p_rel_tr[1],
+                        v_rel_tr[0], v_rel_tr[1], v_rel_tr[2],
+                        tx_tr, ty_tr, rad2deg(om_tr[0]), rad2deg(om_tr[1]),
+                        ld.lb_tcmd_x_deg, ld.lb_tcmd_y_deg, ld.lb_max_tilt_deg,
+                        ld.lb_a_mpc_x, ld.lb_a_mpc_y,
+                        ld.lb_a_aero_x, ld.lb_a_aero_y,
+                        cmd.throttle_cmd, gimb_tr,
+                        ld.vertical_body ? 1.0 : 0.0
+                    });
+                    next_lb_trace_s = time_s + dt_tr;
                 }
             }
             step_plant(cmd, dt_ctrl);

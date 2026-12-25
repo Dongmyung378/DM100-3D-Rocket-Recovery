@@ -334,6 +334,14 @@ struct FswDiagnosticsCpp {
     bool wave_off_divert{false};
     bool has_wave_off_time{false};
     double wave_off_time_s{0.0};
+    // Read-only landing-burn forensic telemetry snapshot (zero control effect)
+    double lb_tcmd_x_deg{0.0};
+    double lb_tcmd_y_deg{0.0};
+    double lb_max_tilt_deg{0.0};
+    double lb_a_mpc_x{0.0};
+    double lb_a_mpc_y{0.0};
+    double lb_a_aero_x{0.0};
+    double lb_a_aero_y{0.0};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.

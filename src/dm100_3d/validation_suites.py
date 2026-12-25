@@ -12,6 +12,7 @@ Covers the full 3D operating envelope:
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from math import cos, pi, radians, sin
 from typing import Any
@@ -4646,42 +4647,54 @@ def build_go_asds_wet_fault_suite() -> list[Scenario3D]:
     return cases
 
 
-def build_go_cert_rtls_4000_suite() -> list[Scenario3D]:
+def _resolve_cert_seed_offset(seed_offset: int | None = None) -> int:
+    if seed_offset is not None:
+        return int(seed_offset)
+    raw = os.environ.get("DM100_CERT_SEED_OFFSET", "").strip()
+    return int(raw) if raw else 0
+
+
+def build_go_cert_rtls_4000_suite(seed_offset: int | None = None) -> list[Scenario3D]:
     """4,000-case SpaceX-GO 64D Joint Cholesky RTLS certification suite (with 15% high-wind band)."""
-    rng = np.random.default_rng(20269011)
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(20269011 + off)
     base_cases = build_mc_v65_rtls_suite(
         n_replicates=40,
         per_replicate=100,
-        root_seed=2026901,
+        root_seed=2026901 + off,
         name_prefix="gocert-rtls",
         suite_name="go-cert-rtls-4000",
     )
     out: list[Scenario3D] = []
     for idx, sc in enumerate(base_cases):
         tgt = float(rng.uniform(10.0, 14.0))
-        out.append(
-            _enforce_go_wind(
-                sc,
-                lift_highwind=(idx % 7 == 0),
-                target_surf_m_s=tgt,
-                max_surf_m_s=14.0,
-                max_aloft_m_s=48.0,
-                max_dryden_m_s=3.0,
-            )
+        sc_go = _enforce_go_wind(
+            sc,
+            lift_highwind=(idx % 7 == 0),
+            target_surf_m_s=tgt,
+            max_surf_m_s=14.0,
+            max_aloft_m_s=50.0,
+            max_dryden_m_s=3.0,
         )
+        if sc_go.physics_v2 is not None:
+            dry_raw = float(sc_go.physics_v2.dryden_sigma_m_s or 1.0)
+            dry_full = float(np.clip(1.0 + (dry_raw - 1.0) * (2.0 / 1.5), 1.0, 3.0))
+            sc_go = replace(sc_go, physics_v2=replace(sc_go.physics_v2, dryden_sigma_m_s=dry_full))
+        out.append(sc_go)
     return out
 
 
-def build_go_cert_asds_wet_4000_suite() -> list[Scenario3D]:
+def build_go_cert_asds_wet_4000_suite(seed_offset: int | None = None) -> list[Scenario3D]:
     """4,000-case SpaceX-GO 38D Joint Cholesky Wet ASDS certification suite (SS2-4, Hs <= 2.50 m)."""
-    rng = np.random.default_rng(20269021)
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(20269021 + off)
     base_cases = build_mc_v65_asds_wet_suite(
         n_replicates=40,
         per_replicate=100,
-        root_seed=2026902,
+        root_seed=2026902 + off,
         name_prefix="gocert-asds",
         suite_name="go-cert-asds-wet-4000",
-        wave_seed_base=900_000,
+        wave_seed_base=900_000 + off * 100,
     )
     out: list[Scenario3D] = []
     for idx, sc in enumerate(base_cases):
@@ -4692,7 +4705,7 @@ def build_go_cert_asds_wet_4000_suite() -> list[Scenario3D]:
                 lift_highwind=(idx % 7 == 0),
                 target_surf_m_s=tgt,
                 max_surf_m_s=14.0,
-                max_aloft_m_s=48.0,
+                max_aloft_m_s=50.0,
                 max_dryden_m_s=3.0,
                 max_hs_m=2.50,
             )
@@ -4700,9 +4713,11 @@ def build_go_cert_asds_wet_4000_suite() -> list[Scenario3D]:
     return out
 
 
-def build_go_cert_fault_rtls_750_suite() -> list[Scenario3D]:
+def build_go_cert_fault_rtls_750_suite(seed_offset: int | None = None) -> list[Scenario3D]:
     """750-case SpaceX-GO RTLS Fault, Sensor FDIR, Winter Jetstream & Extreme-Disp MC (5 x 150)."""
-    rng = np.random.default_rng(2026930)
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(2026930 + off)
+    seed_shift = off * 10_000
     base_phys = PhysicsV2Config.full_v32()
     base_gnc = GncV2Config.dm100r_v65()
     cases: list[Scenario3D] = []
@@ -4745,30 +4760,30 @@ def build_go_cert_fault_rtls_750_suite() -> list[Scenario3D]:
         }
         return wind, sens, pkw
 
-    # S1: Post-sep / boostback / entry / landing EO (150)
+    # S1: Post-sep / boostback / entry / landing EO (150) — full SpaceX-GO wind & turbulence envelope
     phases = ("boostback", "entry_burn", "landing_burn")
     for i in range(150):
         az = 90.0 if (i % 3 != 0) else 180.0
-        wind, sens, pkw = _draw(3.0, 10.5, 10.0, 24.0, 1.2, 2.4, az)
+        wind, sens, pkw = _draw(3.0, 14.0, 10.0, 30.0, 1.2, 3.0, az)
         ph = phases[i % len(phases)]
         el = float(rng.uniform(1.5, 4.0) if ph == "entry_burn" else rng.uniform(0.6, 1.5))
         pv2 = replace(base_phys, **pkw, engine_out_index=1, engine_out_phase=ph, engine_out_phase_elapsed_s=el)
-        cases.append(Scenario3D(name=f"gocfrtls-s1-eo-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_100 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S1-EO-PostSep", "eo_phase": ph}))
+        cases.append(Scenario3D(name=f"gocfrtls-s1-eo-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_100 + i + seed_shift, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S1-EO-PostSep", "eo_phase": ph}))
 
-    # S2: Fin-Jam +/-8 deg (150)
+    # S2: Fin-Jam +/-8 deg (150) — full SpaceX-GO wind & turbulence envelope
     for i in range(150):
         az = 90.0 if (i % 3 != 0) else 180.0
-        wind, sens, pkw = _draw(3.0, 10.5, 10.0, 24.0, 1.2, 2.4, az)
+        wind, sens, pkw = _draw(3.0, 14.0, 10.0, 30.0, 1.2, 3.0, az)
         ph = "aero_glide" if (i % 2 == 0) else "landing_burn"
         el = float(rng.uniform(3.0, 18.0) if ph == "aero_glide" else rng.uniform(0.4, 1.8))
         deg = (1.0 if (i % 4 < 2) else -1.0) * float(rng.uniform(6.0, 8.5))
         pv2 = replace(base_phys, **pkw, fin_jam_index=i % 4, fin_jam_phase=ph, fin_jam_phase_elapsed_s=el, fin_jam_angle_deg=deg)
-        cases.append(Scenario3D(name=f"gocfrtls-s2-fj-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_300 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S2-FinJam", "fj_phase": ph}))
+        cases.append(Scenario3D(name=f"gocfrtls-s2-fj-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_300 + i + seed_shift, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S2-FinJam", "fj_phase": ph}))
 
-    # S3: Sensor FDIR + GPS blackout 15-30 s (150)
+    # S3: Sensor FDIR + GPS blackout 15-30 s (150) — full SpaceX-GO wind & turbulence envelope
     for i in range(150):
         az = 90.0 if (i % 3 != 0) else 180.0
-        wind, sens, pkw = _draw(3.0, 10.5, 10.0, 24.0, 1.2, 2.4, az)
+        wind, sens, pkw = _draw(3.0, 14.0, 10.0, 30.0, 1.2, 3.0, az)
         kw_s: dict[str, Any] = {"gps_blackout_duration_s": float(rng.uniform(15.0, 30.0)), "sensor_fault_plume_multipath_enabled": True}
         if i % 3 == 0:
             kw_s["sensor_fault_radar_stuck_time_s"] = float(rng.uniform(350.0, 495.0))
@@ -4780,32 +4795,34 @@ def build_go_cert_fault_rtls_750_suite() -> list[Scenario3D]:
             kw_s["sensor_fault_gyro_ramp_axis"] = i % 3
             kw_s["sensor_fault_gyro_ramp_deg_s2"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(0.4, 1.2))
         pv2 = replace(base_phys, **pkw, **kw_s)
-        cases.append(Scenario3D(name=f"gocfrtls-s3-sens-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_500 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S3-SensorFDIR"}))
+        cases.append(Scenario3D(name=f"gocfrtls-s3-sens-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_500 + i + seed_shift, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S3-SensorFDIR"}))
 
     # S4: Winter Jetstream 40-50 m/s + High Wind 8-14 m/s (150)
     for i in range(150):
         az = 90.0 if (i % 2 == 0) else 180.0
-        _, sens, pkw = _draw(8.0, 14.0, 18.0, 26.0, 1.8, 2.7, az)
+        _, sens, pkw = _draw(8.0, 14.0, 18.0, 26.0, 1.8, 3.0, az)
         wind, unfc_shear, shear_az = _make_go_winterjet_wind(rng, float(rng.uniform(8.0, 14.0)), float(rng.uniform(40.0, 50.0)))
         pv2 = replace(base_phys, **pkw, jet_shear_peak_m_s=unfc_shear, jet_shear_azimuth_deg=shear_az, jet_shear_alt_m=10_500.0, jet_shear_thickness_m=1_800.0)
-        cases.append(Scenario3D(name=f"gocfrtls-s4-jet-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_700 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S4-WinterJet-HighWind"}))
+        cases.append(Scenario3D(name=f"gocfrtls-s4-jet-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=930_700 + i + seed_shift, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S4-WinterJet-HighWind"}))
 
     # S5: Extreme Vehicle Dispersions under SpaceX-GO weather (150)
     for i in range(150):
         az = 90.0 if (i % 3 != 0) else 180.0
-        wind, sens, pkw = _draw(4.0, 13.5, 14.0, 28.0, 1.4, 2.8, az, sens_sc=2.0)
+        wind, sens, pkw = _draw(4.0, 14.0, 14.0, 28.0, 1.4, 3.0, az, sens_sc=2.0)
         thr_sc = float(rng.choice([0.95, 1.05]))
         drag_sc = float(rng.choice([0.82, 1.18]))
         mass_sc = float(rng.uniform(1.005, 1.015))
         pv2 = replace(base_phys, **pkw, booster_dry_mass_scale=mass_sc)
-        cases.append(Scenario3D(name=f"gocfrtls-s5-disp-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc), sensors=sens, seed=930_900 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S5-ExtremeDisp"}))
+        cases.append(Scenario3D(name=f"gocfrtls-s5-disp-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc), sensors=sens, seed=930_900 + i + seed_shift, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-cert-fault-rtls-750", "stratum": "S5-ExtremeDisp"}))
 
     return cases
 
 
-def build_go_cert_fault_asds_750_suite() -> list[Scenario3D]:
+def build_go_cert_fault_asds_750_suite(seed_offset: int | None = None) -> list[Scenario3D]:
     """750-case SpaceX-GO Wet ASDS (SS2-4, Hs <= 2.50 m) Fault, Sensor, Jet & Disp MC (5 x 150)."""
-    rng = np.random.default_rng(2026940)
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(2026940 + off)
+    seed_shift = off * 10_000
     base_phys = PhysicsV2Config.dm100r_asds_wet_v60(sea_state=3)
     base_gnc = GncV2Config.dm100r_asds_wet_v65()
     cases: list[Scenario3D] = []
@@ -4851,7 +4868,7 @@ def build_go_cert_fault_asds_750_suite() -> list[Scenario3D]:
             "asds_directional_spread_deg": float(rng.uniform(20.0, 35.0)),
             "asds_dp_drift_amp_m": float(rng.uniform(0.8, 2.2)),
             "asds_dp_drift_period_s": float(rng.uniform(55.0, 80.0)),
-            "asds_wave_seed": 940_000 + idx,
+            "asds_wave_seed": 940_000 + idx + seed_shift,
             "asds_datalink_delay_steps": 2 + (idx % 3),
             "asds_datalink_dropout_rate": float(rng.uniform(0.01, 0.05)),
             "dryden_sigma_m_s": float(rng.uniform(dry_lo, dry_hi)),
@@ -4863,28 +4880,28 @@ def build_go_cert_fault_asds_750_suite() -> list[Scenario3D]:
         return wind, sens, pkw
 
     idx = 0
-    # S1: ASDS EO (entry_burn / landing_burn) (150)
+    # S1: ASDS EO (entry_burn / landing_burn) (150) — full SpaceX-GO wind & turbulence envelope
     for i in range(150):
-        wind, sens, pkw = _draw_asds(idx, 1.4, 2.40, 4.0, 11.5, 12.0, 24.0, 1.4, 2.6)
+        wind, sens, pkw = _draw_asds(idx, 1.4, 2.40, 4.0, 14.0, 12.0, 30.0, 1.4, 3.0)
         ph = "entry_burn" if (i % 2 == 0) else "landing_burn"
         el = float(rng.uniform(2.0, 4.5) if ph == "entry_burn" else rng.uniform(0.6, 1.3))
         pv2 = replace(base_phys, **pkw, engine_out_index=1, engine_out_phase=ph, engine_out_phase_elapsed_s=el)
-        cases.append(Scenario3D(name=f"gocfasds-s1-eo-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_100 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S1-ASDS-EO", "eo_phase": ph}))
+        cases.append(Scenario3D(name=f"gocfasds-s1-eo-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_100 + i + seed_shift, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S1-ASDS-EO", "eo_phase": ph}))
         idx += 1
 
-    # S2: ASDS Fin-Jam +/-8 deg (150)
+    # S2: ASDS Fin-Jam +/-8 deg (150) — full SpaceX-GO wind & turbulence envelope
     for i in range(150):
-        wind, sens, pkw = _draw_asds(idx, 1.4, 2.45, 4.0, 11.5, 12.0, 24.0, 1.4, 2.6)
+        wind, sens, pkw = _draw_asds(idx, 1.4, 2.45, 4.0, 14.0, 12.0, 30.0, 1.4, 3.0)
         ph = "aero_glide" if (i % 2 == 0) else "landing_burn"
         el = float(rng.uniform(3.0, 18.0) if ph == "aero_glide" else rng.uniform(0.4, 1.5))
         deg = (1.0 if (i % 4 < 2) else -1.0) * float(rng.uniform(6.0, 8.5))
         pv2 = replace(base_phys, **pkw, fin_jam_index=i % 4, fin_jam_phase=ph, fin_jam_phase_elapsed_s=el, fin_jam_angle_deg=deg)
-        cases.append(Scenario3D(name=f"gocfasds-s2-fj-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_300 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S2-ASDS-FinJam", "fj_phase": ph}))
+        cases.append(Scenario3D(name=f"gocfasds-s2-fj-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_300 + i + seed_shift, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S2-ASDS-FinJam", "fj_phase": ph}))
         idx += 1
 
-    # S3: ASDS Sensor FDIR + GPS blackout 15-30 s (150)
+    # S3: ASDS Sensor FDIR + GPS blackout 15-30 s (150) — full SpaceX-GO wind & turbulence envelope
     for i in range(150):
-        wind, sens, pkw = _draw_asds(idx, 1.4, 2.45, 4.0, 11.5, 12.0, 24.0, 1.4, 2.6)
+        wind, sens, pkw = _draw_asds(idx, 1.4, 2.45, 4.0, 14.0, 12.0, 30.0, 1.4, 3.0)
         kw_s: dict[str, Any] = {"gps_blackout_duration_s": float(rng.uniform(15.0, 30.0)), "sensor_fault_plume_multipath_enabled": True}
         if i % 3 == 0:
             kw_s["sensor_fault_radar_stuck_time_s"] = float(rng.uniform(350.0, 495.0))
@@ -4896,27 +4913,198 @@ def build_go_cert_fault_asds_750_suite() -> list[Scenario3D]:
             kw_s["sensor_fault_gyro_ramp_axis"] = i % 3
             kw_s["sensor_fault_gyro_ramp_deg_s2"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(0.4, 1.1))
         pv2 = replace(base_phys, **pkw, **kw_s)
-        cases.append(Scenario3D(name=f"gocfasds-s3-sens-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_500 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S3-ASDS-SensorFDIR"}))
+        cases.append(Scenario3D(name=f"gocfasds-s3-sens-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_500 + i + seed_shift, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S3-ASDS-SensorFDIR"}))
         idx += 1
 
     # S4: ASDS Winter Jetstream 40-50 m/s + High Wind 9-14 m/s + Hs 1.8-2.50 m (150)
     for i in range(150):
-        _, sens, pkw = _draw_asds(idx, 1.8, 2.50, 9.0, 14.0, 18.0, 26.0, 1.8, 2.8)
+        _, sens, pkw = _draw_asds(idx, 1.8, 2.50, 9.0, 14.0, 18.0, 26.0, 1.8, 3.0)
         wind, unfc_shear, shear_az = _make_go_winterjet_wind(rng, float(rng.uniform(9.0, 14.0)), float(rng.uniform(40.0, 50.0)))
         pv2 = replace(base_phys, **pkw, jet_shear_peak_m_s=unfc_shear, jet_shear_azimuth_deg=shear_az, jet_shear_alt_m=10_500.0, jet_shear_thickness_m=1_800.0)
-        cases.append(Scenario3D(name=f"gocfasds-s4-jet-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_700 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S4-ASDS-WinterJet-HighWind"}))
+        cases.append(Scenario3D(name=f"gocfasds-s4-jet-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=940_700 + i + seed_shift, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S4-ASDS-WinterJet-HighWind"}))
         idx += 1
 
     # S5: ASDS Extreme Vehicle Dispersions on Wet SS3-4 (150)
     for i in range(150):
-        wind, sens, pkw = _draw_asds(idx, 1.8, 2.50, 5.0, 13.5, 14.0, 28.0, 1.5, 2.8, sens_sc=2.0)
+        wind, sens, pkw = _draw_asds(idx, 1.8, 2.50, 5.0, 14.0, 14.0, 28.0, 1.5, 3.0, sens_sc=2.0)
         thr_sc = float(rng.choice([0.95, 1.05]))
         drag_sc = float(rng.choice([0.82, 1.18]))
         mass_sc = float(rng.uniform(1.005, 1.015))
         pv2 = replace(base_phys, **pkw, booster_dry_mass_scale=mass_sc)
-        cases.append(Scenario3D(name=f"gocfasds-s5-disp-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc), sensors=sens, seed=940_900 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S5-ASDS-ExtremeDisp"}))
+        cases.append(Scenario3D(name=f"gocfasds-s5-disp-{i + 1:03d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc), sensors=sens, seed=940_900 + i + seed_shift, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-cert-fault-asds-750", "stratum": "S5-ASDS-ExtremeDisp"}))
         idx += 1
 
+    return cases
+
+
+def build_go_fault_hw_probe_rtls_suite() -> list[Scenario3D]:
+    """18-case RTLS feasibility probe: hardware faults (EO, FinJam, SensorFDIR) + 12.5-14 m/s wind + 2.8-3.0 m/s Dryden."""
+    rng = np.random.default_rng(2026951)
+    base_phys = PhysicsV2Config.full_v32()
+    base_gnc = GncV2Config.dm100r_v65()
+    cases: list[Scenario3D] = []
+
+    def _draw_p(az_deg: float) -> tuple[Wind3DConfig, SensorConfig3D, dict[str, Any]]:
+        vg = float(rng.uniform(12.5, 14.0))
+        va = float(rng.uniform(22.0, 48.0))
+        ag = float(rng.uniform(0.0, 2.0 * pi))
+        aa = float(rng.uniform(0.0, 2.0 * pi))
+        ex = float(rng.uniform(-2.0, 2.0))
+        ey = float(rng.uniform(-2.0, 2.0))
+        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
+        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
+        wind = Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+        )
+        sens = SensorConfig3D(
+            position_noise_m=0.5,
+            velocity_noise_m_s=0.15,
+            attitude_noise_deg=0.05,
+            gyro_noise_deg_s=0.04,
+            accel_noise_m_s2=0.04,
+            gyro_bias_deg_s=(0.015, -0.015, 0.012),
+            dropout_rate=0.04,
+            observation_delay_steps=1,
+            action_delay_steps=0,
+        )
+        pkw: dict[str, Any] = {
+            "launch_azimuth_deg": az_deg,
+            "dryden_sigma_m_s": float(rng.uniform(2.8, 3.0)),
+            "pad_slope_deg": float(rng.uniform(0.5, 2.2)),
+            "pad_slope_azimuth_deg": float(rng.uniform(0.0, 360.0)),
+            "pogo_freq_hz": float(rng.uniform(15.0, 21.0)),
+            "pogo_coupling_gain": float(rng.uniform(0.018, 0.032)),
+            "transonic_cp_shift_m": float(rng.uniform(1.05, 1.55)),
+        }
+        return wind, sens, pkw
+
+    phases = ("boostback", "entry_burn", "landing_burn")
+    for i in range(6):
+        az = 90.0 if (i % 2 == 0) else 180.0
+        wind, sens, pkw = _draw_p(az)
+        ph = phases[i % 3]
+        el = float(rng.uniform(1.5, 3.5) if ph == "entry_burn" else rng.uniform(0.6, 1.4))
+        pv2 = replace(base_phys, **pkw, engine_out_index=1, engine_out_phase=ph, engine_out_phase_elapsed_s=el)
+        cases.append(Scenario3D(name=f"gofhw-rtls-eo-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=951_100 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-fault-hw-probe-rtls", "stratum": "Probe-RTLS-EO-HW", "eo_phase": ph}))
+    for i in range(6):
+        az = 90.0 if (i % 2 == 0) else 180.0
+        wind, sens, pkw = _draw_p(az)
+        ph = "aero_glide" if (i % 2 == 0) else "landing_burn"
+        el = float(rng.uniform(4.0, 16.0) if ph == "aero_glide" else rng.uniform(0.5, 1.6))
+        deg = (1.0 if (i % 4 < 2) else -1.0) * float(rng.uniform(7.5, 8.5))
+        pv2 = replace(base_phys, **pkw, fin_jam_index=i % 4, fin_jam_phase=ph, fin_jam_phase_elapsed_s=el, fin_jam_angle_deg=deg)
+        cases.append(Scenario3D(name=f"gofhw-rtls-fj-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=951_200 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-fault-hw-probe-rtls", "stratum": "Probe-RTLS-FinJam-HW", "fj_phase": ph}))
+    for i in range(6):
+        az = 90.0 if (i % 2 == 0) else 180.0
+        wind, sens, pkw = _draw_p(az)
+        kw_s: dict[str, Any] = {"gps_blackout_duration_s": 25.0, "sensor_fault_plume_multipath_enabled": True}
+        if i % 3 == 0:
+            kw_s["sensor_fault_radar_stuck_time_s"] = float(rng.uniform(370.0, 485.0))
+        elif i % 3 == 1:
+            kw_s["sensor_fault_radar_bias_time_s"] = float(rng.uniform(350.0, 485.0))
+            kw_s["sensor_fault_radar_bias_m"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(6.0, 9.5))
+        else:
+            kw_s["sensor_fault_gyro_ramp_time_s"] = float(rng.uniform(60.0, 400.0))
+            kw_s["sensor_fault_gyro_ramp_axis"] = i % 3
+            kw_s["sensor_fault_gyro_ramp_deg_s2"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(0.6, 1.1))
+        pv2 = replace(base_phys, **pkw, **kw_s)
+        cases.append(Scenario3D(name=f"gofhw-rtls-sens-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=951_300 + i, physics_v2=pv2, gnc_v2=replace(base_gnc, launch_azimuth_deg=az), expected_mission_mode="RTLS", suite_metadata={"suite": "go-fault-hw-probe-rtls", "stratum": "Probe-RTLS-SensorFDIR-HW"}))
+    return cases
+
+
+def build_go_fault_hw_probe_asds_suite() -> list[Scenario3D]:
+    """18-case ASDS feasibility probe: hardware faults (EO, FinJam, SensorFDIR) + 12.5-14 m/s wind + 2.8-3.0 m/s Dryden + Hs 2.0-2.5 m."""
+    rng = np.random.default_rng(2026952)
+    base_phys = PhysicsV2Config.dm100r_asds_wet_v60(sea_state=4)
+    base_gnc = GncV2Config.dm100r_asds_wet_v65()
+    cases: list[Scenario3D] = []
+
+    def _draw_a(idx: int) -> tuple[Wind3DConfig, SensorConfig3D, dict[str, Any]]:
+        hs = float(rng.uniform(2.0, 2.50))
+        tp = float(np.clip(4.9 + 1.9 * hs + rng.normal(0.0, 0.35), 6.5, 10.8))
+        vg = float(rng.uniform(12.5, 14.0))
+        va = float(rng.uniform(22.0, 48.0))
+        ag = float(rng.uniform(0.0, 2.0 * pi))
+        aa = float(rng.uniform(0.0, 2.0 * pi))
+        ex = float(rng.uniform(-2.0, 2.0))
+        ey = float(rng.uniform(-2.0, 2.0))
+        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
+        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
+        wind = Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+        )
+        sens = SensorConfig3D(
+            position_noise_m=0.5,
+            velocity_noise_m_s=0.15,
+            attitude_noise_deg=0.05,
+            gyro_noise_deg_s=0.04,
+            accel_noise_m_s2=0.04,
+            gyro_bias_deg_s=(0.015, -0.015, 0.012),
+            dropout_rate=0.04,
+            observation_delay_steps=1,
+            action_delay_steps=0,
+        )
+        pkw: dict[str, Any] = {
+            "asds_sea_state": 4,
+            "asds_hs_m": hs,
+            "asds_tp_s": tp,
+            "asds_gamma": float(rng.uniform(2.5, 4.0)),
+            "asds_wave_heading_deg": float(rng.uniform(0.0, 360.0)),
+            "asds_barge_heading_deg": float(rng.uniform(0.0, 360.0)),
+            "asds_deck_friction_mu": float(rng.uniform(0.25, 0.40)),
+            "asds_directional_spread_deg": float(rng.uniform(20.0, 35.0)),
+            "asds_dp_drift_amp_m": float(rng.uniform(0.8, 2.2)),
+            "asds_dp_drift_period_s": float(rng.uniform(55.0, 80.0)),
+            "asds_wave_seed": 952_000 + idx,
+            "asds_datalink_delay_steps": 2 + (idx % 3),
+            "asds_datalink_dropout_rate": float(rng.uniform(0.01, 0.05)),
+            "dryden_sigma_m_s": float(rng.uniform(2.8, 3.0)),
+            "pogo_enabled": True,
+            "pogo_freq_hz": float(rng.uniform(15.0, 21.0)),
+            "pogo_coupling_gain": float(rng.uniform(0.018, 0.032)),
+            "transonic_cp_shift_m": float(rng.uniform(1.0, 1.55)),
+        }
+        return wind, sens, pkw
+
+    idx = 0
+    for i in range(6):
+        wind, sens, pkw = _draw_a(idx)
+        ph = "entry_burn" if (i % 2 == 0) else "landing_burn"
+        el = float(rng.uniform(2.0, 4.0) if ph == "entry_burn" else rng.uniform(0.6, 1.3))
+        pv2 = replace(base_phys, **pkw, engine_out_index=1, engine_out_phase=ph, engine_out_phase_elapsed_s=el)
+        cases.append(Scenario3D(name=f"gofhw-asds-eo-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=952_100 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-fault-hw-probe-asds", "stratum": "Probe-ASDS-EO-HW", "eo_phase": ph}))
+        idx += 1
+    for i in range(6):
+        wind, sens, pkw = _draw_a(idx)
+        ph = "aero_glide" if (i % 2 == 0) else "landing_burn"
+        el = float(rng.uniform(4.0, 16.0) if ph == "aero_glide" else rng.uniform(0.5, 1.5))
+        deg = (1.0 if (i % 4 < 2) else -1.0) * float(rng.uniform(7.5, 8.5))
+        pv2 = replace(base_phys, **pkw, fin_jam_index=i % 4, fin_jam_phase=ph, fin_jam_phase_elapsed_s=el, fin_jam_angle_deg=deg)
+        cases.append(Scenario3D(name=f"gofhw-asds-fj-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=952_200 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-fault-hw-probe-asds", "stratum": "Probe-ASDS-FinJam-HW", "fj_phase": ph}))
+        idx += 1
+    for i in range(6):
+        wind, sens, pkw = _draw_a(idx)
+        kw_s: dict[str, Any] = {"gps_blackout_duration_s": 25.0, "sensor_fault_plume_multipath_enabled": True}
+        if i % 3 == 0:
+            kw_s["sensor_fault_radar_stuck_time_s"] = float(rng.uniform(370.0, 485.0))
+        elif i % 3 == 1:
+            kw_s["sensor_fault_radar_bias_time_s"] = float(rng.uniform(350.0, 485.0))
+            kw_s["sensor_fault_radar_bias_m"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(6.0, 9.5))
+        else:
+            kw_s["sensor_fault_gyro_ramp_time_s"] = float(rng.uniform(60.0, 400.0))
+            kw_s["sensor_fault_gyro_ramp_axis"] = i % 3
+            kw_s["sensor_fault_gyro_ramp_deg_s2"] = (1.0 if i % 2 == 0 else -1.0) * float(rng.uniform(0.6, 1.1))
+        pv2 = replace(base_phys, **pkw, **kw_s)
+        cases.append(Scenario3D(name=f"gofhw-asds-sens-{i + 1:02d}", atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True), wind=wind, disturbances=Disturbances3D(), sensors=sens, seed=952_300 + i, physics_v2=pv2, gnc_v2=base_gnc, expected_mission_mode="ASDS", suite_metadata={"suite": "go-fault-hw-probe-asds", "stratum": "Probe-ASDS-SensorFDIR-HW"}))
+        idx += 1
     return cases
 
 
@@ -5139,6 +5327,8 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "go-cert-fault-rtls-750",
     "go-cert-fault-asds-750",
     "go-cert-catch-500",
+    "go-fault-hw-probe-rtls",
+    "go-fault-hw-probe-asds",
 )
 
 
@@ -5214,6 +5404,10 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_go_cert_fault_asds_750_suite()
     if name == "go-cert-catch-500":
         return build_go_cert_catch_500_suite()
+    if name == "go-fault-hw-probe-rtls":
+        return build_go_fault_hw_probe_rtls_suite()
+    if name == "go-fault-hw-probe-asds":
+        return build_go_fault_hw_probe_asds_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )

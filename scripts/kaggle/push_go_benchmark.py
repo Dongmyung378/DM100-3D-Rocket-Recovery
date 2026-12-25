@@ -576,6 +576,64 @@ def build_cert_waves(
     return waves
 
 
+def build_probe_matrix() -> dict[int, list[dict[str, object]]]:
+    """Return fast 4-worker (~3 min) v9.0 dev+regression+fault-highwind probe matrix (168 flights)."""
+    return {
+        0: [
+            {
+                "job_id": "go_rtls_hw",
+                "domain": "1_RTLS_HighWind_Disp",
+                "suite": "go-rtls-highwind",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v90",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 32,
+            },
+        ],
+        1: [
+            {
+                "job_id": "go_rtls_nom100",
+                "domain": "1_RTLS_Nominal",
+                "suite": "go-rtls-nom",
+                "shard": "0/4",
+                "vehicle_preset": "dm100_r_v90",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 100,
+            },
+        ],
+        2: [
+            {
+                "job_id": "go_fhw_probe_rtls",
+                "domain": "3_Probe_RTLS_Fault_HW",
+                "suite": "go-fault-hw-probe-rtls",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_v90",
+                "physics_v2_preset": "dm100r_v82",
+                "gnc_v2_preset": "dm100r_v82",
+                "cases": "",
+                "expected_n": 18,
+            },
+        ],
+        3: [
+            {
+                "job_id": "go_fhw_probe_asds",
+                "domain": "4_Probe_ASDS_Fault_HW",
+                "suite": "go-fault-hw-probe-asds",
+                "shard": "0/1",
+                "vehicle_preset": "dm100_r_asds_v90",
+                "physics_v2_preset": "dm100r_asds_wet_v82",
+                "gnc_v2_preset": "dm100r_asds_wet_v82",
+                "cases": "",
+                "expected_n": 18,
+            },
+        ],
+    }
+
+
 def build_worker_script(
     *,
     slot: int,
@@ -584,10 +642,17 @@ def build_worker_script(
     repo_ref: str,
     backend: str = "cpp_full",
     strict_fsw_isolation: bool = True,
+    cert_seed_offset: int = 0,
+    lb_trace_enable: bool = False,
 ) -> str:
     src = TEMPLATE.read_text(encoding="utf-8")
     jobs_json = json.dumps(jobs, separators=(",", ":"))
     strict_flag = "1" if strict_fsw_isolation else "0"
+    extra_env = ""
+    if int(cert_seed_offset) != 0:
+        extra_env += f"_dm100_os.environ['DM100_CERT_SEED_OFFSET'] = {str(int(cert_seed_offset))!r}\n"
+    if lb_trace_enable:
+        extra_env += "_dm100_os.environ['DM100_LB_TRACE_ENABLE'] = '1'\n"
     env_block = (
         "\nimport os as _dm100_os\n"
         f"_dm100_os.environ['DM100_REPO_URL'] = {repo_url!r}\n"
@@ -597,6 +662,7 @@ def build_worker_script(
         f"_dm100_os.environ['DM100_BACKEND'] = {backend!r}\n"
         f"_dm100_os.environ['DM100_STRICT_FSW_ISOLATION'] = {strict_flag!r}\n"
         f"_dm100_os.environ['DM100_OMNI_JOBS_JSON'] = {jobs_json!r}\n"
+        f"{extra_env}"
     )
     future_line = "from __future__ import annotations\n"
     if future_line in src:
@@ -667,9 +733,20 @@ def main() -> None:
     )
     parser.add_argument(
         "--tier",
-        choices=("fast", "full-diag", "cert"),
+        choices=("fast", "full-diag", "cert", "probe"),
         default="fast",
-        help="Benchmark tier: fast (345), full-diag (565), cert (10,620 manifest/waves)",
+        help="Benchmark tier: fast (345), full-diag (565), cert (10,620 manifest/waves), probe (168 fast v90 dev)",
+    )
+    parser.add_argument(
+        "--cert-seed-offset",
+        type=int,
+        default=0,
+        help="Optional integer offset added to go-cert-* RNG seeds for fresh unseen blind sealing certification",
+    )
+    parser.add_argument(
+        "--lb-trace",
+        action="store_true",
+        help="Enable dense opt-in C++ landing-burn time-series telemetry (DM100_LB_TRACE_ENABLE=1)",
     )
     parser.add_argument(
         "--wave",
@@ -725,6 +802,10 @@ def main() -> None:
         if args.vehicle_gen == "v90":
             tier_label = f"{tier_label}-V90"
         staging_dir = args.staging_dir or Path(f"artifacts/kaggle_go_cert_w{k:02d}_staging")
+    elif args.tier == "probe":
+        matrix = build_probe_matrix()
+        tier_label = "GO-PROBE-V90"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_go_probe_staging")
     elif args.tier == "full-diag":
         matrix = build_full_diag_matrix()
         tier_label = "GO-FULL-DIAG"
@@ -734,7 +815,7 @@ def main() -> None:
         tier_label = "GO-FAST"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
 
-    if args.vehicle_gen == "v90" and args.tier != "cert":
+    if args.vehicle_gen == "v90" and args.tier not in ("cert", "probe"):
         remap = {
             "dm100_r_v82": "dm100_r_v90",
             "dm100_r_asds_v82": "dm100_r_asds_v90",
@@ -788,6 +869,8 @@ def main() -> None:
             repo_ref=repo_ref,
             backend=args.backend,
             strict_fsw_isolation=args.strict_fsw_isolation,
+            cert_seed_offset=args.cert_seed_offset,
+            lb_trace_enable=args.lb_trace,
         )
         (sdir / "run_omni_diag.py").write_text(script_src, encoding="utf-8")
 

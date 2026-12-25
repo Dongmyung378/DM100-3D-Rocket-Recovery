@@ -7875,13 +7875,8 @@ private:
                                     -(p_xy[0] * a_pred_xy[0] + p_xy[1] * a_pred_xy[1]) / r_xy;
                                 const double v_in_pred =
                                     v_in_now + 0.85 * std::max(0.0, a_in_pred);
-                                const double k_r_stop =
-                                    (!asds_mode_active_)
-                                        ? (0.68 - 0.26 * (1.0 - smoothstep((h_vref - 1.5) / 3.5)) *
-                                                      (1.0 - smoothstep((r_xy - 2.0) / 0.8)))
-                                        : 0.68;
                                 const double v_stop_lim =
-                                    std::min(k_r_stop * r_xy, std::sqrt(1.60 * r_xy));
+                                    std::min(0.68 * r_xy, std::sqrt(1.60 * r_xy));
                                 const double w_overspd =
                                     smoothstep((v_in_pred - 0.92 * v_stop_lim) / 0.45);
                                 v_in_cap = std::min(v_in_cap, v_stop_lim) * (1.0 - w_overspd);
@@ -8971,21 +8966,17 @@ private:
                            ))
                         : smoothstep((v_in_eff - 0.65) / 0.35);
                 if (dv_ov > 0.0 && w_h_ov > 1e-6 && w_r_ov > 1e-6 && w_v_ov > 1e-6) {
-                    const double w_ov_blend =
-                        w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_ov_mpc);
                     const double a_cmd_in = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
                     const double a_in_cap = clamp_val(
                         (v90_rtls_mpc ? -1.45 : -1.75) * dv_ov, -1.55, 0.0
                     );
                     if (a_cmd_in > a_in_cap) {
+                        const double w_ov_blend =
+                            w_h_ov * w_r_ov * w_v_ov * (asds_mode_active_ ? 1.0 : w_hw_ov_mpc);
                         const double da_in = w_ov_blend * (a_in_cap - a_cmd_in);
                         a_xy_mpc[0] += da_in * ux_in;
                         a_xy_mpc[1] += da_in * uy_in;
                         w_mpc_ov_guard = w_ov_blend * smoothstep(dv_ov / 0.45);
-                    } else if (v90_rtls_mpc) {
-                        w_mpc_ov_guard =
-                            0.42 * w_ov_blend * smoothstep(dv_ov / 0.45) *
-                            smoothstep((h_vref - 15.0) / 5.0);
                     }
                 }
             }
@@ -9125,8 +9116,8 @@ private:
             }
             const double v90_fast_brk_tilt =
                 (gnc_v2.use_v82_zerohover_glide && v90_rtls_mpc)
-                    ? (5.5 * smoothstep((v_xy_mag_mpc - 9.2) / 2.0) *
-                       smoothstep((h_vref - 35.0) / 25.0))
+                    ? (5.5 * smoothstep((v_xy_mag_mpc - 11.4) / 2.2) *
+                       smoothstep((h_vref - 35.0) / 30.0))
                     : 0.0;
             const double mpc_tilt_hw_rtls =
                 (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_))
@@ -10300,6 +10291,18 @@ private:
         last_diag.mpc_valid_solves = mpc_total_valid_solves;
         last_diag.mpc_converged_solves = mpc_total_converged_solves;
         last_diag.mpc_max_iter = mpc_max_iterations;
+        {
+            const Mat3 r_des_d = coords::quat_to_rotmat(q_des);
+            last_diag.lb_tcmd_x_deg = rad2deg(std::atan2(r_des_d[2], std::max(r_des_d[8], 1e-6)));
+            last_diag.lb_tcmd_y_deg = rad2deg(std::atan2(r_des_d[5], std::max(r_des_d[8], 1e-6)));
+            last_diag.lb_max_tilt_deg =
+                vertical_body ? rad2deg(std::hypot(vb_dir_xy[0], vb_dir_xy[1])) : rad2deg(max_tilt);
+            last_diag.lb_a_mpc_x = mpc_ref.valid ? mpc_ref.a_ref[0] : a_xy_cmd[0];
+            last_diag.lb_a_mpc_y = mpc_ref.valid ? mpc_ref.a_ref[1] : a_xy_cmd[1];
+            const double inv_m_d = 1.0 / std::max(mass, 1.0);
+            last_diag.lb_a_aero_x = aero_f[0] * inv_m_d + land_bxy_smooth_[0];
+            last_diag.lb_a_aero_y = aero_f[1] * inv_m_d + land_bxy_smooth_[1];
+        }
 
         abi::ActuatorCommand3DCpp cmd{};
         cmd.throttle_cmd = throttle;

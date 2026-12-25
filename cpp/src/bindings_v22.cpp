@@ -1568,6 +1568,17 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
             }
             fd["lb_gates"] = gl;
         }
+        if (!r.lb_trace.empty()) {
+            nb::list tl;
+            for (const auto& row : r.lb_trace) {
+                nb::list rlist;
+                for (std::size_t gj = 0; gj < row.size(); ++gj) {
+                    rlist.append(row[gj]);
+                }
+                tl.append(rlist);
+            }
+            fd["lb_trace"] = tl;
+        }
         plant_obj.attr("v90_flight_diag") = fd;
     }
 
