@@ -368,6 +368,7 @@ def evaluate_upper_stage_orbit_3d(
                     "execute_controlled_deorbit": bool(s.execute_controlled_deorbit),
                     "replay_post_sep_duration_s": float(s.replay_post_sep_duration_s),
                     "replay_hz": float(replay_hz),
+                    "v90_upfg_loft_mode": bool(s.v90_upfg_loft_mode),
                 },
             )
             samps = tuple(

@@ -204,6 +204,7 @@ class UpperStageConfig:
     execute_controlled_deorbit: bool = True
     launch_longitude_deg: float = 0.0
     epoch_gmst_rad: float = 0.0
+    v90_upfg_loft_mode: bool = False
 
     @property
     def total_mass_kg(self) -> float:
@@ -615,6 +616,7 @@ class DM100VehicleConfig:
                 payload_mass_kg=1_700.0,
                 vacuum_thrust_n=275_000.0,
                 vacuum_isp_s=380.0,
+                v90_upfg_loft_mode=True,
             ),
             ascent_gate=replace(
                 base.ascent_gate,
@@ -705,6 +707,7 @@ class DM100VehicleConfig:
                 payload_mass_kg=2_100.0,
                 vacuum_thrust_n=275_000.0,
                 vacuum_isp_s=380.0,
+                v90_upfg_loft_mode=True,
             ),
             ascent_gate=replace(
                 base.ascent_gate,
@@ -925,6 +928,7 @@ class PhysicsV2Config:
     use_v70_global_env: bool = False
     launch_longitude_deg: float = 0.0
     epoch_gmst_rad: float = 0.0
+    v90_upfg_loft_mode: bool = False
     f107_sfu: float = 150.0
     ap_index: float = 15.0
     use_philox_rng: bool = False

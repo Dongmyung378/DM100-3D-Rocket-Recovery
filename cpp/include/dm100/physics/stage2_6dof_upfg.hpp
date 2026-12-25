@@ -60,6 +60,7 @@ struct Stage2UpfgConfigCpp {
     bool execute_controlled_deorbit{true};
     double replay_post_sep_duration_s{25.0};
     double replay_hz{50.0};
+    bool v90_upfg_loft_mode{false};
 };
 
 struct Stage2ReplaySampleCpp {
@@ -504,7 +505,8 @@ inline void coast_to_j2_j4_apogee(
     double v_t_target_m_s,
     double v_r_target_m_s,
     const Vec3& h_hat_target,
-    bool enable_plane_steering
+    bool enable_plane_steering,
+    double max_f_r = 0.34
 ) noexcept {
     const double r_mag = std::max(norm3(r_eci), 1.0);
     const Vec3 u_r = r_eci * (1.0 / r_mag);
@@ -543,11 +545,11 @@ inline void coast_to_j2_j4_apogee(
         // At current time (t = 0 in t_go frame): f_r = A_lt + B_lt * 0 = A_lt
         // Damp extreme radial command for smooth 6DOF TVC tracking & lower gravity/cosine loss
         const double f_r_lt = A_lt + 0.0 * B_lt;
-        f_r = clamp_val(f_r_lt, -0.20, 0.34);
+        f_r = clamp_val(f_r_lt, -0.20, max_f_r);
     } else {
         // Terminal phase (t_go <= 8 s): direct radial velocity + gravity balance
         const double a_r_cmd = g_eff + (v_r_target_m_s - v_r) / std::max(t_go, 2.5);
-        f_r = clamp_val(a_r_cmd / std::max(a_thr_mag, 1.0), -0.18, 0.35);
+        f_r = clamp_val(a_r_cmd / std::max(a_thr_mag, 1.0), -0.18, std::max(0.35, max_f_r));
     }
 
     // Out-of-plane inclination/RAAN steering component along u_n
@@ -770,10 +772,14 @@ inline void coast_to_j2_j4_apogee(
 
         const double alt_m = r_mag - earth::kWgs84RMean;
         const double v_r_tgt = clamp_val((185'000.0 - alt_m) * 0.0034, 0.0, 310.0);
+        const double max_f_r_cmd =
+            (cfg.v90_upfg_loft_mode && alt_m < 145'000.0)
+                ? (0.34 + 0.18 * clamp_val((145'000.0 - alt_m) / 40'000.0, 0.0, 1.0))
+                : 0.34;
         const Vec3 u_cmd = detail::compute_upfg_steering_eci(
             st.r, st.v, a_thr_mag, ve_vac,
             earth::kWgs84RMean + 195'000.0, v_t_xfer_tgt, v_r_tgt,
-            h_hat_target, plane_steer
+            h_hat_target, plane_steer, max_f_r_cmd
         );
 
         double g_deg = 0.0, a_deg = 0.0;
@@ -830,7 +836,7 @@ inline void coast_to_j2_j4_apogee(
     const Vec3 ut_ap = ut_ap_raw * (1.0 / std::max(norm3(ut_ap_raw), 1e-12));
     const double dv_circ_est = norm3(ut_ap * v_circ_pred - v_ap_pred);
 
-    const double m_fair_b2 = fairing_attached ? cfg.fairing_mass_kg : 0.0;
+    double m_fair_b2 = fairing_attached ? cfg.fairing_mass_kg : 0.0;
     const double m_est_b2 = m_inert + m_fair_b2 + st.m_prop;
     const double mdot_nom = cfg.vacuum_thrust_n / std::max(ve_vac, 100.0);
     const double tb2_est =
@@ -841,6 +847,22 @@ inline void coast_to_j2_j4_apogee(
     // Propagate transfer coast (J2-J4 + drag + MLI boil-off + RCS attitude align before Burn 2)
     double t_c = 0.0;
     while (t_c < t_coast_target - 1e-6) {
+        if (cfg.v90_upfg_loft_mode && fairing_attached) {
+            const auto aero_fc =
+                detail::eval_stage2_aero(st.r, st.v, cfg.body_radius_m, cfg.f107_sfu, cfg.ap_index);
+            if (aero_fc.h_geod_m >= cfg.fairing_jettison_min_alt_m &&
+                aero_fc.q_fm_w_m2 <= cfg.fairing_max_heat_flux_w_m2 &&
+                aero_fc.q_dyn_pa <= cfg.fairing_max_q_pa) {
+                fairing_attached = false;
+                m_fair_b2 = 0.0;
+                res.fairing_jettisoned = true;
+                res.fairing_jettison_alt_km = aero_fc.h_geod_m / 1'000.0;
+                res.fairing_jettison_heat_flux_w_m2 = aero_fc.q_fm_w_m2;
+                res.fairing_jettison_q_pa = aero_fc.q_dyn_pa;
+                res.min_fairing_payload_clearance_m =
+                    detail::simulate_fairing_clamshell_clearance_m(cfg.body_radius_m, 0.0);
+            }
+        }
         const double dt_c = std::min(10.0, t_coast_target - t_c);
         // Align attitude toward tangent direction during final 120 s of coast
         const double rm_c = norm3(st.r);

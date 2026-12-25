@@ -335,6 +335,7 @@ NB_MODULE(_dm100_cpp, m) {
             get_b("execute_controlled_deorbit", cfg.execute_controlled_deorbit);
             get_d("replay_post_sep_duration_s", cfg.replay_post_sep_duration_s);
             get_d("replay_hz", cfg.replay_hz);
+            get_b("v90_upfg_loft_mode", cfg.v90_upfg_loft_mode);
 
             const auto r = orbit::evaluate_stage2_6dof_upfg_cpp(
                 read_vec<3>(pos_sep), read_vec<3>(vel_sep), cfg
