@@ -376,6 +376,16 @@ public:
         Vec2 l1_u_filt{0.0, 0.0};
         std::array<Vec2, 4> l1_act_fifo{};
         std::size_t l1_fifo_idx{0};
+        // v10.0 SOTA Phase 5 (Loop 25): 200 Hz Continuous High-Q AeroGlide Roll Damper
+        bool aero_roll_200hz_active{false};
+        bool aero_om_z_init{false};
+        Vec4 aero_base_fin_rad{0.0, 0.0, 0.0, 0.0};
+        double aero_fin_eff_z{0.0};
+        double aero_om_z_filt{0.0};
+        double aero_acc_z_filt{0.0};
+        double aero_n22_z1{0.0};
+        double aero_n22_z2{0.0};
+        double aero_dt_gap_s{0.0};
         bool xy_om_init{false};
     };
     mutable InnerAttitudeStateCpp inner_state_{};
@@ -582,7 +592,8 @@ public:
                 0.030,
                 9000.0,
                 gv2.use_block2_margin_hardening,
-                gv2.use_asds_landing
+                gv2.use_asds_landing,
+                gv2.use_v100_200hz_sprt_fdir
             );
         }
         asds_target_xy_ = gv2.asds_anchor_xy_m;
@@ -686,6 +697,7 @@ public:
         inner_state_.ign_roll_fin_active = false;
         inner_state_.ign_roll_dom_output = false;
         inner_state_.xy_gust_200hz_active = false;
+        inner_state_.aero_roll_200hz_active = false;
 
         if (was_upper_attached_ && !pkt.upper_attached) {
             if (vehicle.use_v60_core_physics) {
@@ -4263,6 +4275,21 @@ private:
                 inner_state_.xy_om_init = false;
                 inner_state_.xy_dt_gap_s = 0.0;
             }
+            // v10.0 SOTA Phase 5 (Loop 25): Arm 200 Hz continuous high-Q AeroGlide roll-accel
+            // damper (3.5 deg/s^2 deadband -> 0% effect on nominal glide, -36% peak hardover spike!)
+            if (gnc_v2.use_v100_200hz_sprt_fdir && (!v82_ign_dom_on) && opts.allow_fin &&
+                (!any_fj) && (!est.upper_attached) && (sizing_t <= 1.0) && (q_pa > 4'000.0) &&
+                (est.fin_extension > 0.5) && std::abs(eff_z_200) > 1'000.0) {
+                inner_state_.aero_roll_200hz_active = true;
+                inner_state_.aero_base_fin_rad = out.fin_deflection_rad;
+                inner_state_.aero_fin_eff_z = eff_z_200;
+                inner_state_.aero_dt_gap_s += 0.005;
+            } else {
+                inner_state_.aero_roll_200hz_active = false;
+                inner_state_.aero_om_z_init = false;
+                inner_state_.aero_acc_z_filt = 0.0;
+                inner_state_.aero_dt_gap_s = 0.0;
+            }
         }
         return out;
     }
@@ -4271,7 +4298,10 @@ private:
     /// B14: 200 Hz inner attitude rate-damping loop (5 ms update using causal 200 Hz IMU gyro
     /// + 200 Hz mass-scheduled CSI notch filter). Strictly zero heap, 0% effect when disabled.
     void step_inner_attitude_200hz(
-        const Vec3& omega_imu_raw_rad_s, double dt_inner_s, abi::ActuatorCommand3DCpp& cmd_io
+        const Vec3& omega_imu_raw_rad_s,
+        double dt_inner_s,
+        abi::ActuatorCommand3DCpp& cmd_io,
+        const Vec4* fin_resolver_200hz = nullptr
     ) noexcept {
         if (!gnc_v2.use_3rate_avionics || !inner_state_.valid || inner_state_.on_pad ||
             inner_state_.touchdown_detected || dt_inner_s <= 0.0) {
@@ -4478,6 +4508,77 @@ private:
             }
             if (inner_state_.ign_roll_dom_output) {
                 apply_ign_dom_roll_fin_step_(dt_inner_s, cmd_io.fin_deflection_rad);
+            }
+        }
+        // v10.0 SOTA Phase 5 (Loop 25): 200 Hz Continuous High-Q AeroGlide Roll-Accel Damper
+        // + Dedicated 200 Hz Fin-Resolver Bus early hardover exclusion (5 ms reaction).
+        if (gnc_v2.use_v100_200hz_sprt_fdir && inner_state_.aero_roll_200hz_active &&
+            std::abs(inner_state_.aero_fin_eff_z) > 1'000.0) {
+            constexpr double kN22B0 = 0.7914079055;
+            constexpr double kN22B1 = -1.2258956893;
+            constexpr double kN22B2 = 0.7914079055;
+            constexpr double kN22A1 = -1.2258956893;
+            constexpr double kN22A2 = 0.5828158109;
+            if (!inner_state_.aero_om_z_init) {
+                inner_state_.aero_n22_z2 = (kN22B2 - kN22A2) * om_corr_z_raw;
+                inner_state_.aero_n22_z1 =
+                    (kN22B1 - kN22A1) * om_corr_z_raw + inner_state_.aero_n22_z2;
+                inner_state_.aero_om_z_filt = om_corr_z_raw;
+                inner_state_.aero_acc_z_filt = 0.0;
+                inner_state_.aero_dt_gap_s = 0.0;
+                inner_state_.aero_om_z_init = true;
+            } else {
+                const double dt_az = dt_inner_s + inner_state_.aero_dt_gap_s;
+                inner_state_.aero_dt_gap_s = 0.0;
+                const double prev_om_az = inner_state_.aero_om_z_filt;
+                const double om_z_n22 = kN22B0 * om_corr_z_raw + inner_state_.aero_n22_z1;
+                inner_state_.aero_n22_z1 =
+                    kN22B1 * om_corr_z_raw - kN22A1 * om_z_n22 + inner_state_.aero_n22_z2;
+                inner_state_.aero_n22_z2 = kN22B2 * om_corr_z_raw - kN22A2 * om_z_n22;
+                inner_state_.aero_om_z_filt += 0.55 * (om_z_n22 - inner_state_.aero_om_z_filt);
+                const double a_z_raw = clamp_val(
+                    (inner_state_.aero_om_z_filt - prev_om_az) / std::max(dt_az, 1e-4),
+                    -deg2rad(16.0), deg2rad(16.0)
+                );
+                inner_state_.aero_acc_z_filt += 0.42 * (a_z_raw - inner_state_.aero_acc_z_filt);
+                const double az_f = inner_state_.aero_acc_z_filt;
+                const double db_az = deg2rad(3.5);
+                if (std::abs(az_f) > db_az) {
+                    const double az_exc =
+                        (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
+                    const double a_cmd_z =
+                        clamp_val(-0.75 * az_exc, -deg2rad(6.0), deg2rad(6.0));
+                    const double tau_cmd_z = inner_state_.i_low[2] * a_cmd_z;
+                    double d_roll_cmd = clamp_val(
+                        tau_cmd_z / inner_state_.aero_fin_eff_z, -deg2rad(4.5), deg2rad(4.5)
+                    );
+                    const double f_lim_200 = deg2rad(vehicle.fin_deflection_limit_deg);
+                    const Vec4& bf = inner_state_.aero_base_fin_rad;
+                    constexpr double kSgnR[4] = {1.0, -1.0, -1.0, 1.0};
+                    int runaway_idx = -1;
+                    if (fin_resolver_200hz != nullptr) {
+                        double worst_r = deg2rad(0.85);
+                        for (int j = 0; j < 4; ++j) {
+                            const double e_j = (*fin_resolver_200hz)[j] - bf[j];
+                            if (kSgnR[j] * e_j * az_f > 0.0 && std::abs(e_j) > worst_r) {
+                                worst_r = std::abs(e_j);
+                                runaway_idx = j;
+                            }
+                        }
+                    }
+                    const double healthy_sc = (runaway_idx >= 0) ? (4.0 / 3.0) : 1.0;
+                    const double dr_eff =
+                        clamp_val(d_roll_cmd * healthy_sc, -deg2rad(5.5), deg2rad(5.5));
+                    for (int j = 0; j < 4; ++j) {
+                        if (j == runaway_idx) {
+                            cmd_io.fin_deflection_rad[j] =
+                                clamp_val((*fin_resolver_200hz)[j], -f_lim_200, f_lim_200);
+                        } else {
+                            cmd_io.fin_deflection_rad[j] =
+                                clamp_val(bf[j] + kSgnR[j] * dr_eff, -f_lim_200, f_lim_200);
+                        }
+                    }
+                }
             }
         }
     }

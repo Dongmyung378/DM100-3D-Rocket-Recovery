@@ -327,6 +327,7 @@ def _run_one(
                         use_v82_zerohover_glide=v82_zh,
                         use_v100_sota_gnc=v100_gnc,
                         use_v100_mr_gear=v100_gnc,
+                        use_v100_200hz_sprt_fdir=v100_gnc,
                         cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
                 else:
@@ -347,6 +348,7 @@ def _run_one(
                         use_v82_zerohover_glide=v82_zh,
                         use_v100_sota_gnc=v100_gnc,
                         use_v100_mr_gear=v100_gnc,
+                        use_v100_200hz_sprt_fdir=v100_gnc,
                         cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
             elif gnc_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82", "dm100r_asds_wet_v100"):
@@ -366,6 +368,7 @@ def _run_one(
                     use_v82_zerohover_glide=(gnc_preset in ("dm100r_asds_wet_v82", "dm100r_asds_wet_v100")),
                     use_v100_sota_gnc=v100_asds_gnc,
                     use_v100_mr_gear=v100_asds_gnc,
+                    use_v100_200hz_sprt_fdir=v100_asds_gnc,
                     cbf_enabled=(True if v100_asds_gnc else gnc_v2.cbf_enabled),
                 )
             elif gnc_preset == "dm100r_asds_wet_v65":

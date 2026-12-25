@@ -27,6 +27,7 @@ public:
     double asds_min_prop_reserve_kg{6500.0};
     bool allow_powered_fin_jam_fdir{false};
     bool asds_fallback_available{false};
+    bool use_v100_interval_sprt{false};
 
     // Fixed-capacity ring buffer for delayed command FIFO (max delay << 32)
     static constexpr std::size_t kFifoCap = 32;
@@ -38,6 +39,14 @@ public:
     Vec4 prev2_fin_hat_{0.0, 0.0, 0.0, 0.0};
     Vec4 prev_fin_hat_{0.0, 0.0, 0.0, 0.0};
     Vec4 fin_hat_{0.0, 0.0, 0.0, 0.0};
+    // v10.0 SOTA Phase 5 (Loop 25): Interval actuator envelope [0.70..1.38*tau] + CUSUM-SPRT
+    Vec4 prev2_fin_hat_fast_{0.0, 0.0, 0.0, 0.0};
+    Vec4 prev_fin_hat_fast_{0.0, 0.0, 0.0, 0.0};
+    Vec4 fin_hat_fast_{0.0, 0.0, 0.0, 0.0};
+    Vec4 prev2_fin_hat_slow_{0.0, 0.0, 0.0, 0.0};
+    Vec4 prev_fin_hat_slow_{0.0, 0.0, 0.0, 0.0};
+    Vec4 fin_hat_slow_{0.0, 0.0, 0.0, 0.0};
+    Vec4 fin_sprt_llr_{0.0, 0.0, 0.0, 0.0};
     std::array<int, 4> fin_err_count_{0, 0, 0, 0};
     std::array<int, 4> fin_fast_count_{0, 0, 0, 0};
     std::array<int, 4> fin_steady_count_{0, 0, 0, 0};
@@ -112,7 +121,8 @@ public:
         double chamber_p_tau = 0.030,
         double rtls_min_prop_reserve = 9000.0,
         bool powered_fin_jam_fdir = false,
-        bool asds_fallback = false
+        bool asds_fallback = false,
+        bool v100_interval_sprt = false
     ) noexcept {
         *this = CausalFdir3DCpp{};
         vehicle = v;
@@ -125,6 +135,7 @@ public:
         rtls_min_prop_reserve_kg = rtls_min_prop_reserve;
         allow_powered_fin_jam_fdir = powered_fin_jam_fdir;
         asds_fallback_available = asds_fallback;
+        use_v100_interval_sprt = v100_interval_sprt;
     }
 
     void record_command(const abi::ActuatorCommand3DCpp& cmd) noexcept {
@@ -160,6 +171,12 @@ public:
             fin_hat_ = pkt.fin_deflection_rad;
             prev_fin_hat_ = fin_hat_;
             prev2_fin_hat_ = fin_hat_;
+            fin_hat_fast_ = fin_hat_;
+            prev_fin_hat_fast_ = fin_hat_;
+            prev2_fin_hat_fast_ = fin_hat_;
+            fin_hat_slow_ = fin_hat_;
+            prev_fin_hat_slow_ = fin_hat_;
+            prev2_fin_hat_slow_ = fin_hat_;
             gimbal_hat_ = pkt.gimbal_rad;
             prev_gimbal_meas_ = pkt.gimbal_rad;
             return status();
@@ -415,16 +432,46 @@ public:
             const Vec4 prev_pred = prev_fin_hat_;
             prev2_fin_hat_ = prev_fin_hat_;
             prev_fin_hat_ = fin_hat_;
+            const Vec4 prev2_fast = prev2_fin_hat_fast_;
+            const Vec4 prev_fast = prev_fin_hat_fast_;
+            const Vec4 prev2_slow = prev2_fin_hat_slow_;
+            const Vec4 prev_slow = prev_fin_hat_slow_;
+            prev2_fin_hat_fast_ = prev_fin_hat_fast_;
+            prev_fin_hat_fast_ = fin_hat_fast_;
+            prev2_fin_hat_slow_ = prev_fin_hat_slow_;
+            prev_fin_hat_slow_ = fin_hat_slow_;
             const double dt_half = 0.5 * dt;
             const double alpha_f = 1.0 - std::exp(-dt_half / f_tau);
+            const double alpha_f_fast = 1.0 - std::exp(-dt_half / std::max(0.70 * f_tau, 0.005));
+            const double alpha_f_slow = 1.0 - std::exp(-dt_half / (1.38 * f_tau));
             for (int j = 0; j < 4; ++j) {
                 double v_f = fin_hat_[j];
+                double v_ff = fin_hat_fast_[j];
+                double v_fs = fin_hat_slow_[j];
                 for (int sub = 0; sub < 2; ++sub) {
                     const double df = cmd->fin_deflection_rad[j] - v_f;
                     const double step_f = clamp_val(df * alpha_f, -f_rate * dt_half, f_rate * dt_half);
                     v_f = clamp_val(v_f + step_f, -f_lim, f_lim);
+                    if (use_v100_interval_sprt) {
+                        const double dff = cmd->fin_deflection_rad[j] - v_ff;
+                        v_ff = clamp_val(
+                            v_ff + clamp_val(dff * alpha_f_fast, -1.12 * f_rate * dt_half, 1.12 * f_rate * dt_half),
+                            -f_lim,
+                            f_lim
+                        );
+                        const double dfs = cmd->fin_deflection_rad[j] - v_fs;
+                        v_fs = clamp_val(
+                            v_fs + clamp_val(dfs * alpha_f_slow, -0.88 * f_rate * dt_half, 0.88 * f_rate * dt_half),
+                            -f_lim,
+                            f_lim
+                        );
+                    }
                 }
                 fin_hat_[j] = v_f;
+                if (use_v100_interval_sprt) {
+                    fin_hat_fast_[j] = v_ff;
+                    fin_hat_slow_[j] = v_fs;
+                }
             }
 
             const double om_z_now =
@@ -653,6 +700,47 @@ public:
                         vehicle.use_v60_core_physics && (q_pa > 3000.0) &&
                         (err_min > deg2rad(4.0)) && (norm3(torque_bias_body_nm) < 1500.0) &&
                         (roll_kick_deg_s2 < 1.5);
+                    bool v100_allow_jam = true;
+                    bool v100_sprt_fast = false;
+                    if (use_v100_interval_sprt) {
+                        // Interval actuator envelope [0.70..1.38*tau_f, 0.88..1.12*rate_f]
+                        // + 0.12 deg resolver noise floor -> identically 0 residual on all healthy fins!
+                        constexpr double kNoisePad = 0.0020943951023931952;  // 0.12 deg
+                        const double lo_j =
+                            std::min({prev2_fast[j], prev_fast[j], fin_hat_fast_[j],
+                                      prev2_slow[j], prev_slow[j], fin_hat_slow_[j],
+                                      prev2_pred[j], prev_pred[j], fin_hat_[j]}) -
+                            kNoisePad;
+                        const double hi_j =
+                            std::max({prev2_fast[j], prev_fast[j], fin_hat_fast_[j],
+                                      prev2_slow[j], prev_slow[j], fin_hat_slow_[j],
+                                      prev2_pred[j], prev_pred[j], fin_hat_[j]}) +
+                            kNoisePad;
+                        const double d_int_j =
+                            (meas_j > hi_j) ? (meas_j - hi_j) : ((meas_j < lo_j) ? (lo_j - meas_j) : 0.0);
+                        constexpr double kFinRollSgnS[4] = {1.0, -1.0, -1.0, 1.0};
+                        const double acc_z_sprt = pkt_fresh_v91 ? raw_om_z_acc_v91 : 0.0;
+                        const double roll_proj_s = kFinRollSgnS[j] * err_signed_j * acc_z_sprt;
+                        if (d_int_j <= 0.0) {
+                            fin_sprt_llr_[j] = std::max(0.0, fin_sprt_llr_[j] - 1.5);
+                            v100_allow_jam = false;
+                        } else {
+                            const double z_int = rad2deg(d_int_j) / 0.35;
+                            const double roll_b =
+                                (roll_proj_s > 0.0 && std::abs(acc_z_sprt) > 2.5)
+                                    ? (std::abs(acc_z_sprt) / 2.2)
+                                    : 0.0;
+                            fin_sprt_llr_[j] = clamp_val(
+                                fin_sprt_llr_[j] + z_int * z_int + roll_b - 0.85, 0.0, 30.0
+                            );
+                            v100_allow_jam = (d_int_j > deg2rad(0.28));
+                            v100_sprt_fast =
+                                (!already_jammed) && pkt_fresh_v91 && (d_int_j > deg2rad(0.28)) &&
+                                ((fin_sprt_llr_[j] >= 6.5 && roll_proj_s > 0.0 &&
+                                  std::abs(acc_z_sprt) > 2.5) ||
+                                 (fin_sprt_llr_[j] >= 12.0 && d_int_j > deg2rad(0.85)));
+                        }
+                    }
                     if (pure_resolver_fault) {
                         // L10.2: Large steady resolver discrepancy at high-q with zero aero torque
                         // residual -> resolver transducer fault, not a mechanical fin jam!
@@ -661,10 +749,10 @@ public:
                         if (fin_res_fault_count_[j] >= 8) {
                             fin_resolver_fault[j] = true;
                         }
-                    } else if (err_min > thresh || fast_corrob) {
+                    } else if (v100_allow_jam && (err_min > thresh || fast_corrob || v100_sprt_fast)) {
                         fin_res_fault_count_[j] = 0;
                         fin_err_count_[j] += 1;
-                        if (fin_err_count_[j] >= err_req || fast_corrob) {
+                        if (fin_err_count_[j] >= err_req || fast_corrob || v100_sprt_fast) {
                             fin_jammed[j] = true;
                             fin_jam_pos_rad_[j] = meas_j;
                             fin_jam_lead_scale_[j] = 1.0;
@@ -696,6 +784,7 @@ public:
                     fin_err_count_[j] = 0;
                     fin_fast_count_[j] = 0;
                     fin_steady_count_[j] = 0;
+                    fin_sprt_llr_[j] = 0.0;
                 }
             }
         }

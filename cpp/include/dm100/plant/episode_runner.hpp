@@ -1994,7 +1994,9 @@ private:
                         Vec4 qc_tmp{};
                         body.get_com_state(pc_tmp, vc_tmp, qc_tmp, om_imu_200);
                     }
-                    ctrl->step_inner_attitude_200hz(om_imu_200, 0.005, cmd);
+                    const Vec4* fin_res_200 =
+                        ctrl->gnc_v2.use_v100_200hz_sprt_fdir ? &fin_deflection : nullptr;
+                    ctrl->step_inner_attitude_200hz(om_imu_200, 0.005, cmd, fin_res_200);
                 }
             }
             // 1. Actuator dynamics

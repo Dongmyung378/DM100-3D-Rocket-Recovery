@@ -1736,6 +1736,7 @@ class GncV2Config:
         params: dict[str, object] = {
             "use_v100_sota_gnc": True,
             "use_v100_mr_gear": True,
+            "use_v100_200hz_sprt_fdir": True,
             "cbf_enabled": True,
         }
         params.update(overrides)
@@ -1755,6 +1756,7 @@ class GncV2Config:
         params: dict[str, object] = {
             "use_v100_sota_gnc": True,
             "use_v100_mr_gear": True,
+            "use_v100_200hz_sprt_fdir": True,
             "cbf_enabled": True,
         }
         params.update(overrides)
