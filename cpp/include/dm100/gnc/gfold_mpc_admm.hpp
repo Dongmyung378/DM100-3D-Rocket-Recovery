@@ -806,15 +806,23 @@ private:
             std::hypot(req.a_wind_stat_xy_m_s2[0], req.a_wind_stat_xy_m_s2[1]);
         const double th_wind_stat_deg =
             rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0)));
+        const double dw_cos_0 =
+            (r_xy_0 > 1e-6 && a_wind_stat_f > 1e-6)
+                ? ((p0_rel[0] * req.a_wind_stat_xy_m_s2[0] +
+                    p0_rel[1] * req.a_wind_stat_xy_m_s2[1]) /
+                   (r_xy_0 * a_wind_stat_f))
+                : 0.0;
         const double r0_upwind_extra =
-            5.8 * smoothstep((r_xy_0 - 2.8) / 2.6) * smoothstep((th_wind_stat_deg - 3.2) / 1.8);
+            4.8 * smoothstep((r_xy_0 - 2.8) / 2.6) *
+            smoothstep((th_wind_stat_deg - 3.2) / 1.8) *
+            smoothstep((dw_cos_0 - 0.20) / 0.35);
         const double final_tilt_eff =
             use_v90_wind_cone_f
                 ? std::max(
                       1.8,
                       std::min(
                           3.8 + r0_upwind_extra,
-                          th_wind_stat_deg + 0.55 + 0.65 * r0_upwind_extra
+                          th_wind_stat_deg + 0.55 + 0.55 * r0_upwind_extra
                       )
                   )
                 : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
