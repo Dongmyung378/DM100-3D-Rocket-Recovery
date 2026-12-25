@@ -797,6 +797,9 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     runner.flags.asds_enabled = nb::cast<bool>(pv2.attr("asds_enabled"));
     runner.flags.use_crush_core_gear = nb::cast<bool>(pv2.attr("use_crush_core_gear"));
     runner.flags.use_hydraulic_lockout = nb::cast<bool>(pv2.attr("use_hydraulic_lockout"));
+    runner.body.use_v100_mr_gear =
+        nb::cast<bool>(pv2.attr("use_v100_mr_gear")) ||
+        nb::cast<bool>(gv2_obj.attr("use_v100_mr_gear"));
     runner.flags.asds_deck_mean_z_m = nb::cast<double>(pv2.attr("asds_deck_mean_z_m"));
     runner.flags.asds_deck_half_x_m = nb::cast<double>(pv2.attr("asds_deck_half_x_m"));
     runner.flags.asds_deck_half_y_m = nb::cast<double>(pv2.attr("asds_deck_half_y_m"));

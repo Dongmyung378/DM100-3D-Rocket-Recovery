@@ -368,6 +368,14 @@ public:
         Vec2 xy_om_filt{0.0, 0.0};
         Vec2 xy_acc_filt{0.0, 0.0};
         double xy_dt_gap_s{0.0};
+        // v10.0 SOTA Phase 4 (Loop 24/25): 200 Hz Delay-Aligned 1st-Order L1 Adaptation
+        bool l1_init{false};
+        Vec2 base_alpha_des_xy{0.0, 0.0};
+        Vec2 l1_om_pred{0.0, 0.0};
+        Vec2 l1_sigma_hat{0.0, 0.0};
+        Vec2 l1_u_filt{0.0, 0.0};
+        std::array<Vec2, 4> l1_act_fifo{};
+        std::size_t l1_fifo_idx{0};
         bool xy_om_init{false};
     };
     mutable InnerAttitudeStateCpp inner_state_{};
@@ -4105,6 +4113,7 @@ private:
             inner_state_.a_lims = a_lims;
             inner_state_.last_om_50hz = om_b;
             inner_state_.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s;
+            inner_state_.base_alpha_des_xy = {des_alpha[0], des_alpha[1]};
         }
         if ((asds_mode_active_ || gnc_v2.use_block2_margin_hardening) && opts.allow_fin &&
             (!any_fj) && (!est.upper_attached) && q_pa > 6'000.0 && est.fin_extension > 0.5 &&
@@ -4332,11 +4341,47 @@ private:
             }
         }
 
-        // 1. Apply pitch/yaw rate-damping delta around 50 Hz base 2-axis TVC gimbal
+        // 1. Apply pitch/yaw rate-damping + v10.0 200 Hz Delay-Aligned 1st-Order L1 Adaptation
         const double t_lev =
             (inner_state_.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3)
                 ? (inner_state_.lever_arm_m * inner_state_.sizing_thrust_n)
                 : 0.0;
+        if (gnc_v2.use_v100_sota_gnc && t_lev > 1.0 && (!inner_state_.has_thrust_tilt) &&
+            (!inner_state_.upper_attached)) {
+            // Loop 24/25 verified params: 20 ms delay-aligned FIFO (4 ticks @ 200 Hz),
+            // A_m = -2.5 rad/s, gamma = 18.0, alpha_L1 = 0.65, fc = 0.85 Hz (PM = 23.9 deg).
+            // Strictly residual-based around 50 Hz base_alpha_des_xy -> zero DOB double-cancel!
+            if (!inner_state_.l1_init) {
+                inner_state_.l1_om_pred = {om_corr[0], om_corr[1]};
+                inner_state_.l1_sigma_hat = {0.0, 0.0};
+                inner_state_.l1_u_filt = {0.0, 0.0};
+                inner_state_.l1_act_fifo.fill({0.0, 0.0});
+                inner_state_.l1_fifo_idx = 0;
+                inner_state_.l1_init = true;
+            } else {
+                const Vec2 a_del = inner_state_.l1_act_fifo[inner_state_.l1_fifo_idx];
+                const double a_c_l1 = 1.0 - std::exp(-5.3407075 * dt_inner_s);
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    const double e_om = inner_state_.l1_om_pred[ax] - om_corr[ax];
+                    const double a_pred =
+                        inner_state_.base_alpha_des_xy[ax] + a_del[ax] +
+                        inner_state_.l1_sigma_hat[ax] - 2.5 * e_om;
+                    inner_state_.l1_om_pred[ax] += a_pred * dt_inner_s;
+                    inner_state_.l1_sigma_hat[ax] = clamp_val(
+                        inner_state_.l1_sigma_hat[ax] - 18.0 * e_om * dt_inner_s,
+                        -deg2rad(5.0),
+                        deg2rad(5.0)
+                    );
+                    inner_state_.l1_u_filt[ax] +=
+                        a_c_l1 * (-0.65 * inner_state_.l1_sigma_hat[ax] - inner_state_.l1_u_filt[ax]);
+                    const double l1_lim = 0.35 * inner_state_.a_lims[ax];
+                    const double u_l1_ax = clamp_val(inner_state_.l1_u_filt[ax], -l1_lim, l1_lim);
+                    d_tau[ax] += inner_state_.i_low[ax] * u_l1_ax;
+                }
+            }
+        } else if (gnc_v2.use_v100_sota_gnc) {
+            inner_state_.l1_init = false;
+        }
         const double g_lim =
             (inner_state_.gimbal_soft_limit_rad > 1e-6)
                 ? std::min(deg2rad(vehicle.gimbal_limit_deg), inner_state_.gimbal_soft_limit_rad)
@@ -4361,6 +4406,13 @@ private:
             d_tau_tvc[0] = t_lev * (new_gx - b_gx);
             d_tau_tvc[1] = -t_lev * (new_gy - b_gy);
             cmd_io.gimbal_rad = {new_gy, new_gx};
+            if (gnc_v2.use_v100_sota_gnc && inner_state_.l1_init) {
+                inner_state_.l1_act_fifo[inner_state_.l1_fifo_idx] = {
+                    d_tau_tvc[0] / std::max(inner_state_.i_low[0], 1.0),
+                    d_tau_tvc[1] / std::max(inner_state_.i_low[1], 1.0),
+                };
+                inner_state_.l1_fifo_idx = (inner_state_.l1_fifo_idx + 1u) % 4u;
+            }
         }
 
         // 2. Apply residual delta around 50 Hz base RCS ONLY when unpowered or roll damping

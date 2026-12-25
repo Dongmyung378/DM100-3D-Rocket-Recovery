@@ -254,6 +254,7 @@ def _run_one(
                     phys_v2,
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
+                    use_v100_mr_gear=(phys_preset == "dm100r_v100"),
                     hold_down_enabled=not phys_v2.asds_enabled,
                     tower_clearance_enabled=not phys_v2.asds_enabled,
                     ullage_enabled=not phys_v2.asds_enabled,
@@ -270,6 +271,7 @@ def _run_one(
                     phys_v2,
                     use_crush_core_gear=True,
                     use_hydraulic_lockout=True,
+                    use_v100_mr_gear=(phys_preset == "dm100r_asds_wet_v100"),
                     tps_thermal_enabled=True,
                     use_v70_global_env=True,
                     use_philox_rng=True,
@@ -324,6 +326,8 @@ def _run_one(
                         use_v70_ground_vortex_ff=v70_ff,
                         use_v82_zerohover_glide=v82_zh,
                         use_v100_sota_gnc=v100_gnc,
+                        use_v100_mr_gear=v100_gnc,
+                        cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
                 else:
                     gnc_v2 = replace(
@@ -342,8 +346,11 @@ def _run_one(
                         use_v70_ground_vortex_ff=v70_ff,
                         use_v82_zerohover_glide=v82_zh,
                         use_v100_sota_gnc=v100_gnc,
+                        use_v100_mr_gear=v100_gnc,
+                        cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
             elif gnc_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82", "dm100r_asds_wet_v100"):
+                v100_asds_gnc = gnc_preset == "dm100r_asds_wet_v100"
                 gnc_v2 = replace(
                     gnc_v2,
                     use_block2_margin_hardening=True,
@@ -357,7 +364,9 @@ def _run_one(
                     use_v65_autonomy_fdir=True,
                     use_v70_ground_vortex_ff=True,
                     use_v82_zerohover_glide=(gnc_preset in ("dm100r_asds_wet_v82", "dm100r_asds_wet_v100")),
-                    use_v100_sota_gnc=(gnc_preset == "dm100r_asds_wet_v100"),
+                    use_v100_sota_gnc=v100_asds_gnc,
+                    use_v100_mr_gear=v100_asds_gnc,
+                    cbf_enabled=(True if v100_asds_gnc else gnc_v2.cbf_enabled),
                 )
             elif gnc_preset == "dm100r_asds_wet_v65":
                 gnc_v2 = replace(

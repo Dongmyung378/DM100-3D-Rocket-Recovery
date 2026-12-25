@@ -261,6 +261,8 @@ public:
     double gear_crush_yield_m{0.24};
     double gear_crush_max_plastic_m{0.25};
     bool use_hydraulic_lockout{false};
+    bool use_v100_mr_gear{false};
+    Vec4 mr_damp_mult_4{1.0, 1.0, 1.0, 1.0};
     double gear_lockout_delay_s{0.45};
     double gear_lockout_stiffness_mult{2.8};
     double gear_lockout_damping_mult{1.5};
@@ -570,7 +572,9 @@ public:
             fm->jnt_stiffness[jid] =
                 active ? (vehicle.gear_per_leg_stiffness_n_m * leg_stiffness_scale_4[i] * k_m_i)
                        : 0.0;
-            fm->dof_damping[dof_adr] = active ? (vehicle.gear_per_leg_damping_n_s_m * c_m_i) : 0.0;
+            const double mr_m_i = use_v100_mr_gear ? mr_damp_mult_4[i] : 1.0;
+            fm->dof_damping[dof_adr] =
+                active ? (vehicle.gear_per_leg_damping_n_s_m * c_m_i * mr_m_i) : 0.0;
             if (active && vehicle.use_v60_core_physics && leg_collet_latched[i]) {
                 fm->qpos_spring[leg_qpos_adrs[i]] =
                     leg_latch_stroke_m[i] -
@@ -981,6 +985,7 @@ public:
                 } else if (!has_touchdown) {
                     leg_collet_latched[i] = false;
                     leg_lockout_blend[i] = 0.0;
+                    mr_damp_mult_4[i] = 1.0;
                 }
                 const double b_i = leg_lockout_blend[i];
                 if (b_i > max_blend) max_blend = b_i;
@@ -994,13 +999,52 @@ public:
                         leg_latch_stroke_m[i] -
                         (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_mult_i, 1.0);
                 }
-                // Asymmetric oleo-pneumatic damping: smooth quadratic compression + 4x rebound check-valve
-                const double oleo_fac =
-                    (sd_i >= 0.0)
-                        ? (1.0 + std::min(0.80, 0.35 * sd_i))
-                        : (4.0 + std::min(2.00, 0.70 * (-sd_i)));
-                m->dof_damping[leg_dof_adrs[i]] =
-                    vehicle.gear_per_leg_damping_n_s_m * c_mult_i * oleo_fac;
+                if (use_v100_mr_gear) {
+                    // v10.0 SOTA Phase 4 (Loop 25): Strictly passive Skyhook-Rotational
+                    // Semi-Active MR Landing Gear (c_i in [0.42, 5.0] * c_nom, 15 ms coil lag).
+                    // Kills rising-wave rebound & body rocking without kicking wet-deck feet.
+                    const double vz_body = d->qvel[booster_dof_adr + 2];
+                    const double om_bx = d->qvel[booster_dof_adr + 3];
+                    const double om_by = d->qvel[booster_dof_adr + 4];
+                    const double span_mr = vehicle.gear_half_span_m;
+                    const double lx_i = abi::kLegUnitDirs[i][0] * span_mr;
+                    const double ly_i = abi::kLegUnitDirs[i][1] * span_mr;
+                    // Positive when body rocks INTO leg i (compressing leg i along +z_body)
+                    const double v_rock_comp = lx_i * om_by - ly_i * om_bx;
+                    double c_tgt_i = 1.0;
+                    if (sd_i < 0.0) {
+                        // Full MR check-valve rebound lockout: prevents leg bounce & liftoff
+                        c_tgt_i = 4.6 + std::min(0.40, 1.0 * (-sd_i));
+                    } else if (v_rock_comp > 0.015) {
+                        // Rotational Skyhook: high damping when rocking INTO leg i
+                        c_tgt_i = clamp_val(
+                            1.20 + 3.2 * v_rock_comp + 0.55 * std::max(0.0, -vz_body), 1.20, 4.20
+                        );
+                    } else if (v_rock_comp < -0.025) {
+                        // Soft unloading when rocking AWAY from leg i (keeps wet foot planted)
+                        c_tgt_i = 0.45;
+                    } else {
+                        // Symmetric vertical impact energy absorption (reduces peak G)
+                        c_tgt_i = clamp_val(
+                            1.05 + 0.70 * sd_i + 0.35 * std::max(0.0, -vz_body), 1.00, 2.80
+                        );
+                    }
+                    const double dt_mr = std::max(m->opt.timestep, 1e-4);
+                    const double a_mr = 1.0 - std::exp(-dt_mr / 0.015);
+                    mr_damp_mult_4[i] = clamp_val(
+                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.42, 5.0
+                    );
+                    m->dof_damping[leg_dof_adrs[i]] =
+                        vehicle.gear_per_leg_damping_n_s_m * c_mult_i * mr_damp_mult_4[i];
+                } else {
+                    // Asymmetric oleo-pneumatic damping: smooth quadratic compression + 4x rebound check-valve
+                    const double oleo_fac =
+                        (sd_i >= 0.0)
+                            ? (1.0 + std::min(0.80, 0.35 * sd_i))
+                            : (4.0 + std::min(2.00, 0.70 * (-sd_i)));
+                    m->dof_damping[leg_dof_adrs[i]] =
+                        vehicle.gear_per_leg_damping_n_s_m * c_mult_i * oleo_fac;
+                }
             }
             lockout_blend = max_blend;
             return;

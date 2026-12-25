@@ -343,7 +343,7 @@ public:
                     const double r_om = om_deg / 1.8;
                     const double r_vh = v_deck_xy / 0.80;
                     const double r_max = std::max({r_vz, r_tl, r_om, r_vh});
-                    w_pen = 0.32 * w_sync *
+                    w_pen = 0.48 * w_sync *
                             (0.60 * r_max + 0.40 * (r_vz + r_tl + 0.7 * r_om + 0.5 * r_vh));
                 }
                 ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_ref_rk), w_pen, tf_cl, i};

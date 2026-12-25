@@ -954,6 +954,7 @@ class PhysicsV2Config:
     gear_crush_yield_m: float = 0.24
     gear_crush_max_plastic_m: float = 0.25
     use_hydraulic_lockout: bool = False
+    use_v100_mr_gear: bool = False
     gear_lockout_delay_s: float = 0.45
     gear_lockout_stiffness_mult: float = 2.8
     gear_lockout_damping_mult: float = 1.5
@@ -1035,6 +1036,7 @@ class PhysicsV2Config:
                 self.asds_enabled,
                 self.use_crush_core_gear,
                 self.use_hydraulic_lockout,
+                self.use_v100_mr_gear,
                 self.hold_down_enabled,
                 self.tower_clearance_enabled,
                 self.ullage_enabled,
@@ -1339,7 +1341,9 @@ class PhysicsV2Config:
     @classmethod
     def dm100r_v100(cls, **overrides: object) -> PhysicsV2Config:
         """v10.0 SOTA Full-Multiphysics RTLS stack (strictly isolated from v8.2/v9.1)."""
-        return cls.dm100r_v82(**overrides)
+        params: dict[str, object] = {"use_v100_mr_gear": True}
+        params.update(overrides)
+        return cls.dm100r_v82(**params)
 
     @classmethod
     def dm100r_asds_wet_v100(
@@ -1350,7 +1354,9 @@ class PhysicsV2Config:
         **overrides: object,
     ) -> PhysicsV2Config:
         """v10.0 SOTA Full-Multiphysics Wet ASDS stack (strictly isolated from v8.2/v9.1)."""
-        return cls.dm100r_asds_wet_v82(sea_state=sea_state, wave_seed=wave_seed, **overrides)
+        params: dict[str, object] = {"use_v100_mr_gear": True}
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v82(sea_state=sea_state, wave_seed=wave_seed, **params)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1727,7 +1733,11 @@ class GncV2Config:
     @classmethod
     def dm100r_v100(cls, **overrides: object) -> GncV2Config:
         """v10.0 SOTA RTLS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
-        params: dict[str, object] = {"use_v100_sota_gnc": True, "cbf_enabled": True}
+        params: dict[str, object] = {
+            "use_v100_sota_gnc": True,
+            "use_v100_mr_gear": True,
+            "cbf_enabled": True,
+        }
         params.update(overrides)
         return cls.dm100r_v82(**params)
 
@@ -1742,7 +1752,11 @@ class GncV2Config:
         **overrides: object,
     ) -> GncV2Config:
         """v10.0 SOTA Wet-ASDS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
-        params: dict[str, object] = {"use_v100_sota_gnc": True, "cbf_enabled": True}
+        params: dict[str, object] = {
+            "use_v100_sota_gnc": True,
+            "use_v100_mr_gear": True,
+            "cbf_enabled": True,
+        }
         params.update(overrides)
         return cls.dm100r_asds_wet_v82(
             anchor_xy_m=anchor_xy_m,
