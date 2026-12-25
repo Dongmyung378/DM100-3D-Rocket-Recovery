@@ -786,7 +786,10 @@ public:
             if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                 inp.allow_fin_allocation && inp.fin_extension >= 0.05 &&
                 inp.dynamic_pressure_pa > 500.0 && inp.sizing_thrust_n <= 1.0) {
-                eff_rcs_xy = std::min(eff_rcs_xy, 48'000.0);
+                const bool v91_fj_xy_damp =
+                    has_jam && inp.has_fin_jam_elapsed && inp.fin_jam_elapsed_s < 0.45 &&
+                    inp.dynamic_pressure_pa > 8'000.0;
+                eff_rcs_xy = std::min(eff_rcs_xy, v91_fj_xy_damp ? 28'000.0 : 48'000.0);
             }
             double eff_rcs_z =
                 vehicle.use_v50_full_thermo_tvc

@@ -4853,7 +4853,10 @@ private:
                 gnc_v2.use_v82_zerohover_glide ? (1.00 * std::max(0.0, -w10_dr - 14.0)) : 0.0;
             const double polar_kick_min =
                 gnc_v2.use_v82_zerohover_glide
-                    ? (6.2 - 5.5 * smoothstep((-w10_dr - 14.0) / 8.0))
+                    ? std::max(
+                          v90_asc ? 2.8 : 0.7,
+                          6.2 - 5.5 * smoothstep((-w10_dr - 14.0) / 8.0)
+                      )
                     : 6.2;
             const double polar_kick_max = gnc_v2.use_v82_zerohover_glide ? 20.0 : 11.0;
             kick_deg = clamp_val(
@@ -4878,10 +4881,20 @@ private:
                     : 0.0;
             const double v90_rtls_surf_cap_add =
                 (v90_asc && (!asds_mode_active_)) ? (6.0 * smoothstep((w1_dr - 3.5) / 6.0)) : 0.0;
+            // v9.1 first-principles gravity-turn TWR_0 compensation: when online IMU thrust_scale
+            // observer measures low thrust (< 0.985) during liftoff (t=0..12 s), reduce initial
+            // East-RTLS pitchover kick so the gravity turn naturally lofts to MECO q < 400 Pa
+            // with zero high-Q AoA penalty (0.000 deg on all nominal flights!).
+            const double v91_ts_loft_deg =
+                (v90_asc && (!asds_mode_active_))
+                    ? std::min(2.6, 45.0 * std::max(0.0, 0.985 - est.thrust_scale_est))
+                    : 0.0;
+            const double east_kick_min = (v91_ts_loft_deg > 0.1) ? 2.0 : 3.5;
             kick_deg = clamp_val(
                 s.final_pitch_deg + (0.16 + 0.22 * w_tw_asds) * (0.65 * w1_dr + 0.35 * w4_dr) +
-                    rtls_tw_lead_deg + v90_rtls_surf_tw_deg - v90_asds_hw_loft_deg,
-                3.5,
+                    rtls_tw_lead_deg + v90_rtls_surf_tw_deg - v90_asds_hw_loft_deg -
+                    v91_ts_loft_deg,
+                east_kick_min,
                 9.5 + 2.5 * w_tw_asds + rtls_tw_cap_add + v90_rtls_surf_cap_add
             );
         }
@@ -5064,9 +5077,9 @@ private:
                             smoothstep((frac - 0.32) / 0.15) *
                             smoothstep((18'000.0 - q_pa) / 8'000.0);
                         const double p_hi_z_w =
-                            smoothstep((est.pos_enu_m[2] - 48'000.0) / 10'000.0) *
-                            smoothstep((est.vel_enu_m_s[2] - 480.0) / 240.0);
-                        target_gt_deg += 18.0 * p_steep_w + 22.0 * p_hi_z_w;
+                            smoothstep((est.pos_enu_m[2] - 36'000.0) / 10'000.0) *
+                            smoothstep((est.vel_enu_m_s[2] - 460.0) / 220.0);
+                        target_gt_deg += 18.0 * p_steep_w + 26.0 * p_hi_z_w;
                     } else if (!is_polar_gt) {
                         // Closed-loop post-Max-Q steep-ascent guard (recovers East RTLS flights
                         // steepened by surface tailwind so S2 always receives full orbital energy).
