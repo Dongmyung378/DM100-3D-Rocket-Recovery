@@ -8157,28 +8157,12 @@ private:
                             smoothstep((h_vref - 1.50) / 1.20);
                         const double wt_td_pad_v90 =
                             v90_vb_rtls ? std::min(0.30, 0.25 * wt_nrm_deg_r) : 0.0;
-                        const double dw_cos_vb =
-                            (r_xy > 1e-6 && wt_nrm_deg_r > 1e-6)
-                                ? (-(p_xy[0] * vb_wind_trim_xy_[0] +
-                                     p_xy[1] * vb_wind_trim_xy_[1]) /
-                                   (r_xy * deg2rad(wt_nrm_deg_r)))
-                                : 0.0;
-                        const double v_in_vb_stall =
-                            (r_xy > 1e-6) ? (-(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / r_xy) : 0.0;
-                        const double td_upwind_pad_v90 =
-                            v90_vb_rtls
-                                ? (2.20 * smoothstep((r_xy - 3.20) / 1.80) *
-                                   smoothstep((wt_nrm_deg_r - 2.50) / 1.50) *
-                                   smoothstep((dw_cos_vb - 0.20) / 0.35) *
-                                   (1.0 - smoothstep((v_in_vb_stall - 1.60) / 1.00)) *
-                                   smoothstep((h_vref - 2.60) / 2.40))
-                                : 0.0;
                         const double td_tilt_cap = deg2rad(
                             std::min(
                                 2.90 - 1.25 * w_td_vert + wt_td_pad_v90,
                                 2.90 - 1.70 * w_td_settled + wt_td_pad_v90
                             ) +
-                            6.0 * w_off_pad + td_upwind_pad_v90
+                            6.0 * w_off_pad
                         );
                         const double vb_nrm_td = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
                         if (vb_nrm_td > td_tilt_cap && vb_nrm_td > 1e-12) {
@@ -8425,21 +8409,6 @@ private:
                         ? (w_hw_env_vb * (2.40 * smoothstep((wt_nrm_deg_r - 1.8) / 0.8) *
                                           smoothstep((h_vref - 2.3) / 2.2)))
                         : 0.0;
-                const double dw_cos_vb_cap =
-                    (r_xy > 1e-6 && wt_nrm_deg_r > 1e-6)
-                        ? (-(p_xy[0] * vb_wind_trim_xy_[0] + p_xy[1] * vb_wind_trim_xy_[1]) /
-                           (r_xy * deg2rad(wt_nrm_deg_r)))
-                        : 0.0;
-                const double v_in_vb_cap_stall =
-                    (r_xy > 1e-6) ? (-(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / r_xy) : 0.0;
-                const double vb_upwind_pad_v90 =
-                    (v90_vb_rtls && (!asds_mode_active_))
-                        ? (3.20 * smoothstep((r_xy - 3.20) / 1.80) *
-                           smoothstep((wt_nrm_deg_r - 2.50) / 1.50) *
-                           smoothstep((dw_cos_vb_cap - 0.20) / 0.35) *
-                           (1.0 - smoothstep((v_in_vb_cap_stall - 1.60) / 1.00)) *
-                           smoothstep((h_vref - 2.60) / 2.40))
-                        : 0.0;
                 double vb_cap_deg =
                     (asds_mode_active_ ? 2.65 : 2.55) +
                     (gnc_v2.use_block2_margin_hardening
@@ -8447,7 +8416,7 @@ private:
                             smoothstep((h_vref - 4.0) / 4.0))
                          : 0.0) +
                     vb_v_boost + vb_r_resc + 2.00 * w_hi_ov_asds + vb_fast_cap +
-                    1.80 * w_hi_ov_rtls + vb_wt_pad_rtls + vb_upwind_pad_v90;
+                    1.80 * w_hi_ov_rtls + vb_wt_pad_rtls;
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_) {
                     vb_cap_deg = std::min(
                         vb_cap_deg,
@@ -8463,7 +8432,7 @@ private:
                     const double vb_cap_hw_r =
                         1.70 + 1.80 * smoothstep((h_vref - 1.45) / 1.85) +
                         1.80 * w_hi_ov_rtls + 1.50 * smoothstep((h_vref - 2.60) / 2.20) +
-                        vb_fast_cap + vb_wt_pad_rtls + vb_upwind_pad_v90;
+                        vb_fast_cap + vb_wt_pad_rtls;
                     vb_cap_deg = (1.0 - w_hw_env_vb) * vb_cap_deg +
                                  w_hw_env_vb * std::min(vb_cap_deg, vb_cap_hw_r);
                 }
@@ -8476,8 +8445,7 @@ private:
                         1.80 * smoothstep((r_xy - 1.90) / 0.70) +
                         (v90_vb_rtls ? (3.80 * smoothstep((v_xy_mag_now - 1.25) / 0.85) *
                                         smoothstep((h_vref - 1.80) / 1.50))
-                                     : 0.0) +
-                        vb_upwind_pad_v90;
+                                     : 0.0);
                     vb_cap_deg = std::min(vb_cap_deg, vb_td_cap_r);
                 }
                 const double vb_cap_rad = deg2rad(vb_cap_deg);
@@ -9388,11 +9356,11 @@ private:
                     gnc_v2.use_v82_zerohover_glide
                         ? smoothstep((h_vref - 9.0) / 11.0)
                         : smoothstep((h_vref - 16.0) / 18.0);
-                const double th_wt_raw = std::min(
-                    deg2rad(vehicle.rcs_proportional_mode ? 9.0 : 6.5),
-                    std::atan2(f_wind_lat, std::max(fz_req, 1.0))
-                );
-                const double theta_wind_trim = th_wt_raw * w_wt_h;
+                const double theta_wind_trim =
+                    std::min(
+                        deg2rad(vehicle.rcs_proportional_mode ? 9.0 : 6.5),
+                        std::atan2(f_wind_lat, std::max(fz_req, 1.0))
+                    ) * w_wt_h;
                 const double max_tilt_ceil_deg =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -9407,9 +9375,9 @@ private:
                 max_tilt = std::min(deg2rad(max_tilt_ceil_deg), max_tilt + theta_wind_trim);
                 if (v90_rtls_mpc && h_vref < 24.0) {
                     const double v90_upwind_fl =
-                        th_wt_raw +
-                        deg2rad(4.2) * smoothstep((r_xy_now - 3.0) / 2.2) *
-                            smoothstep((h_vref - 7.5) / 2.5);
+                        theta_wind_trim +
+                        deg2rad(4.2) * smoothstep((r_xy_now - 3.5) / 2.5) *
+                            smoothstep((h_vref - 8.5) / 3.5);
                     max_tilt = std::min(
                         deg2rad(max_tilt_ceil_deg), std::max(max_tilt, v90_upwind_fl)
                     );
@@ -9417,7 +9385,7 @@ private:
                         7.2 + 9.0 * smoothstep((h_vref - 12.0) / 12.0) +
                             6.0 * smoothstep((r_xy_now - 6.0) / 5.0) +
                             2.5 * smoothstep((v_xy_mag_mpc - 2.5) / 1.5),
-                        rad2deg(th_wt_raw) +
+                        rad2deg(theta_wind_trim) +
                             4.8 * smoothstep((r_xy_now - 2.8) / 2.2)
                     );
                     max_tilt = std::min(max_tilt, deg2rad(v90_ho_cap_deg));
@@ -10116,7 +10084,7 @@ private:
                             vehicle.ascent_slender_lift_slope > 0.0) {
                             land_rate_lim +=
                                 1.15 * smoothstep((tl_rtls_vb - 2.25) / 0.45) *
-                                smoothstep((h_rl_r - 0.10) / 0.25) *
+                                smoothstep((h_rl_r - 0.08) / 0.25) *
                                 (1.0 - smoothstep((r_xy_now - 2.4) / 0.8));
                         }
                     }
@@ -10249,8 +10217,7 @@ private:
                     (tilt_x + 0.45 * rate_tx) - tcmd_x_tr,
                     (tilt_y + 0.45 * rate_ty) - tcmd_y_tr
                 ));
-                const double tl_err_eff_deg =
-                    (h_vref < 90.0) ? std::max(tl_err_mpc_deg, tl_err_pred_deg) : tl_err_mpc_deg;
+                const double tl_err_eff_deg = std::max(tl_err_mpc_deg, tl_err_pred_deg);
                 w_v90_trk_err = smoothstep((tl_err_eff_deg - 3.3) / 4.2) *
                                 smoothstep((el_lb - 1.0) / 0.6) *
                                 (1.0 - smoothstep((q_lb_now - 3'800.0) / 1'400.0));
