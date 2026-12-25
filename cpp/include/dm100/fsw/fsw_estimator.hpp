@@ -215,6 +215,11 @@ public:
     bool v100_wind_has_obs_{false};
     std::array<Vec2, 16> v100_wind_knots_{};
     std::array<double, 256> v100_wind_p_{};
+    // v10.0 SOTA Phase 2 (Loop 7/24): Causal 3D Descent ESO (alpha-orthogonal wind residual & Cd scale)
+    bool v100_eso_has_obs_{false};
+    double v100_eso_cd_scale_{1.0};
+    Vec2 v100_eso_wind_xy_{0.0, 0.0};
+    double v100_eso_wind_alt_m_{0.0};
 
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
@@ -2185,6 +2190,89 @@ private:
                                 }
                             }
                         }
+                        // C. Causal 3D Descent ESO (Phase 2): Drag/density scale & alpha-orthogonal wind residual
+                        if ((!pkt.upper_attached) && pkt.engine_throttle < 0.02 && q_e > 1'400.0 &&
+                            v[2] < -35.0 && p[2] < 32'000.0) {
+                            const double g_loc_eso =
+                                gnc_v2.use_wgs84_gravity
+                                    ? earth::wgs84_normal_gravity(latitude_deg, p[2])
+                                    : earth::fast_gravity(p[2]);
+                            const Vec3 a_aero_nom{
+                                a_w_nom[0], a_w_nom[1], a_w_nom[2] + g_loc_eso
+                            };
+                            const Vec3 a_res_eso{
+                                sw.a_w[0] - a_w_nom[0],
+                                sw.a_w[1] - a_w_nom[1],
+                                sw.a_w[2] - a_w_nom[2],
+                            };
+                            const double t_k_eso = std::max(atm_e[0], 150.0);
+                            const double mach_eso =
+                                (spd_e > 1.0) ? (spd_e / std::sqrt(1.4 * kRAir * t_k_eso)) : 0.0;
+                            const double dm_eso = (mach_eso - 1.02) / 0.16;
+                            const Vec3 om_corr_eso = v3_sub(om_meas, b_g);
+                            const double om_xy_deg_eso =
+                                rad2deg(std::hypot(om_corr_eso[0], om_corr_eso[1]));
+                            const double w_eso_rel =
+                                (1.0 - 0.70 * std::exp(-(dm_eso * dm_eso))) *
+                                (1.0 - smoothstep((om_xy_deg_eso - 4.0) / 4.0));
+                            if (w_eso_rel > 0.05) {
+                                if (a_aero_nom[2] > 2.5) {
+                                    const double cd_meas =
+                                        clamp_val(1.0 + a_res_eso[2] / a_aero_nom[2], 0.72, 1.32);
+                                    const double a_cd_eso =
+                                        (1.0 - std::exp(-dt / 0.85)) * w_eso_rel;
+                                    v100_eso_cd_scale_ = clamp_val(
+                                        v100_eso_cd_scale_ + a_cd_eso * (cd_meas - v100_eso_cd_scale_),
+                                        0.72,
+                                        1.32
+                                    );
+                                }
+                                // Orthogonalize lateral residual against drag/density scale error
+                                // (valid even at 14-15 deg AeroGlide AoA since a_w_nom includes lift!)
+                                const double d_cd_eso = v100_eso_cd_scale_ - 1.0;
+                                const double aw_x = a_res_eso[0] - d_cd_eso * a_aero_nom[0];
+                                const double aw_y = a_res_eso[1] - d_cd_eso * a_aero_nom[1];
+                                const double m_eso = std::max(nominal_mass(pkt), 3'000.0);
+                                const double s_ax_eso =
+                                    kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                                const double dm_cd = (mach_eso - 1.02) / 0.22;
+                                const double corr_desc_eso =
+                                    1.0 + 0.22 * std::exp(-(dm_cd * dm_cd)) +
+                                    0.16 * smoothstep((mach_eso - 1.05) / 1.10);
+                                const double fin_ext_eso = clamp_val(pkt.fin_extension, 0.0, 1.0);
+                                const double s_fin_lat =
+                                    fin_ext_eso *
+                                    (2.0 * vehicle.fin_per_area_m2 * vehicle.fin_lift_slope_rad_inv +
+                                     0.5 * vehicle.fin_installed_area_m2 * vehicle.fin_base_cd);
+                                const double eff_area_w =
+                                    v100_eso_cd_scale_ *
+                                    (corr_desc_eso * s_ax_eso *
+                                         (vehicle.axial_cd_descent + vehicle.slender_lift_slope) +
+                                     s_fin_lat);
+                                const double j_w =
+                                    (q_e * eff_area_w) / std::max(m_eso * std::max(spd_e, 45.0), 1.0);
+                                if (j_w > 0.015) {
+                                    const double dw_mx = clamp_val(aw_x / j_w, -22.0, 22.0);
+                                    const double dw_my = clamp_val(aw_y / j_w, -22.0, 22.0);
+                                    const double a_w_eso =
+                                        (1.0 - std::exp(-dt / 0.65)) * w_eso_rel;
+                                    v100_eso_wind_xy_[0] = clamp_val(
+                                        v100_eso_wind_xy_[0] +
+                                            a_w_eso * (dw_mx - v100_eso_wind_xy_[0]),
+                                        -22.0,
+                                        22.0
+                                    );
+                                    v100_eso_wind_xy_[1] = clamp_val(
+                                        v100_eso_wind_xy_[1] +
+                                            a_w_eso * (dw_my - v100_eso_wind_xy_[1]),
+                                        -22.0,
+                                        22.0
+                                    );
+                                    v100_eso_wind_alt_m_ = p[2];
+                                    v100_eso_has_obs_ = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2275,6 +2363,10 @@ private:
             if (v100_wind_has_obs_) {
                 out.ascent_wind_knots_xy_m_s = v100_wind_knots_;
             }
+            out.has_eso_descent = v100_eso_has_obs_;
+            out.eso_wind_resid_xy_m_s = v100_eso_wind_xy_;
+            out.eso_wind_alt_m = v100_eso_wind_alt_m_;
+            out.eso_cd_scale_est = v100_eso_cd_scale_;
         }
         return out;
     }

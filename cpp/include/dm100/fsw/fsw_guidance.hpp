@@ -1606,6 +1606,8 @@ public:
                                  : s.entry_min_ignite_heat_w_m2;
                 if (q_pa >= eb_min_q_eff || qdot_now >= eb_min_heat_eff) {
                     if (!has_cached_unpowered_q || est.time_s >= last_peak_q_time_s + 0.20 - 1e-9) {
+                        const gnc::TrajectoryPredParams tp_eb_c =
+                            gnc_v2.use_v100_sota_gnc ? make_v100_tp(est, traj_params) : traj_params;
                         const auto [pq, pqd] = gnc::predict_unpowered_peak_q_3d(
                             est.pos_enu_m[2],
                             est.vel_enu_m_s[0],
@@ -1616,7 +1618,7 @@ public:
                             0.30,
                             *forecast_atmo,
                             *forecast_wind,
-                            traj_params
+                            tp_eb_c
                         );
                         cached_unpowered_q_pa = pq;
                         cached_unpowered_qdot_w_m2 = pqd;
@@ -1749,6 +1751,8 @@ public:
                 step_fsw_tps_observer(est, q_pa);
             }
             if (!has_cached_unpowered_q || est.time_s >= last_peak_q_time_s + 0.20 - 1e-9) {
+                const gnc::TrajectoryPredParams tp_eb_b =
+                    gnc_v2.use_v100_sota_gnc ? make_v100_tp(est, traj_params) : traj_params;
                 const auto [pq, pqd] = gnc::predict_unpowered_peak_q_3d(
                     est.pos_enu_m[2],
                     est.vel_enu_m_s[0],
@@ -1759,7 +1763,7 @@ public:
                     0.30,
                     *forecast_atmo,
                     *forecast_wind,
-                    traj_params
+                    tp_eb_b
                 );
                 cached_unpowered_q_pa = pq;
                 cached_unpowered_qdot_w_m2 = pqd;
@@ -2197,7 +2201,7 @@ public:
                 const double pt_off_rtls_v82 =
                     620.0 - 380.0 * w_pt_hw_rtls * smoothstep((6'000.0 - h) / 1'000.0);
                 const double pt_span_rtls_v82 = 520.0 - 160.0 * w_pt_hw_rtls;
-                const double pre_taper =
+                double pre_taper =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
                                ? smoothstep((h - (h_ignite + pt_off_asds_v82)) / 520.0)
@@ -2208,6 +2212,11 @@ public:
                         : (asds_mode_active_
                                ? smoothstep((h - (h_ignite + 120.0)) / 280.0)
                                : smoothstep((h - (h_ignite + 280.0)) / 420.0));
+                if (gnc_v2.use_v100_sota_gnc && (!has_fj_gl) && (!est.gps_blackout)) {
+                    // v10.0 SOTA Phase 2: Extend boundary-layer steering down to h_ignite + 280 m
+                    // (~2.7 s pure zero-AoA retro alignment before landing burn ignition).
+                    pre_taper = smoothstep((h - (h_ignite + 280.0)) / 420.0);
+                }
                 const double gl_max_a_eff =
                     (vehicle.use_v50_full_thermo_tvc && (!has_fj_gl) && (!has_eo_gl))
                         ? 18.5
@@ -2502,9 +2511,18 @@ public:
                         : ((est.pos_enu_m[2] < 14'000.0) ? 1.0 : 0.0);
                 if (w_wl_gl > 1e-6) {
                     const double dense_w = clamp_val((cached_drag_scale - 0.85) / 0.15, 0.0, 1.3);
-                    const Vec3 w_gnd = forecast_wind->at(150.0, est.time_s);
-                    const Vec3 w_mid = forecast_wind->at(2'000.0, est.time_s);
+                    Vec3 w_gnd = forecast_wind->at(150.0, est.time_s);
+                    Vec3 w_mid = forecast_wind->at(2'000.0, est.time_s);
                     const Vec3 w_hi = forecast_wind->at(5'000.0, est.time_s);
+                    if (gnc_v2.use_v100_sota_gnc) {
+                        const gnc::TrajectoryPredParams tp_wl = make_v100_tp(est, traj_params);
+                        const Vec2 dw_g = gnc::eval_v100_wind_resid_xy(150.0, tp_wl);
+                        const Vec2 dw_m = gnc::eval_v100_wind_resid_xy(2'000.0, tp_wl);
+                        w_gnd[0] += dw_g[0];
+                        w_gnd[1] += dw_g[1];
+                        w_mid[0] += dw_m[0];
+                        w_mid[1] += dw_m[1];
+                    }
                     for (std::size_t ax_i = 0; ax_i < 2; ++ax_i) {
                         const bool v90_rtls_wl =
                             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
@@ -2545,9 +2563,23 @@ public:
                 );
                 Vec2 raw_a_xy{0.0, 0.0};
                 if (m_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
+                    double err_x_gl = iip_eff_xy[0] - glide_target_xy[0];
+                    double err_y_gl = iip_eff_xy[1] - glide_target_xy[1];
+                    if (gnc_v2.use_v100_sota_gnc && (!has_fj_gl) && (!est.gps_blackout) &&
+                        has_glide_iip_prev_) {
+                        // v10.0 SOTA Phase 2 (Loop 8): ZEM/ZEV predictive lead-damping
+                        const double t_go_gl = clamp_val(
+                            (h - h_ignite) / std::max(-est.vel_enu_m_s[2], 45.0), 1.5, 25.0
+                        );
+                        const double tau_zev =
+                            clamp_val(0.22 * t_go_gl, 0.55, 1.80) *
+                            (1.0 - smoothstep((q_pa - 10'000.0) / 3'000.0));
+                        err_x_gl += clamp_val(tau_zev * glide_iip_vel_xy_[0], -80.0, 80.0);
+                        err_y_gl += clamp_val(tau_zev * glide_iip_vel_xy_[1], -80.0, 80.0);
+                    }
                     raw_a_xy = {
-                        k_gl * (iip_eff_xy[0] - glide_target_xy[0]) * gl_ramp,
-                        k_gl * (iip_eff_xy[1] - glide_target_xy[1]) * gl_ramp,
+                        k_gl * err_x_gl * gl_ramp,
+                        k_gl * err_y_gl * gl_ramp,
                     };
                 }
                 const double a_nrm = std::hypot(raw_a_xy[0], raw_a_xy[1]);
@@ -3060,6 +3092,25 @@ private:
         return {d[0] / n, d[1] / n, d[2] / n};
     }
 
+    [[nodiscard]] gnc::TrajectoryPredParams make_v100_tp(
+        const abi::EstimatedState3DCpp& est, const gnc::TrajectoryPredParams& base
+    ) const noexcept {
+        gnc::TrajectoryPredParams tp = base;
+        tp.use_v100_wind_eso = true;
+        if (est.has_ascent_wind_profile) {
+            tp.v100_ascent_wind_weight = asds_mode_active_ ? 0.35 : 0.80;
+            tp.v100_asds_synoptic_only = asds_mode_active_;
+            tp.v100_ascent_wind_knots_xy = est.ascent_wind_knots_xy_m_s;
+        }
+        if (est.has_eso_descent) {
+            tp.v100_has_eso_wind = true;
+            tp.v100_eso_wind_xy = est.eso_wind_resid_xy_m_s;
+            tp.v100_eso_wind_alt_m = est.eso_wind_alt_m;
+            tp.v100_eso_cd_scale = clamp_val(est.eso_cd_scale_est, 0.72, 1.32);
+        }
+        return tp;
+    }
+
     [[nodiscard]] Vec3 predict_rtls_iip_3d(
         const abi::EstimatedState3DCpp& est,
         double burn_duration_s,
@@ -3075,7 +3126,8 @@ private:
         const double t = est.time_s;
 
         double bx = 0.0, by = 0.0;
-        if (use_nav_bias && est.engine_throttle < 0.02 && z < 10'000.0) {
+        if ((!gnc_v2.use_v100_sota_gnc) && use_nav_bias && est.engine_throttle < 0.02 &&
+            z < 10'000.0) {
             const Mat3 r_wb0 = coords::quat_to_rotmat(est.quat_wxyz);
             const Vec3 v_air0 = air_vel(est);
             const Vec3 v_air_b0 = m3_tmul_v3(r_wb0, v_air0);
@@ -3087,7 +3139,10 @@ private:
         }
 
         double drag_scale_est = 1.0;
-        if (use_nav_bias && est.engine_throttle < 0.02 && z < 22'000.0) {
+        if (gnc_v2.use_v100_sota_gnc && use_nav_bias && est.has_eso_descent) {
+            drag_scale_est = clamp_val(est.eso_cd_scale_est, 0.72, 1.32);
+            cached_drag_scale = drag_scale_est;
+        } else if (use_nav_bias && est.engine_throttle < 0.02 && z < 22'000.0) {
             const Vec3 atm0 = forecast_atmo->at(z);
             const double t0_k = atm0[0], rho0 = atm0[2];
             const Vec3 w0 = forecast_wind->at(z, t);
@@ -3112,7 +3167,8 @@ private:
             }
         }
 
-        gnc::TrajectoryPredParams tp_eff = traj_params;
+        gnc::TrajectoryPredParams tp_eff =
+            gnc_v2.use_v100_sota_gnc ? make_v100_tp(est, traj_params) : traj_params;
         if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0) {
             const double ts_iip = clamp_val(est.thrust_scale_est, 0.92, 1.08);
             tp_eff.sea_level_thrust_n *= ts_iip;

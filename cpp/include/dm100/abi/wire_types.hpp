@@ -192,10 +192,14 @@ struct EstimatedState3DCpp {
     bool has_radar_foot_height{false};
     double radar_foot_height_m{0.0};
     double thrust_scale_est{1.0};
-    // v10.0 SOTA: Causal Ascent RLS outputs (zero-heap, fixed-size)
+    // v10.0 SOTA: Causal Ascent RLS & 3D Descent ESO outputs (zero-heap, fixed-size)
     double mass_bias_est_kg{0.0};
     bool has_ascent_wind_profile{false};
     std::array<Vec2, 16> ascent_wind_knots_xy_m_s{};
+    bool has_eso_descent{false};
+    Vec2 eso_wind_resid_xy_m_s{0.0, 0.0};
+    double eso_wind_alt_m{0.0};
+    double eso_cd_scale_est{1.0};
 
     /// Piecewise-linear evaluation of causal ascent-learned unforecast wind residual [m/s] (z in [0, 22.5 km]).
     [[nodiscard]] Vec2 eval_ascent_wind_residual_xy(double alt_m) const noexcept {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -49,7 +50,47 @@ struct TrajectoryPredParams {
     bool use_v60_core_physics{false};
     bool use_v65_rk2{false};
     int boostback_engines{3};
+    // v10.0 SOTA Phase 2: Causal Ascent-Wind + Descent-ESO fused wind & Cd predictor
+    bool use_v100_wind_eso{false};
+    double v100_ascent_wind_weight{0.0};
+    bool v100_asds_synoptic_only{false};
+    std::array<Vec2, 16> v100_ascent_wind_knots_xy{};
+    bool v100_has_eso_wind{false};
+    Vec2 v100_eso_wind_xy{0.0, 0.0};
+    double v100_eso_wind_alt_m{0.0};
+    double v100_eso_cd_scale{1.0};
 };
+
+[[nodiscard]] inline Vec2 eval_v100_wind_resid_xy(
+    double z_s, const TrajectoryPredParams& p
+) noexcept {
+    if (!p.use_v100_wind_eso) return {0.0, 0.0};
+    double dwx = 0.0, dwy = 0.0;
+    if (p.v100_ascent_wind_weight > 1e-6 && z_s >= 0.0 && z_s < 26'000.0) {
+        const double fade_top = 1.0 - smoothstep((z_s - 21'000.0) / 4'500.0);
+        const double syn_gate =
+            p.v100_asds_synoptic_only ? smoothstep((z_s - 4'500.0) / 4'000.0) : 1.0;
+        const double u = clamp_val(z_s / 1'500.0, 0.0, 14.9999);
+        const auto i0 = static_cast<std::size_t>(u);
+        const double f = u - static_cast<double>(i0);
+        const double ax = p.v100_ascent_wind_knots_xy[i0][0] +
+                          f * (p.v100_ascent_wind_knots_xy[i0 + 1u][0] -
+                               p.v100_ascent_wind_knots_xy[i0][0]);
+        const double ay = p.v100_ascent_wind_knots_xy[i0][1] +
+                          f * (p.v100_ascent_wind_knots_xy[i0 + 1u][1] -
+                               p.v100_ascent_wind_knots_xy[i0][1]);
+        const double wa = p.v100_ascent_wind_weight * fade_top * syn_gate;
+        dwx += wa * ax;
+        dwy += wa * ay;
+    }
+    if (p.v100_has_eso_wind) {
+        const double dz = std::abs(z_s - p.v100_eso_wind_alt_m);
+        const double w_eso = std::exp(-dz / 3'200.0);
+        dwx = (1.0 - w_eso) * dwx + w_eso * p.v100_eso_wind_xy[0];
+        dwy = (1.0 - w_eso) * dwy + w_eso * p.v100_eso_wind_xy[1];
+    }
+    return {clamp_val(dwx, -22.0, 22.0), clamp_val(dwy, -22.0, 22.0)};
+}
 
 [[nodiscard]] inline double quantize_throttle_cpp(
     double requested_total, int active_engines, int engine_count, double min_engine_throttle
@@ -91,7 +132,8 @@ struct TrajectoryPredParams {
         const double t_k = atm[0];
         const double rho = atm[2];
         const Vec3 w = wind_lut.at(z, t);
-        const double rx = vx - w[0], ry = vy - w[1], rz = vz;
+        const Vec2 dw_v100 = eval_v100_wind_resid_xy(z, p);
+        const double rx = vx - (w[0] + dw_v100[0]), ry = vy - (w[1] + dw_v100[1]), rz = vz;
         const double spd = std::sqrt(rx * rx + ry * ry + rz * rz);
         const double q = 0.5 * rho * spd * spd;
         const double qdot = forces::compute_stagnation_heat_flux_w_m2(rho, spd, r);
@@ -109,7 +151,8 @@ struct TrajectoryPredParams {
         const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
         const double fin_d =
             (z < p.fin_deploy_altitude_m && vz < 0.0) ? (fin_area_eff * p.fin_base_drag_coeff) : 0.0;
-        const double drag = q * (corr * p.axial_cd_descent * ax_area + fin_d);
+        const double cd_sc_q = p.use_v100_wind_eso ? p.v100_eso_cd_scale : 1.0;
+        const double drag = cd_sc_q * q * (corr * p.axial_cd_descent * ax_area + fin_d);
         const double inv_s = 1.0 / std::max(spd, 1.0);
         const double h_c = z > 0.0 ? z : 0.0;
         const double a_cent_z = p.use_wgs84_gravity
@@ -201,7 +244,9 @@ struct TrajectoryPredParams {
         const Vec3 atm_s = atmo_lut.at(z_s);
         const double t_ks = atm_s[0], p_pas = atm_s[1], rho_s = atm_s[2];
         const Vec3 ws = wind_lut.at(z_s, t_s);
-        const double rxs = vx_s - ws[0], rys = vy_s - ws[1], rzs = vz_s;
+        const Vec2 dws_v100 = eval_v100_wind_resid_xy(z_s, p);
+        const double rxs = vx_s - (ws[0] + dws_v100[0]), rys = vy_s - (ws[1] + dws_v100[1]),
+                     rzs = vz_s;
         const double spds = std::sqrt(rxs * rxs + rys * rys + rzs * rzs);
         const double qs = 0.5 * rho_s * spds * spds;
         const double machs = spds > 1.0 ? spds / std::sqrt(1.4 * kRAir * t_ks) : 0.0;
