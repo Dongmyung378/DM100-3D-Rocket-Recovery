@@ -314,7 +314,9 @@ public:
                                 el_j < 0.45 && inp.dynamic_pressure_pa > 8'000.0;
                             const double lead_k =
                                 v91_fj_damp
-                                    ? 0.0
+                                    ? ((el_j < 0.06 && vehicle.rcs_roll_torque_limit_nm >= 11'500.0)
+                                           ? 0.30
+                                           : 0.0)
                                     : (vehicle.rcs_proportional_mode
                                            ? 0.15
                                            : ((vehicle.fin_per_area_m2 > 1.05) ? 0.85 : 1.20));
@@ -797,10 +799,18 @@ public:
                     : vehicle.rcs_roll_torque_limit_nm;
             if (has_jam && vehicle.fin_per_area_m2 > 1.05 && inp.has_fin_jam_elapsed &&
                 inp.fin_jam_elapsed_s < (vehicle.rcs_proportional_mode ? 0.45 : 0.30)) {
-                const double fj_rcs_lim =
+                double fj_rcs_lim =
                     vehicle.rcs_proportional_mode
                         ? ((inp.dynamic_pressure_pa > 3'500.0) ? 550.0 : 3'500.0)
                         : 7'500.0;
+                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                    vehicle.rcs_roll_torque_limit_nm >= 11'500.0 && active_fin_slew &&
+                    inp.dynamic_pressure_pa > 3'500.0 && inp.fin_jam_elapsed_s < 0.14) {
+                    // v9.1 fast 12 ms proportional roll RCS arrest during initial fin-slew lag
+                    const double w_fj_z =
+                        1.0 - clamp_val((inp.fin_jam_elapsed_s - 0.07) / 0.07, 0.0, 1.0);
+                    fj_rcs_lim = std::max(fj_rcs_lim, 550.0 + 3'250.0 * w_fj_z);
+                }
                 eff_rcs_z = std::min(eff_rcs_z, fj_rcs_lim);
             }
             if (vehicle.rcs_proportional_mode && (!has_jam) && inp.allow_fin_allocation &&
