@@ -9026,11 +9026,31 @@ private:
                 // accel will reverse velocity past zero near p_j ~ 0 within attitude-unwind horizon.
                 const double w_lo_rtls_uw =
                     (!asds_mode_active_) ? (1.0 - smoothstep((h_vref - 24.0) / 6.0)) : 0.0;
-                const double dt_rt_uw = 0.35 + 0.20 * w_lo_rtls_uw;
-                const double tx_uw =
-                    clamp_val(tilt_x + dt_rt_uw * rate_tx, -deg2rad(18.0), deg2rad(18.0));
-                const double ty_uw =
-                    clamp_val(tilt_y + dt_rt_uw * rate_ty, -deg2rad(18.0), deg2rad(18.0));
+                const double tx_uw_base =
+                    clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0));
+                const double ty_uw_base =
+                    clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0));
+                const Vec2 a_cur_uw_base{
+                    a_t_sm * std::sin(tx_uw_base) + aero_f[0] / mass + land_bxy_smooth_[0] +
+                        a_cor[0],
+                    a_t_sm * std::sin(ty_uw_base) + aero_f[1] / mass + land_bxy_smooth_[1] +
+                        a_cor[1],
+                };
+                const double w_rt_x =
+                    w_lo_rtls_uw *
+                    smoothstep((rad2deg(rate_tx) * (a_cur_uw_base[0] >= 0.0 ? 1.0 : -1.0) - 1.2) /
+                               1.4);
+                const double w_rt_y =
+                    w_lo_rtls_uw *
+                    smoothstep((rad2deg(rate_ty) * (a_cur_uw_base[1] >= 0.0 ? 1.0 : -1.0) - 1.2) /
+                               1.4);
+                const double w_rt_uw[2] = {w_rt_x, w_rt_y};
+                const double tx_uw = clamp_val(
+                    tilt_x + (0.35 + 0.20 * w_rt_x) * rate_tx, -deg2rad(18.0), deg2rad(18.0)
+                );
+                const double ty_uw = clamp_val(
+                    tilt_y + (0.35 + 0.20 * w_rt_y) * rate_ty, -deg2rad(18.0), deg2rad(18.0)
+                );
                 const Vec2 a_cur_uw{
                     a_t_sm * std::sin(tx_uw) + aero_f[0] / mass + land_bxy_smooth_[0] + a_cor[0],
                     a_t_sm * std::sin(ty_uw) + aero_f[1] / mass + land_bxy_smooth_[1] + a_cor[1],
@@ -9043,7 +9063,7 @@ private:
                     const double tau_rel =
                         asds_mode_active_
                             ? 1.85
-                            : (1.45 + 0.45 * w_lo_rtls_uw *
+                            : (1.45 + 0.45 * w_rt_uw[j] *
                                           (1.0 - smoothstep((std::abs(p_j) - 1.2) / 1.0)));
                     const bool brk_or_rev =
                         asds_mode_active_
