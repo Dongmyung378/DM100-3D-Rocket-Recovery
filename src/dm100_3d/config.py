@@ -534,23 +534,30 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 5 / v9.0 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 5 / v9.1 RTLS (`1,700 kg @ 700 km`, exact `100,000.0 kg` GLOW).
 
-        First-principles SpaceX Raptor 3 hardware redesign (synchronized with design spec):
+        First-principles SpaceX Raptor 3 hardware redesign + 10-loop audited +300 kg Rev 2
+        reinvestment (synchronized with `dm100r_v91_300kg_redesign_spec.md`):
           - Raptor 3 class propulsion: S1 `Isp_SL = 330.0 s / Isp_vac = 350.0 s`
             via exact `nozzle_exit_area_m2 = 0.9271 m^2` (`F_SL = 1,550 kN`, `F_vac = 1,644 kN`,
             `TWR_0 = 1.581`, `min_engine_throttle = 0.36`), S2 RVac `Isp_vac = 380.0 s` (`275 kN`).
-          - Exact `100,000.0 kg` GLOW staging closure:
-              * Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `66,560 kg` (`73,350 kg`)
+          - Exact `100,000.0 kg` GLOW staging closure (`+300 kg` S1 dry from `-30 kg` RCS
+            and `-270 kg` S1 main propellant):
+              * Stage 1 Dry `6,950 kg` (`IMF1 = 9.48%`: Engine/TVC `1,400 kg` [+70],
+                Airframe/RCS `3,850 kg` [+80], Gear `1,100 kg` [+150], Fins `600 kg`)
+                + RCS `110 kg` + Main Prop `66,290 kg` (`73,350 kg`)
               * Stage 2 Dry `1,580 kg` + Fairing `220 kg` + Prop `23,150 kg` + Payload `1,700 kg` (`26,650 kg`)
               * MECO reserve `10,600 kg`, dual-tank inner radius `1.66 m`, mass-neutral wall thickness
                 (`skin_eq = 4.68 mm`, `fatigue_shell = 3.42 mm` for `R = 1.70 m` cylinder + 3 domes).
           - Realistic ascent linear-lift aero (`ascent_slender_lift_slope = 2.0`, nose-fairing
             `pressure_center_ascent_m = 25.5 m` ahead of CG -> closed-loop ALR observable).
-          - Fast FFSC engine valves (`0.025 s`), electric TVC (`10 deg`, `95 deg/s`, `0.025 s`),
-            fast grid fins (`1.14 m^2/fin`, `130 deg/s`, `0.025 s`), proportional hot-gas RCS,
-            and sloped-pad compliant RTLS gear (`half_span = 4.20 m`, `135 kN/m`, `31 kN*s/m`).
-          - SpaceX-aligned safety gates (v9.0 only, v8.2 untouched): `high_q_alpha_min_q_pa = 20 kPa`,
+          - Fast FFSC engine valves (`0.025 s`), upgraded electric TVC (`12 deg`, `115 deg/s`,
+            `0.022 s`, `nozzle_radius_m = 0.96 m` for opposing-12 deg nozzle clearance),
+            fast grid fins (`1.14 m^2/fin`, `130 deg/s`, `0.025 s`), upgraded proportional
+            hot-gas pitch/yaw RCS (`85 kN*m`, `0.012 s` valve, `12 kN*m` roll preserved),
+            and wide high-damping RTLS gear (`half_span = 4.70 m`, `foot_station = -1.15 m`,
+            `stroke = 0.90 m`, `145 kN/m`, `36 kN*s/m`, `19.3 deg` static tip-over).
+          - SpaceX-aligned safety gates (v9.0/v9.1 only, v8.2 untouched): `high_q_alpha_min_q_pa = 20 kPa`,
             ascent `<= 5 deg/s^2` / recovery `<= 15 deg/s^2`, touchdown `vz <= 1.50 m/s`.
         """
         base = cls.dm100_r_v82(**upper_overrides)
@@ -560,13 +567,17 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.70,
+                engine_mass_kg=1_400.0,
+                airframe_mass_kg=3_850.0,
+                gear_mass_kg=1_100.0,
+                nozzle_radius_m=0.96,
                 skin_eq_thickness_m=0.00468,
                 fatigue_shell_thickness_m=0.00342,
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=66_560.0,
-                rcs_propellant_kg=140.0,
+                main_propellant_kg=66_290.0,
+                rcs_propellant_kg=110.0,
             ),
             aerodynamics=replace(
                 base.aerodynamics,
@@ -589,24 +600,26 @@ class DM100VehicleConfig:
             ),
             landing_gear=replace(
                 base.landing_gear,
-                half_span_m=4.20,
-                per_leg_stiffness_n_m=135_000.0,
-                per_leg_damping_n_s_m=31_000.0,
+                half_span_m=4.70,
+                foot_station_m=-1.15,
+                max_leg_stroke_m=0.90,
+                per_leg_stiffness_n_m=145_000.0,
+                per_leg_damping_n_s_m=36_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
                 sea_level_isp_s=330.0,
                 nozzle_exit_area_m2=0.9271,
                 nominal_engine_tau_s=0.025,
-                gimbal_limit_deg=10.0,
-                gimbal_rate_deg_s=95.0,
-                gimbal_tau_s=0.025,
+                gimbal_limit_deg=12.0,
+                gimbal_rate_deg_s=115.0,
+                gimbal_tau_s=0.022,
                 rcs_torque_limit_nm=100_000.0,
                 rcs_roll_torque_limit_nm=12_000.0,
-                rcs_xy_high_bank_nm=60_000.0,
+                rcs_xy_high_bank_nm=85_000.0,
                 rcs_xy_low_bank_nm=12_000.0,
                 rcs_roll_low_bank_nm=2_400.0,
-                rcs_valve_tau_s=0.015,
+                rcs_valve_tau_s=0.012,
                 rcs_proportional_mode=True,
             ),
             upper_stage=replace(
@@ -633,16 +646,20 @@ class DM100VehicleConfig:
 
     @classmethod
     def dm100_r_asds_v90(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R Block 5 / v9.0 Ocean ASDS (`2,100 kg @ 700 km` East, exact `100,000.0 kg` GLOW).
+        """DM100-R Block 5 / v9.1 Ocean ASDS (`2,100 kg @ 700 km` East, exact `100,000.0 kg` GLOW).
 
-        First-principles SpaceX Raptor 3 hardware redesign (synchronized with design spec):
-          - Stage 1 Dry `6,650 kg` + RCS `140 kg` + Main Prop `66,160 kg` (`72,950 kg`)
+        First-principles SpaceX Raptor 3 hardware redesign + 10-loop audited +300 kg Rev 2
+        reinvestment (synchronized with `dm100r_v91_300kg_redesign_spec.md`):
+          - Stage 1 Dry `6,950 kg` (`IMF1 = 9.53%`: Engine/TVC `1,400 kg` [+70],
+            Airframe/RCS `3,850 kg` [+80], Gear `1,100 kg` [+150], Fins `600 kg`)
+            + RCS `110 kg` + Main Prop `65,890 kg` (`72,950 kg`)
           - Stage 2 Dry `1,580 kg` + Fairing `220 kg` + Prop `23,150 kg` + Payload `2,100 kg`
             (`27,050 kg`, `275 kN`, `Isp_vac = 380.0 s`)
-          - MECO reserve `9,500 kg`, dual-tank inner radius `1.66 m`, mass-neutral wall thickness
-            (`skin_eq = 4.68 mm`, `fatigue_shell = 3.42 mm` for `R = 1.70 m` cylinder + 3 domes)
-          - Underdamped SS4 ocean-deck oleo-pneumatic N2 struts (`half_span = 4.05 m`,
-            `125 kN/m`, `27 kN*s/m`, `zeta = 0.82`).
+          - MECO reserve `8,500 kg` (Loop 10 optimal for fixed `315 km` barge: `+66.7 kg` S2
+            deorbit margin while keeping `>= 1,224 kg` S1 S5 landing reserve), dual-tank inner
+            radius `1.66 m`, mass-neutral wall thickness (`skin_eq = 4.68 mm`, `fatigue_shell = 3.42 mm`)
+          - High-damping SS4 ocean-deck oleo-pneumatic N2 struts (`half_span = 4.55 m`,
+            `foot_station = -1.15 m`, `stroke = 0.90 m`, `135 kN/m`, `32 kN*s/m`, `zeta = 0.88-0.95`).
         """
         base = cls.dm100_r_asds_v82(**upper_overrides)
         return replace(
@@ -651,13 +668,17 @@ class DM100VehicleConfig:
             geometry=replace(
                 base.geometry,
                 body_radius_m=1.70,
+                engine_mass_kg=1_400.0,
+                airframe_mass_kg=3_850.0,
+                gear_mass_kg=1_100.0,
+                nozzle_radius_m=0.96,
                 skin_eq_thickness_m=0.00468,
                 fatigue_shell_thickness_m=0.00342,
             ),
             propellant=replace(
                 base.propellant,
-                main_propellant_kg=66_160.0,
-                rcs_propellant_kg=140.0,
+                main_propellant_kg=65_890.0,
+                rcs_propellant_kg=110.0,
             ),
             aerodynamics=replace(
                 base.aerodynamics,
@@ -680,24 +701,26 @@ class DM100VehicleConfig:
             ),
             landing_gear=replace(
                 base.landing_gear,
-                half_span_m=4.05,
-                per_leg_stiffness_n_m=125_000.0,
-                per_leg_damping_n_s_m=27_000.0,
+                half_span_m=4.55,
+                foot_station_m=-1.15,
+                max_leg_stroke_m=0.90,
+                per_leg_stiffness_n_m=135_000.0,
+                per_leg_damping_n_s_m=32_000.0,
             ),
             propulsion=replace(
                 base.propulsion,
                 sea_level_isp_s=330.0,
                 nozzle_exit_area_m2=0.9271,
                 nominal_engine_tau_s=0.025,
-                gimbal_limit_deg=10.0,
-                gimbal_rate_deg_s=95.0,
-                gimbal_tau_s=0.025,
+                gimbal_limit_deg=12.0,
+                gimbal_rate_deg_s=115.0,
+                gimbal_tau_s=0.022,
                 rcs_torque_limit_nm=100_000.0,
                 rcs_roll_torque_limit_nm=12_000.0,
-                rcs_xy_high_bank_nm=60_000.0,
+                rcs_xy_high_bank_nm=85_000.0,
                 rcs_xy_low_bank_nm=12_000.0,
                 rcs_roll_low_bank_nm=2_400.0,
-                rcs_valve_tau_s=0.015,
+                rcs_valve_tau_s=0.012,
                 rcs_proportional_mode=True,
             ),
             upper_stage=replace(
@@ -711,7 +734,7 @@ class DM100VehicleConfig:
             ),
             ascent_gate=replace(
                 base.ascent_gate,
-                separation_min_main_propellant_kg=9_500.0,
+                separation_min_main_propellant_kg=8_500.0,
                 separation_min_speed_m_s=1_420.0,
             ),
             safety=replace(

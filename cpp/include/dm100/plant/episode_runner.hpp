@@ -1533,7 +1533,7 @@ private:
             sep_min_prop = 3'500.0;
             sep_alt_tol = 24'000.0;
         } else if (eo_active) {
-            sep_min_prop = 9'500.0;
+            sep_min_prop = std::min(sep_min_prop, 9'500.0);
             sep_alt_tol = 20'000.0;
         }
 

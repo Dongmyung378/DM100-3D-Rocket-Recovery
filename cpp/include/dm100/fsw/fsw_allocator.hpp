@@ -774,7 +774,14 @@ public:
                 }
             }
             const Vec3 res_after_tvc = req_guarded - (fin_tau_for_rcs + diff_tau + eff_tvc);
-            const double eff_rcs_xy = vehicle.eff_rcs_xy_max();
+            // v9.1 Loop 7 phase gating: protect high-q AeroGlide fin-jam transient accel
+            // at <= 48 kN*m while unlocking full 85 kN*m XY RCS during Flip, Boostback & Landing.
+            double eff_rcs_xy = vehicle.eff_rcs_xy_max();
+            if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                inp.allow_fin_allocation && inp.fin_extension >= 0.05 &&
+                inp.dynamic_pressure_pa > 500.0 && inp.sizing_thrust_n <= 1.0) {
+                eff_rcs_xy = std::min(eff_rcs_xy, 48'000.0);
+            }
             double eff_rcs_z =
                 vehicle.use_v50_full_thermo_tvc
                     ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)

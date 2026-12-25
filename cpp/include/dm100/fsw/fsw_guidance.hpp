@@ -3383,10 +3383,11 @@ private:
             }
         }
         if (asds_mode_active_ && gnc_v2.use_block2_margin_hardening) {
-            // v9.0 ASDS carries 9,500 kg MECO reserve (vs 11,000 kg v8.2); scale floor proportionally
+            // v9.1 ASDS carries 8,500 kg MECO reserve (Loop 10 optimal for fixed 315 km barge);
+            // scale boostback propellant floor proportionally (6,500 kg vs 8,800 kg v8.2).
             const double bb_prop_floor =
                 (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0)
-                    ? 7'200.0
+                    ? 6'500.0
                     : (gnc_v2.use_v82_zerohover_glide ? 8'800.0 : 9'600.0);
             if (est.main_propellant_kg < bb_prop_floor) {
                 dur = 0.0;
@@ -4016,7 +4017,13 @@ private:
             inner_state_.main_prop_kg = est.main_propellant_kg;
             inner_state_.lever_arm_m = cg - vehicle.nozzle_station_m;
             inner_state_.sizing_thrust_n = sizing_t;
-            inner_state_.eff_rcs_xy = vehicle.eff_rcs_xy_max();
+            double inner_eff_rcs_xy = vehicle.eff_rcs_xy_max();
+            if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                alloc_in.allow_fin_allocation && alloc_in.fin_extension >= 0.05 &&
+                alloc_in.dynamic_pressure_pa > 500.0 && alloc_in.sizing_thrust_n <= 1.0) {
+                inner_eff_rcs_xy = std::min(inner_eff_rcs_xy, 48'000.0);
+            }
+            inner_state_.eff_rcs_xy = inner_eff_rcs_xy;
             inner_state_.eff_rcs_z = vehicle.use_v50_full_thermo_tvc
                                          ? std::min(vehicle.rcs_roll_torque_limit_nm, 12'000.0)
                                          : vehicle.rcs_roll_torque_limit_nm;
