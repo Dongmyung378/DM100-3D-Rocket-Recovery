@@ -10194,16 +10194,17 @@ private:
         const bool v90_vb_acc_mode =
             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0;
         double w_vb_urgent = 0.0;
+        double tl_err_vb_deg = 0.0;
         if (vertical_body && gnc_v2.use_v82_zerohover_glide &&
             (asds_mode_active_ || v90_vb_acc_mode) && h_vref > (v90_vb_acc_mode ? 1.0 : 4.5)) {
-            const double tl_err_vb =
+            tl_err_vb_deg =
                 rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
             const double v_vb_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
             w_vb_urgent =
                 smoothstep((h_vref - (v90_vb_acc_mode ? 1.0 : 4.5)) /
                            (v90_vb_acc_mode ? 1.5 : 2.5)) *
                 std::max(
-                    smoothstep((tl_err_vb - (v90_vb_acc_mode ? 2.0 : 2.8)) /
+                    smoothstep((tl_err_vb_deg - (v90_vb_acc_mode ? 2.0 : 2.8)) /
                                (v90_vb_acc_mode ? 1.6 : 1.8)),
                     smoothstep((v_vb_now - 1.55) / 0.85)
                 );
@@ -10228,10 +10229,17 @@ private:
                    ) *
                    (1.0 - smoothstep((h_vref - 2.6) / 1.5)))
                 : 0.0;
+        const double v91_asds_vb_hi_acc =
+            (vertical_body && v90_vb_acc_mode && asds_mode_active_ &&
+             vehicle.gimbal_limit_deg >= 11.5)
+                ? (1.55 * smoothstep((h_vref - 3.5) / 3.5) *
+                   smoothstep((tl_err_vb_deg - 3.5) / 3.5))
+                : 0.0;
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                 ? (2.00 + 0.35 * vb_blend + 0.50 * w_vb_urgent +
-                   0.62 * (1.0 - smoothstep((h_vref - 0.80) / 1.40)) + v90_asds_tl_acc)
+                   0.62 * (1.0 - smoothstep((h_vref - 0.80) / 1.40)) + v90_asds_tl_acc +
+                   v91_asds_vb_hi_acc)
                 : (2.30 + 0.50 * vb_blend + (v90_vb_acc_mode ? (1.80 * w_vb_urgent) : 0.0));
         double land_acc_lim = 3.05;
         if (vertical_body) {
@@ -10423,7 +10431,10 @@ private:
                 if ((!is_abort) && (!any_eo_lb)) {
                     const double asds_gim_soft =
                         (vehicle.rcs_proportional_mode && landing_single_engine && h_vref < 25.0)
-                            ? 4.30
+                            ? ((vehicle.ascent_slender_lift_slope > 0.0 &&
+                                vehicle.gimbal_limit_deg >= 11.5)
+                                   ? (4.30 + 0.90 * smoothstep((h_vref - 3.5) / 3.0))
+                                   : 4.30)
                             : (vehicle.rcs_proportional_mode ? 5.20 : 5.22);
                     opts.gimbal_soft_limit_rad = deg2rad(asds_gim_soft);
                 }

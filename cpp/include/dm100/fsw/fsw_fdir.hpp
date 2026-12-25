@@ -589,14 +589,18 @@ public:
                         const bool v91_hiq_fin =
                             vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                             (q_pa > 7'500.0);
-                        const double v90_slew_cap = deg2rad(v91_hiq_fin ? 2.65 : 1.10);
-                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.42 : 0.50);
-                        const double v90_roll_acc_thr = v91_hiq_fin ? 1.8 : 3.6;
+                        const double v90_slew_cap = deg2rad(v91_hiq_fin ? 2.20 : 1.10);
+                        const double v90_err_floor = deg2rad(v91_hiq_fin ? 0.68 : 0.50);
+                        const double v90_roll_acc_thr = v91_hiq_fin ? 4.2 : 3.6;
+                        const double v90_other_pad = deg2rad(v91_hiq_fin ? 0.45 : 0.25);
+                        const double v90_other_mult = v91_hiq_fin ? 2.5 : 2.0;
+                        const double v90_slew_mult =
+                            (v91_hiq_fin && std::abs(raw_om_z_acc_deg_s2) > 7.0) ? 1.05 : 1.45;
                         const bool v90_hiq_fast_jam =
                             vehicle.rcs_proportional_mode && (!already_jammed) && (q_pa > 7'500.0) &&
                             (slew_step_j < v90_slew_cap) &&
-                            (err_min > std::max({v90_err_floor, 1.45 * slew_step_j,
-                                                 2.0 * max_other_err + deg2rad(0.25)})) &&
+                            (err_min > std::max({v90_err_floor, v90_slew_mult * slew_step_j,
+                                                 v90_other_mult * max_other_err + v90_other_pad})) &&
                             (roll_proj_1s > 0.0) && (std::abs(raw_om_z_acc_deg_s2) > v90_roll_acc_thr);
                         const bool raw_fast_jam =
                             ((!already_jammed) &&
