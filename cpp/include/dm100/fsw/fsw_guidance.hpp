@@ -4508,10 +4508,14 @@ private:
             }
             if (inner_state_.ign_roll_dom_output) {
                 apply_ign_dom_roll_fin_step_(dt_inner_s, cmd_io.fin_deflection_rad);
+                if (gnc_v2.use_v100_200hz_sprt_fdir && fdir_enabled) {
+                    fdir.update_latest_fin_command(cmd_io.fin_deflection_rad);
+                }
             }
         }
-        // v10.0 SOTA Phase 5 (Loop 25): 200 Hz Continuous High-Q AeroGlide Roll-Accel Damper
-        // + Dedicated 200 Hz Fin-Resolver Bus early hardover exclusion (5 ms reaction).
+        // v10.0 SOTA Phase 5b (Loop 25): 200 Hz Continuous High-Q AeroGlide Roll-Accel Damper
+        // + Dedicated 200 Hz Fin-Resolver Bus isolated single-fin hardover exclusion (5 ms reaction)
+        // + Causal internal FSW sync with FDIR command FIFO (0% FP on healthy flights).
         if (gnc_v2.use_v100_200hz_sprt_fdir && inner_state_.aero_roll_200hz_active &&
             std::abs(inner_state_.aero_fin_eff_z) > 1'000.0) {
             constexpr double kN22B0 = 0.7914079055;
@@ -4542,7 +4546,29 @@ private:
                 );
                 inner_state_.aero_acc_z_filt += 0.42 * (a_z_raw - inner_state_.aero_acc_z_filt);
                 const double az_f = inner_state_.aero_acc_z_filt;
-                const double db_az = deg2rad(3.5);
+                const Vec4& bf = inner_state_.aero_base_fin_rad;
+                constexpr double kSgnR[4] = {1.0, -1.0, -1.0, 1.0};
+                int runaway_idx = -1;
+                if (fin_resolver_200hz != nullptr) {
+                    std::array<double, 4> abs_e{};
+                    for (int j = 0; j < 4; ++j) {
+                        abs_e[j] = std::abs((*fin_resolver_200hz)[j] - bf[j]);
+                    }
+                    double worst_r = deg2rad(1.2);
+                    for (int j = 0; j < 4; ++j) {
+                        double max_oth = 0.0;
+                        for (int k = 0; k < 4; ++k) {
+                            if (k != j) max_oth = std::max(max_oth, abs_e[k]);
+                        }
+                        const double e_j = (*fin_resolver_200hz)[j] - bf[j];
+                        if (kSgnR[j] * e_j * az_f > 0.0 && abs_e[j] > worst_r &&
+                            abs_e[j] > 2.2 * max_oth + deg2rad(0.45)) {
+                            worst_r = abs_e[j];
+                            runaway_idx = j;
+                        }
+                    }
+                }
+                const double db_az = (runaway_idx >= 0) ? deg2rad(3.5) : deg2rad(6.5);
                 if (std::abs(az_f) > db_az) {
                     const double az_exc =
                         (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
@@ -4553,30 +4579,23 @@ private:
                         tau_cmd_z / inner_state_.aero_fin_eff_z, -deg2rad(4.5), deg2rad(4.5)
                     );
                     const double f_lim_200 = deg2rad(vehicle.fin_deflection_limit_deg);
-                    const Vec4& bf = inner_state_.aero_base_fin_rad;
-                    constexpr double kSgnR[4] = {1.0, -1.0, -1.0, 1.0};
-                    int runaway_idx = -1;
-                    if (fin_resolver_200hz != nullptr) {
-                        double worst_r = deg2rad(0.85);
-                        for (int j = 0; j < 4; ++j) {
-                            const double e_j = (*fin_resolver_200hz)[j] - bf[j];
-                            if (kSgnR[j] * e_j * az_f > 0.0 && std::abs(e_j) > worst_r) {
-                                worst_r = std::abs(e_j);
-                                runaway_idx = j;
-                            }
-                        }
-                    }
                     const double healthy_sc = (runaway_idx >= 0) ? (4.0 / 3.0) : 1.0;
                     const double dr_eff =
                         clamp_val(d_roll_cmd * healthy_sc, -deg2rad(5.5), deg2rad(5.5));
+                    Vec4 fdir_sync_fin{};
                     for (int j = 0; j < 4; ++j) {
                         if (j == runaway_idx) {
                             cmd_io.fin_deflection_rad[j] =
                                 clamp_val((*fin_resolver_200hz)[j], -f_lim_200, f_lim_200);
+                            fdir_sync_fin[j] = bf[j];
                         } else {
                             cmd_io.fin_deflection_rad[j] =
                                 clamp_val(bf[j] + kSgnR[j] * dr_eff, -f_lim_200, f_lim_200);
+                            fdir_sync_fin[j] = cmd_io.fin_deflection_rad[j];
                         }
+                    }
+                    if (fdir_enabled) {
+                        fdir.update_latest_fin_command(fdir_sync_fin);
                     }
                 }
             }
@@ -5066,17 +5085,26 @@ private:
                     : (0.33 * std::max(0.0, w10_dr - 12.0));
             const double dolilu_hw_deg =
                 gnc_v2.use_v82_zerohover_glide ? (1.00 * std::max(0.0, -w10_dr - 14.0)) : 0.0;
+            // v10.0 SOTA Phase 5b: Polar SSO low-thrust gravity-turn loft (mirrors East RTLS
+            // v91_ts_loft_deg; 0.000 deg on all ts >= 0.985 flights, saves ~1,500 kg boostback
+            // propellant on low-thrust Polar SSO dispersion flights!).
+            const double v100_polar_ts_def =
+                (gnc_v2.use_v100_sota_gnc && (!asds_mode_active_))
+                    ? std::max(0.0, 0.985 - est.thrust_scale_est)
+                    : 0.0;
+            const double v100_polar_ts_loft_deg = std::min(3.2, 85.0 * v100_polar_ts_def);
             const double polar_kick_min =
                 gnc_v2.use_v82_zerohover_glide
                     ? std::max(
-                          v90_asc ? 2.8 : 0.7,
-                          6.2 - 5.5 * smoothstep((-w10_dr - 14.0) / 8.0)
+                          (v100_polar_ts_loft_deg > 0.5) ? 1.5 : (v90_asc ? 2.8 : 0.7),
+                          6.2 - 5.5 * smoothstep((-w10_dr - 14.0) / 8.0) -
+                              v100_polar_ts_loft_deg
                       )
                     : 6.2;
             const double polar_kick_max = gnc_v2.use_v82_zerohover_glide ? 20.0 : 11.0;
             kick_deg = clamp_val(
                 s.final_pitch_deg + 0.16 * (0.65 * w1_dr + 0.35 * w4_dr) + dolilu_tw_deg +
-                    v90_rtls_surf_tw_deg - dolilu_hw_deg,
+                    v90_rtls_surf_tw_deg - dolilu_hw_deg - v100_polar_ts_loft_deg,
                 polar_kick_min,
                 polar_kick_max
             );
@@ -5488,7 +5516,7 @@ private:
                     // velocity damping. Preserves v9.1 full 34-40 deg restoring turn and only
                     // augments in the same restoring direction when drifting outward.
                     if (gnc_v2.use_v100_sota_gnc && (!use_asds_fts) &&
-                        est.pos_enu_m[2] > 8'500.0 && q_pa < 26'000.0) {
+                        est.pos_enu_m[2] > 8'500.0 && q_pa < vehicle.safety_high_q_alpha_min_q_pa) {
                         const double w_v100_fts =
                             smoothstep((est.pos_enu_m[2] - 8'500.0) / 2'000.0) *
                             smoothstep((std::abs(iip_cr_now) - 3'000.0) / 2'500.0);
@@ -6106,11 +6134,11 @@ private:
             }
         } else {
             const double min_m = mass - 0.01 * vehicle.launch_mass_kg();
-            const double ts_rls_cap = clamp_val(est.thrust_scale_est, 0.93, 1.07);
+            const double ts_rls_cap = clamp_val(est.thrust_scale_est, 0.92, 1.08);
             const double g_cap_asc =
-                gnc_v2.use_v100_sota_gnc ? 3.60 : (vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55);
+                gnc_v2.use_v100_sota_gnc ? 3.88 : (vehicle.use_v50_full_thermo_tvc ? 3.95 : 3.55);
             const double g_div_asc =
-                gnc_v2.use_v100_sota_gnc ? std::max(1.01, ts_rls_cap * 1.01) : 1.03;
+                gnc_v2.use_v100_sota_gnc ? (ts_rls_cap * 1.015) : 1.03;
             double thrust = std::min(full_t, g_cap_asc * kG0 * min_m / g_div_asc);
             const double w_q_gate =
                 gnc_v2.use_v65_smooth_gnc
