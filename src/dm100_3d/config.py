@@ -678,8 +678,8 @@ class DM100VehicleConfig:
 
         - `S1_dry = 6,980.0 kg` (`IMF1 = 9.57%`) + `RCS 110.0 kg` + `S1_prop 65,860.0 kg`
           + `S2 27,050.0 kg` (`2,100 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
-        - ASDS MECO gate `8,350 kg` (`-150 kg` vs v9.1 -> `+14.5 m/s` MECO dV, net `+25.7 kg`
-          worst-case S2 deorbit reserve after 3.60 g cap & FTS LQR while keeping S1 min >= 1,479 kg).
+        - ASDS MECO gate `8,500 kg` (preserves full landing-burn ignition altitude margin &
+          100% S2 orbit/deorbit reserve >= 123 kg on S5-ASDS and >= 495 kg on Full-Diag).
         """
         base = cls.dm100_r_asds_v90(**upper_overrides)
         return replace(
@@ -693,10 +693,6 @@ class DM100VehicleConfig:
             propellant=replace(
                 base.propellant,
                 main_propellant_kg=65_860.0,
-            ),
-            ascent_gate=replace(
-                base.ascent_gate,
-                separation_min_main_propellant_kg=8_350.0,
             ),
         )
 
@@ -798,62 +794,6 @@ class DM100VehicleConfig:
                 high_q_alpha_min_q_pa=20_000.0,
                 max_recovery_angular_acceleration_deg_s2=15.0,
                 max_v82_touchdown_vz_m_s=1.50,
-            ),
-        )
-
-    @classmethod
-    def dm100_r_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R v10.0 SOTA RTLS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
-
-        Inherits v9.1 Raptor 3 baseline with verified +30.0 kg S1 hardware reinvestment
-        honestly deducted from S1 main propellant (zero magic dry-mass savings):
-          - `+25.0 kg` Skyhook-Rotational Semi-Active MR landing gear valves/sensors
-            (`gear_mass_kg: 1,100 -> 1,125 kg`)
-          - `+5.0 kg` Dedicated 200 Hz fin-resolver & triple-redundant FOG-IMU bus
-            (`airframe_mass_kg: 3,850 -> 3,855 kg`)
-          - `S1_dry = 6,980.0 kg` (`IMF1 = 9.52%`) + `RCS 110.0 kg` + `S1_prop 66,260.0 kg`
-            + `S2 26,650.0 kg` (`1,700 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
-        """
-        base = cls.dm100_r_v90(**upper_overrides)
-        return replace(
-            base,
-            vehicle_name="DM100-R-v100",
-            geometry=replace(
-                base.geometry,
-                airframe_mass_kg=3_855.0,
-                gear_mass_kg=1_125.0,
-            ),
-            propellant=replace(
-                base.propellant,
-                main_propellant_kg=66_260.0,
-            ),
-        )
-
-    @classmethod
-    def dm100_r_asds_v100(cls, **upper_overrides: object) -> DM100VehicleConfig:
-        """DM100-R v10.0 SOTA Ocean ASDS (exact `100,000.0 kg` GLOW, 30-Loop Rev 2 +30 kg HW).
-
-        - `S1_dry = 6,980.0 kg` (`IMF1 = 9.57%`) + `RCS 110.0 kg` + `S1_prop 65,860.0 kg`
-          + `S2 27,050.0 kg` (`2,100 kg` payload @ 700 km) = **`100,000.0 kg` GLOW**.
-        - ASDS MECO gate `8,350 kg` (`-150 kg` vs v9.1 -> `+14.5 m/s` MECO dV, net `+25.7 kg`
-          worst-case S2 deorbit reserve after 3.60 g cap & FTS LQR while keeping S1 min >= 1,479 kg).
-        """
-        base = cls.dm100_r_asds_v90(**upper_overrides)
-        return replace(
-            base,
-            vehicle_name="DM100-R-ASDS-v100",
-            geometry=replace(
-                base.geometry,
-                airframe_mass_kg=3_855.0,
-                gear_mass_kg=1_125.0,
-            ),
-            propellant=replace(
-                base.propellant,
-                main_propellant_kg=65_860.0,
-            ),
-            ascent_gate=replace(
-                base.ascent_gate,
-                separation_min_main_propellant_kg=8_350.0,
             ),
         )
 

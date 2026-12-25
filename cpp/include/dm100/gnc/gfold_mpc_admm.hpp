@@ -139,16 +139,23 @@ public:
             );
             if (v100_nc_tf) {
                 // v9.0 RTLS / v10.0 Unified (RTLS + ASDS): cap time-of-flight at the exact
-                // monotonic non-crawl descent envelope v_z_floor(dz) so ADMM never stretches
-                // into the low-vz hover/tilt-spill trap on light ASDS or RTLS landings.
-                const double a_fl_pad = (req.v100_mode && req.moving_deck) ? 0.50 : 0.45;
-                const double a_fl_m = std::max(0.70, std::max(0.0, a_min_z_net) + a_fl_pad);
-                const double v_td_m = std::max(std::abs(req.v_touchdown_m_s), 0.5);
-                const double vz_fl_m = std::sqrt(v_td_m * v_td_m + 2.0 * a_fl_m * dz);
-                const double t_max_noncrawl = 2.0 * dz / (vz_fl_m + v_td_m);
-                tf_hi_phys = std::min(tf_hi_phys, t_max_noncrawl);
-                if (dv_z / a_max_net < t_max_noncrawl - 0.40) {
-                    tf_lo = std::min(tf_lo, std::max(0.85, t_max_noncrawl - 0.50));
+                // monotonic non-crawl descent envelope v_z_floor(dz). On ASDS, only tighten
+                // when a_min_z_net > -0.15 (light landings susceptible to crawl/tilt-spill)
+                // so heavy high-offset landings keep full lateral braking time.
+                const bool apply_nc =
+                    (!req.moving_deck) || (req.v100_mode && a_min_z_net > -0.15);
+                if (apply_nc) {
+                    const double a_fl_m =
+                        req.moving_deck
+                            ? std::max(0.55, std::max(0.0, a_min_z_net) + 0.40)
+                            : std::max(0.70, std::max(0.0, a_min_z_net) + 0.45);
+                    const double v_td_m = std::max(std::abs(req.v_touchdown_m_s), 0.5);
+                    const double vz_fl_m = std::sqrt(v_td_m * v_td_m + 2.0 * a_fl_m * dz);
+                    const double t_max_noncrawl = 2.0 * dz / (vz_fl_m + v_td_m);
+                    tf_hi_phys = std::min(tf_hi_phys, t_max_noncrawl);
+                    if (dv_z / a_max_net < t_max_noncrawl - 0.40) {
+                        tf_lo = std::min(tf_lo, std::max(0.85, t_max_noncrawl - 0.50));
+                    }
                 }
             }
             tf_hi = std::max(tf_lo + tf_span_min, tf_hi_phys);
@@ -323,19 +330,21 @@ public:
                 const double sin_tilt = std::hypot(n_p[0], n_p[1]);
                 double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
                 if (req.v100_mode) {
-                    // v10.0 SOTA Phase 3 (Loop 11/25): M90-normalized minimax wave-sync cost
-                    // penalizing rising wave crests, deck tilt, rocking angular rate, & sway.
+                    // v10.0 SOTA Phase 3b (Loop 11/25): Calibrated M90 minimax wave-sync cost.
+                    // Scaled cleanly (~0.32x) so calm troughs guide timing without ever forcing
+                    // -2 s early slams (high vz / high tilt handoffs) on SS4 approaches.
                     const double vz_up = std::max(0.0, v_p[2]);
                     const double vz_dn = std::max(0.0, -v_p[2]);
                     const double v_deck_xy = std::hypot(v_p[0], v_p[1]);
                     const double tl_deg = rad2deg(std::asin(clamp_val(sin_tilt, 0.0, 1.0)));
                     const double om_deg = rad2deg(norm3(req.probe_deck_omega_enu[idx]));
-                    const double r_vz = (1.6 * vz_up + 0.7 * vz_dn) / 0.85;
+                    const double r_vz = (1.5 * vz_up + 0.65 * vz_dn) / 0.85;
                     const double r_tl = tl_deg / 3.5;
-                    const double r_om = om_deg / 0.42;
-                    const double r_vh = v_deck_xy / 0.65;
+                    const double r_om = om_deg / 1.8;
+                    const double r_vh = v_deck_xy / 0.80;
                     const double r_max = std::max({r_vz, r_tl, r_om, r_vh});
-                    w_pen = w_sync * (0.65 * r_max + 0.35 * (r_vz + r_tl + 0.8 * r_om + 0.5 * r_vh));
+                    w_pen = 0.32 * w_sync *
+                            (0.60 * r_max + 0.40 * (r_vz + r_tl + 0.7 * r_om + 0.5 * r_vh));
                 }
                 ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_ref_rk), w_pen, tf_cl, i};
             }

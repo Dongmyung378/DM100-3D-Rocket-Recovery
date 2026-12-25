@@ -9409,11 +9409,13 @@ private:
             }
             if (gnc_v2.use_v100_sota_gnc && gnc_v2.use_v82_zerohover_glide && (!is_abort) &&
                 (!wave_off_divert_) && h_vref > 4.0) {
-                // v10.0 SOTA Phase 3 (Loop 22): Unified positive-TWR hoverslam descent-speed floor
-                // for BOTH RTLS and ASDS (eliminates ASDS crawl / tilt-spill trap on light landings).
+                // v10.0 SOTA Phase 3b (Loop 22): Unified hoverslam descent-speed floor for
+                // RTLS & ASDS (protects light landings against crawl without rushing heavy SS4).
                 const double a_min_v100 = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
                 const double a_fl_v100 =
-                    std::max(0.70, a_min_v100 + (asds_mode_active_ ? 0.50 : 0.45));
+                    asds_mode_active_
+                        ? std::max(0.50, a_min_v100 + 0.35)
+                        : std::max(0.70, a_min_v100 + 0.45);
                 const double vz_floor_v100 =
                     std::sqrt(v_td * v_td + 2.0 * a_fl_v100 * std::max(h_vref, 0.0));
                 if (vz_down < vz_floor_v100) {
@@ -9633,7 +9635,9 @@ private:
                     h_vref > 4.0) {
                     const double a_min_fb = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
                     const double a_fl_fb =
-                        std::max(0.70, a_min_fb + (asds_mode_active_ ? 0.50 : 0.45));
+                        asds_mode_active_
+                            ? std::max(0.50, a_min_fb + 0.35)
+                            : std::max(0.70, a_min_fb + 0.45);
                     v_fb_ref = std::max(
                         v_fb_ref, std::sqrt(v_td * v_td + 2.0 * a_fl_fb * std::max(h_vref, 0.0))
                     );
