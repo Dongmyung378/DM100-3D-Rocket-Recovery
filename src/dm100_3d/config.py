@@ -1787,7 +1787,7 @@ class GncV2Config:
     @classmethod
     def dm100r_v100(cls, **overrides: object) -> GncV2Config:
         """v10.0 SOTA RTLS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
-        params: dict[str, object] = {"use_v100_sota_gnc": True}
+        params: dict[str, object] = {"use_v100_sota_gnc": True, "cbf_enabled": True}
         params.update(overrides)
         return cls.dm100r_v82(**params)
 
@@ -1802,7 +1802,7 @@ class GncV2Config:
         **overrides: object,
     ) -> GncV2Config:
         """v10.0 SOTA Wet-ASDS GNC (opt-in strictly isolated from v8.2 / v9.0 / v9.1)."""
-        params: dict[str, object] = {"use_v100_sota_gnc": True}
+        params: dict[str, object] = {"use_v100_sota_gnc": True, "cbf_enabled": True}
         params.update(overrides)
         return cls.dm100r_asds_wet_v82(
             anchor_xy_m=anchor_xy_m,

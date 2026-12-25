@@ -272,6 +272,9 @@ struct MpcRequestCpp {
     double rtls_tf_budget_s{0.0};
     bool v90_mode{false};
     Vec2 a_wind_stat_xy_m_s2{0.0, 0.0};
+    // v10.0 SOTA Phase 3: Unified ASDS/RTLS non-crawl + wind-cone + minimax wave-sync
+    bool v100_mode{false};
+    std::array<Vec3, 9> probe_deck_omega_enu{};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).

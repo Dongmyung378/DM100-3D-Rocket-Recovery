@@ -126,6 +126,7 @@ public:
             const double tf_hi_mono =
                 (a_min_z_net > 0.25) ? (1.03 * dv_z / a_min_z_net) : 34.0;
             const bool v90_rtls_tf = req.v90_mode && (!req.moving_deck);
+            const bool v100_nc_tf = req.v100_mode || v90_rtls_tf;
             const double k_hi_v82 =
                 v90_rtls_tf
                     ? (1.38 + 0.27 * smoothstep((r_xy_ref - 12.0) / 24.0))
@@ -136,10 +137,12 @@ public:
             double tf_hi_phys = std::min(
                 {34.0, 0.98 * t_prop_max, tf_hi_mono, k_hi_v82 * t_kin + tf_lat_eff}
             );
-            if (v90_rtls_tf) {
-                // v9.0 RTLS Structural Fix 2 (RC2): cap time-of-flight at the exact monotonic
-                // non-crawl descent envelope v_z_floor(dz) so ADMM never stretches into hover.
-                const double a_fl_m = std::max(0.70, std::max(0.0, a_min_z_net) + 0.45);
+            if (v100_nc_tf) {
+                // v9.0 RTLS / v10.0 Unified (RTLS + ASDS): cap time-of-flight at the exact
+                // monotonic non-crawl descent envelope v_z_floor(dz) so ADMM never stretches
+                // into the low-vz hover/tilt-spill trap on light ASDS or RTLS landings.
+                const double a_fl_pad = (req.v100_mode && req.moving_deck) ? 0.50 : 0.45;
+                const double a_fl_m = std::max(0.70, std::max(0.0, a_min_z_net) + a_fl_pad);
                 const double v_td_m = std::max(std::abs(req.v_touchdown_m_s), 0.5);
                 const double vz_fl_m = std::sqrt(v_td_m * v_td_m + 2.0 * a_fl_m * dz);
                 const double t_max_noncrawl = 2.0 * dz / (vz_fl_m + v_td_m);
@@ -170,7 +173,7 @@ public:
         // (v_xy=0, z=15 m) so ADMM sees true surface wind even when v_xy == w and never rebounds
         // when braking upwind!
         const bool use_v90_wind_cone =
-            cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
+            cfg.use_v82_mode && (req.v100_mode || (req.v90_mode && (!req.moving_deck)));
         double ax_w0_v90 = req.a_aero_now_enu_m_s2[0];
         double ay_w0_v90 = req.a_aero_now_enu_m_s2[1];
         const double aw_mag_v90 = std::hypot(ax_w0_v90, ay_w0_v90);
@@ -313,11 +316,27 @@ public:
             const double t_ref_rk = cfg.use_v82_mode ? t_nom_v82 : t_kin;
             for (int i = 0; i < np; ++i) {
                 const auto idx = static_cast<std::size_t>(i);
-                const double tf_cl = clamp_val(req.probe_tfs_s[idx], tf_lo, tf_hi * 1.15);
+                const double tf_probe_cap = req.v100_mode ? tf_hi : (tf_hi * 1.15);
+                const double tf_cl = clamp_val(req.probe_tfs_s[idx], tf_lo, tf_probe_cap);
                 const Vec3& n_p = req.probe_deck_normal_enu[idx];
                 const Vec3& v_p = req.probe_deck_vel_enu[idx];
                 const double sin_tilt = std::hypot(n_p[0], n_p[1]);
-                const double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
+                double w_pen = w_sync * (std::abs(v_p[2]) + 2.5 * sin_tilt);
+                if (req.v100_mode) {
+                    // v10.0 SOTA Phase 3 (Loop 11/25): M90-normalized minimax wave-sync cost
+                    // penalizing rising wave crests, deck tilt, rocking angular rate, & sway.
+                    const double vz_up = std::max(0.0, v_p[2]);
+                    const double vz_dn = std::max(0.0, -v_p[2]);
+                    const double v_deck_xy = std::hypot(v_p[0], v_p[1]);
+                    const double tl_deg = rad2deg(std::asin(clamp_val(sin_tilt, 0.0, 1.0)));
+                    const double om_deg = rad2deg(norm3(req.probe_deck_omega_enu[idx]));
+                    const double r_vz = (1.6 * vz_up + 0.7 * vz_dn) / 0.85;
+                    const double r_tl = tl_deg / 3.5;
+                    const double r_om = om_deg / 0.42;
+                    const double r_vh = v_deck_xy / 0.65;
+                    const double r_max = std::max({r_vz, r_tl, r_om, r_vh});
+                    w_pen = w_sync * (0.65 * r_max + 0.35 * (r_vz + r_tl + 0.8 * r_om + 0.5 * r_vh));
+                }
                 ranked[idx] = {w_pen + w_dt_rank * std::abs(tf_cl - t_ref_rk), w_pen, tf_cl, i};
             }
             // Insertion sort on <= 9 elements (zero heap, bounded)
@@ -801,7 +820,7 @@ private:
                 : (req.moving_deck ? clamp_val((alt_rel - 34.0) / 52.0, 0.0, 1.0)
                                    : clamp_val((alt_rel - 48.0) / 70.0, 0.0, 1.0));
         const bool use_v90_wind_cone_f =
-            cfg.use_v82_mode && req.v90_mode && (!req.moving_deck);
+            cfg.use_v82_mode && (req.v100_mode || (req.v90_mode && (!req.moving_deck)));
         const double a_wind_stat_f =
             std::hypot(req.a_wind_stat_xy_m_s2[0], req.a_wind_stat_xy_m_s2[1]);
         const double final_tilt_eff =
@@ -1268,8 +1287,13 @@ private:
         );
         const double dt_el_ws =
             has_last_valid ? std::max(0.0, req.time_s - last_valid.plan_start_s) : 0.0;
+        const bool stale_ws_v100 =
+            req.v100_mode && has_last_valid &&
+            (dt_el_ws > 0.65 || std::abs(tf - (last_valid.flight_time_s - dt_el_ws)) > 1.25);
         const double lam_rho_sc =
-            (cfg.use_v82_mode && has_last_lam_u && rho_u > 1e-9) ? (last_rho_u / rho_u) : 0.0;
+            (cfg.use_v82_mode && has_last_lam_u && (!stale_ws_v100) && rho_u > 1e-9)
+                ? (last_rho_u / rho_u)
+                : 0.0;
         for (std::size_t k = 0; k < kMs; ++k) {
             Vec3 u_init{0.0, 0.0, a_nom_z};
             Vec3 lam_init{0.0, 0.0, 0.0};

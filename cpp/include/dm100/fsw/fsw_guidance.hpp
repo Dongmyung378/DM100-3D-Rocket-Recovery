@@ -7384,6 +7384,7 @@ private:
                                 };
                                 req.probe_deck_vel_enu[pi] = pr_c.vel_enu_m_s;
                                 req.probe_deck_normal_enu[pi] = pr_c.normal_enu;
+                                req.probe_deck_omega_enu[pi] = pr_c.omega_world_rad_s;
                             }
                         } else {
                             const double sync_sc =
@@ -7411,6 +7412,7 @@ private:
                                 req.probe_deck_pos_enu[pi] = pr_c.pos_enu_m;
                                 req.probe_deck_vel_enu[pi] = pr_c.vel_enu_m_s;
                                 req.probe_deck_normal_enu[pi] = pr_c.normal_enu;
+                                req.probe_deck_omega_enu[pi] = pr_c.omega_world_rad_s;
                             }
                         }
                     }
@@ -7431,8 +7433,10 @@ private:
                     req.high_wind_rtls =
                         (!asds_mode_active_) && (w_hw_env_req > 1e-6 || r_xy_now > 130.0);
                     req.v90_mode = vehicle.rcs_proportional_mode;
-                    if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                        (!asds_mode_active_)) {
+                    req.v100_mode = gnc_v2.use_v100_sota_gnc;
+                    if (gnc_v2.use_v100_sota_gnc ||
+                        (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                         (!asds_mode_active_))) {
                         // Velocity-independent stationary near-ground wind accel (v_xy = 0, z = 15 m):
                         // eliminates horizontal-airspeed coupling inside ADMM wind-cone dynamics.
                         const auto ba_st = forces::compute_body_aero_3d(
@@ -7988,6 +7992,28 @@ private:
                 Vec2 th_v_brake_v5{0.0, 0.0};
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_err_v5 = v_xy;
+                    // v10.0 SOTA Phase 3 (Loop 22/24): Exogenous Foot-Point-Centered target
+                    // for ASDS TVC brake (matches RCS des_v_xy foot-swing FF from h < 7.5 m so
+                    // TVC and RCS never fight while cancelling ~0.26 m/s deck-rocking foot swing!).
+                    if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && h_vref < 7.5 &&
+                        r_xy < 2.20) {
+                        const double t_rem_v5 = clamp_val(
+                            h_vref / std::max(0.5 * (vz_down + v_td), 0.50), 0.0, 3.0
+                        );
+                        const DeckPredictionCpp pr_td_v5 =
+                            wave_predictor_.predict(est.time_s + t_rem_v5);
+                        const Vec3& om_td_v5 = pr_td_v5.omega_world_rad_s;
+                        const double arm_ft_v5 = std::max(0.0, cg - vehicle.gear_foot_station_m);
+                        const double w_ff_v5 =
+                            (1.0 - smoothstep((h_vref - 3.5) / 4.0)) *
+                            (1.0 - smoothstep((r_xy - 1.50) / 0.70));
+                        const double vx_ff_v5 =
+                            clamp_val(0.95 * arm_ft_v5 * om_td_v5[1], -0.42, 0.42);
+                        const double vy_ff_v5 =
+                            clamp_val(-0.95 * arm_ft_v5 * om_td_v5[0], -0.42, 0.42);
+                        v_err_v5[0] -= w_ff_v5 * vx_ff_v5;
+                        v_err_v5[1] -= w_ff_v5 * vy_ff_v5;
+                    }
                     const double w_far_vb_a_lo = smoothstep((r_xy - 2.45) / 0.85);
                     const double w_far_rtls_v90 =
                         (gnc_v2.use_v82_zerohover_glide && vehicle.rcs_proportional_mode &&
@@ -8692,17 +8718,24 @@ private:
                     des_v_xy = {(-p_xy[0] / r_xy) * closing, (-p_xy[1] / r_xy) * closing};
                 }
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!is_abort) &&
-                    h_vref < 3.0 && r_xy < 1.50) {
+                    h_vref < (gnc_v2.use_v100_sota_gnc ? 7.5 : 3.0) &&
+                    r_xy < (gnc_v2.use_v100_sota_gnc ? 2.20 : 1.50)) {
                     const double t_rem_ff = clamp_val(
-                        h_vref / std::max(0.5 * (vz_down + v_td), 0.50), 0.0, 1.50
+                        h_vref / std::max(0.5 * (vz_down + v_td), 0.50),
+                        0.0,
+                        gnc_v2.use_v100_sota_gnc ? 3.0 : 1.50
                     );
                     const DeckPredictionCpp pr_td = wave_predictor_.predict(est.time_s + t_rem_ff);
                     const Vec3& om_td = pr_td.omega_world_rad_s;
                     const double arm_ft = std::max(0.0, cg - vehicle.gear_foot_station_m);
                     const double w_ff =
-                        (1.0 - smoothstep((h_vref - 1.2) / 1.8)) *
-                        (1.0 - smoothstep((r_xy - 1.15) / 0.35));
-                    const double v_ff_cap = v90_vb_rtls ? 0.36 : 0.28;
+                        gnc_v2.use_v100_sota_gnc
+                            ? ((1.0 - smoothstep((h_vref - 3.5) / 4.0)) *
+                               (1.0 - smoothstep((r_xy - 1.50) / 0.70)))
+                            : ((1.0 - smoothstep((h_vref - 1.2) / 1.8)) *
+                               (1.0 - smoothstep((r_xy - 1.15) / 0.35)));
+                    const double v_ff_cap =
+                        gnc_v2.use_v100_sota_gnc ? 0.42 : (v90_vb_rtls ? 0.36 : 0.28);
                     const double k_ff_arm = v90_vb_rtls ? 0.95 : 0.85;
                     const double vx_ff = clamp_val(k_ff_arm * arm_ft * om_td[1], -v_ff_cap, v_ff_cap);
                     const double vy_ff = clamp_val(-k_ff_arm * arm_ft * om_td[0], -v_ff_cap, v_ff_cap);
@@ -9374,7 +9407,24 @@ private:
                                                   );
                 u_z = (1.0 - w_v1) * u_z_mpc + w_v1 * u_z_v1;
             }
-            if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && h_vref > 5.5) {
+            if (gnc_v2.use_v100_sota_gnc && gnc_v2.use_v82_zerohover_glide && (!is_abort) &&
+                (!wave_off_divert_) && h_vref > 4.0) {
+                // v10.0 SOTA Phase 3 (Loop 22): Unified positive-TWR hoverslam descent-speed floor
+                // for BOTH RTLS and ASDS (eliminates ASDS crawl / tilt-spill trap on light landings).
+                const double a_min_v100 = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
+                const double a_fl_v100 =
+                    std::max(0.70, a_min_v100 + (asds_mode_active_ ? 0.50 : 0.45));
+                const double vz_floor_v100 =
+                    std::sqrt(v_td * v_td + 2.0 * a_fl_v100 * std::max(h_vref, 0.0));
+                if (vz_down < vz_floor_v100) {
+                    const double u_z_fl_cap = std::max(
+                        t_min / mass,
+                        (g_loc - b_z - a_cor[2]) - aero_f[2] / mass -
+                            2.4 * (vz_floor_v100 - vz_down)
+                    );
+                    u_z = std::min(u_z, u_z_fl_cap);
+                }
+            } else if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && h_vref > 5.5) {
                 const double vz_crawl_floor = 2.55 + 0.45 * smoothstep((h_vref - 10.0) / 10.0);
                 if (vz_down < vz_crawl_floor) {
                     const double u_z_crawl_cap = std::max(
@@ -9577,10 +9627,13 @@ private:
                 const double v_fb_nom =
                     std::sqrt(v_td * v_td + 2.0 * a_vb_nom_v82 * std::max(h_vref, 0.0));
                 double v_fb_ref = v_fb_nom;
-                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                    (!asds_mode_active_) && h_vref > 4.0) {
+                if ((gnc_v2.use_v100_sota_gnc ||
+                     (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                      (!asds_mode_active_))) &&
+                    h_vref > 4.0) {
                     const double a_min_fb = std::max(0.0, t_min_1 / std::max(mass, 1.0) - g_loc);
-                    const double a_fl_fb = std::max(0.70, a_min_fb + 0.45);
+                    const double a_fl_fb =
+                        std::max(0.70, a_min_fb + (asds_mode_active_ ? 0.50 : 0.45));
                     v_fb_ref = std::max(
                         v_fb_ref, std::sqrt(v_td * v_td + 2.0 * a_fl_fb * std::max(h_vref, 0.0))
                     );
@@ -9594,8 +9647,10 @@ private:
                     std::max(-3.0, t_min_1 / mass - g_loc),
                     a_max_1_net
                 );
-                if (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
-                    (!asds_mode_active_) && h_vref > 4.0 && vz_down < v_fb_ref) {
+                if ((gnc_v2.use_v100_sota_gnc ||
+                     (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
+                      (!asds_mode_active_))) &&
+                    h_vref > 4.0 && vz_down < v_fb_ref) {
                     az_net = std::min(
                         az_net,
                         std::max(t_min_1 / mass - g_loc, -2.4 * (v_fb_ref - vz_down))
@@ -9643,10 +9698,12 @@ private:
             }
         }
 
-        // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled)
+        // v3.0.0 Causal AI-Hybrid GNC & C++20 CBF-QP Safety Filter (zero-cost no-op when disabled;
+        // v10.0 DOp-CBF-QP protects GFOLD descent without interfering with VerticalBrake!)
         if (landing_single_engine &&
-            (gnc_v2.rl_mode != abi::RlModeId::None || gnc_v2.cbf_enabled) && (!is_abort) &&
-            (!wave_off_divert_)) {
+            (gnc_v2.rl_mode != abi::RlModeId::None ||
+             (gnc_v2.cbf_enabled && ((!gnc_v2.use_v100_sota_gnc) || (!vertical_body)))) &&
+            (!is_abort) && (!wave_off_divert_)) {
             const bool fdir_fault_now =
                 has_fdir_status_ && (fdir_status_.fdir_state != abi::FdirStateId::Nominal);
             const Vec3 a_dist_obs{
@@ -9745,6 +9802,7 @@ private:
                 cbf_in.has_body_attitude = vehicle.use_v60_core_physics;
                 cbf_in.body_tilt_xy_rad = {tilt_x, tilt_y};
                 cbf_in.body_tilt_rate_xy_rad_s = {rate_tx, rate_ty};
+                cbf_in.use_v100_dop_cbf = gnc_v2.use_v100_sota_gnc;
 
                 const std::uint64_t tc0 = rt::monotonic_ns();
                 const auto cbf_out = CbfSafetyFilter3DCpp::filter(cbf_in);

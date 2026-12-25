@@ -52,6 +52,8 @@ struct CbfFilterInputCpp {
     bool has_body_attitude{false};
     Vec2 body_tilt_xy_rad{0.0, 0.0};
     Vec2 body_tilt_rate_xy_rad_s{0.0, 0.0};
+    // v10.0 SOTA Phase 3 (Loop 14): DOp-CBF-QP smooth C6 touchdown horizontal-speed barrier
+    bool use_v100_dop_cbf{false};
 };
 
 struct CbfFilterOutputCpp {
@@ -307,7 +309,35 @@ public:
                 : n_unit;
         const double a_min_hs = std::min(a_min, a_max - 1e-3);
 
-        // 4. Dykstra's Alternating Projection on R^3 across closed convex sets C0..C5
+        // C6 (v10.0 SOTA DOp-CBF): Smooth touchdown horizontal-speed barrier (h < 18 m, vh > 0.35 m/s)
+        bool use_vh_hs = false;
+        Vec2 n_vh{0.0, 0.0};
+        double b_vh = 1e9;
+        if (in.use_v100_dop_cbf && in.h_rel_m < 18.0) {
+            const double v_h = std::hypot(in.v_rel_xy[0], in.v_rel_xy[1]);
+            if (v_h > 0.35) {
+                const double v_h_lim = 0.42 + 0.22 * std::max(0.0, in.h_rel_m);
+                const double h_vh = v_h_lim - v_h;
+                if (h_vh < 0.80) {
+                    n_vh = {in.v_rel_xy[0] / v_h, in.v_rel_xy[1] / v_h};
+                    const double a_aero_vh = n_vh[0] * in.a_aero_enu[0] + n_vh[1] * in.a_aero_enu[1];
+                    b_vh = 1.40 * h_vh + 0.22 * in.vz_rel_m_s - a_aero_vh;
+                    const double min_feas_vh =
+                        -0.90 * a_max * std::sin(clamp_val(in.max_tilt_rad, 0.01, 0.65));
+                    b_vh = std::max(b_vh, min_feas_vh);
+                    const double w_vh_c6 = smoothstep((0.80 - h_vh) / 0.40);
+                    b_vh += (1.0 - w_vh_c6) * 20.0;
+                    if (h_vh >= 0.0) {
+                        const double nom_vh =
+                            n_vh[0] * in.u_nominal_enu[0] + n_vh[1] * in.u_nominal_enu[1];
+                        b_vh = std::max(b_vh, nom_vh);
+                    }
+                    use_vh_hs = true;
+                }
+            }
+        }
+
+        // 4. Dykstra's Alternating Projection on R^3 across closed convex sets C0..C6
         Vec3 u = in.u_des_enu;
         Vec3 d0{0.0, 0.0, 0.0};
         Vec3 d1{0.0, 0.0, 0.0};
@@ -315,6 +345,7 @@ public:
         Vec3 d3{0.0, 0.0, 0.0};
         Vec3 d4{0.0, 0.0, 0.0};
         Vec3 d5{0.0, 0.0, 0.0};
+        Vec3 d6{0.0, 0.0, 0.0};
 
         const double uz_ref_rot = std::max(uz_min, std::min(uz_max, in.u_nominal_enu[2]));
         const Vec2 ux_lo{uz_ref_rot * std::tan(th_lo[0]), uz_ref_rot * std::tan(th_lo[1])};
@@ -390,6 +421,19 @@ public:
                     };
                 }
                 d5 = v3_sub(y, p);
+                u = p;
+            }
+
+            // C6: Smooth touchdown horizontal-speed barrier halfspace n_vh . u_xy <= b_vh
+            if (use_vh_hs) {
+                const Vec3 y = v3_add(u, d6);
+                Vec3 p = y;
+                const double viol = (n_vh[0] * y[0] + n_vh[1] * y[1]) - b_vh;
+                if (viol > 0.0) {
+                    p[0] -= viol * n_vh[0];
+                    p[1] -= viol * n_vh[1];
+                }
+                d6 = v3_sub(y, p);
                 u = p;
             }
 
