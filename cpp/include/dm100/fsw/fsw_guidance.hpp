@@ -5092,11 +5092,11 @@ private:
                 (gnc_v2.use_v100_sota_gnc && (!asds_mode_active_))
                     ? std::max(0.0, 0.985 - est.thrust_scale_est)
                     : 0.0;
-            const double v100_polar_ts_loft_deg = std::min(3.2, 85.0 * v100_polar_ts_def);
+            const double v100_polar_ts_loft_deg = std::min(2.7, 78.0 * v100_polar_ts_def);
             const double polar_kick_min =
                 gnc_v2.use_v82_zerohover_glide
                     ? std::max(
-                          (v100_polar_ts_loft_deg > 0.5) ? 1.5 : (v90_asc ? 2.8 : 0.7),
+                          (v100_polar_ts_loft_deg > 0.5) ? 1.8 : (v90_asc ? 2.8 : 0.7),
                           6.2 - 5.5 * smoothstep((-w10_dr - 14.0) / 8.0) -
                               v100_polar_ts_loft_deg
                       )
@@ -5134,15 +5134,33 @@ private:
                     ? std::max(0.0, 0.985 - est.thrust_scale_est)
                     : 0.0;
             const double v91_ts_loft_deg = std::min(4.2, 95.0 * v91_ts_def);
+            // v10.0 SOTA Phase 5c: Causal online-KF low-thrust loft for ASDS headwind flights
+            // (0.000 deg for ts >= 0.985) and tailwind over-pitch damping on low-thrust East RTLS
+            // (prevents MECO q >= 3,000 Pa trap on ts=0.95 extreme dispersion flights).
+            const double v100_asds_ts_def =
+                (gnc_v2.use_v100_sota_gnc && asds_mode_active_)
+                    ? std::max(0.0, 0.985 - est.thrust_scale_est)
+                    : 0.0;
+            const double v100_asds_ts_loft_deg = std::min(3.8, 105.0 * v100_asds_ts_def);
+            const double v100_rtls_tw_ts_sc =
+                (gnc_v2.use_v100_sota_gnc && (!asds_mode_active_))
+                    ? (1.0 - 0.65 * smoothstep((v91_ts_def - 0.015) / 0.015))
+                    : 1.0;
             const double v91_surf_tw_scale =
-                1.0 - smoothstep((v91_ts_def - 0.015) / 0.015) *
-                          smoothstep((-w10_dr - 2.0) / 8.0);
+                (1.0 - smoothstep((v91_ts_def - 0.015) / 0.015) *
+                           smoothstep((-w10_dr - 2.0) / 8.0)) *
+                v100_rtls_tw_ts_sc;
             const double east_kick_min =
-                (v91_ts_def > 0.015) ? 0.6 : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5);
+                (v91_ts_def > 0.015)
+                    ? 0.6
+                    : ((v100_asds_ts_loft_deg > 0.5)
+                           ? 1.2
+                           : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5));
             kick_deg = clamp_val(
                 s.final_pitch_deg + (0.16 + 0.22 * w_tw_asds) * (0.65 * w1_dr + 0.35 * w4_dr) +
-                    rtls_tw_lead_deg + v91_surf_tw_scale * v90_rtls_surf_tw_deg -
-                    v90_asds_hw_loft_deg - v91_ts_loft_deg,
+                    v100_rtls_tw_ts_sc * rtls_tw_lead_deg +
+                    v91_surf_tw_scale * v90_rtls_surf_tw_deg -
+                    v90_asds_hw_loft_deg - v91_ts_loft_deg - v100_asds_ts_loft_deg,
                 east_kick_min,
                 9.5 + 2.5 * w_tw_asds + rtls_tw_cap_add + v90_rtls_surf_cap_add
             );
@@ -6009,8 +6027,9 @@ private:
                 vehicle.rcs_proportional_mode ? std::min(q_alpha_frac_raw, v90_qa_fts_ceil)
                                               : q_alpha_frac_raw;
             if (gnc_v2.use_v100_sota_gnc && q_pa >= vehicle.safety_high_q_alpha_min_q_pa) {
-                // v10.0 SOTA Phase 1b (Loop 6): Strict high-Q AoA cap strictly above 20 kPa gate
-                ang_budget = std::min(ang_budget, 3.65);
+                // v10.0 SOTA Phase 5c (Loop 6): High-Q AoA cap strictly above 20 kPa gate
+                // (3.85 deg preserves >= +0.23 M90 margin while preserving post-Max-Q loft authority)
+                ang_budget = std::min(ang_budget, 3.85);
             }
             const double allow = deg2rad(
                 std::min(

@@ -740,20 +740,23 @@ public:
                             fin_sprt_llr_[j] = std::max(0.0, fin_sprt_llr_[j] - 1.5);
                             v100_allow_jam = false;
                         } else {
-                            const double z_int = rad2deg(d_int_j) / 0.35;
+                            const double z_int = rad2deg(d_int_j) / 0.55;
                             const double roll_b =
                                 (roll_proj_s > 0.0 && std::abs(acc_z_sprt) > 3.5)
                                     ? (std::abs(acc_z_sprt) / 2.2)
                                     : 0.0;
                             fin_sprt_llr_[j] = clamp_val(
-                                fin_sprt_llr_[j] + z_int * z_int + roll_b - 0.95, 0.0, 30.0
+                                fin_sprt_llr_[j] + z_int * z_int + roll_b - 1.25, 0.0, 30.0
                             );
                             v100_allow_jam = (d_int_j > deg2rad(0.28));
+                            const bool v100_err_growing =
+                                ((err_signed_j * prev_err_j) > 0.0) &&
+                                (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.28));
                             v100_sprt_fast =
                                 (!is_powered) && (!any_jam_now_v100) && pkt_fresh_v91 &&
-                                (q_pa > 6'000.0) &&
-                                (d_int_j > std::max({deg2rad(0.45), 1.45 * slew_step_j,
-                                                     2.2 * max_other_d_int + deg2rad(0.35)})) &&
+                                (q_pa > 6'000.0) && v100_err_growing &&
+                                (d_int_j > std::max({deg2rad(0.75), 1.45 * slew_step_j,
+                                                     2.2 * max_other_d_int + deg2rad(0.40)})) &&
                                 (fin_sprt_llr_[j] >= 8.0) &&
                                 (roll_proj_s > 0.0) && (std::abs(acc_z_sprt) > 3.5);
                         }
