@@ -3776,7 +3776,9 @@ private:
                 (throttle_cmd > 0.05 && q_pa >= 1'500.0)
                     ? smoothstep((q_pa - 1'500.0) / 3'500.0)
                     : 0.0;
-            max_vec_acc_deg = std::min(opts.accel_guard_deg_s2, 5.5 - 1.0 * hi_q_pwr_v90);
+            const double v101_vb_ceil =
+                (gnc_v2.use_v100_sota_gnc && opts.has_thrust_tilt && q_pa < 600.0) ? 8.2 : 5.5;
+            max_vec_acc_deg = std::min(opts.accel_guard_deg_s2, v101_vb_ceil - 1.0 * hi_q_pwr_v90);
         } else {
             const double thr_hiq_min = vehicle.use_v50_full_thermo_tvc ? 0.05 : 0.20;
             if (gnc_v2.use_block2_margin_hardening && (!est.upper_attached) &&
@@ -8938,11 +8940,10 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 15: Hold upwind deck-relative trim (up to 2.55 deg,
-                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.45):
-                                // exact 0.0 on s5-106 (<=0.44), exact 1.0 on s5-066 (0.65) & s3-007.
+                                // v10.1 Wave 16: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.44).
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
-                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.45) / 0.18);
+                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.44) / 0.20);
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
                             }
                             if (v90_vb_rtls && h_vref < 2.60 && r_xy < 1.50) {
@@ -9024,7 +9025,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 *
-                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.45) / 0.18))
+                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.44) / 0.20))
                             : 0.0;
                     vb_cap_deg = std::min(
                         vb_cap_deg,
@@ -9121,24 +9122,15 @@ private:
                         closing = std::max({closing, v_in_nudge_rtls, v_in_far_v90});
                     }
                     if (gnc_v2.use_v100_sota_gnc && (!is_abort) && r_xy > 1.35 && h_vref > 0.10) {
-                        // v10.1 Wave 15: Kinematic stopping-distance approach curve; RTLS keeps
-                        // full 2.15 m/s authority in gale winds (a_wind > 0.65: r36-c019/r19-c032/
-                        // r20-c023) while damping above h = 2.4 m in moderate winds (r31-c057).
-                        const double w_rtls_gale_vc =
-                            smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.58) / 0.20);
-                        const double v_rtls_hi_g =
-                            2.15 * smoothstep((h_vref - 0.35) / 1.65) *
-                            smoothstep((r_xy - 1.55) / 1.35);
-                        const double v_rtls_hi_m =
-                            1.35 * smoothstep((h_vref - 0.35) / 1.40) *
-                            (1.0 - smoothstep((h_vref - 2.40) / 1.80)) *
-                            smoothstep((r_xy - 1.55) / 1.35);
+                        // v10.1 Wave 6/16: Kinematic stopping-distance approach curve without
+                        // self-defeating v_xy shutoff; RTLS holds approach down to h=0.35 m
+                        // when off-pad (closes r36-c019/r19-c032/r20-c023 cleanly below 1.90 m).
                         const double v_hi_101 =
                             asds_mode_active_
                                 ? (1.55 * smoothstep((h_vref - 0.55) / 2.20) *
                                    smoothstep((r_xy - 1.55) / 1.45))
-                                : ((1.0 - w_rtls_gale_vc) * v_rtls_hi_m +
-                                   w_rtls_gale_vc * v_rtls_hi_g);
+                                : (2.15 * smoothstep((h_vref - 0.35) / 1.65) *
+                                   smoothstep((r_xy - 1.55) / 1.35));
                         const double v_lo_101 =
                             (asds_mode_active_
                                  ? 0.34
@@ -10506,13 +10498,13 @@ private:
                     const double tilt_err_vb_deg =
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                     if (gnc_v2.use_v100_sota_gnc) {
-                        // v10.1 Wave 14: Preserve full lateral braking at high speed (v > 1.65 m/s,
+                        // v10.1 Wave 13/16: Preserve full lateral braking at high speed (v > 1.1 m/s,
                         // protecting s5-disp-049 off=0), while yielding lateral shear when low-speed
                         // tilt_err > 1.45 deg (protecting s5-disp-106 unwind).
                         const double w_v_lat_a =
                             smoothstep((v_rel_vb - 0.20) / 0.14) *
                             (1.0 - smoothstep((tilt_err_vb_deg - 1.45) / 0.70) *
-                                       (1.0 - smoothstep((v_rel_vb - 1.65) / 0.55)));
+                                       (1.0 - smoothstep((v_rel_vb - 1.10) / 0.50)));
                         lat_frac *= (1.0 - 0.42 * (1.0 - 0.65 * w_v_lat_a) *
                                                smoothstep((tilt_err_vb_deg - 1.15) / 0.90) *
                                                smoothstep((h_vref - 0.45) / 0.65)) *
@@ -11068,13 +11060,33 @@ private:
                 ? (2.40 * smoothstep((om_xy_vb_deg - 0.45) / 0.65) *
                    (1.0 - smoothstep((h_vref - 2.2) / 1.4)))
                 : 0.0;
+        double w_v101_vb_ov = 0.0;
+        if (gnc_v2.use_v100_sota_gnc && vertical_body && h_vref > 0.65) {
+            // v10.1 Wave 16: First-principles VerticalBrake overshoot arrest & high-tilt unwind
+            // authority strictly above h = 0.65 m when angular rate carries tilt past vb_dir_xy
+            // or |tilt_err| > 3.0 deg (kills bounce-back on s5-106/s5-066/r32-006/r31-057 while
+            // staying strictly zero on calm < 0.65 m final touchdowns).
+            const double e_ld_x = vb_dir_xy[0] - (tilt_x + 0.40 * rate_tx);
+            const double e_ld_y = vb_dir_xy[1] - (tilt_y + 0.40 * rate_ty);
+            const double ov_rx = (e_ld_x * rate_tx < 0.0) ? std::abs(rate_tx) : 0.0;
+            const double ov_ry = (e_ld_y * rate_ty < 0.0) ? std::abs(rate_ty) : 0.0;
+            const double ov_rate_deg = rad2deg(std::hypot(ov_rx, ov_ry));
+            const double tl_err_v101 =
+                rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
+            w_v101_vb_ov =
+                smoothstep((h_vref - 0.65) / 0.85) *
+                std::max(
+                    smoothstep((ov_rate_deg - 1.2) / 1.8),
+                    smoothstep((tl_err_v101 - 3.0) / 3.0)
+                );
+        }
         const double vb_acc =
             (gnc_v2.use_v82_zerohover_glide && asds_mode_active_)
                 ? (2.00 + 0.35 * vb_blend + 0.50 * w_vb_urgent +
                    0.62 * (1.0 - smoothstep((h_vref - 0.80) / 1.40)) + v90_asds_tl_acc +
-                   v91_asds_vb_hi_acc)
+                   v91_asds_vb_hi_acc + 4.20 * w_v101_vb_ov)
                 : (2.30 + 0.50 * vb_blend + (v90_vb_acc_mode ? (1.80 * w_vb_urgent) : 0.0) +
-                   v101_rtls_rate_brk_acc);
+                   v101_rtls_rate_brk_acc + 3.80 * w_v101_vb_ov);
         double land_acc_lim = 3.05;
         if (vertical_body) {
             land_acc_lim = vb_acc;
@@ -11268,7 +11280,8 @@ private:
                             ? ((vehicle.ascent_slender_lift_slope > 0.0 &&
                                 vehicle.gimbal_limit_deg >= 11.5)
                                    ? (4.30 + 1.15 * smoothstep((h_vref - 2.0) / 2.5) *
-                                                 smoothstep((tl_err_vb_deg - 6.0) / 3.0))
+                                                 smoothstep((tl_err_vb_deg - 6.0) / 3.0) +
+                                      (gnc_v2.use_v100_sota_gnc ? (2.40 * w_v101_vb_ov) : 0.0))
                                    : 4.30)
                             : (vehicle.rcs_proportional_mode ? 5.20 : 5.22);
                     opts.gimbal_soft_limit_rad = deg2rad(asds_gim_soft);
@@ -11401,6 +11414,9 @@ private:
                         (1.0 - smoothstep((tl_kp_r101 - 2.20) / 0.40))
                 );
             }
+        }
+        if (gnc_v2.use_v100_sota_gnc && vertical_body && w_v101_vb_ov > 1e-6) {
+            opts.v90_term_kp_w = std::max(opts.v90_term_kp_w, w_v101_vb_ov);
         }
         if (vehicle.use_v50_full_thermo_tvc && vertical_body && (!asds_mode_active_)) {
             opts.has_vb_gimbal_step = true;

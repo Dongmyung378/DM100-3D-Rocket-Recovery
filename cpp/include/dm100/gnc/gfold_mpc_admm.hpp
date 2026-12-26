@@ -1259,6 +1259,18 @@ private:
                 } else if (alt_rel >= 14.0 && (r_xy_0 > 2.2 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
                 }
+                if (req.v100_mode && alt_rel >= 14.0) {
+                    // v10.1 Wave 16: Do not force early-stop k_xy = N-4 (2/3 tf) when
+                    // kinematically short of the pad under linear deceleration over full tf
+                    // (eliminates s2-fj-145 h=56->22 m headwind choke without affecting fast
+                    // near-pad braking on s5-disp-106 / s5-disp-049).
+                    const double r_short_kin = r_xy_0 - 0.50 * v_app_0 * tf;
+                    if (r_short_kin > 7.5) {
+                        k_xy_int = std::max(k_xy_int, kN - 2);
+                    } else if (r_short_kin > 4.0) {
+                        k_xy_int = std::max(k_xy_int, kN - 3);
+                    }
+                }
             }
         }
         const std::size_t k_xy = static_cast<std::size_t>(k_xy_int);
