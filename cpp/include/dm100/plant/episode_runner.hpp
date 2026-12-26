@@ -3622,6 +3622,7 @@ private:
                         double spd = norm3(v_after);
                         double rate = rad2deg(norm3(om_after));
                         bool on_deck_ok = true;
+                        bool on_deck_geom_ok = true;
                         double spd_lim = timing.max_standing_speed_m_s;
                         double rate_lim = timing.max_standing_rate_deg_s;
                         if (is_asds_td) {
@@ -3636,8 +3637,8 @@ private:
                             const bool inside_deck =
                                 (std::abs(dp_loc[0]) <= flags.asds_deck_half_x_m - 1.5) &&
                                 (std::abs(dp_loc[1]) <= flags.asds_deck_half_y_m - 1.5);
-                            on_deck_ok =
-                                cs.asds_deck_contact && (!cs.ocean_ground_contact) && inside_deck;
+                            on_deck_geom_ok = (!cs.ocean_ground_contact) && inside_deck;
+                            on_deck_ok = cs.asds_deck_contact && on_deck_geom_ok;
                             // Moving 6DOF ocean ship elastic-strut wave-heave standing envelope
                             spd_lim = 0.45;
                             rate_lim = 1.80;
@@ -3678,7 +3679,13 @@ private:
                         const double flicker_tilt_lim = v91_stand ? 2.5 : 2.0;
                         const double flicker_spd_lim = v91_stand ? spd_lim : 0.05;
                         const double flicker_rate_lim = v91_stand ? rate_lim : 0.25;
-                        if ((!stable) && (!res.body_ground_collision) && on_deck_ok &&
+                        // When a dead-still collet-locked ASDS booster experiences a 1-tick MuJoCo
+                        // LCP micro-gap flicker (legs_down == 0), cs.asds_deck_contact is briefly
+                        // false on that tick; check geometric on-deck containment for the <=0.15 s
+                        // flicker wait while keeping the full stable pass check strictly unchanged.
+                        const bool flicker_deck_ok =
+                            body.use_v100_mr_gear ? on_deck_geom_ok : on_deck_ok;
+                        if ((!stable) && (!res.body_ground_collision) && flicker_deck_ok &&
                             (engine_throttle <= 1e-3) && (tilt_now <= flicker_tilt_lim) &&
                             (spd <= flicker_spd_lim) && (rate <= flicker_rate_lim) &&
                             (!legs_grounded_ok) &&
