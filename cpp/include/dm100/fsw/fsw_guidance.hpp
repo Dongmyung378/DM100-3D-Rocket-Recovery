@@ -9467,7 +9467,8 @@ private:
                                 (1.0 - smoothstep((h_vref - (gnc_v2.use_v100_sota_gnc ? 1.65 : 1.80)) /
                                                   (gnc_v2.use_v100_sota_gnc ? 0.75 : 0.80))) *
                                 (1.0 - smoothstep((p_dot_v_vb - 0.00) / 0.15)) *
-                                (1.0 - smoothstep((v_rel_vb_h - v_pp_r_lim) / 0.14)) *
+                                (1.0 - smoothstep((v_rel_vb_h - v_pp_r_lim) /
+                                                  (gnc_v2.use_v100_sota_gnc ? 0.14 : 0.12))) *
                                 (1.0 - smoothstep((el_lb_vb - (gnc_v2.use_v100_sota_gnc ? 27.5 : 27.0)) / 1.0));
                             if (w_pp_r > 1e-4) {
                                 // v10.1 Wave 3: Mirror ASDS zero-hover ramp: strictly <= -1.30 m/s
