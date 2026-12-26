@@ -5170,17 +5170,20 @@ private:
                            : ((v100_asds_ts_loft_deg > 0.5)
                                   ? 1.2
                                   : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5)));
-            // v10.1: Mirror RTLS surface-tailwind pitchover compensation on ASDS so strong
+            // v10.1 Wave 8: Mirror RTLS surface-tailwind pitchover compensation on ASDS so strong
             // eastward surface tailwinds (> 5 m/s) cannot flip the zero-AoA gravity turn
-            // backward (westward) and starve Stage 2 deorbit margin (0.0 deg on w1_dr <= 5 m/s).
+            // backward (westward), while damping to 0 on low-thrust (ts < 0.985) dispersions
+            // so low-TWR / high-drag flights (goasds-s6-disp-01) never over-pitch flat.
+            const double v101_asds_tw_ts_sc =
+                1.0 - smoothstep((v100_asds_ts_def - 0.010) / 0.018);
             const double v101_asds_surf_tw_deg =
                 (gnc_v2.use_v100_sota_gnc && asds_mode_active_)
-                    ? (0.48 * std::max(0.0, w1_dr - 5.0) *
+                    ? (v101_asds_tw_ts_sc * 0.48 * std::max(0.0, w1_dr - 5.0) *
                        (1.0 - smoothstep((-w10_dr - 4.0) / 8.0)))
                     : 0.0;
             const double v101_asds_surf_cap_add =
                 (gnc_v2.use_v100_sota_gnc && asds_mode_active_)
-                    ? (4.0 * smoothstep((w1_dr - 5.0) / 6.0) *
+                    ? (v101_asds_tw_ts_sc * 4.0 * smoothstep((w1_dr - 5.0) / 6.0) *
                        (1.0 - smoothstep((-w10_dr - 4.0) / 8.0)))
                     : 0.0;
             kick_deg = clamp_val(
