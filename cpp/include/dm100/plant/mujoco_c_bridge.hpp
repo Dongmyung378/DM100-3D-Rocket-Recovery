@@ -1052,8 +1052,14 @@ public:
                     mr_damp_mult_4[i] = clamp_val(
                         mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.85, 6.0
                     );
+                    // Preserve instantaneous passive mechanical rebound check-valve (0 ms
+                    // flapper closure when sd_i < 0) in parallel with 15 ms MR coil modulation
+                    // so slow wave unloading never suffers 15 ms check-valve lag liftoff.
+                    const double oleo_rebound_min =
+                        (sd_i < 0.0) ? (4.0 + std::min(2.00, 0.70 * (-sd_i))) : 0.0;
+                    const double eff_mr_fac = std::max(mr_damp_mult_4[i], oleo_rebound_min);
                     m->dof_damping[leg_dof_adrs[i]] =
-                        vehicle.gear_per_leg_damping_n_s_m * c_mult_i * mr_damp_mult_4[i];
+                        vehicle.gear_per_leg_damping_n_s_m * c_mult_i * eff_mr_fac;
                 } else {
                     // Asymmetric oleo-pneumatic damping: smooth quadratic compression + 4x rebound check-valve
                     const double oleo_fac =

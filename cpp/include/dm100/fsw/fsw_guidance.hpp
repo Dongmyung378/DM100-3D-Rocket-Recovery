@@ -4568,7 +4568,7 @@ private:
                         }
                     }
                 }
-                const double db_az = (runaway_idx >= 0) ? deg2rad(3.5) : deg2rad(6.5);
+                const double db_az = (runaway_idx >= 0) ? deg2rad(3.5) : deg2rad(11.0);
                 if (std::abs(az_f) > db_az) {
                     const double az_exc =
                         (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
