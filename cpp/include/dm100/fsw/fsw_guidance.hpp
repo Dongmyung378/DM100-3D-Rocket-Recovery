@@ -8701,7 +8701,12 @@ private:
                             v90_vb_rtls ? std::min(0.30, 0.25 * wt_nrm_deg_r) : 0.0;
                         const double v101_r_td_open =
                             gnc_v2.use_v100_sota_gnc
-                                ? (0.60 * smoothstep((r_xy - 1.65) / 0.45))
+                                ? (0.60 * smoothstep((r_xy - 1.65) / 0.45) *
+                                   (1.0 - smoothstep(
+                                              (rad2deg(coords::tilt_angle_rad(est.quat_wxyz)) -
+                                               2.10) /
+                                              0.45
+                                          )))
                                 : 0.0;
                         const double td_tilt_cap = deg2rad(
                             std::min(
@@ -8918,13 +8923,12 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 3: Open deck-relative upwind tilt up to 2.55 deg
-                                // (inside 2.70 deg M90) under high wind or SS4 surge drift so
-                                // downwind wave tilt never traps upwind thrust (s5-disp-041/s3-007).
+                                // v10.1 Wave 7: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) continuously in gale winds (|a_wind| > 0.45)
+                                // even as v_xy crosses zero (eliminates s3-sens-007 0.6 s unwind).
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
                                 w_wnd_rc_a = std::max(
-                                    smoothstep((a_wnd_vb_a - 0.35) / 0.25) *
-                                        smoothstep((v_xy_mag_now - 0.14) / 0.14),
+                                    smoothstep((a_wnd_vb_a - 0.45) / 0.30),
                                     smoothstep((v_xy_mag_now - 0.30) / 0.18)
                                 );
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
@@ -9008,8 +9012,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 * std::max(
-                                          smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.35) / 0.25) *
-                                              smoothstep((v_xy_mag_now - 0.14) / 0.14),
+                                          smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.45) / 0.30),
                                           smoothstep((v_xy_mag_now - 0.30) / 0.18)
                                       ))
                             : 0.0;
@@ -10894,7 +10897,9 @@ private:
                                 land_rate_lim +=
                                     1.15 * smoothstep((tl_rtls_vb - 2.25) / 0.45) *
                                     smoothstep((h_rl_r - 0.55) / 0.45) *
-                                    (1.0 - smoothstep((r_xy_now - 2.4) / 0.8));
+                                    (1.0 - smoothstep((r_xy_now - 2.4) / 0.8)) +
+                                    1.85 * smoothstep((tl_rtls_vb - 2.55) / 0.40) *
+                                    smoothstep((h_rl_r - 0.08) / 0.22);
                                 const double tl_err_lo_r = rad2deg(
                                     std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y)
                                 );
