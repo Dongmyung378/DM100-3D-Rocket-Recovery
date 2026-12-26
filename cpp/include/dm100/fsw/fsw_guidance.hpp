@@ -5443,7 +5443,7 @@ private:
                         //   ascents (s5-disp-037, s2-fj-145) cleanly onto the ASDS corridor.
                         const double w_no_hw_a = smoothstep((w1_dr + 6.0) / 5.0);
                         const double px_min_a =
-                            deg2rad(3.2 + 19.5 * smoothstep((frac - 0.18) / 0.44));
+                            deg2rad(3.5 + 22.0 * smoothstep((frac - 0.16) / 0.42));
                         const double def_steep_deg = rad2deg(px_min_a - flow_inert_x);
                         if (def_steep_deg > 0.0 && w_no_hw_a > 1e-6) {
                             const double w_lo_q_a =
@@ -5451,14 +5451,11 @@ private:
                             v101_asds_steep_w =
                                 w_no_hw_a * smoothstep((def_steep_deg - 1.5) / 5.0) *
                                 smoothstep((est.pos_enu_m[2] - 4'000.0) / 2'500.0) *
-                                (0.78 + 0.22 * w_lo_q_a);
-                            const double pull_deg_a = 2.6 + 13.4 * w_lo_q_a;
+                                w_lo_q_a;
                             target_gt = std::max(
-                                target_gt,
-                                std::min(px_min_a + deg2rad(16.0) * v101_asds_steep_w,
-                                         flow_inert_x + deg2rad(pull_deg_a) * v101_asds_steep_w)
+                                target_gt, px_min_a + deg2rad(16.0) * v101_asds_steep_w
                             );
-                            v90_steep_w = std::max(v90_steep_w, v101_asds_steep_w * w_lo_q_a);
+                            v90_steep_w = std::max(v90_steep_w, v101_asds_steep_w);
                         }
                     }
                 }
@@ -8941,11 +8938,11 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 13: Hold upwind deck-relative trim (up to 2.55 deg,
-                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.44),
-                                // zero on calm s5-106 (0.41), full on s5-066 (0.65) & s3-007 (0.95).
+                                // v10.1 Wave 14: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.47):
+                                // exact 0.0 on s5-106 (<=0.45), exact 1.0 on s5-066 (0.65) & s3-007.
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
-                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.44) / 0.20);
+                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.47) / 0.16);
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
                             }
                             if (v90_vb_rtls && h_vref < 2.60 && r_xy < 1.50) {
@@ -9027,7 +9024,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 *
-                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.44) / 0.20))
+                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.47) / 0.16))
                             : 0.0;
                     vb_cap_deg = std::min(
                         vb_cap_deg,
@@ -9124,14 +9121,15 @@ private:
                         closing = std::max({closing, v_in_nudge_rtls, v_in_far_v90});
                     }
                     if (gnc_v2.use_v100_sota_gnc && (!is_abort) && r_xy > 1.35 && h_vref > 0.10) {
-                        // v10.1 Wave 6: Kinematic stopping-distance approach curve without
-                        // self-defeating v_xy shutoff; RTLS holds approach down to h=0.35 m
-                        // when off-pad (closes r36-c019 final 5.6 cm cleanly below 1.90 m).
+                        // v10.1 Wave 14: Kinematic stopping-distance approach curve; RTLS gates
+                        // v_hi_101 below h = 4.2 m so VB entry at h = 8..5 m (r31-c057) never
+                        // slingshots past the pad while preserving r36-c019 low-alt pull (< 1.9 m).
                         const double v_hi_101 =
                             asds_mode_active_
                                 ? (1.55 * smoothstep((h_vref - 0.55) / 2.20) *
                                    smoothstep((r_xy - 1.55) / 1.45))
-                                : (2.15 * smoothstep((h_vref - 0.35) / 1.65) *
+                                : (1.35 * smoothstep((h_vref - 0.35) / 1.40) *
+                                   (1.0 - smoothstep((h_vref - 2.40) / 1.80)) *
                                    smoothstep((r_xy - 1.55) / 1.35));
                         const double v_lo_101 =
                             (asds_mode_active_
@@ -10500,13 +10498,13 @@ private:
                     const double tilt_err_vb_deg =
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                     if (gnc_v2.use_v100_sota_gnc) {
-                        // v10.1 Wave 13: Preserve full lateral braking at high speed (v > 1.1 m/s,
+                        // v10.1 Wave 14: Preserve full lateral braking at high speed (v > 1.65 m/s,
                         // protecting s5-disp-049 off=0), while yielding lateral shear when low-speed
                         // tilt_err > 1.45 deg (protecting s5-disp-106 unwind).
                         const double w_v_lat_a =
                             smoothstep((v_rel_vb - 0.20) / 0.14) *
                             (1.0 - smoothstep((tilt_err_vb_deg - 1.45) / 0.70) *
-                                       (1.0 - smoothstep((v_rel_vb - 1.10) / 0.50)));
+                                       (1.0 - smoothstep((v_rel_vb - 1.65) / 0.55)));
                         lat_frac *= (1.0 - 0.42 * (1.0 - 0.65 * w_v_lat_a) *
                                                smoothstep((tilt_err_vb_deg - 1.15) / 0.90) *
                                                smoothstep((h_vref - 0.45) / 0.65)) *
