@@ -1260,15 +1260,18 @@ private:
                     k_xy_int = kN - 2;
                 }
                 if (req.v100_mode && alt_rel >= 14.0) {
-                    // v10.1 Wave 16: Do not force early-stop k_xy = N-4 (2/3 tf) when
-                    // kinematically short of the pad under linear deceleration over full tf
-                    // (eliminates s2-fj-145 h=56->22 m headwind choke without affecting fast
-                    // near-pad braking on s5-disp-106 / s5-disp-049).
-                    const double r_short_kin = r_xy_0 - 0.50 * v_app_0 * tf;
-                    if (r_short_kin > 7.5) {
-                        k_xy_int = std::max(k_xy_int, kN - 2);
-                    } else if (r_short_kin > 4.0) {
-                        k_xy_int = std::max(k_xy_int, kN - 3);
+                    // v10.1 Wave 17: Advance k_xy_int toward kN-1 whenever stopping at node
+                    // k_xy_int (t_xy = tf * k_xy_int / kN) would leave the booster kinematically
+                    // short of the pad (r_xy_0 > 0.50 * v_app_0 * t_xy + 3.0 m). Eliminates
+                    // s2-fj-145 h=56->14 m headwind choke while preserving near-pad braking.
+                    while (k_xy_int < kN - 1) {
+                        const double t_xy_c =
+                            tf * (static_cast<double>(k_xy_int) / static_cast<double>(kN));
+                        if (r_xy_0 > 0.50 * v_app_0 * t_xy_c + 3.0) {
+                            ++k_xy_int;
+                        } else {
+                            break;
+                        }
                     }
                 }
             }

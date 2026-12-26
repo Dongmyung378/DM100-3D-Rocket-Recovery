@@ -11061,11 +11061,11 @@ private:
                    (1.0 - smoothstep((h_vref - 2.2) / 1.4)))
                 : 0.0;
         double w_v101_vb_ov = 0.0;
-        if (gnc_v2.use_v100_sota_gnc && vertical_body && h_vref > 0.65) {
-            // v10.1 Wave 16: First-principles VerticalBrake overshoot arrest & high-tilt unwind
-            // authority strictly above h = 0.65 m when angular rate carries tilt past vb_dir_xy
-            // or |tilt_err| > 3.0 deg (kills bounce-back on s5-106/s5-066/r32-006/r31-057 while
-            // staying strictly zero on calm < 0.65 m final touchdowns).
+        if (gnc_v2.use_v100_sota_gnc && vertical_body && h_vref > 1.25) {
+            // v10.1 Wave 17: First-principles VerticalBrake overshoot arrest & high-tilt unwind
+            // authority strictly above h = 1.25 m when angular rate carries tilt past vb_dir_xy
+            // or |tilt_err| > 3.2 deg under meaningful tilt/speed (kills bounce-back on
+            // s5-106/s5-066/r32-006/r31-057 while staying exact 0 on calm r04-021 touchdowns).
             const double e_ld_x = vb_dir_xy[0] - (tilt_x + 0.40 * rate_tx);
             const double e_ld_y = vb_dir_xy[1] - (tilt_y + 0.40 * rate_ty);
             const double ov_rx = (e_ld_x * rate_tx < 0.0) ? std::abs(rate_tx) : 0.0;
@@ -11073,11 +11073,18 @@ private:
             const double ov_rate_deg = rad2deg(std::hypot(ov_rx, ov_ry));
             const double tl_err_v101 =
                 rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
+            const double tl_now_v101 = rad2deg(std::hypot(tilt_x, tilt_y));
+            const double v_now_v101 = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+            const double w_act_v101 = std::max({
+                smoothstep((tl_now_v101 - 2.0) / 1.0),
+                smoothstep((tl_err_v101 - 3.2) / 2.0),
+                smoothstep((v_now_v101 - 0.65) / 0.55),
+            });
             w_v101_vb_ov =
-                smoothstep((h_vref - 0.65) / 0.85) *
+                smoothstep((h_vref - 1.25) / 1.00) * w_act_v101 *
                 std::max(
-                    smoothstep((ov_rate_deg - 1.2) / 1.8),
-                    smoothstep((tl_err_v101 - 3.0) / 3.0)
+                    smoothstep((ov_rate_deg - 1.8) / 1.8),
+                    smoothstep((tl_err_v101 - 3.2) / 3.0)
                 );
         }
         const double vb_acc =
@@ -11404,15 +11411,20 @@ private:
                     opts.v90_term_kp_w,
                     smoothstep((tl_err_kp_r - 2.5) / 2.0) * smoothstep((h_vref - 2.5) / 2.5)
                 );
-            } else if (gnc_v2.use_v100_sota_gnc && r_xy_now > 1.65) {
-                // v10.1 Wave 5: Crisp low-altitude attitude kp when off-pad (r > 1.65 m) so
-                // low-tilt RTLS rockets track padward vb_dir_xy cleanly (fixes r36-c019 12 cm).
+            } else if (gnc_v2.use_v100_sota_gnc) {
+                // v10.1 Wave 5/17: Crisp low-altitude attitude kp when off-pad (r > 1.65 m) or
+                // drifting with low tilt (v > 0.30 m/s, h > 0.35 m) so RTLS tracks upwind
+                // vb_dir_xy without 2.1 s kp=0.48 lag (fixes r32-c006 & r36-c019).
                 const double tl_kp_r101 = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
-                opts.v90_term_kp_w = std::max(
-                    opts.v90_term_kp_w,
+                const double v_kp_r101 = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+                const double w_off_r101 =
                     0.60 * smoothstep((r_xy_now - 1.65) / 0.40) *
-                        (1.0 - smoothstep((tl_kp_r101 - 2.20) / 0.40))
-                );
+                    (1.0 - smoothstep((tl_kp_r101 - 2.20) / 0.40));
+                const double w_vbrk_r101 =
+                    0.85 * smoothstep((v_kp_r101 - 0.30) / 0.20) *
+                    (1.0 - smoothstep((tl_kp_r101 - 1.80) / 0.40)) *
+                    smoothstep((h_vref - 0.35) / 0.45);
+                opts.v90_term_kp_w = std::max({opts.v90_term_kp_w, w_off_r101, w_vbrk_r101});
             }
         }
         if (gnc_v2.use_v100_sota_gnc && vertical_body && w_v101_vb_ov > 1e-6) {
