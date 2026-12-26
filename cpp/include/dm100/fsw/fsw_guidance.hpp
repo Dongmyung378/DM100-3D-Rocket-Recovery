@@ -9315,14 +9315,15 @@ private:
                                 ? rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]))
                                 : rad2deg(std::hypot(est.omega_body_rad_s[0],
                                                      est.omega_body_rad_s[1]));
-                        const double a_wnd_gate_cm = asds_mode_active_ ? 0.75 : 0.78;
+                        const double a_wnd_gate_cm = asds_mode_active_ ? 0.75 : 0.62;
                         const double v_dot_a_run =
                             v_xy[0] * a_pred_xy[0] + v_xy[1] * a_pred_xy[1];
                         const bool wind_runaway =
-                            (a_wnd_cm > a_wnd_gate_cm && om_cm_deg < 0.45 && h_vref < 1.45 &&
-                             r_xy < 1.45 && v_rel_cm > 0.24 && v_dot_a_run > 0.06 &&
-                             tl_cm_deg < 2.40);
+                            (a_wnd_cm > a_wnd_gate_cm && om_cm_deg < 0.45 && h_vref > 0.55 &&
+                             h_vref < 1.45 && r_xy < 1.45 && v_rel_cm > 0.24 &&
+                             v_dot_a_run > 0.06 && tl_cm_deg < 2.40);
                         if ((!vb_td_committed_) && a_wnd_cm > a_wnd_gate_cm && om_cm_deg < 0.45 &&
+                            h_vref > 0.55 &&
                             ((h_vref < 1.35 && v_rel_cm < 0.20 && r_xy < 1.25 && tl_cm_deg < 2.20) ||
                              wind_runaway)) {
                             vb_td_committed_ = true;
