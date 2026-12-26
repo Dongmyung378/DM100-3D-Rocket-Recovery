@@ -827,9 +827,15 @@ private:
                 ? (2.5 * smoothstep((r_xy_0 - 8.0) / 10.0) *
                    clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0))
                 : 0.0;
+        const double v101_asds_mid_pad =
+            (cfg.use_v82_mode && req.v100_mode && req.moving_deck)
+                ? (3.2 * smoothstep((r_stop_0 - 14.0) / 16.0) *
+                   smoothstep((alt_rel - 14.0) / 16.0))
+                : 0.0;
         const double emg_floor =
             cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) + far_emg_asds)
+                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) +
+                   far_emg_asds + v101_asds_mid_pad)
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
@@ -1065,7 +1071,7 @@ private:
                 : 0.0;
         const double v101_short_rel =
             (cfg.use_v82_mode && req.v100_mode && p_dot_v_0 < 0.0)
-                ? (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
+                ? (smoothstep((r_xy_0 - 10.0) / 10.0) * smoothstep((r_stop_0 - 8.0) / 6.0) *
                    (1.0 - smoothstep((alt_rel - 65.0) / 20.0)))
                 : 0.0;
         const double w_big_slew =

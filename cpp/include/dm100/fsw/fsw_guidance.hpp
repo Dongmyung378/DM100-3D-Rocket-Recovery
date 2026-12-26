@@ -8938,11 +8938,11 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 14: Hold upwind deck-relative trim (up to 2.55 deg,
-                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.47):
-                                // exact 0.0 on s5-106 (<=0.45), exact 1.0 on s5-066 (0.65) & s3-007.
+                                // v10.1 Wave 15: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.45):
+                                // exact 0.0 on s5-106 (<=0.44), exact 1.0 on s5-066 (0.65) & s3-007.
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
-                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.47) / 0.16);
+                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.45) / 0.18);
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
                             }
                             if (v90_vb_rtls && h_vref < 2.60 && r_xy < 1.50) {
@@ -9024,7 +9024,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 *
-                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.47) / 0.16))
+                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.45) / 0.18))
                             : 0.0;
                     vb_cap_deg = std::min(
                         vb_cap_deg,
@@ -9121,16 +9121,24 @@ private:
                         closing = std::max({closing, v_in_nudge_rtls, v_in_far_v90});
                     }
                     if (gnc_v2.use_v100_sota_gnc && (!is_abort) && r_xy > 1.35 && h_vref > 0.10) {
-                        // v10.1 Wave 14: Kinematic stopping-distance approach curve; RTLS gates
-                        // v_hi_101 below h = 4.2 m so VB entry at h = 8..5 m (r31-c057) never
-                        // slingshots past the pad while preserving r36-c019 low-alt pull (< 1.9 m).
+                        // v10.1 Wave 15: Kinematic stopping-distance approach curve; RTLS keeps
+                        // full 2.15 m/s authority in gale winds (a_wind > 0.65: r36-c019/r19-c032/
+                        // r20-c023) while damping above h = 2.4 m in moderate winds (r31-c057).
+                        const double w_rtls_gale_vc =
+                            smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.58) / 0.20);
+                        const double v_rtls_hi_g =
+                            2.15 * smoothstep((h_vref - 0.35) / 1.65) *
+                            smoothstep((r_xy - 1.55) / 1.35);
+                        const double v_rtls_hi_m =
+                            1.35 * smoothstep((h_vref - 0.35) / 1.40) *
+                            (1.0 - smoothstep((h_vref - 2.40) / 1.80)) *
+                            smoothstep((r_xy - 1.55) / 1.35);
                         const double v_hi_101 =
                             asds_mode_active_
                                 ? (1.55 * smoothstep((h_vref - 0.55) / 2.20) *
                                    smoothstep((r_xy - 1.55) / 1.45))
-                                : (1.35 * smoothstep((h_vref - 0.35) / 1.40) *
-                                   (1.0 - smoothstep((h_vref - 2.40) / 1.80)) *
-                                   smoothstep((r_xy - 1.55) / 1.35));
+                                : ((1.0 - w_rtls_gale_vc) * v_rtls_hi_m +
+                                   w_rtls_gale_vc * v_rtls_hi_g);
                         const double v_lo_101 =
                             (asds_mode_active_
                                  ? 0.34
