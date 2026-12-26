@@ -795,14 +795,11 @@ private:
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
         const double p_dot_v_0 =
             p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1]);
-        const double r_short_asds_101 = (p_dot_v_0 < 0.0) ? r_stop_0 : r_xy_0;
         const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double v101_asds_div_pad =
             (cfg.use_v82_mode && req.v100_mode && req.moving_deck)
                 ? (6.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 35.0) *
-                       smoothstep((alt_rel - 45.0) / 45.0) +
-                   5.5 * smoothstep((r_short_asds_101 - 14.0) / 20.0) *
-                       smoothstep((alt_rel - 16.0) / 24.0))
+                   smoothstep((alt_rel - 45.0) / 45.0))
                 : 0.0;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
@@ -830,15 +827,9 @@ private:
                 ? (2.5 * smoothstep((r_xy_0 - 8.0) / 10.0) *
                    clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0))
                 : 0.0;
-        const double v101_asds_mid_pad =
-            (cfg.use_v82_mode && req.v100_mode && req.moving_deck)
-                ? (5.8 * smoothstep((r_short_asds_101 - 10.0) / 16.0) *
-                   smoothstep((alt_rel - 12.0) / 14.0))
-                : 0.0;
         const double emg_floor =
             cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) +
-                   far_emg_asds + v101_asds_mid_pad)
+                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) + far_emg_asds)
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
@@ -1000,7 +991,13 @@ private:
                                  3.5 * u_v_fast_rtls + wind_cone_pad_deg)))
                 : final_tilt_eff;
         if (cfg.use_v82_mode && req.v100_mode && alt_rel > 7.0) {
-            const double r_need_v101 = smoothstep((r_xy_0 - 2.0) / 2.2);
+            // v10.1 Wave 11: Gate low-altitude cone opening on actual stopping-point miss
+            // (r_stop_0 > 4.5 m) or true gale wind (> 0.75 m/s^2) so near-pad approaches do not
+            // over-accelerate through h=15->8 m (fixes r31-c057, r32-c006, s4-098, s5-066, s5-106).
+            const double r_need_v101 = std::max(
+                smoothstep((r_stop_0 - 4.5) / 3.5),
+                smoothstep((a_wind_stat_f - 0.75) / 0.25) * smoothstep((r_xy_0 - 2.5) / 2.2)
+            );
             const double v101_cone_fl =
                 (th_w_eff_v101 + 3.8 * r_need_v101) * smoothstep((alt_rel - 7.0) / 4.0);
             th_kv_v82 = std::max(th_kv_v82, std::min(14.5, v101_cone_fl));
@@ -1068,17 +1065,14 @@ private:
                 : 0.0;
         const double v101_short_rel =
             (cfg.use_v82_mode && req.v100_mode && p_dot_v_0 < 0.0)
-                ? (req.moving_deck
-                       ? (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
-                          (1.0 - smoothstep((alt_rel - 180.0) / 45.0)))
-                       : (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
-                          (1.0 - smoothstep((alt_rel - 65.0) / 20.0))))
+                ? (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
+                   (1.0 - smoothstep((alt_rel - 65.0) / 20.0)))
                 : 0.0;
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
                    (1.0 - 0.70 * w_fast_asds) * (1.0 - 0.95 * w_v_early) *
-                   (1.0 - 0.85 * v101_short_rel) *
+                   (1.0 - 0.65 * v101_short_rel) *
                    (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
                               smoothstep((48.0 - alt_rel) / 16.0)) *
                    (1.0 - 0.65 * smoothstep((v_xy_0 - 9.5) / 2.5) *
@@ -1123,15 +1117,13 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_rtls))
                 : 0.0;
+        const double w_v101_cp_need = std::max(
+            smoothstep((r_stop_0 - 5.5) / 4.5),
+            smoothstep((a_wind_stat_f - 0.75) / 0.25) * smoothstep((r_xy_0 - 3.8) / 3.0)
+        );
         const double v101_cp_boost =
             (cfg.use_v82_mode && req.v100_mode)
-                ? (1.0 +
-                   1.15 * smoothstep((r_xy_0 - 3.0) / 2.5) *
-                       (1.0 - smoothstep((alt_rel - 60.0) / 25.0)) +
-                   (req.moving_deck
-                        ? (1.85 * smoothstep((r_short_asds_101 - 8.0) / 14.0) *
-                           (1.0 - smoothstep((alt_rel - 180.0) / 45.0)))
-                        : 0.0))
+                ? (1.0 + 1.15 * w_v101_cp_need * (1.0 - smoothstep((alt_rel - 60.0) / 25.0)))
                 : 1.0;
         const double cp_corr_gain =
             v101_cp_boost *
