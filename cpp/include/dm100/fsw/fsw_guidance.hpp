@@ -5161,9 +5161,11 @@ private:
             const double east_kick_min =
                 (v91_ts_def > 0.015)
                     ? 0.6
-                    : ((v100_asds_ts_loft_deg > 0.5)
-                           ? 1.2
-                           : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5));
+                    : ((v100_asds_ts_loft_deg > 3.5)
+                           ? 0.2
+                           : ((v100_asds_ts_loft_deg > 0.5)
+                                  ? 1.2
+                                  : ((v91_ts_loft_deg > 0.1) ? 2.0 : 3.5)));
             kick_deg = clamp_val(
                 s.final_pitch_deg + (0.16 + 0.22 * w_tw_asds) * (0.65 * w1_dr + 0.35 * w4_dr) +
                     v100_rtls_tw_ts_sc * rtls_tw_lead_deg +
