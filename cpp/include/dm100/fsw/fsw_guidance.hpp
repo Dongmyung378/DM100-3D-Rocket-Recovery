@@ -8468,6 +8468,18 @@ private:
                                 const double w_overspd =
                                     smoothstep((v_in_pred - 0.92 * v_stop_lim) / 0.45);
                                 v_in_cap = std::min(v_in_cap, v_stop_lim) * (1.0 - w_overspd);
+                                if (gnc_v2.use_v100_sota_gnc && h_vref < 3.0 && r_xy < 1.95) {
+                                    // v10.1 Wave 18: Do not command inward TVC drift when already
+                                    // inside M90 radius and surface wind is blowing padward
+                                    // (eliminates r32-c006 h=1.5->0.4 m downwind acceleration).
+                                    const double a_wnd_in_vb =
+                                        -(p_xy[0] * a_wind_xy[0] + p_xy[1] * a_wind_xy[1]) / r_xy;
+                                    const double w_tw_in_vb =
+                                        smoothstep((a_wnd_in_vb - 0.22) / 0.20) *
+                                        (1.0 - smoothstep((r_xy - 1.65) / 0.30)) *
+                                        (1.0 - smoothstep((h_vref - 1.60) / 1.40));
+                                    v_in_cap *= (1.0 - w_tw_in_vb);
+                                }
                             }
                         }
                         v_err_v5 = {
@@ -9138,9 +9150,18 @@ private:
                             smoothstep((h_vref - 0.10) / 0.25);
                         const double v_stop_101 =
                             std::sqrt(2.0 * 0.72 * ax_lim_rcs * std::max(0.0, r_xy - 0.85));
-                        const double v_close_101 =
+                        double v_close_101 =
                             std::min({0.78 * r_xy, std::max(0.38, v_stop_101), v_lo_101 + v_hi_101}) *
                             smoothstep((r_xy - 1.35) / 0.40);
+                        if ((!asds_mode_active_) && h_vref < 3.0 && r_xy < 1.95) {
+                            const double a_wnd_in_rc =
+                                -(p_xy[0] * a_wind_xy[0] + p_xy[1] * a_wind_xy[1]) / r_xy;
+                            const double w_tw_in_rc =
+                                smoothstep((a_wnd_in_rc - 0.22) / 0.20) *
+                                (1.0 - smoothstep((r_xy - 1.65) / 0.30)) *
+                                (1.0 - smoothstep((h_vref - 1.60) / 1.40));
+                            v_close_101 *= (1.0 - w_tw_in_rc);
+                        }
                         closing = std::max(closing, v_close_101);
                     }
                 } else {
@@ -10131,10 +10152,28 @@ private:
                                     : (vehicle.rcs_proportional_mode ? 9.0 : 6.5)),
                         std::atan2(f_wind_lat, std::max(fz_req, 1.0))
                     ) * w_wt_h;
+                double v101_asds_hw_ceil = 0.0;
+                if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && r_xy_now > 24.0 &&
+                    h_vref > 32.0) {
+                    const double ux_pad_c = -p_rel_xy[0] / r_xy_now;
+                    const double uy_pad_c = -p_rel_xy[1] / r_xy_now;
+                    const double a_tail_c =
+                        ux_pad_c * (aero_f[0] / std::max(mass, 1.0) + land_bxy_smooth_[0]) +
+                        uy_pad_c * (aero_f[1] / std::max(mass, 1.0) + land_bxy_smooth_[1]);
+                    if (a_tail_c < -0.55) {
+                        v101_asds_hw_ceil =
+                            6.5 * smoothstep((-a_tail_c - 0.55) / 0.55) *
+                            smoothstep((r_xy_now - 24.0) / 22.0) *
+                            smoothstep((h_vref - 32.0) / 35.0);
+                    }
+                }
                 const double v101_asds_ceil_add =
                     (gnc_v2.use_v100_sota_gnc && asds_mode_active_)
-                        ? (6.5 * smoothstep((r_err_mpc - 55.0) / 35.0) *
-                           smoothstep((h_vref - 55.0) / 45.0))
+                        ? std::max(
+                              6.5 * smoothstep((r_err_mpc - 55.0) / 35.0) *
+                                  smoothstep((h_vref - 55.0) / 45.0),
+                              v101_asds_hw_ceil
+                          )
                         : 0.0;
                 const double max_tilt_ceil_deg =
                     gnc_v2.use_v82_zerohover_glide
@@ -11074,12 +11113,10 @@ private:
             const double tl_err_v101 =
                 rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
             const double tl_now_v101 = rad2deg(std::hypot(tilt_x, tilt_y));
-            const double v_now_v101 = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-            const double w_act_v101 = std::max({
-                smoothstep((tl_now_v101 - 2.0) / 1.0),
-                smoothstep((tl_err_v101 - 3.2) / 2.0),
-                smoothstep((v_now_v101 - 0.65) / 0.55),
-            });
+            const double w_act_v101 = std::max(
+                smoothstep((tl_now_v101 - 2.2) / 1.0),
+                smoothstep((tl_err_v101 - 3.2) / 2.0)
+            );
             w_v101_vb_ov =
                 smoothstep((h_vref - 1.25) / 1.00) * w_act_v101 *
                 std::max(
@@ -11417,11 +11454,18 @@ private:
                 // vb_dir_xy without 2.1 s kp=0.48 lag (fixes r32-c006 & r36-c019).
                 const double tl_kp_r101 = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
                 const double v_kp_r101 = std::hypot(v_rel_xy[0], v_rel_xy[1]);
+                const double e_kp_r101 =
+                    rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                 const double w_off_r101 =
                     0.60 * smoothstep((r_xy_now - 1.65) / 0.40) *
                     (1.0 - smoothstep((tl_kp_r101 - 2.20) / 0.40));
                 const double w_vbrk_r101 =
-                    0.85 * smoothstep((v_kp_r101 - 0.30) / 0.20) *
+                    0.85 *
+                    std::max(
+                        smoothstep((v_kp_r101 - 0.25) / 0.20),
+                        smoothstep((e_kp_r101 - 1.50) / 0.80) *
+                            smoothstep((h_vref - 0.45) / 0.50)
+                    ) *
                     (1.0 - smoothstep((tl_kp_r101 - 1.80) / 0.40)) *
                     smoothstep((h_vref - 0.35) / 0.45);
                 opts.v90_term_kp_w = std::max({opts.v90_term_kp_w, w_off_r101, w_vbrk_r101});

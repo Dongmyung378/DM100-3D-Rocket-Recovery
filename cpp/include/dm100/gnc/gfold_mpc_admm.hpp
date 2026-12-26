@@ -801,8 +801,29 @@ private:
                 ? (6.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 35.0) *
                    smoothstep((alt_rel - 45.0) / 45.0))
                 : 0.0;
+        double v101_asds_hw_top = 0.0;
+        if (cfg.use_v82_mode && req.v100_mode && req.moving_deck && r_xy_0 > 20.0 &&
+            alt_rel > 22.0) {
+            // v10.1 Wave 18: Add direct headwind tilt headroom to ADMM top cone when closing
+            // off-pad (>20 m) against strong headwind (a_tail < -0.45 m/s^2) so high-altitude
+            // cone is not starved by wind trim (fixes s2-fj-145 h=200->45 m 13 deg cone choke).
+            const double ux_hw_t = -p0_rel[0] / r_xy_0;
+            const double uy_hw_t = -p0_rel[1] / r_xy_0;
+            const double a_tail_hw = ux_hw_t * req.a_aero_now_enu_m_s2[0] +
+                                     uy_hw_t * req.a_aero_now_enu_m_s2[1];
+            if (a_tail_hw < -0.45) {
+                v101_asds_hw_top =
+                    std::min(
+                        9.0,
+                        rad2deg(std::atan2(-a_tail_hw, std::max(req.gravity_m_s2, 1.0)))
+                    ) *
+                    smoothstep((-a_tail_hw - 0.45) / 0.45) *
+                    smoothstep((r_xy_0 - 20.0) / 20.0) *
+                    smoothstep((alt_rel - 22.0) / 28.0);
+            }
+        }
         const double eff_max_tilt_deg =
-            base_max_tilt_deg +
+            base_max_tilt_deg + v101_asds_hw_top +
             (cfg.use_v82_mode
                  ? ((req.moving_deck
                          ? (3.2 + 6.5 * smoothstep((r_xy_0 - 45.0) / 35.0) *
@@ -1258,21 +1279,6 @@ private:
                     k_xy_int = kN - 3;
                 } else if (alt_rel >= 14.0 && (r_xy_0 > 2.2 || v_xy_0 > 1.8)) {
                     k_xy_int = kN - 2;
-                }
-                if (req.v100_mode && alt_rel >= 14.0) {
-                    // v10.1 Wave 17: Advance k_xy_int toward kN-1 whenever stopping at node
-                    // k_xy_int (t_xy = tf * k_xy_int / kN) would leave the booster kinematically
-                    // short of the pad (r_xy_0 > 0.50 * v_app_0 * t_xy + 3.0 m). Eliminates
-                    // s2-fj-145 h=56->14 m headwind choke while preserving near-pad braking.
-                    while (k_xy_int < kN - 1) {
-                        const double t_xy_c =
-                            tf * (static_cast<double>(k_xy_int) / static_cast<double>(kN));
-                        if (r_xy_0 > 0.50 * v_app_0 * t_xy_c + 3.0) {
-                            ++k_xy_int;
-                        } else {
-                            break;
-                        }
-                    }
                 }
             }
         }
