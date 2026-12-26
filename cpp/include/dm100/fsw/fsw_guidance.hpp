@@ -9315,7 +9315,7 @@ private:
                                 ? rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]))
                                 : rad2deg(std::hypot(est.omega_body_rad_s[0],
                                                      est.omega_body_rad_s[1]));
-                        const double a_wnd_gate_cm = asds_mode_active_ ? 0.75 : 0.62;
+                        const double a_wnd_gate_cm = asds_mode_active_ ? 0.75 : 0.78;
                         const double v_dot_a_run =
                             v_xy[0] * a_pred_xy[0] + v_xy[1] * a_pred_xy[1];
                         const bool wind_runaway =
@@ -9334,22 +9334,20 @@ private:
                             vb_td_committed_ = false;
                         }
                         if (vb_td_committed_) {
-                            // v10.1 Wave 10 Commit-to-Touchdown: gated strictly on true gale wind
-                            // (> 0.75/0.78 m/s^2) and settled rate (< 0.45 deg/s) so moderate-wind
-                            // flights never slam down early while gale wind-slingshots stay locked.
+                            // v10.1 Wave 22 Commit-to-Touchdown: smooth proportional vz tracking
+                            // with vz_floor_v82 kept 0.14 m/s below setpoint so the hard anti-hover
+                            // relay never chatters bang-bang against az_cm (fixes s5-disp-119).
                             const double vz_cm_tgt =
                                 asds_mode_active_
                                     ? (0.72 + 0.22 * smoothstep((a_wnd_cm - 0.75) / 0.25))
                                     : (0.72 + 0.20 * smoothstep((a_wnd_cm - 0.78) / 0.25));
-                            vz_floor_v82 = std::max(vz_floor_v82, vz_cm_tgt);
+                            vz_floor_v82 = std::max(vz_floor_v82, vz_cm_tgt - 0.14);
                             const double az_cm = clamp_val(
                                 (asds_mode_active_ ? 2.5 : 3.0) * (-vz_cm_tgt - vz_eff),
                                 std::max(-3.0, t_min_1 / mass - g_loc),
                                 a_max_1_net
                             );
-                            if (vz_down < vz_cm_tgt) {
-                                az_net = std::min(az_net, az_cm);
-                            }
+                            az_net = std::min(az_net, az_cm);
                         }
                     }
                     if ((!vb_td_committed_) && h_vref > 0.15 &&
