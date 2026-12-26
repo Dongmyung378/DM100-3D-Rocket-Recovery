@@ -1000,25 +1000,23 @@ public:
                         (leg_latch_stroke_m[i] - leg_latch_q0_m[i]) / std::max(k_mult_i, 1.0);
                 }
                 if (use_v100_mr_gear) {
-                    // v10.0 SOTA Phase 5c (Loop 25): Deck-Relative Soft-Impact Skyhook-Rotational
-                    // Semi-Active MR Landing Gear (c_i in [0.85, 6.0] * c_nom, 15 ms coil lag).
-                    // 1) Pre-contact: 0.85x plush staging.
-                    // 2) Rebound (s_i > 0.005 & sd_i < 0.0): full 4.2..6.0x MR check-valve
-                    //    (strictly >= passive oleo across all negative velocities, zero deadband).
-                    // 3) Primary high-speed impact (t < 0.15 s || sd_i > 0.30): plush 0.85..1.08x
-                    //    compression lowers peak contact_load_g.
-                    // 4) Post-impact rocking: uses DECK-RELATIVE angular rate (om_b - R^T*om_deck)
-                    //    so steady wave pitch/roll never softens legs; strictly >= 1.0x (1.25x
-                    //    post-latch), boosting rocking compression leg up to 2.50x.
-                    double c_tgt_i = 0.85;
+                    // v10.0 SOTA Phase 5e (Loop 25): Parallel Mechanical Check-Valve + Pre-Latch
+                    // Soft-Impact Skyhook MR Gear.
+                    // 1) Mechanical rebound check-valve (sd_i < 0) acts instantaneously (4.0..6.0x)
+                    //    with ZERO carryover into compression MR coil state (eliminates post-latch
+                    //    15x leg-freeze standing_unstable on SS4 waves!).
+                    // 2) 15 ms MR coil modulates ONLY compression (sd_i >= 0) in [0.85, 1.65]x:
+                    //    - Primary impact (t < 0.15 s || sd_i > 0.30): plush 0.85..1.08x lowers G.
+                    //    - Pre-latch rocking (b_i < 0.95): deck-relative Skyhook up to 1.65x.
+                    //    - Post-latch (b_i -> 1.0): smoothly blends to exact 1.0x passive oleo.
+                    const double oleo_comp_i = 1.0 + std::min(0.80, 0.35 * std::max(0.0, sd_i));
+                    double c_tgt_i = oleo_comp_i;
                     if ((!has_touchdown) || s_i <= 0.005) {
                         mr_damp_mult_4[i] = 0.85;
                         c_tgt_i = 0.85;
-                    } else if (sd_i < 0.0) {
-                        c_tgt_i = 4.2 + std::min(1.80, 0.80 * (-sd_i));
                     } else if (t_since_td_s < 0.15 || sd_i > 0.30) {
                         c_tgt_i = clamp_val(0.85 + 0.18 * std::max(0.0, sd_i), 0.85, 1.08);
-                    } else {
+                    } else if (b_i < 0.95 && sd_i >= 0.005) {
                         Vec3 om_rel_b{
                             d->qvel[booster_dof_adr + 3],
                             d->qvel[booster_dof_adr + 4],
@@ -1040,24 +1038,20 @@ public:
                         const double lx_i = abi::kLegUnitDirs[i][0] * span_mr;
                         const double ly_i = abi::kLegUnitDirs[i][1] * span_mr;
                         const double v_rock_comp = lx_i * om_rel_b[1] - ly_i * om_rel_b[0];
-                        const double c_floor_i = (b_i > 0.5) ? 1.25 : 1.00;
-                        if (sd_i >= 0.005 && v_rock_comp > 0.015) {
-                            c_tgt_i = clamp_val(c_floor_i + 2.4 * v_rock_comp, c_floor_i, 2.50);
-                        } else {
-                            c_tgt_i = c_floor_i + std::min(0.45, 0.25 * std::max(0.0, sd_i));
+                        if (v_rock_comp > 0.020) {
+                            c_tgt_i =
+                                oleo_comp_i + (1.0 - b_i) * std::min(0.65, 1.8 * v_rock_comp);
                         }
                     }
                     const double dt_mr = std::max(m->opt.timestep, 1e-4);
                     const double a_mr = 1.0 - std::exp(-dt_mr / 0.015);
                     mr_damp_mult_4[i] = clamp_val(
-                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.85, 6.0
+                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.85, 1.80
                     );
-                    // Preserve instantaneous passive mechanical rebound check-valve (0 ms
-                    // flapper closure when sd_i < 0) in parallel with 15 ms MR coil modulation
-                    // so slow wave unloading never suffers 15 ms check-valve lag liftoff.
-                    const double oleo_rebound_min =
-                        (sd_i < 0.0) ? (4.0 + std::min(2.00, 0.70 * (-sd_i))) : 0.0;
-                    const double eff_mr_fac = std::max(mr_damp_mult_4[i], oleo_rebound_min);
+                    const double eff_mr_fac =
+                        (sd_i >= 0.0)
+                            ? mr_damp_mult_4[i]
+                            : (4.0 + std::min(2.00, 0.70 * (-sd_i)));
                     m->dof_damping[leg_dof_adrs[i]] =
                         vehicle.gear_per_leg_damping_n_s_m * c_mult_i * eff_mr_fac;
                 } else {

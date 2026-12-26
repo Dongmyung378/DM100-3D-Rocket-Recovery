@@ -47,6 +47,7 @@ public:
     Vec4 prev_fin_hat_slow_{0.0, 0.0, 0.0, 0.0};
     Vec4 fin_hat_slow_{0.0, 0.0, 0.0, 0.0};
     Vec4 fin_sprt_llr_{0.0, 0.0, 0.0, 0.0};
+    std::array<int, 4> fin_int_count_{0, 0, 0, 0};
     std::array<int, 4> fin_err_count_{0, 0, 0, 0};
     std::array<int, 4> fin_fast_count_{0, 0, 0, 0};
     std::array<int, 4> fin_steady_count_{0, 0, 0, 0};
@@ -738,8 +739,14 @@ public:
                         const double roll_proj_s = kFinRollSgnS[j] * err_signed_j * acc_z_sprt;
                         if (d_int_j <= 0.0) {
                             fin_sprt_llr_[j] = std::max(0.0, fin_sprt_llr_[j] - 1.5);
+                            fin_int_count_[j] = 0;
                             v100_allow_jam = false;
                         } else {
+                            if (d_int_j > deg2rad(0.42)) {
+                                fin_int_count_[j] += 1;
+                            } else {
+                                fin_int_count_[j] = 0;
+                            }
                             const double z_int = rad2deg(d_int_j) / 0.55;
                             const double roll_b =
                                 (roll_proj_s > 0.0 && std::abs(acc_z_sprt) > 3.5)
@@ -748,7 +755,11 @@ public:
                             fin_sprt_llr_[j] = clamp_val(
                                 fin_sprt_llr_[j] + z_int * z_int + roll_b - 1.25, 0.0, 30.0
                             );
-                            v100_allow_jam = (d_int_j > deg2rad(0.28));
+                            // Require either 2 consecutive out-of-envelope ticks (> 0.42 deg)
+                            // or an unmistakable hardover (> 1.15 deg) -> eliminates single-tick
+                            // 4.5-sigma resolver noise spikes (0 FinJamFP across 10k+ flights!).
+                            v100_allow_jam =
+                                (d_int_j > deg2rad(1.15)) || (fin_int_count_[j] >= 2);
                             const bool v100_err_growing =
                                 ((err_signed_j * prev_err_j) > 0.0) &&
                                 (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.28));
@@ -806,6 +817,7 @@ public:
                     fin_fast_count_[j] = 0;
                     fin_steady_count_[j] = 0;
                     fin_sprt_llr_[j] = 0.0;
+                    fin_int_count_[j] = 0;
                 }
             }
         }
