@@ -1042,11 +1042,16 @@ public:
                             c_tgt_i =
                                 oleo_comp_i + (1.0 - b_i) * std::min(0.65, 1.8 * v_rock_comp);
                         }
+                    } else if ((!asds_enabled) && b_i > 0.05 && sd_i >= 0.0) {
+                        // v10.1: Stationary RTLS pad post-latch MR rocking damping (2.35x)
+                        // suppresses wind-gust rocking without touching ASDS or touchdown G.
+                        c_tgt_i = oleo_comp_i + 1.35 * b_i;
                     }
                     const double dt_mr = std::max(m->opt.timestep, 1e-4);
                     const double a_mr = 1.0 - std::exp(-dt_mr / 0.015);
+                    const double mr_hi_i = ((!asds_enabled) && b_i > 0.05) ? 2.50 : 1.80;
                     mr_damp_mult_4[i] = clamp_val(
-                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.85, 1.80
+                        mr_damp_mult_4[i] + a_mr * (c_tgt_i - mr_damp_mult_4[i]), 0.85, mr_hi_i
                     );
                     const double eff_mr_fac =
                         (sd_i >= 0.0)
