@@ -856,11 +856,11 @@ private:
                   )
                 : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
         if (cfg.use_v82_mode && req.v100_mode && alt_rel > 7.5) {
-            // v10.1: Preserve full wind-equilibrium tilt + 1.2 deg headroom down to VB handoff
+            // v10.1: Preserve full wind-equilibrium tilt + 2.0 deg headroom down to VB handoff
             // (~9 m) so strong surface wind never flips ADMM net horizontal accel downwind.
             const double w_v101_h = smoothstep((alt_rel - 7.5) / 4.5);
             final_tilt_eff = std::max(
-                final_tilt_eff, std::min(9.5, th_w_eff_v101 + 1.2) * w_v101_h
+                final_tilt_eff, std::min(11.0, th_w_eff_v101 + 2.0) * w_v101_h
             );
         }
         const double top_tilt_deg =
@@ -1058,8 +1058,8 @@ private:
         const double p_dot_v_0 =
             p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1]);
         const double v101_short_rel =
-            (cfg.use_v82_mode && req.v100_mode && req.moving_deck && p_dot_v_0 < 0.0)
-                ? (smoothstep((r_xy_0 - 18.0) / 14.0) * smoothstep((r_stop_0 - 8.0) / 8.0) *
+            (cfg.use_v82_mode && req.v100_mode && p_dot_v_0 < 0.0)
+                ? (smoothstep((r_xy_0 - 14.0) / 12.0) * smoothstep((r_stop_0 - 6.0) / 7.0) *
                    (1.0 - smoothstep((alt_rel - 65.0) / 20.0)))
                 : 0.0;
         const double w_big_slew =
@@ -1111,21 +1111,29 @@ private:
                 ? (smoothstep((r_xy_0 - 1.8) / 1.8) * (1.0 - smoothstep((alt_rel - 55.0) / 20.0)) *
                    (1.0 - w_fast_rtls))
                 : 0.0;
+        const double v101_cp_boost =
+            (cfg.use_v82_mode && req.v100_mode)
+                ? (1.0 + 0.70 * smoothstep((r_xy_0 - 3.0) / 2.5) *
+                             (1.0 - smoothstep((alt_rel - 55.0) / 25.0)))
+                : 1.0;
         const double cp_corr_gain =
-            req.moving_deck
-                ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
-                : (use_v90_wind_cone_f
-                       ? (10'000.0 * (1.0 - 0.35 * w_v_early_extreme))
-                       : (10'000.0 *
-                              (1.0 - 0.55 * w_fast_rtls * (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
-                          6'500.0 * w_drift_rtls));
+            v101_cp_boost *
+            (req.moving_deck
+                 ? ((6'000.0 + 6'500.0 * w_drift_asds) * (1.0 - 0.35 * w_big_slew))
+                 : (use_v90_wind_cone_f
+                        ? (10'000.0 * (1.0 - 0.35 * w_v_early_extreme))
+                        : (10'000.0 *
+                               (1.0 - 0.55 * w_fast_rtls *
+                                          (1.0 - smoothstep((r_xy_0 - 24.0) / 16.0))) +
+                           6'500.0 * w_drift_rtls)));
         const double cv_corr_gain =
             req.moving_deck
                 ? ((180.0 + 360.0 * w_fast_asds + 560.0 * w_v_early) *
                    (1.0 - 0.55 * v101_short_rel))
                 : (use_v90_wind_cone_f
-                       ? (180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early +
-                          450.0 * w_v_early_extreme)
+                       ? ((180.0 + 180.0 * w_fast_rtls + 220.0 * w_v_early +
+                           450.0 * w_v_early_extreme) *
+                          (1.0 - 0.55 * v101_short_rel))
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
         const double w_v_early_node =
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
