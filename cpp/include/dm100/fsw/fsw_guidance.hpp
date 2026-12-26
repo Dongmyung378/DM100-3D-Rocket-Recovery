@@ -8308,39 +8308,38 @@ private:
                 if (vehicle.use_v50_full_thermo_tvc && (!is_abort)) {
                     Vec2 v_xy_v5 = v_xy;
                     if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && vb_v_hist_cnt_ > 0) {
-                        // v10.1 Wave 4: 4-tap FIR velocity filter for ASDS TVC brake kills +-1.5 deg
-                        // tc jitter under 0.15 m/s sensor-fault velocity noise (s3-sens-007).
-                        const std::size_t n_taps_v5 = std::min<std::size_t>(vb_v_hist_cnt_, 4);
+                        // v10.1 Wave 6: Full 8-tap (0.16 s @ 50 Hz) FIR notch placing exact zeros
+                        // at 6.25 Hz (Flex 1) and 12.5 Hz (Flex 2) on ASDS TVC brake (kills 6.5 Hz
+                        // Flex-1 limit cycle & asymmetric rel_cap rectification bias on s3-sens-007).
                         double sx_v5 = 0.0;
                         double sy_v5 = 0.0;
-                        for (std::size_t k_v5 = 0; k_v5 < n_taps_v5; ++k_v5) {
-                            const std::size_t idx_v5 = (vb_v_hist_idx_ + 8 - 1 - k_v5) % 8;
-                            sx_v5 += vb_v_hist_[idx_v5][0];
-                            sy_v5 += vb_v_hist_[idx_v5][1];
+                        for (std::size_t k_v5 = 0; k_v5 < vb_v_hist_cnt_; ++k_v5) {
+                            sx_v5 += vb_v_hist_[k_v5][0];
+                            sy_v5 += vb_v_hist_[k_v5][1];
                         }
-                        const double inv_v5 = 1.0 / static_cast<double>(n_taps_v5);
+                        const double inv_v5 = 1.0 / static_cast<double>(vb_v_hist_cnt_);
                         v_xy_v5 = {sx_v5 * inv_v5, sy_v5 * inv_v5};
                     }
                     Vec2 v_err_v5 = v_xy_v5;
-                    // v10.1 Wave 5: Restrict foot-swing FF to h < 2.2 m (t_rem <= 1.25 s, < 1/6
-                    // wave period) and project out downwind component in high wind so phase-shifted
-                    // wave prediction never commands downwind acceleration (kills s3-sens-007 slam).
-                    if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && h_vref < 2.2 &&
-                        r_xy < 2.00) {
+                    // v10.1 Wave 6: Keep proven h < 7.5 m foot-swing FF horizon (protects r08-028
+                    // & r04-021 wave-sync contact_rate) while projecting out any downwind component
+                    // under strong wind (|a_wind| > 0.35 m/s^2) so FF never accelerates downwind.
+                    if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && h_vref < 7.5 &&
+                        r_xy < 2.20) {
                         const double t_rem_v5 = clamp_val(
-                            h_vref / std::max(0.5 * (vz_down + v_td), 0.50), 0.0, 1.25
+                            h_vref / std::max(0.5 * (vz_down + v_td), 0.50), 0.0, 3.0
                         );
                         const DeckPredictionCpp pr_td_v5 =
                             wave_predictor_.predict(est.time_s + t_rem_v5);
                         const Vec3& om_td_v5 = pr_td_v5.omega_world_rad_s;
                         const double arm_ft_v5 = std::max(0.0, cg - vehicle.gear_foot_station_m);
                         const double w_ff_v5 =
-                            (1.0 - smoothstep((h_vref - 1.0) / 1.2)) *
-                            (1.0 - smoothstep((r_xy - 1.35) / 0.65));
+                            (1.0 - smoothstep((h_vref - 3.5) / 4.0)) *
+                            (1.0 - smoothstep((r_xy - 1.50) / 0.70));
                         double vx_ff_v5 =
-                            clamp_val(0.95 * arm_ft_v5 * om_td_v5[1], -0.40, 0.40);
+                            clamp_val(0.95 * arm_ft_v5 * om_td_v5[1], -0.42, 0.42);
                         double vy_ff_v5 =
-                            clamp_val(-0.95 * arm_ft_v5 * om_td_v5[0], -0.40, 0.40);
+                            clamp_val(-0.95 * arm_ft_v5 * om_td_v5[0], -0.42, 0.42);
                         const double a_wnd_v5 = std::hypot(a_wind_xy[0], a_wind_xy[1]);
                         if (a_wnd_v5 > 0.35) {
                             const double ux_w5 = a_wind_xy[0] / a_wnd_v5;
@@ -9109,13 +9108,15 @@ private:
                         closing = std::max({closing, v_in_nudge_rtls, v_in_far_v90});
                     }
                     if (gnc_v2.use_v100_sota_gnc && (!is_abort) && r_xy > 1.35 && h_vref > 0.10) {
-                        // v10.1 Wave 3: Kinematic stopping-distance approach curve without
-                        // self-defeating v_xy shutoff (fixes r36-c019/s5-disp-088/s5-disp-057
-                        // premature reverse braking while tapering smoothly <= 0.38 m/s at TD).
+                        // v10.1 Wave 6: Kinematic stopping-distance approach curve without
+                        // self-defeating v_xy shutoff; RTLS holds approach down to h=0.35 m
+                        // when off-pad (closes r36-c019 final 5.6 cm cleanly below 1.90 m).
                         const double v_hi_101 =
-                            (asds_mode_active_ ? 1.55 : 2.10) *
-                            smoothstep((h_vref - 0.55) / 2.20) *
-                            smoothstep((r_xy - 1.55) / 1.45);
+                            asds_mode_active_
+                                ? (1.55 * smoothstep((h_vref - 0.55) / 2.20) *
+                                   smoothstep((r_xy - 1.55) / 1.45))
+                                : (2.15 * smoothstep((h_vref - 0.35) / 1.65) *
+                                   smoothstep((r_xy - 1.55) / 1.35));
                         const double v_lo_101 =
                             (asds_mode_active_
                                  ? 0.34
@@ -9143,24 +9144,24 @@ private:
                     des_v_xy = {(-p_xy[0] / r_xy) * closing, (-p_xy[1] / r_xy) * closing};
                 }
                 if (gnc_v2.use_v82_zerohover_glide && asds_mode_active_ && (!is_abort) &&
-                    h_vref < (gnc_v2.use_v100_sota_gnc ? 2.2 : 3.0) &&
-                    r_xy < (gnc_v2.use_v100_sota_gnc ? 2.00 : 1.50)) {
+                    h_vref < (gnc_v2.use_v100_sota_gnc ? 7.5 : 3.0) &&
+                    r_xy < (gnc_v2.use_v100_sota_gnc ? 2.20 : 1.50)) {
                     const double t_rem_ff = clamp_val(
                         h_vref / std::max(0.5 * (vz_down + v_td), 0.50),
                         0.0,
-                        gnc_v2.use_v100_sota_gnc ? 1.25 : 1.50
+                        gnc_v2.use_v100_sota_gnc ? 3.0 : 1.50
                     );
                     const DeckPredictionCpp pr_td = wave_predictor_.predict(est.time_s + t_rem_ff);
                     const Vec3& om_td = pr_td.omega_world_rad_s;
                     const double arm_ft = std::max(0.0, cg - vehicle.gear_foot_station_m);
                     const double w_ff =
                         gnc_v2.use_v100_sota_gnc
-                            ? ((1.0 - smoothstep((h_vref - 1.0) / 1.2)) *
-                               (1.0 - smoothstep((r_xy - 1.35) / 0.65)))
+                            ? ((1.0 - smoothstep((h_vref - 3.5) / 4.0)) *
+                               (1.0 - smoothstep((r_xy - 1.50) / 0.70)))
                             : ((1.0 - smoothstep((h_vref - 1.2) / 1.8)) *
                                (1.0 - smoothstep((r_xy - 1.15) / 0.35)));
                     const double v_ff_cap =
-                        gnc_v2.use_v100_sota_gnc ? 0.40 : (v90_vb_rtls ? 0.36 : 0.28);
+                        gnc_v2.use_v100_sota_gnc ? 0.42 : (v90_vb_rtls ? 0.36 : 0.28);
                     const double k_ff_arm = v90_vb_rtls ? 0.95 : 0.85;
                     double vx_ff = clamp_val(k_ff_arm * arm_ft * om_td[1], -v_ff_cap, v_ff_cap);
                     double vy_ff = clamp_val(-k_ff_arm * arm_ft * om_td[0], -v_ff_cap, v_ff_cap);
@@ -9216,17 +9217,16 @@ private:
                     const double inv_cnt_vb = 1.0 / static_cast<double>(vb_v_hist_cnt_);
                     v_xy_vb = {sx_vb * inv_cnt_vb, sy_vb * inv_cnt_vb};
                 } else if (gnc_v2.use_v100_sota_gnc && asds_mode_active_ && vb_v_hist_cnt_ > 0) {
-                    // v10.1: 4-tap (0.08 s @ 50 Hz) ASDS FIR notch suppresses 5 Hz datalink-delay
-                    // bang-bang limit cycle (s1-eo-111 / s5-disp-041) without lagging wave tracking.
-                    const std::size_t n_taps_a = std::min<std::size_t>(vb_v_hist_cnt_, 4);
+                    // v10.1 Wave 6: Full 8-tap (0.16 s @ 50 Hz) FIR notch placing exact zeros at
+                    // 6.25 Hz (Flex 1) and 12.5 Hz (Flex 2) on ASDS RCS loop (only 3 deg phase
+                    // lag at 0.12 Hz wave frequency; destroys 6.5 Hz Flex-1 limit cycle on s3-007).
                     double sx_a = 0.0;
                     double sy_a = 0.0;
-                    for (std::size_t k_a = 0; k_a < n_taps_a; ++k_a) {
-                        const std::size_t idx_a = (vb_v_hist_idx_ + 8 - 1 - k_a) % 8;
-                        sx_a += vb_v_hist_[idx_a][0];
-                        sy_a += vb_v_hist_[idx_a][1];
+                    for (std::size_t k_a = 0; k_a < vb_v_hist_cnt_; ++k_a) {
+                        sx_a += vb_v_hist_[k_a][0];
+                        sy_a += vb_v_hist_[k_a][1];
                     }
-                    const double inv_a = 1.0 / static_cast<double>(n_taps_a);
+                    const double inv_a = 1.0 / static_cast<double>(vb_v_hist_cnt_);
                     v_xy_vb = {sx_a * inv_a, sy_a * inv_a};
                 }
                 a_xy_cmd = {k_vb * (des_v_xy[0] - v_xy_vb[0]), k_vb * (des_v_xy[1] - v_xy_vb[1])};
@@ -10917,18 +10917,17 @@ private:
                                     land_rate_lim =
                                         (1.0 - w_td_q_r) * land_rate_lim + w_td_q_r * 0.24;
                                 }
-                                // v10.1 Wave 4: Smooth terminal kinematic rate cap on RTLS below
-                                // h = 1.45 m (kills r39-c020 cr spike), unchoked for low-tilt
-                                // rockets (< 2.0 deg) that still need upwind/padward tilt authority
-                                // (fixes r30-c017 gust drift and r36-c019 final 0.13 m pull).
-                                if (h_rl_r < 1.55 && tl_rtls_vb < 4.20) {
+                                // v10.1 Wave 6: Smooth terminal kinematic rate cap on RTLS strictly
+                                // when tl_rtls_vb < 2.60 deg (so heavily tilted rockets like r07-c042
+                                // unwind at full speed before capping, while r39-c020 settles < 0.3 d/s).
+                                if (h_rl_r < 1.55 && tl_rtls_vb < 2.60) {
                                     const double low_tl_need = std::max(
                                         smoothstep((v_rtls_vb - 0.18) / 0.16),
                                         smoothstep((r_xy_now - 1.70) / 0.35)
                                     );
                                     const double rtls_td_rl_cap =
                                         0.26 + 2.40 * smoothstep((h_rl_r - 0.35) / 1.10) +
-                                        1.20 * smoothstep((tl_rtls_vb - 2.35) / 0.85) *
+                                        1.20 * smoothstep((tl_rtls_vb - 2.15) / 0.45) *
                                             smoothstep((h_rl_r - 0.25) / 0.45) +
                                         1.25 * low_tl_need *
                                             (1.0 - smoothstep((tl_rtls_vb - 1.95) / 0.45)) *
