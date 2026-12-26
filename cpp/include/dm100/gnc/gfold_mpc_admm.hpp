@@ -793,11 +793,16 @@ private:
             p0_rel[0] + 2.0 * (v0[0] - v_targ[0]), p0_rel[1] + 2.0 * (v0[1] - v_targ[1])
         );
         const double alt_rel = req.pos0_enu_m[2] - p_targ[2];
+        const double p_dot_v_0 =
+            p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1]);
+        const double r_short_asds_101 = (p_dot_v_0 < 0.0) ? r_stop_0 : r_xy_0;
         const double base_max_tilt_deg = cfg.use_v82_mode ? 12.0 : cfg.max_tilt_deg;
         const double v101_asds_div_pad =
             (cfg.use_v82_mode && req.v100_mode && req.moving_deck)
                 ? (6.5 * smoothstep((std::max(r_xy_0, r_stop_0) - 55.0) / 35.0) *
-                   smoothstep((alt_rel - 45.0) / 45.0))
+                       smoothstep((alt_rel - 45.0) / 45.0) +
+                   5.5 * smoothstep((r_short_asds_101 - 14.0) / 20.0) *
+                       smoothstep((alt_rel - 16.0) / 24.0))
                 : 0.0;
         const double eff_max_tilt_deg =
             base_max_tilt_deg +
@@ -825,9 +830,15 @@ private:
                 ? (2.5 * smoothstep((r_xy_0 - 8.0) / 10.0) *
                    clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0))
                 : 0.0;
+        const double v101_asds_mid_pad =
+            (cfg.use_v82_mode && req.v100_mode && req.moving_deck)
+                ? (5.8 * smoothstep((r_short_asds_101 - 10.0) / 16.0) *
+                   smoothstep((alt_rel - 12.0) / 14.0))
+                : 0.0;
         const double emg_floor =
             cfg.use_v82_mode
-                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) + far_emg_asds)
+                ? (2.5 + 5.5 * emg_s * clamp_val((alt_rel - 18.0) / 22.0, 0.0, 1.0) +
+                   far_emg_asds + v101_asds_mid_pad)
                 : (3.0 + 7.0 * emg_s * clamp_val((alt_rel - 14.0) / 18.0, 0.0, 1.0));
         const double alt_frac =
             cfg.use_v82_mode
@@ -1055,18 +1066,19 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((v_xy_0 - 4.0) / 2.5) * (1.0 - smoothstep((alt_rel - 85.0) / 25.0)))
                 : 0.0;
-        const double p_dot_v_0 =
-            p0_rel[0] * (v0[0] - v_targ[0]) + p0_rel[1] * (v0[1] - v_targ[1]);
         const double v101_short_rel =
             (cfg.use_v82_mode && req.v100_mode && p_dot_v_0 < 0.0)
-                ? (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
-                   (1.0 - smoothstep((alt_rel - 65.0) / 20.0)))
+                ? (req.moving_deck
+                       ? (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
+                          (1.0 - smoothstep((alt_rel - 180.0) / 45.0)))
+                       : (smoothstep((r_xy_0 - 6.0) / 8.0) * smoothstep((r_stop_0 - 3.0) / 5.0) *
+                          (1.0 - smoothstep((alt_rel - 65.0) / 20.0))))
                 : 0.0;
         const double w_big_slew =
             (cfg.use_v82_mode && req.moving_deck)
                 ? (smoothstep((r_xy_0 - 32.0) / 32.0) * smoothstep((alt_rel - 30.0) / 35.0) *
                    (1.0 - 0.70 * w_fast_asds) * (1.0 - 0.95 * w_v_early) *
-                   (1.0 - 0.65 * v101_short_rel) *
+                   (1.0 - 0.85 * v101_short_rel) *
                    (1.0 - 0.55 * smoothstep((v_xy_0 - 7.5) / 2.5) *
                               smoothstep((48.0 - alt_rel) / 16.0)) *
                    (1.0 - 0.65 * smoothstep((v_xy_0 - 9.5) / 2.5) *
@@ -1113,8 +1125,13 @@ private:
                 : 0.0;
         const double v101_cp_boost =
             (cfg.use_v82_mode && req.v100_mode)
-                ? (1.0 + 1.15 * smoothstep((r_xy_0 - 3.0) / 2.5) *
-                             (1.0 - smoothstep((alt_rel - 60.0) / 25.0)))
+                ? (1.0 +
+                   1.15 * smoothstep((r_xy_0 - 3.0) / 2.5) *
+                       (1.0 - smoothstep((alt_rel - 60.0) / 25.0)) +
+                   (req.moving_deck
+                        ? (1.85 * smoothstep((r_short_asds_101 - 8.0) / 14.0) *
+                           (1.0 - smoothstep((alt_rel - 180.0) / 45.0)))
+                        : 0.0))
                 : 1.0;
         const double cp_corr_gain =
             v101_cp_boost *
