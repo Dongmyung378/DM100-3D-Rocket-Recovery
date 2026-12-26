@@ -5451,8 +5451,8 @@ private:
                             v101_asds_steep_w =
                                 w_no_hw_a * smoothstep((def_steep_deg - 1.5) / 5.0) *
                                 smoothstep((est.pos_enu_m[2] - 4'000.0) / 2'500.0) *
-                                (0.28 + 0.72 * w_lo_q_a);
-                            const double pull_deg_a = 2.4 + 13.6 * w_lo_q_a;
+                                (0.78 + 0.22 * w_lo_q_a);
+                            const double pull_deg_a = 2.6 + 13.4 * w_lo_q_a;
                             target_gt = std::max(
                                 target_gt,
                                 std::min(px_min_a + deg2rad(16.0) * v101_asds_steep_w,
@@ -8941,11 +8941,11 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 12: Hold upwind deck-relative trim (up to 2.55 deg,
-                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.46),
+                                // v10.1 Wave 13: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.44),
                                 // zero on calm s5-106 (0.41), full on s5-066 (0.65) & s3-007 (0.95).
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
-                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.46) / 0.22);
+                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.44) / 0.20);
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
                             }
                             if (v90_vb_rtls && h_vref < 2.60 && r_xy < 1.50) {
@@ -9027,7 +9027,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 *
-                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.46) / 0.22))
+                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.44) / 0.20))
                             : 0.0;
                     vb_cap_deg = std::min(
                         vb_cap_deg,
@@ -10159,7 +10159,7 @@ private:
                         p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]
                     );
                     const double w_u101_need = std::max(
-                        smoothstep((r_stop_u101 - 4.5) / 3.5),
+                        smoothstep((r_stop_u101 - 6.5) / 3.5),
                         smoothstep((f_wind_lat / std::max(mass, 1.0) - 0.75) / 0.25) *
                             smoothstep((r_xy_now - 2.5) / 2.2)
                     );
@@ -10500,12 +10500,13 @@ private:
                     const double tilt_err_vb_deg =
                         rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
                     if (gnc_v2.use_v100_sota_gnc) {
-                        // v10.1 Wave 10: Preserve lateral braking force when near attitude target,
-                        // but always yield lateral shear when tilt_err > 1.45 deg (prevents 4.3 deg
-                        // gimbal lockup during large-tilt unwind on s5-disp-106).
+                        // v10.1 Wave 13: Preserve full lateral braking at high speed (v > 1.1 m/s,
+                        // protecting s5-disp-049 off=0), while yielding lateral shear when low-speed
+                        // tilt_err > 1.45 deg (protecting s5-disp-106 unwind).
                         const double w_v_lat_a =
                             smoothstep((v_rel_vb - 0.20) / 0.14) *
-                            (1.0 - smoothstep((tilt_err_vb_deg - 1.45) / 0.70));
+                            (1.0 - smoothstep((tilt_err_vb_deg - 1.45) / 0.70) *
+                                       (1.0 - smoothstep((v_rel_vb - 1.10) / 0.50)));
                         lat_frac *= (1.0 - 0.42 * (1.0 - 0.65 * w_v_lat_a) *
                                                smoothstep((tilt_err_vb_deg - 1.15) / 0.90) *
                                                smoothstep((h_vref - 0.45) / 0.65)) *
@@ -10950,6 +10951,21 @@ private:
                                         1.50 * smoothstep((tl_err_lo_r - 1.1) / 0.9) *
                                             smoothstep((v_rtls_vb - 0.20) / 0.14) *
                                             smoothstep((h_rl_r - 0.35) / 0.40)
+                                    );
+                                }
+                                if (h_rl_r > 0.14 && tl_err_lo_r > 0.85 && tl_rtls_vb < 1.55 &&
+                                    (v_rtls_vb > 0.32 || r_xy_now > 1.85)) {
+                                    // v10.1 Wave 13: Prevent 0.06 deg/s low-tilt freeze below
+                                    // h = 0.5 m when braking fast drift or off-pad (r32-c006,
+                                    // r31-c057), bounded <= 0.42 deg/s near touchdown.
+                                    const double lo_rl_cap =
+                                        0.42 + 0.90 * smoothstep((h_rl_r - 0.24) / 0.24);
+                                    land_rate_lim = std::max(
+                                        land_rate_lim,
+                                        lo_rl_cap * smoothstep((tl_err_lo_r - 0.85) / 0.60) *
+                                            std::max(smoothstep((v_rtls_vb - 0.32) / 0.18),
+                                                     smoothstep((r_xy_now - 1.85) / 0.35)) *
+                                            smoothstep((h_rl_r - 0.14) / 0.14)
                                     );
                                 }
                                 if (h_rl_r < 0.55 && tl_rtls_vb < 2.35 && v_rtls_vb < 0.25) {

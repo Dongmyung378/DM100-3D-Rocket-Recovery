@@ -858,16 +858,11 @@ private:
                   )
                 : (cfg.use_v82_mode ? 1.8 : cfg.final_tilt_deg);
         if (cfg.use_v82_mode && req.v100_mode && alt_rel > 7.5) {
-            // v10.1 Wave 12: Preserve wind-equilibrium tilt + 2.0 deg headroom strictly under true
-            // surface gale wind (a_wind_stat_f > 0.72 m/s^2) so moderate-wind approaches
-            // (r31-c057, r32-c006) do not inherit descent-drag inflated tilt limits at h=15->8 m.
-            const double w_v101_gale_ft = smoothstep((a_wind_stat_f - 0.72) / 0.25);
-            const double th_w_stat_101 =
-                rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0)));
+            // v10.1: Preserve full wind-equilibrium tilt + 2.0 deg headroom down to VB handoff
+            // (~9 m) so strong surface wind never flips ADMM net horizontal accel downwind.
             const double w_v101_h = smoothstep((alt_rel - 7.5) / 4.5);
             final_tilt_eff = std::max(
-                final_tilt_eff,
-                std::min(11.0, th_w_stat_101 + 2.0) * w_v101_h * w_v101_gale_ft
+                final_tilt_eff, std::min(11.0, th_w_eff_v101 + 2.0) * w_v101_h
             );
         }
         const double top_tilt_deg =
@@ -996,11 +991,11 @@ private:
                                  3.5 * u_v_fast_rtls + wind_cone_pad_deg)))
                 : final_tilt_eff;
         if (cfg.use_v82_mode && req.v100_mode && alt_rel > 7.0) {
-            // v10.1 Wave 11: Gate low-altitude cone opening on actual stopping-point miss
-            // (r_stop_0 > 4.5 m) or true gale wind (> 0.75 m/s^2) so near-pad approaches do not
+            // v10.1 Wave 13: Gate low-altitude cone opening on actual stopping-point miss
+            // (r_stop_0 > 6.5 m) or true gale wind (> 0.75 m/s^2) so near-pad approaches do not
             // over-accelerate through h=15->8 m (fixes r31-c057, r32-c006, s4-098, s5-066, s5-106).
             const double r_need_v101 = std::max(
-                smoothstep((r_stop_0 - 4.5) / 3.5),
+                smoothstep((r_stop_0 - 6.5) / 3.5),
                 smoothstep((a_wind_stat_f - 0.75) / 0.25) * smoothstep((r_xy_0 - 2.5) / 2.2)
             );
             const double v101_cone_fl =
