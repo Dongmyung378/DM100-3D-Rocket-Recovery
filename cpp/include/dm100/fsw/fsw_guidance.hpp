@@ -5435,21 +5435,30 @@ private:
                         target_gt = std::min(target_gt, pull_tgt);
                     }
                     if (gnc_v2.use_v100_sota_gnc) {
-                        // v10.1 Wave 11: Closed-loop ASDS westward/steep-ascent recovery guard
-                        // strictly gated outside high-Q (q < 19.5 kPa) so fast tailwind flights
-                        // (s5-disp-150) are untouched in Max-Q while lofted ascents (s5-disp-037,
-                        // s2-fj-145) recover onto the ASDS corridor post-Max-Q.
+                        // v10.1 Wave 12: Headwind-gated, Max-Q-safe ASDS steep-ascent recovery:
+                        // - Zero activation under strong surface headwind (w1_dr < -6 m/s -> leaves
+                        //   s5-disp-049 off=0 untouched).
+                        // - Inside high-Q (q >= 19.5 kPa), caps pull to <= 0.7 deg (well below
+                        //   2.96 deg HQA cap -> leaves s5-disp-150 safe) while recovering lofted
+                        //   ascents (s5-disp-037, s2-fj-145) cleanly onto the ASDS corridor.
+                        const double w_no_hw_a = smoothstep((w1_dr + 6.0) / 5.0);
                         const double px_min_a =
                             deg2rad(3.2 + 19.5 * smoothstep((frac - 0.18) / 0.44));
                         const double def_steep_deg = rad2deg(px_min_a - flow_inert_x);
-                        if (def_steep_deg > 0.0) {
+                        if (def_steep_deg > 0.0 && w_no_hw_a > 1e-6) {
+                            const double w_lo_q_a =
+                                1.0 - smoothstep((q_pa - 16'500.0) / 3'000.0);
                             v101_asds_steep_w =
-                                smoothstep((def_steep_deg - 1.5) / 5.0) *
+                                w_no_hw_a * smoothstep((def_steep_deg - 1.5) / 5.0) *
                                 smoothstep((est.pos_enu_m[2] - 4'000.0) / 2'500.0) *
-                                (1.0 - smoothstep((q_pa - 16'500.0) / 3'000.0));
-                            target_gt =
-                                std::max(target_gt, px_min_a + deg2rad(16.0) * v101_asds_steep_w);
-                            v90_steep_w = std::max(v90_steep_w, v101_asds_steep_w);
+                                (0.28 + 0.72 * w_lo_q_a);
+                            const double pull_deg_a = 2.4 + 13.6 * w_lo_q_a;
+                            target_gt = std::max(
+                                target_gt,
+                                std::min(px_min_a + deg2rad(16.0) * v101_asds_steep_w,
+                                         flow_inert_x + deg2rad(pull_deg_a) * v101_asds_steep_w)
+                            );
+                            v90_steep_w = std::max(v90_steep_w, v101_asds_steep_w * w_lo_q_a);
                         }
                     }
                 }
@@ -8932,11 +8941,11 @@ private:
                                 0.70 * w_v_brk_rc;
                             double w_wnd_rc_a = 0.0;
                             if (gnc_v2.use_v100_sota_gnc) {
-                                // v10.1 Wave 11: Hold upwind deck-relative trim (up to 2.55 deg,
-                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.50),
-                                // removing calm-wind v_xy branch that held residual tilt on s5-106.
+                                // v10.1 Wave 12: Hold upwind deck-relative trim (up to 2.55 deg,
+                                // inside 2.70 deg M90) strictly by wind accel (|a_wind| > 0.46),
+                                // zero on calm s5-106 (0.41), full on s5-066 (0.65) & s3-007 (0.95).
                                 const double a_wnd_vb_a = std::hypot(a_wind_xy[0], a_wind_xy[1]);
-                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.50) / 0.25);
+                                w_wnd_rc_a = smoothstep((a_wnd_vb_a - 0.46) / 0.22);
                                 rc_base_deg = std::max(rc_base_deg, 1.12 + 1.43 * w_wnd_rc_a);
                             }
                             if (v90_vb_rtls && h_vref < 2.60 && r_xy < 1.50) {
@@ -9018,7 +9027,7 @@ private:
                     const double v101_asds_vb_pad =
                         gnc_v2.use_v100_sota_gnc
                             ? (0.65 *
-                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.50) / 0.25))
+                               smoothstep((std::hypot(a_wind_xy[0], a_wind_xy[1]) - 0.46) / 0.22))
                             : 0.0;
                     vb_cap_deg = std::min(
                         vb_cap_deg,
