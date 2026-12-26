@@ -4572,20 +4572,24 @@ private:
                         }
                     }
                 }
-                const double db_az = (runaway_idx >= 0) ? deg2rad(3.5) : deg2rad(11.0);
+                const double db_az = (runaway_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0);
                 if (std::abs(az_f) > db_az) {
                     const double az_exc =
                         (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
                     const double a_cmd_z =
-                        clamp_val(-0.75 * az_exc, -deg2rad(6.0), deg2rad(6.0));
+                        (runaway_idx >= 0)
+                            ? clamp_val(-1.10 * az_exc, -deg2rad(11.0), deg2rad(11.0))
+                            : clamp_val(-0.75 * az_exc, -deg2rad(6.0), deg2rad(6.0));
                     const double tau_cmd_z = inner_state_.i_low[2] * a_cmd_z;
+                    const double dr_raw_lim = deg2rad((runaway_idx >= 0) ? 7.5 : 4.5);
                     double d_roll_cmd = clamp_val(
-                        tau_cmd_z / inner_state_.aero_fin_eff_z, -deg2rad(4.5), deg2rad(4.5)
+                        tau_cmd_z / inner_state_.aero_fin_eff_z, -dr_raw_lim, dr_raw_lim
                     );
                     const double f_lim_200 = deg2rad(vehicle.fin_deflection_limit_deg);
                     const double healthy_sc = (runaway_idx >= 0) ? (4.0 / 3.0) : 1.0;
+                    const double dr_eff_lim = deg2rad((runaway_idx >= 0) ? 9.0 : 5.5);
                     const double dr_eff =
-                        clamp_val(d_roll_cmd * healthy_sc, -deg2rad(5.5), deg2rad(5.5));
+                        clamp_val(d_roll_cmd * healthy_sc, -dr_eff_lim, dr_eff_lim);
                     Vec4 fdir_sync_fin{};
                     for (int j = 0; j < 4; ++j) {
                         if (j == runaway_idx) {
@@ -5431,16 +5435,18 @@ private:
                         target_gt = std::min(target_gt, pull_tgt);
                     }
                     if (gnc_v2.use_v100_sota_gnc) {
-                        // v10.1: Closed-loop ASDS westward/steep-ascent recovery guard (mirrors
-                        // RTLS v90_steep_w). Zero activation on nominal ASDS (pitch 12..30 deg);
-                        // eliminates -3 deg westward pitchback & restores +200 kg S2 margin.
+                        // v10.1 Wave 9: Closed-loop ASDS westward/steep-ascent recovery guard
+                        // strictly gated outside high-Q (q < 19.5 kPa) & below true pitchback
+                        // floor (1.5..13 deg) so fast high-thrust tailwind flights (s5-disp-150)
+                        // are never perturbed during Max-Q while westward flips recover cleanly.
                         const double px_min_a =
-                            deg2rad(3.5 + 22.0 * smoothstep((frac - 0.16) / 0.42));
+                            deg2rad(1.5 + 11.5 * smoothstep((frac - 0.24) / 0.48));
                         const double def_steep_deg = rad2deg(px_min_a - flow_inert_x);
                         if (def_steep_deg > 0.0) {
                             v101_asds_steep_w =
                                 smoothstep((def_steep_deg - 1.5) / 5.0) *
-                                smoothstep((est.pos_enu_m[2] - 4'000.0) / 2'500.0);
+                                smoothstep((est.pos_enu_m[2] - 4'000.0) / 2'500.0) *
+                                (1.0 - smoothstep((q_pa - 16'500.0) / 3'000.0));
                             target_gt =
                                 std::max(target_gt, px_min_a + deg2rad(16.0) * v101_asds_steep_w);
                             v90_steep_w = std::max(v90_steep_w, v101_asds_steep_w);
@@ -6135,10 +6141,10 @@ private:
                            ))
                         : 0.0;
                 ang_budget = std::min(ang_budget, 2.96 + fts_hqa_open);
-            } else if (gnc_v2.use_v100_sota_gnc && q_pa > 17'200.0 &&
-                       est.pos_enu_m[2] < 16'000.0 && abs_iip_cr < 14'000.0) {
-                // Smooth pre-20 kPa AoA entry taper so climbing vehicles enter q = 20 kPa clean.
-                const double w_pre_hqa = smoothstep((q_pa - 17'200.0) / 2'800.0);
+            } else if (gnc_v2.use_v100_sota_gnc && q_pa > 18'400.0 &&
+                       est.pos_enu_m[2] < 10'500.0 && abs_iip_cr < 14'000.0) {
+                // Smooth pre-20 kPa AoA entry taper strictly while climbing into Max-Q (z < 10.5 km).
+                const double w_pre_hqa = smoothstep((q_pa - 18'400.0) / 1'600.0);
                 ang_budget = std::min(ang_budget, 4.60 - 1.64 * w_pre_hqa);
             }
             const double allow = deg2rad(
@@ -11381,9 +11387,9 @@ private:
                         : 1.0;
                 const double v101_asds_kd_add =
                     gnc_v2.use_v100_sota_gnc
-                        ? (0.45 * (1.0 - smoothstep((h_vref - 0.35) / 0.55)) *
-                           (1.0 - smoothstep((rel_tl_om0 - 1.75) / 0.45)) *
-                           (1.0 - smoothstep((v_rel_om0 - 0.22) / 0.14)))
+                        ? (0.65 * (1.0 - smoothstep((h_vref - 0.55) / 0.65)) *
+                           (1.0 - smoothstep((rel_tl_om0 - 1.85) / 0.45)) *
+                           (1.0 - smoothstep((v_rel_om0 - 0.26) / 0.18)))
                         : 0.0;
                 opts.xy_kd_boost =
                     (0.80 + v101_asds_kd_add) *
