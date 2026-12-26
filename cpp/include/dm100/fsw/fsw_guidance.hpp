@@ -11101,10 +11101,10 @@ private:
                 : 0.0;
         double w_v101_vb_ov = 0.0;
         if (gnc_v2.use_v100_sota_gnc && vertical_body && h_vref > 1.25) {
-            // v10.1 Wave 17: First-principles VerticalBrake overshoot arrest & high-tilt unwind
-            // authority strictly above h = 1.25 m when angular rate carries tilt past vb_dir_xy
-            // or |tilt_err| > 3.2 deg under meaningful tilt/speed (kills bounce-back on
-            // s5-106/s5-066/r32-006/r31-057 while staying exact 0 on calm r04-021 touchdowns).
+            // v10.1 Wave 19: First-principles VerticalBrake overshoot arrest & high-tilt unwind
+            // authority strictly above h = 1.25 m: requires actual overshoot rate (> 1.8 deg/s)
+            // OR high existing body tilt (> 3.0 deg) with large unwind error (> 3.2 deg).
+            // Strictly 0.0 on low-tilt calm approaches (mcasdswet2k-r04-021, tilt <= 1.5 deg).
             const double e_ld_x = vb_dir_xy[0] - (tilt_x + 0.40 * rate_tx);
             const double e_ld_y = vb_dir_xy[1] - (tilt_y + 0.40 * rate_ty);
             const double ov_rx = (e_ld_x * rate_tx < 0.0) ? std::abs(rate_tx) : 0.0;
@@ -11113,15 +11113,11 @@ private:
             const double tl_err_v101 =
                 rad2deg(std::hypot(vb_dir_xy[0] - tilt_x, vb_dir_xy[1] - tilt_y));
             const double tl_now_v101 = rad2deg(std::hypot(tilt_x, tilt_y));
-            const double w_act_v101 = std::max(
-                smoothstep((tl_now_v101 - 2.2) / 1.0),
-                smoothstep((tl_err_v101 - 3.2) / 2.0)
-            );
             w_v101_vb_ov =
-                smoothstep((h_vref - 1.25) / 1.00) * w_act_v101 *
+                smoothstep((h_vref - 1.25) / 1.00) *
                 std::max(
                     smoothstep((ov_rate_deg - 1.8) / 1.8),
-                    smoothstep((tl_err_v101 - 3.2) / 3.0)
+                    smoothstep((tl_now_v101 - 3.0) / 1.6) * smoothstep((tl_err_v101 - 3.2) / 2.5)
                 );
         }
         const double vb_acc =
