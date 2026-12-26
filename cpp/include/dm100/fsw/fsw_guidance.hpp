@@ -5141,7 +5141,15 @@ private:
                 (gnc_v2.use_v100_sota_gnc && asds_mode_active_)
                     ? std::max(0.0, 0.985 - est.thrust_scale_est)
                     : 0.0;
-            const double v100_asds_ts_loft_deg = std::min(3.8, 105.0 * v100_asds_ts_def);
+            // Gate ASDS low-thrust loft on surface headwind (w1_dr < -3 m/s tilts liftoff v_air
+            // downrange and flattens low-TWR gravity turns; tailwind flights stay untouched).
+            const double w_asds_hw_surf = smoothstep((-w1_dr - 3.0) / 6.0);
+            const double v100_asds_ts_loft_deg =
+                (v100_asds_ts_def > 0.0)
+                    ? (w_asds_hw_surf *
+                       std::min(5.2, 110.0 * v100_asds_ts_def +
+                                         1.6 * smoothstep((-w10_dr - 15.0) / 10.0)))
+                    : 0.0;
             const double v100_rtls_tw_ts_sc =
                 (gnc_v2.use_v100_sota_gnc && (!asds_mode_active_))
                     ? (1.0 - 0.65 * smoothstep((v91_ts_def - 0.015) / 0.015))
@@ -6027,9 +6035,8 @@ private:
                 vehicle.rcs_proportional_mode ? std::min(q_alpha_frac_raw, v90_qa_fts_ceil)
                                               : q_alpha_frac_raw;
             if (gnc_v2.use_v100_sota_gnc && q_pa >= vehicle.safety_high_q_alpha_min_q_pa) {
-                // v10.0 SOTA Phase 5c (Loop 6): High-Q AoA cap strictly above 20 kPa gate
-                // (3.85 deg preserves >= +0.23 M90 margin while preserving post-Max-Q loft authority)
-                ang_budget = std::min(ang_budget, 3.85);
+                // v10.0 SOTA Phase 5g (Loop 6): Strict high-Q AoA cap strictly above 20 kPa gate
+                ang_budget = std::min(ang_budget, 3.65);
             }
             const double allow = deg2rad(
                 std::min(

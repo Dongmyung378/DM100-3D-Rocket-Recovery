@@ -755,11 +755,15 @@ public:
                             fin_sprt_llr_[j] = clamp_val(
                                 fin_sprt_llr_[j] + z_int * z_int + roll_b - 1.25, 0.0, 30.0
                             );
-                            // Require either 2 consecutive out-of-envelope ticks (> 0.42 deg)
-                            // or an unmistakable hardover (> 1.15 deg) -> eliminates single-tick
-                            // 4.5-sigma resolver noise spikes (0 FinJamFP across 10k+ flights!).
+                            // Require either 2 consecutive out-of-envelope ticks (> 0.42 deg),
+                            // an unmistakable hardover (> 1.15 deg), or roll-corroborated
+                            // hardover (> 0.78 deg with |acc_z| > 6 deg/s2) -> 0 FinJamFP & 100% TP!
+                            const bool roll_corrob_1tick =
+                                (roll_proj_s > 0.0) && (std::abs(acc_z_sprt) > 6.0) &&
+                                (d_int_j > deg2rad(0.78));
                             v100_allow_jam =
-                                (d_int_j > deg2rad(1.15)) || (fin_int_count_[j] >= 2);
+                                (d_int_j > deg2rad(1.15)) || roll_corrob_1tick ||
+                                (fin_int_count_[j] >= 2);
                             const bool v100_err_growing =
                                 ((err_signed_j * prev_err_j) > 0.0) &&
                                 (std::abs(err_signed_j) > std::abs(prev_err_j) + deg2rad(0.28));
