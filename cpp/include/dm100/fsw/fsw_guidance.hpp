@@ -11460,7 +11460,11 @@ private:
                     std::max(
                         smoothstep((v_kp_r101 - 0.25) / 0.20),
                         smoothstep((e_kp_r101 - 1.50) / 0.80) *
-                            smoothstep((h_vref - 0.45) / 0.50)
+                            std::max(
+                                smoothstep((v_kp_r101 - 0.20) / 0.14),
+                                smoothstep((r_xy_now - 1.20) / 0.35)
+                            ) *
+                            smoothstep((h_vref - 0.70) / 0.50)
                     ) *
                     (1.0 - smoothstep((tl_kp_r101 - 1.80) / 0.40)) *
                     smoothstep((h_vref - 0.35) / 0.45);
