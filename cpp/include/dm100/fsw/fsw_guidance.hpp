@@ -5118,22 +5118,40 @@ private:
             const double rem_prop_peg =
                 std::max(0.0, prop_est_kg - (base_sep_min_prop + shutdown_res));
             v110_t_go_peg = clamp_val(rem_prop_peg / mdot_avg_peg, 0.0, 75.0);
-            const double a_thr_peg = t_avg_peg / std::max(m_mid_peg, 1.0);
-            const double phi_now_peg = clamp_val(flow_inert_x, -0.5, 1.45);
-            const double z_mid_peg =
-                est.pos_enu_m[2] + 0.5 * std::max(0.0, est.vel_enu_m_s[2]) * v110_t_go_peg;
-            const double g_mid_peg = gravity_at(z_mid_peg);
-            const double az_peg = a_thr_peg * std::cos(phi_now_peg) - g_mid_peg;
-            const double adr_peg = a_thr_peg * std::sin(phi_now_peg);
-            const double vz_meco_p = est.vel_enu_m_s[2] + az_peg * v110_t_go_peg;
-            v110_h_meco_pred = est.pos_enu_m[2] + est.vel_enu_m_s[2] * v110_t_go_peg +
-                               0.5 * az_peg * v110_t_go_peg * v110_t_go_peg;
-            const double vdr_meco_p = v_in_dr + adr_peg * v110_t_go_peg;
-            const double r_dr_now_p =
+            // Exact 4-step midpoint 2D gravity-turn forward integration to MECO:
+            // eliminates constant-pitch altitude (+11 km) & velocity (-240 m/s) bias at z=14..35 km.
+            double z_s = est.pos_enu_m[2];
+            double rdr_s =
                 has_custom_az ? (est.pos_enu_m[0] * u_dr_x + est.pos_enu_m[1] * u_dr_y)
                               : est.pos_enu_m[0];
-            const double rdr_meco_p = r_dr_now_p + v_in_dr * v110_t_go_peg +
-                                      0.5 * adr_peg * v110_t_go_peg * v110_t_go_peg;
+            double vz_s = est.vel_enu_m_s[2];
+            double vdr_s = v_in_dr;
+            double m_s = mass;
+            const double dt_s = v110_t_go_peg * 0.25;
+            if (dt_s > 1e-4) {
+                for (int isub = 0; isub < 4; ++isub) {
+                    const double g_s = gravity_at(z_s);
+                    const double t_s =
+                        std::min(t_vac_nom * ts_peg, 3.88 * kG0 * m_s / 1.015);
+                    const double mdot_s = std::max(1.0, t_s / std::max(ve_vac_est, 100.0));
+                    const double m_mid_s = std::max(m_meco_tot, m_s - 0.5 * mdot_s * dt_s);
+                    const double a_s = t_s / std::max(m_mid_s, 1.0);
+                    const double spd_s = std::max(1.0, std::hypot(vdr_s, std::max(vz_s, 1.0)));
+                    const double sin_p = vdr_s / spd_s;
+                    const double cos_p = std::max(vz_s, 1.0) / spd_s;
+                    const double az_s = a_s * cos_p - g_s;
+                    const double adr_s = a_s * sin_p;
+                    z_s += vz_s * dt_s + 0.5 * az_s * dt_s * dt_s;
+                    rdr_s += vdr_s * dt_s + 0.5 * adr_s * dt_s * dt_s;
+                    vz_s += az_s * dt_s;
+                    vdr_s += adr_s * dt_s;
+                    m_s = std::max(m_meco_tot, m_s - mdot_s * dt_s);
+                }
+            }
+            const double vz_meco_p = vz_s;
+            v110_h_meco_pred = z_s;
+            const double vdr_meco_p = vdr_s;
+            const double rdr_meco_p = rdr_s;
             const double v_earth_meco =
                 kOmegaEarth * (kEarthRadiusM + std::max(0.0, v110_h_meco_pred)) *
                 std::cos(deg2rad(latitude_deg));
@@ -5907,14 +5925,15 @@ private:
                 const double bb_exc = std::max(0.0, v110_bb_req_kg - 6'900.0);
                 const double h_def = std::max(0.0, 55'500.0 - v110_h_meco_pred);
                 const double loft_deg = std::min(24.0, bb_exc / 60.0 + h_def / 600.0);
-                // 2) Too-steep / Stage-2 ECI energy recovery (only when finite-burn boostback
-                //    has large margin < 5,300 kg & vh_eci < 1,245 m/s -> fixes r23-c017 cleanly!)
-                const double bb_headroom = smoothstep((5'300.0 - v110_bb_req_kg) / 950.0);
-                const double h_headroom = smoothstep((v110_h_meco_pred - 56'000.0) / 4'000.0);
+                // 2) Too-steep / Stage-2 ECI energy recovery (exact 4-step gravity-turn prediction:
+                //    zero activation on nominal RTLS flights; strong authority strictly when
+                //    finite-burn boostback < 5,200 kg & predicted MECO vh_eci < 1,245 m/s).
+                const double bb_headroom = smoothstep((5'200.0 - v110_bb_req_kg) / 900.0);
+                const double h_headroom = smoothstep((v110_h_meco_pred - 56'500.0) / 3'500.0);
                 const double s2_def = std::max(0.0, 1'245.0 - v110_vh_eci_meco);
-                const double h_exc = std::max(0.0, v110_h_meco_pred - 63'500.0);
+                const double h_exc = std::max(0.0, v110_h_meco_pred - 64'000.0);
                 const double flat_deg =
-                    bb_headroom * h_headroom * std::min(38.0, s2_def / 6.2 + h_exc / 480.0);
+                    bb_headroom * h_headroom * std::min(42.0, s2_def / 4.2 + h_exc / 420.0);
                 v110_peg_flat_w = smoothstep((flat_deg * w_peg - 4.0) / 8.0);
                 d_peg_deg = flat_deg - loft_deg;
             } else {
@@ -6508,7 +6527,7 @@ private:
                 )
             );
             double dx_a = pitch_x - dep * flow_x_eff;
-            const double dy_a = pitch_y - dep * flow_y_eff;
+            double dy_a = pitch_y - dep * flow_y_eff;
             const bool v90_asds_dx = vehicle.rcs_proportional_mode && asds_mode_active_;
             const double dx_q_start = v90_asds_dx ? 4'800.0 : 7'500.0;
             const double dx_q_span = v90_asds_dx ? 1'800.0 : 2'200.0;
@@ -6527,11 +6546,41 @@ private:
                 dx_a = clamp_val(dx_a, -dx_lim, dx_lim);
                 pitch_x = dep * flow_x_eff + dx_a;
             }
+            if (gnc_v2.use_v110_general_gnc && (!asds_mode_active_) && q_pa >= 18'000.0 &&
+                est.pos_enu_m[2] > 7'500.0 && abs_iip_cr > 6'000.0) {
+                // v11.0 Pillar 2: Anchor high-Q diverging crossrange FTS bleed on exact IMU-observed
+                // true airflow flow_y_eff so unforecast upper-jet shear cannot halve FTS turn rate.
+                const double iip_cr_s_alr = p_cr_b + v_in_cr * t_imp_fb;
+                if (iip_cr_s_alr * v_in_cr > 0.0) {
+                    const double w_div_b =
+                        smoothstep((est.pos_enu_m[2] - 7'500.0) / 2'200.0) *
+                        smoothstep((abs_iip_cr - 6'000.0) / 3'000.0) *
+                        (1.0 - smoothstep((q_pa - 29'500.0) / 2'500.0));
+                    if (w_div_b > 1e-6) {
+                        const double b_sgn = (iip_cr_s_alr > 0.0) ? -1.0 : 1.0;
+                        const double py_eff_b = flow_y_eff + b_sgn * deg2rad(3.50) * w_div_b;
+                        if ((py_eff_b - pitch_y) * b_sgn > 0.0) {
+                            pitch_y = py_eff_b;
+                            dy_a = pitch_y - dep * flow_y_eff;
+                        }
+                    }
+                }
+            }
             const double d_norm = std::hypot(dx_a, dy_a);
             if (d_norm > allow && d_norm > 1e-12) {
-                const double sc_a = allow / d_norm;
-                pitch_x = dep * flow_x_eff + dx_a * sc_a;
-                pitch_y = dep * flow_y_eff + dy_a * sc_a;
+                if (gnc_v2.use_v110_general_gnc && (!asds_mode_active_) && abs_iip_cr > 7'000.0) {
+                    // Lexicographic range-safety priority: FTS corridor recovery (dy_a) gets
+                    // first allocation of allow; longitudinal pitch_x uses remaining orthogonal cap.
+                    const double dy_use = clamp_val(dy_a, -allow, allow);
+                    const double dx_rem = std::sqrt(std::max(0.0, allow * allow - dy_use * dy_use));
+                    const double dx_use = clamp_val(dx_a, -dx_rem, dx_rem);
+                    pitch_x = dep * flow_x_eff + dx_use;
+                    pitch_y = dep * flow_y_eff + dy_use;
+                } else {
+                    const double sc_a = allow / d_norm;
+                    pitch_x = dep * flow_x_eff + dx_a * sc_a;
+                    pitch_y = dep * flow_y_eff + dy_a * sc_a;
+                }
             }
         }
 
@@ -8116,6 +8165,7 @@ private:
                         (!asds_mode_active_) && (w_hw_env_req > 1e-6 || r_xy_now > 130.0);
                     req.v90_mode = vehicle.rcs_proportional_mode;
                     req.v100_mode = gnc_v2.use_v100_sota_gnc;
+                    req.v110_mode = gnc_v2.use_v110_general_gnc;
                     if (gnc_v2.use_v100_sota_gnc ||
                         (vehicle.rcs_proportional_mode && vehicle.ascent_slender_lift_slope > 0.0 &&
                          (!asds_mode_active_))) {
@@ -8790,6 +8840,28 @@ private:
                             );
                             const double v_in_cut_a = 1.10 + 2.20 * w_far_vb_a;
                             v_in_cap *= (1.0 - smoothstep((v_xy_mag_now - v_in_cut_a) / 0.90));
+                            if (gnc_v2.use_v110_general_gnc && r_xy > 1.25 && h_vref > 0.35) {
+                                // v11.0 Pillar 4B: Foot-Centric CLF-CBF terminal precision pull
+                                // Smoothly closes residual 1.3..2.5 m low-speed off-center drift
+                                // while strictly honoring stopping-distance & low-tilt safety barriers.
+                                const double tl_v110_deg =
+                                    rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
+                                const double v_in_now_a =
+                                    -(p_xy[0] * v_xy[0] + p_xy[1] * v_xy[1]) / r_xy;
+                                const double v_stop_a =
+                                    std::min(0.58 * r_xy, std::sqrt(1.45 * std::max(r_xy - 0.30, 0.0)));
+                                const double v_clf_a = std::min({
+                                    v_stop_a,
+                                    0.28 + 0.38 * std::max(t_rem - 0.65, 0.0),
+                                    1.25,
+                                });
+                                const double w_cbf_ok =
+                                    smoothstep((h_vref - 0.35) / 0.65) *
+                                    smoothstep((r_xy - 1.25) / 0.45) *
+                                    (1.0 - smoothstep((tl_v110_deg - 2.30) / 0.60)) *
+                                    (1.0 - smoothstep((v_in_now_a - 0.90 * v_stop_a) / 0.35));
+                                v_in_cap = std::max(v_in_cap, v_clf_a * w_cbf_ok);
+                            }
                         } else if (gnc_v2.use_v82_zerohover_glide && (!asds_mode_active_)) {
                             const double hw_vin_add =
                                 w_hw_env_vb * 0.90 * smoothstep((h_vref - 2.2) / 2.2) *

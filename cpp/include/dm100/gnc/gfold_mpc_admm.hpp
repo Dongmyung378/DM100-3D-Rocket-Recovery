@@ -401,6 +401,18 @@ public:
                         w_pen_hi
                     );
                 }
+                if (req.v110_mode && best.feasible && best.term_pos_err_m > 0.30 &&
+                    tf_hi > best.flight_time_s + 0.25) {
+                    const double tf_mid_v110 = 0.5 * (best.flight_time_s + tf_hi);
+                    const auto pidx = static_cast<std::size_t>(ranked[0].idx);
+                    try_tf(
+                        tf_mid_v110,
+                        req.probe_deck_pos_enu[pidx],
+                        req.probe_deck_vel_enu[pidx],
+                        req.probe_deck_normal_enu[pidx],
+                        ranked[0].wave_pen
+                    );
+                }
             }
             if (!best.feasible) {
                 const auto pidx = static_cast<std::size_t>(ranked[0].idx);
@@ -1549,10 +1561,38 @@ private:
                     const bool use_deck_axis =
                         req.moving_deck && (k >= k_vert) &&
                         ((!cfg.use_v82_mode) || alt_rel <= 12.0 || (v_xy_0 < 2.2 && r_xy_0 < 4.0));
-                    const Vec3& axis_k = use_deck_axis ? n_hat : z_up;
-                    const Vec3 w_new = project_thrust_cone(
-                        v_in, a_min_k[ks], a_max_k[ks], theta_lim_rad[ks], axis_k
+                    Vec3 axis_k = use_deck_axis ? n_hat : z_up;
+                    double th_lim_k = theta_lim_rad[ks];
+                    if (req.v110_mode && use_v90_wind_cone_f && (!use_deck_axis) && k < kN) {
+                        // v11.0 Pillar 4A: Wind-equilibrium centered tilt cone!
+                        // Centers tilt cone around exact zero-drift thrust axis (-a_ext_xy, g)
+                        // above terminal flare so high surface wind never chokes upwind braking
+                        // or exaggerates downwind lean, while respecting physical body tilt cap.
+                        const std::size_t ka = (k < kN) ? ks : static_cast<std::size_t>(kN - 1);
+                        const double w_eq_k =
+                            (k < k_vert)
+                                ? 1.0
+                                : (static_cast<double>(kN - k) /
+                                   static_cast<double>(std::max(kN - k_vert, 1)));
+                        const double eq_x = -w_eq_k * a_ext[ka][0];
+                        const double eq_y = -w_eq_k * a_ext[ka][1];
+                        const double eq_z = std::max(req.gravity_m_s2, 1.0);
+                        const double eq_nrm = std::sqrt(eq_x * eq_x + eq_y * eq_y + eq_z * eq_z);
+                        if (eq_nrm > 1e-6) {
+                            axis_k = {eq_x / eq_nrm, eq_y / eq_nrm, eq_z / eq_nrm};
+                        }
+                    }
+                    Vec3 w_new = project_thrust_cone(
+                        v_in, a_min_k[ks], a_max_k[ks], th_lim_k, axis_k
                     );
+                    if (req.v110_mode && use_v90_wind_cone_f && (!use_deck_axis) && k < kN) {
+                        // Intersect with physical absolute body-tilt safety cap around z_up
+                        const double abs_cap_rad =
+                            std::min(deg2rad(25.0), th_lim_k + deg2rad(8.5));
+                        w_new = project_thrust_cone(
+                            w_new, a_min_k[ks], a_max_k[ks], abs_cap_rad, z_up
+                        );
+                    }
                     const double u_hat_v[3]{uh0, uh1, uh2};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         const double dw = std::abs(w_new[ax] - w[ax][ks]);
