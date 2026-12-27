@@ -174,15 +174,27 @@ struct V12MpcRef {
     const double t_min = static_cast<double>(lb_eng) * single_engine_thrust_n(ctx.vehicle, p_pa, lo_a * (7.0 / lb_eng));
     const double t_max = static_cast<double>(lb_eng) * single_engine_thrust_n(ctx.vehicle, p_pa, hi_a * (7.0 / lb_eng));
 
-    if (h_foot <= 85.0) {
-        if (!st.lb_gear_latched) { st.lb_gear_latched = true; st.deck_unsafe_timer_s = 0.0; }
-        else if ((!is_abort) && (!st.wave_off_divert) && est.gear_extension < 0.05) {
-            st.deck_unsafe_timer_s += ctx.settings.control_dt_s;
-            if (st.deck_unsafe_timer_s >= 1.15 && h_foot < 68.0) {
-                st.wave_off_divert = st.has_wave_off_time = true; st.wave_off_time_s = est.time_s;
-                st.fdir.mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
-                if (!st.fdir.has_abort_time) { st.fdir.has_abort_time = true; st.fdir.abort_triggered_time_s = est.time_s; }
-            }
+    if (h_foot <= 85.0 && (!st.lb_gear_latched)) { st.lb_gear_latched = true; st.lb_gear_start_s = est.time_s; }
+    if ((!is_abort) && (!st.wave_off_divert)) {
+        bool gear_stuck = false;
+        if (st.lb_gear_latched && st.lb_gear_start_s >= 0.0 && h_vref > 8.0 && h_vref < 250.0) {
+            const double el_gd = est.time_s - st.lb_gear_start_s;
+            gear_stuck = (el_gd >= 0.55 && est.gear_extension < 0.15) ||
+                         (el_gd >= ctx.vehicle.gear_deployment_time_s + 0.50 && est.gear_extension < 0.80);
+        }
+        bool deck_unsafe = false;
+        if (st.asds_active && h_vref > 15.0 && h_vref < 240.0) {
+            const double dtilt_wo = rad2deg(std::acos(clamp_val(n_d[2], -1.0, 1.0)));
+            st.deck_unsafe_timer_s = (dtilt_wo > 5.2) ? (st.deck_unsafe_timer_s + ctx.settings.control_dt_s)
+                                                      : std::max(0.0, st.deck_unsafe_timer_s - 2.0 * ctx.settings.control_dt_s);
+            deck_unsafe = (st.deck_unsafe_timer_s >= 1.20);
+        }
+        if (gear_stuck || deck_unsafe) {
+            st.wave_off_divert = st.has_wave_off_time = true; st.wave_off_time_s = est.time_s;
+            st.lb_in_vertical_body = st.vb_td_committed = false; st.mpc_terminal_latched = true;
+            st.wave_off_target_xy = st.asds_active ? Vec2{p_tgt[0] + 75.0, p_tgt[1] + 45.0} : Vec2{70.0, 0.0};
+            st.fdir.mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
+            if (!st.fdir.has_abort_time) { st.fdir.has_abort_time = true; st.fdir.abort_triggered_time_s = est.time_s; }
         }
     }
 
@@ -327,6 +339,7 @@ struct V12MpcRef {
     } else {
         Vec3 u_nom{0.0, 0.0, g_loc};
         const double max_tilt_rad = [&]() noexcept {
+            if (st.wave_off_divert) return deg2rad(18.0);
             if (!st.lb_single_engine) return deg2rad(lb_eng == 2 ? 6.0 : 16.0);
             const double r_err = std::max({r_xy_now, std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]), 2.2 * v_xy_now});
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
@@ -335,11 +348,25 @@ struct V12MpcRef {
             return deg2rad(clamp_val(base + wt_hd, 2.0, 25.0));
         }();
 
-        if (is_abort) {
+        if (st.wave_off_divert) {
+            const Vec2 dp_wo{st.wave_off_target_xy[0] - est.pos_enu_m[0], st.wave_off_target_xy[1] - est.pos_enu_m[1]};
+            const double d_wo = std::hypot(dp_wo[0], dp_wo[1]), v_wo_m = std::min(17.0, 0.55 * d_wo);
+            const Vec2 v_wo_d = (d_wo > 1e-3) ? Vec2{dp_wo[0] * (v_wo_m / d_wo), dp_wo[1] * (v_wo_m / d_wo)} : Vec2{0.0, 0.0};
+            Vec2 a_wo{0.85 * (v_wo_d[0] - est.vel_enu_m_s[0]), 0.85 * (v_wo_d[1] - est.vel_enu_m_s[1])};
+            const double a_wo_n = std::hypot(a_wo[0], a_wo[1]), a_wo_cap = std::max(t_min / mass, g_loc) * std::sin(deg2rad(18.0));
+            if (a_wo_n > a_wo_cap && a_wo_n > 1e-6) a_wo = {a_wo[0] * a_wo_cap / a_wo_n, a_wo[1] * a_wo_cap / a_wo_n};
+            const double r_clr = st.asds_active ? std::max(std::abs(est.pos_enu_m[0] - p_tgt[0]) - 45.0, std::abs(est.pos_enu_m[1] - p_tgt[1]) - 26.0)
+                                                : (std::hypot(est.pos_enu_m[0], est.pos_enu_m[1]) - 25.0);
+            const double vz_wo = (r_clr < 22.0 && est.main_propellant_kg > 700.0)
+                                     ? ((h_vref < 32.0) ? 3.4 : ((h_vref < 45.0) ? 0.5 : -1.0))
+                                     : -std::max(1.5, std::min(5.0, 0.22 * h_vref));
+            const double az_wo = clamp_val(1.85 * (vz_wo - est.vel_enu_m_s[2]), -3.0, a_max_1_net);
+            u_nom = {a_wo[0] - a_dist_obs[0], a_wo[1] - a_dist_obs[1], clamp_val(g_loc + az_wo - a_dist_obs[2], t_min / mass, t_max / mass)};
+        } else if (is_abort) {
             const double vz_ref = -std::max(v_td_tgt, std::sqrt(std::max(0.0, 15.0 * std::max(0.0, h_vref - 2.0))));
-            double ax_ab = clamp_val(-0.85 * v_rel_xy[0] - a_dist_obs[0], -3.0, 3.0);
-            if (st.wave_off_divert) ax_ab = clamp_val(0.35 * ((std::hypot(est.pos_enu_m[0], est.pos_enu_m[1]) < 32.0) ? (32.0 - est.pos_enu_m[0]) : 0.0) - 0.90 * v_rel_xy[0] - a_dist_obs[0], -4.5, 4.5);
-            u_nom = {ax_ab, clamp_val(-0.85 * v_rel_xy[1] - a_dist_obs[1], -3.0, 3.0), clamp_val(g_loc + 2.4 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass)};
+            u_nom = {clamp_val(-0.85 * v_rel_xy[0] - a_dist_obs[0], -3.0, 3.0),
+                     clamp_val(-0.85 * v_rel_xy[1] - a_dist_obs[1], -3.0, 3.0),
+                     clamp_val(g_loc + 2.4 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass)};
         } else if (!st.lb_single_engine) {
             const double t_go_3 = std::max(0.0, (vz_dn - v_sw_cap) / 28.0) + std::max(1.0, (v_sw_cap - v_td_tgt) / 4.0);
             const double t_al = clamp_val(st.asds_active ? (t_go_3 - 5.5) : (t_go_3 - 2.8), 4.0, 10.5);
@@ -422,15 +449,15 @@ struct V12MpcRef {
                      clamp_val(g_loc + a_br - a_dist_obs[2], t_min / mass, t_max / mass)};
         }
 
-        if (st.lb_single_engine && (!is_abort) && h_vref > 4.0) {
+        if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && h_vref > 4.0) {
             const double a_fl = st.asds_active ? std::max(0.50, std::max(0.0, t_min_1 / mass - g_loc) + 0.35) : std::max(0.70, std::max(0.0, t_min_1 / mass - g_loc) + 0.45);
             const double vz_fl = std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_fl * h_vref);
             if (vz_dn < vz_fl) u_nom[2] = std::min(u_nom[2], std::max(t_min / mass, g_loc - a_dist_obs[2] - 2.4 * (vz_fl - vz_dn)));
         }
-        if (st.lb_single_engine && vz_dn <= 0.55) u_nom[2] = t_min / mass;
+        if (st.lb_single_engine && (!st.wave_off_divert) && vz_dn <= 0.55) u_nom[2] = t_min / mass;
 
         Vec3 u_final = u_nom;
-        if (st.lb_single_engine && (!is_abort)) {
+        if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert)) {
             CbfFilterInputCpp ci{};
             ci.u_des_enu = ci.u_nominal_enu = u_nom; ci.p_rel_xy = p_rel_xy; ci.h_rel_m = h_vref;
             ci.v_rel_xy = v_rel_xy; ci.vz_rel_m_s = vz_rel; ci.a_aero_enu = a_dist_obs; ci.deck_normal_enu = n_d;
@@ -508,7 +535,7 @@ struct V12MpcRef {
         const double max_up = 0.0068 + (1.0 - w_gim) * 0.025;
         if (thr > est.engine_throttle + max_up) thr = ctx.vehicle.quantize_throttle(std::max(lo1, est.engine_throttle + max_up), 1);
     }
-    bool meco3 = st.asds_active ? (st.lb_single_engine && h_vref <= 0.15 && vz_rel >= 0.20) : (st.lb_single_engine && h_vref <= 0.25 && est.vel_enu_m_s[2] >= 0.05);
+    bool meco3 = (!st.wave_off_divert) && (st.asds_active ? (st.lb_single_engine && h_vref <= 0.15 && vz_rel >= 0.20) : (st.lb_single_engine && h_vref <= 0.25 && est.vel_enu_m_s[2] >= 0.05));
     if (meco3 && est.has_radar_foot_height && est.radar_foot_height_m > 0.15) meco3 = false;
     if (meco3) { thr = 0.0; cmd_eng = 0; has_thrust_tilt = false; }
 

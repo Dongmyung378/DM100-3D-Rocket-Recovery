@@ -473,14 +473,14 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         const double rcs_z = aout.rcs_torque_body_nm[2], sgn_z = (rcs_z >= 0.0) ? 1.0 : -1.0;
         const double fin_same_dir = std::max({0.0, sgn_z * tau_fin_cur_z, sgn_z * tau_fin_cmd_z});
         if (fin_same_dir > 1.0) {
-            const double rcs_headroom = std::max(0.0, I_low[2] * deg2rad(3.55) - fin_same_dir);
+            const double rcs_headroom = std::max(0.0, I_low[2] * deg2rad(3.15) - fin_same_dir);
             if (std::abs(rcs_z) > rcs_headroom) aout.rcs_torque_body_nm[2] = sgn_z * rcs_headroom;
             eff_rcs_z_lim = std::min(eff_rcs_z_lim, rcs_headroom);
         }
     }
     if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 &&
-        ctx.st.fdir.has_fj_time && (est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.65) {
-        const double r_cap_fj = (ba.q_pa > 10'000.0) ? 200.0 : 550.0;
+        ctx.st.fdir.has_fj_time && ((est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.65 || ba.q_pa > 10'000.0)) {
+        const double r_cap_fj = (ba.q_pa > 10'000.0) ? 180.0 : 500.0;
         aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -r_cap_fj, r_cap_fj);
         eff_rcs_z_lim = std::min(eff_rcs_z_lim, r_cap_fj);
     }

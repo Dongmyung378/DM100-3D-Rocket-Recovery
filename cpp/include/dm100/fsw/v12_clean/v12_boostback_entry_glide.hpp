@@ -280,8 +280,14 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
         if (vh > 10.0) dir_des = {-est.vel_enu_m_s[0] / (vh * 1.414), -est.vel_enu_m_s[1] / (vh * 1.414), 0.707};
     }
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 9.0; aopt.roll_rate_limit_deg_s = 8.0; aopt.accel_limit_deg_s2 = 3.0;
-    aopt.roll_accel_limit_deg_s2 = 4.0; aopt.accel_guard_deg_s2 = 4.5;
+    const double q_coast = 0.5 * ctx.forecast_atmo->at(h)[2] * spd * spd;
+    const bool in_vac = (q_coast < 150.0) && (vz > -160.0);
+    aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 7.5;
+    aopt.accel_limit_deg_s2 = (q_coast < 250.0) ? 1.50 : 2.60;
+    aopt.roll_accel_limit_deg_s2 = (q_coast < 250.0) ? 1.40 : 3.20;
+    aopt.accel_guard_deg_s2 = (q_coast < 250.0) ? 2.05 : 3.50;
+    aopt.roll_rate_damp_only = in_vac;
+    aopt.rcs_deadband_nm = (q_coast < 100.0) ? 150.0 : 0.0;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.deploy_fins = deploy_fins; cmd.phase = st.phase;

@@ -94,6 +94,8 @@ struct V12State {
     double lb_start_s{-1.0}, lb_ullage_end_s{-1.0}, se_started_s{0.0}, lb_vb_start_s{-1.0};
     double mpc_blend_start_s{-1e9}, mpc_next_solve_s{-1e9}, mpc_max_solve_ms{0.0}, land_bz_smooth{0.0};
     double mode_blend_start_s{-1e9}, td_start_s{0.0}, wave_off_time_s{0.0}, deck_unsafe_timer_s{0.0};
+    double lb_gear_start_s{-1.0};
+    Vec2 wave_off_target_xy{70.0, 0.0};
     abi::MpcSolutionCpp mpc_sol{}, mpc_prev_sol{};
     Vec2 land_bxy_smooth{0.0, 0.0}, prev_theta_dot{0.0, 0.0}, vb_wind_trim_xy{0.0, 0.0};
     Vec3 prev_u_land{0.0, 0.0, 9.81}, mode_blend_u0{0.0, 0.0, 9.81};
