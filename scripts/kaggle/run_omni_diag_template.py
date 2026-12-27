@@ -232,7 +232,10 @@ def main() -> None:
             eval_cmd.append("--no-strict-fsw-isolation")
 
         t0 = time.perf_counter()
-        proc = subprocess.run(eval_cmd, cwd=src_root, check=False)
+        job_env = os.environ.copy()
+        if "seed_offset" in job and job["seed_offset"] is not None:
+            job_env["DM100_CERT_SEED_OFFSET"] = str(int(job["seed_offset"]))
+        proc = subprocess.run(eval_cmd, cwd=src_root, env=job_env, check=False)
         elapsed_s = round(time.perf_counter() - t0, 2)
 
         actual_n = 0

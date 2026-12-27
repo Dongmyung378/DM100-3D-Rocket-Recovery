@@ -4986,40 +4986,6 @@ private:
             1'635.0 + kOmegaEarth * (kEarthRadiusM + 50'000.0) * std::cos(deg2rad(37.0));
         const bool eo_vel_reached =
             vehicle.use_v60_core_physics ? (v_eci_now >= v_eci_ref) : (norm3(est.vel_enu_m_s) >= 1'635.0);
-        if (is_abort_ascent) {
-            sep_min_prop_target = 3'500.0;
-            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
-                (eo_vel_reached && est.pos_enu_m[2] >= 48'000.0) ||
-                est.pos_enu_m[2] >= vehicle.ascent_separation_altitude_m + 18'000.0) {
-                cutoff_pending = true;
-            }
-        } else if (fdir_eo_ascent) {
-            sep_min_prop_target =
-                (vehicle.rcs_proportional_mode && asds_mode_active_)
-                    ? std::min(8'500.0, base_sep_min_prop)
-                    : 9'500.0;
-            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
-                (prop_est_kg <= base_sep_min_prop + shutdown_res && eo_vel_reached) ||
-                est.pos_enu_m[2] >=
-                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
-                cutoff_pending = true;
-            }
-        } else {
-            if (gnc_v2.use_v70_ground_vortex_ff && (!vehicle.rcs_proportional_mode) &&
-                base_sep_min_prop > 10'000.0) {
-                const double east_frac = std::sin(deg2rad(gnc_v2.launch_azimuth_deg));
-                if (east_frac > 0.50 && (!gnc_v2.use_asds_landing)) {
-                    sep_min_prop_target =
-                        base_sep_min_prop + 200.0 * clamp_val((east_frac - 0.50) / 0.50, 0.0, 1.0);
-                }
-            }
-            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
-                est.pos_enu_m[2] >=
-                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
-                cutoff_pending = true;
-            }
-        }
-
         const bool has_custom_az = std::abs(gnc_v2.launch_azimuth_deg - 90.0) > 1e-6;
         const double az_rad = deg2rad(gnc_v2.launch_azimuth_deg);
         const double u_dr_x = has_custom_az ? std::sin(az_rad) : 1.0;
@@ -5050,6 +5016,122 @@ private:
             (est.vel_enu_m_s[2] > 20.0)
                 ? std::atan2(v_in_cr, std::max(est.vel_enu_m_s[2], 1.0))
                 : 0.0;
+
+        // v11.0 Pillar 1: Live Tsiolkovsky RTLS boostback & Stage 2 ECI MECO state predictor
+        // (pure physics, azimuth-invariant, 100% isolated on use_v110_general_gnc).
+        bool v110_peg_valid = false;
+        double v110_t_go_peg = 0.0;
+        double v110_h_meco_pred = est.pos_enu_m[2];
+        double v110_vh_eci_meco = 0.0;
+        double v110_bb_req_kg = 0.0;
+        if (gnc_v2.use_v110_general_gnc && (!is_abort_ascent) && (!fdir_eo_ascent) &&
+            est.pos_enu_m[2] > 12'000.0 && est.vel_enu_m_s[2] > 80.0) {
+            const double t_vac_nom = engine_thrust_n(1.0, 0.0);
+            const double mdot_vac_nom = std::max(engine_flow_kg_s(1.0), 1.0);
+            const double ve_vac_est = t_vac_nom / mdot_vac_nom;
+            const double ts_peg = clamp_val(est.thrust_scale_est, 0.92, 1.08);
+            const double m_meco_tot = std::max(
+                10'000.0,
+                vehicle.booster_dry_mass_kg() + base_sep_min_prop +
+                    std::max(est.rcs_propellant_kg, 0.0) + vehicle.upper_total_mass_kg
+            );
+            const double m_mid_peg = 0.5 * (mass + m_meco_tot);
+            const double t_avg_peg =
+                std::min(t_vac_nom * ts_peg, 3.88 * kG0 * m_mid_peg / 1.015);
+            const double mdot_avg_peg = std::max(1.0, t_avg_peg / std::max(ve_vac_est, 100.0));
+            const double rem_prop_peg =
+                std::max(0.0, prop_est_kg - (base_sep_min_prop + shutdown_res));
+            v110_t_go_peg = clamp_val(rem_prop_peg / mdot_avg_peg, 0.0, 75.0);
+            const double a_thr_peg = t_avg_peg / std::max(m_mid_peg, 1.0);
+            const double phi_now_peg = clamp_val(flow_inert_x, -0.5, 1.45);
+            const double z_mid_peg =
+                est.pos_enu_m[2] + 0.5 * std::max(0.0, est.vel_enu_m_s[2]) * v110_t_go_peg;
+            const double g_mid_peg = gravity_at(z_mid_peg);
+            const double az_peg = a_thr_peg * std::cos(phi_now_peg) - g_mid_peg;
+            const double adr_peg = a_thr_peg * std::sin(phi_now_peg);
+            const double vz_meco_p = est.vel_enu_m_s[2] + az_peg * v110_t_go_peg;
+            v110_h_meco_pred = est.pos_enu_m[2] + est.vel_enu_m_s[2] * v110_t_go_peg +
+                               0.5 * az_peg * v110_t_go_peg * v110_t_go_peg;
+            const double vdr_meco_p = v_in_dr + adr_peg * v110_t_go_peg;
+            const double r_dr_now_p =
+                has_custom_az ? (est.pos_enu_m[0] * u_dr_x + est.pos_enu_m[1] * u_dr_y)
+                              : est.pos_enu_m[0];
+            const double rdr_meco_p = r_dr_now_p + v_in_dr * v110_t_go_peg +
+                                      0.5 * adr_peg * v110_t_go_peg * v110_t_go_peg;
+            const double v_earth_meco =
+                kOmegaEarth * (kEarthRadiusM + std::max(0.0, v110_h_meco_pred)) *
+                std::cos(deg2rad(latitude_deg));
+            const double vm_e = vdr_meco_p * u_dr_x + v_in_cr * u_cr_x + v_earth_meco;
+            const double vm_n = vdr_meco_p * u_dr_y + v_in_cr * u_cr_y;
+            v110_vh_eci_meco = std::hypot(vm_e, vm_n);
+            if (!asds_mode_active_) {
+                constexpr double kTFlipEst = 18.0;
+                const double z_bb0 = std::max(
+                    1'000.0,
+                    v110_h_meco_pred + vz_meco_p * kTFlipEst - 0.5 * kG0 * kTFlipEst * kTFlipEst
+                );
+                const double vz_bb0 = vz_meco_p - kG0 * kTFlipEst;
+                const double rdr_bb0 = rdr_meco_p + vdr_meco_p * kTFlipEst;
+                const double t_ball = std::max(
+                    60.0,
+                    (vz_bb0 + std::sqrt(std::max(0.0, vz_bb0 * vz_bb0 + 2.0 * kG0 * z_bb0))) /
+                            kG0 -
+                        18.0
+                );
+                const double v_ret_req = -1.12 * std::max(0.0, rdr_bb0) / t_ball;
+                const double dv_bb_req =
+                    1.06 * std::hypot(std::max(0.0, vdr_meco_p - v_ret_req), v_in_cr);
+                const double m_s1_sep =
+                    vehicle.booster_dry_mass_kg() + base_sep_min_prop +
+                    std::max(est.rcs_propellant_kg, 0.0);
+                v110_bb_req_kg =
+                    m_s1_sep * (1.0 - std::exp(-dv_bb_req / std::max(ve_vac_est, 100.0)));
+            }
+            v110_peg_valid = true;
+        }
+
+        if (is_abort_ascent) {
+            sep_min_prop_target = 3'500.0;
+            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
+                (eo_vel_reached && est.pos_enu_m[2] >= 48'000.0) ||
+                est.pos_enu_m[2] >= vehicle.ascent_separation_altitude_m + 18'000.0) {
+                cutoff_pending = true;
+            }
+        } else if (fdir_eo_ascent) {
+            sep_min_prop_target =
+                (vehicle.rcs_proportional_mode && asds_mode_active_)
+                    ? std::min(8'500.0, base_sep_min_prop)
+                    : 9'500.0;
+            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
+                (prop_est_kg <= base_sep_min_prop + shutdown_res && eo_vel_reached) ||
+                est.pos_enu_m[2] >=
+                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
+                cutoff_pending = true;
+            }
+        } else {
+            if (gnc_v2.use_v70_ground_vortex_ff && (!vehicle.rcs_proportional_mode) &&
+                base_sep_min_prop > 10'000.0) {
+                const double east_frac = std::sin(deg2rad(gnc_v2.launch_azimuth_deg));
+                if (east_frac > 0.50 && (!gnc_v2.use_asds_landing)) {
+                    sep_min_prop_target =
+                        base_sep_min_prop + 200.0 * clamp_val((east_frac - 0.50) / 0.50, 0.0, 1.0);
+                }
+            }
+            // v11.0 Pillar 1: Spec-legal upward RTLS boostback fuel protection (only raises
+            // MECO prop above base_sep_min_prop when boostback demand > 6,750 kg & S2 has excess ECI).
+            if (v110_peg_valid && (!asds_mode_active_) && est.pos_enu_m[2] > 32'000.0 &&
+                v110_t_go_peg < 12.0 && v110_bb_req_kg > 6'750.0 && v110_vh_eci_meco > 1'300.0) {
+                const double extra_bb =
+                    clamp_val(v110_bb_req_kg - 6'750.0, 0.0, 1'100.0) *
+                    smoothstep((v110_vh_eci_meco - 1'300.0) / 140.0);
+                sep_min_prop_target = std::max(sep_min_prop_target, base_sep_min_prop + extra_bb);
+            }
+            if (prop_est_kg <= sep_min_prop_target + shutdown_res ||
+                est.pos_enu_m[2] >=
+                    vehicle.ascent_separation_altitude_m + 0.75 * vehicle.ascent_separation_tolerance_m) {
+                cutoff_pending = true;
+            }
+        }
 
         const Vec3 w1k = forecast_wind->at(1'000.0, 0.0);
         const Vec3 w4k = forecast_wind->at(4'000.0, 0.0);
@@ -5359,8 +5441,12 @@ private:
                     if (is_polar_gt && gnc_v2.use_v70_ground_vortex_ff) {
                         // Scale polar pitchover continuously by Earth-rotation retrograde penalty:
                         // az=180 deg (0 m/s penalty) -> 54 deg; az=212 deg (-190 m/s) -> 72 deg.
+                        // Under v11.0 Pillar 1, cap open-loop retrograde pitch at 58 deg and let
+                        // closed-loop vacuum PEG balance exact MECO altitude, S2 ECI & boostback.
                         const double retro_frac = clamp_val(-std::sin(az_rad), 0.0, 0.70);
-                        target_gt_deg = 54.0 + 34.0 * retro_frac;
+                        target_gt_deg = gnc_v2.use_v110_general_gnc
+                                            ? std::min(58.0, 54.0 + 18.0 * retro_frac)
+                                            : (54.0 + 34.0 * retro_frac);
                         // Closed-loop altitude-lag & over-flat guard (prevents low-TWR th=0.95
                         // or strong aloft-tailwind flights from flattening past RTLS boostback).
                         const double h_ref_p = 50'000.0 * frac * frac;
@@ -5711,6 +5797,37 @@ private:
             }
         }
 
+        double v110_peg_ang_open_deg = 0.0;
+        if (v110_peg_valid && t_asc >= t_kick_end && q_pa < 15'000.0 &&
+            est.pos_enu_m[2] > 16'000.0 && v110_t_go_peg > 2.5) {
+            // v11.0 Pillar 1: Post-Max-Q Closed-Loop Energy-Balance PEG Steering
+            // Strictly post-Max-Q (q < 15 kPa, zero high-Q AoA interaction), azimuth-invariant.
+            const double w_peg = smoothstep((15'000.0 - q_pa) / 7'500.0) *
+                                 smoothstep((est.pos_enu_m[2] - 16'000.0) / 6'000.0) *
+                                 smoothstep((v110_t_go_peg - 2.5) / 3.5);
+            double d_peg_deg = 0.0;
+            if (!asds_mode_active_) {
+                // 1) Too-flat / boostback-starvation loft protection (solves r05-c018, r07-c028)
+                const double bb_exc = std::max(0.0, v110_bb_req_kg - 6'150.0);
+                const double h_def = std::max(0.0, 56'000.0 - v110_h_meco_pred);
+                const double loft_deg = std::min(24.0, bb_exc / 75.0 + h_def / 650.0);
+                // 2) Too-steep / Stage-2 ECI energy recovery (solves r23-c017, r33-c039, r17-c099)
+                const double bb_headroom = smoothstep((5'700.0 - v110_bb_req_kg) / 900.0);
+                const double h_headroom = smoothstep((v110_h_meco_pred - 54'000.0) / 4'500.0);
+                const double s2_def = std::max(0.0, 1'380.0 - v110_vh_eci_meco);
+                const double h_exc = std::max(0.0, v110_h_meco_pred - 62'000.0);
+                const double flat_deg =
+                    bb_headroom * h_headroom * std::min(22.0, s2_def / 13.0 + h_exc / 650.0);
+                d_peg_deg = flat_deg - loft_deg;
+            } else {
+                const double h_def_a = std::max(0.0, 53'500.0 - v110_h_meco_pred);
+                const double h_exc_a = std::max(0.0, v110_h_meco_pred - 64'500.0);
+                d_peg_deg = std::min(14.0, h_exc_a / 750.0) - std::min(16.0, h_def_a / 650.0);
+            }
+            pitch_x += deg2rad(d_peg_deg) * w_peg;
+            v110_peg_ang_open_deg = std::abs(d_peg_deg) * w_peg;
+        }
+
         double v90_fts_loq_slew_w = 0.0;
         double v90_lo_align_w = 0.0;
         if (q_pa > 100.0) {
@@ -5802,6 +5919,9 @@ private:
                 const double steep_ang_deg =
                     2.85 + 16.0 * smoothstep((19'000.0 - q_pa) / 7'000.0);
                 ang_budget = std::max(ang_budget, steep_ang_deg * v101_asds_steep_w);
+            }
+            if (gnc_v2.use_v110_general_gnc && v110_peg_ang_open_deg > 1e-3 && q_pa < 15'000.0) {
+                ang_budget = std::max(ang_budget, v110_peg_ang_open_deg + 3.0);
             }
             const bool is_polar_fts =
                 vehicle.use_v50_full_thermo_tvc &&
