@@ -81,7 +81,7 @@ struct V12VbOut {
     const Vec2 a_wind_xy{clamp_val(in.a_dist_obs[0], -2.2, 2.2), clamp_val(in.a_dist_obs[1], -2.2, 2.2)};
     const double a_wnd_mag = std::hypot(a_wind_xy[0], a_wind_xy[1]);
     const Vec2 a_pred_xy{a_t_sm * in.tilt_x + a_wind_xy[0], a_t_sm * in.tilt_y + a_wind_xy[1]};
-    const double wt_lim = deg2rad(2.35 + 1.85 * smoothstep((h - 2.5) / 3.5));
+    const double wt_lim = deg2rad(1.98 + 2.02 * smoothstep((h - 2.0) / 3.2));
     const Vec2 raw_wt{
         clamp_val(-a_wind_xy[0] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
         clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
@@ -202,16 +202,16 @@ struct V12VbOut {
         };
         vb_dir_xy[0] += d_tilt_raw[0] * w_na + th_da[0];
         vb_dir_xy[1] += d_tilt_raw[1] * w_na + th_da[1];
-        // Deck-relative tilt cap (< 2.5 deg near deck!)
+        // Deck-relative tilt cap (< 2.1 deg near deck -> generous margin under 3.0 deg Spec v2.1!)
         const Vec2 rel_d{vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]};
-        const double rc_base = std::max(1.25 + 0.90 * smoothstep((v_xy - 0.16) / 0.22), 1.12 + 1.40 * smoothstep((a_wnd_mag - 0.44) / 0.20));
+        const double rc_base = std::max(1.10 + 0.72 * smoothstep((v_xy - 0.16) / 0.22), 1.02 + 1.10 * smoothstep((a_wnd_mag - 0.44) / 0.20));
         const double rel_cap = deg2rad(rc_base + (4.60 - rc_base) * smoothstep((h - 2.0) / 1.6) +
                                        5.0 * smoothstep((v_xy - 1.6) / 1.1) * smoothstep((h - 1.8) / 1.4));
         const double rn = std::hypot(rel_d[0], rel_d[1]);
         if (rn > rel_cap && rn > 1e-12) vb_dir_xy = {d_tilt_raw[0] + rel_d[0] * rel_cap / rn, d_tilt_raw[1] + rel_d[1] * rel_cap / rn};
     }
     const double vb_cap_deg =
-        (st.asds_active ? (2.30 + 0.55 * smoothstep((a_wnd_mag - 0.44) / 0.20)) : (1.55 + 0.85 * smoothstep((a_wnd_mag - 0.45) / 0.30))) +
+        (st.asds_active ? (1.92 + 0.36 * smoothstep((a_wnd_mag - 0.44) / 0.20)) : (1.38 + 0.65 * smoothstep((a_wnd_mag - 0.45) / 0.30))) +
         1.90 * smoothstep((h - 1.40) / 1.80) + 1.40 * smoothstep((v_xy - 0.25) / 0.25) +
         1.60 * smoothstep((r_xy - 1.85) / 0.70) + 4.50 * smoothstep((v_xy - 1.40) / 0.90) * smoothstep((h - 1.80) / 1.50);
     const double vbc_r = deg2rad(vb_cap_deg);
@@ -308,7 +308,7 @@ struct V12VbOut {
         out.fb_rate_limit_deg_s =
             0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
             0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-            2.60 * smoothstep((rel_tl_deg - 2.30) / 0.65) * smoothstep((h - 0.55) / 0.65) +
+            2.20 * smoothstep((rel_tl_deg - 2.15) / 0.55) * smoothstep((h - 0.25) / 0.55) +
             1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55);
         if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
         out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80));

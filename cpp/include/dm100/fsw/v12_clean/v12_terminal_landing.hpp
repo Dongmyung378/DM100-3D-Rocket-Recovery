@@ -321,7 +321,8 @@ struct V12MpcRef {
         const V12VbOut vb = compute_vertical_brake_v12(ctx, est, {mass, cg, g_loc, h_vref, v_td_tgt, t_min_1, t_max_1, tilt_x, tilt_y, rate_tx, rate_ty, el_lb, p_rel_xy, v_rel_xy, vz_rel, a_dist_obs, n_d, om_d_w, om_w, r_wb});
         f_req_w = vb.f_req_w; dir_des = vb.dir_des; has_thrust_tilt = true; thrust_tilt_b = vb.thrust_tilt_b; target_om_b = vb.target_om_b;
         aopt.rate_limit_deg_s = vb.rate_limit_deg_s; aopt.fb_rate_limit_deg_s = vb.fb_rate_limit_deg_s;
-        aopt.accel_limit_deg_s2 = vb.accel_limit_deg_s2; aopt.accel_guard_deg_s2 = vb.accel_guard_deg_s2;
+        aopt.accel_limit_deg_s2 = any_fj_lb ? std::min(vb.accel_limit_deg_s2, 3.2) : vb.accel_limit_deg_s2;
+        aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(vb.accel_guard_deg_s2, 4.2) : vb.accel_guard_deg_s2;
         aopt.term_kp_w = vb.term_kp_w; aopt.kp_xy_scale = vb.kp_xy_scale; aopt.kd_xy_scale = vb.kd_xy_scale; aopt.force_passive_fins = true;
     } else {
         Vec3 u_nom{0.0, 0.0, g_loc};
@@ -358,7 +359,8 @@ struct V12MpcRef {
             if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
                 const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
                 const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
-                const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
+                const double w_hi_ti = (!st.asds_active) ? (smoothstep((tilt_now_deg - 6.8) / 3.8) * (1.0 - smoothstep((r_xy_now - 4.35) / 0.85))) : 0.0;
+                const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80) + 1.05 * w_hi_ti * smoothstep((a_in - 0.35) / 0.35);
                 const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
                 const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
                 const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
@@ -366,6 +368,30 @@ struct V12MpcRef {
                 if (dv > 0.0 && w_o > 1e-4) {
                     const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
                     if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
+                }
+            }
+            if ((!st.asds_active) && h_vref > 55.0 && r_xy_now > 25.0) {
+                const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
+                const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
+                if (v_in > 4.5) {
+                    const double w_vm = smoothstep((v_in - 4.5) / 2.5) * smoothstep((h_vref - 55.0) / 25.0) * smoothstep((r_xy_now - 25.0) / 15.0);
+                    if (h_vref > 80.0 && r_xy_now > 30.0) {
+                        const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, ceil_m = 1.95 * (1.0 - smoothstep((v_in - 6.0) / 4.5));
+                        if (ac > ceil_m) { const double da = w_vm * (ceil_m - ac); a_xy_mpc[0] += da * ux; a_xy_mpc[1] += da * uy; }
+                    }
+                    if (a_in > 0.15) {
+                        const double tau_rm = 1.55 + 0.08 * std::max(0.0, tilt_now_deg - 8.0);
+                        const double r_rm = std::max(0.0, r_xy_now - tau_rm * v_in - 0.45 * tau_rm * tau_rm * a_in);
+                        const double dv_m = (v_in + tau_rm * a_in) - std::sqrt(2.0 * 1.25 * r_rm);
+                        if (dv_m > 0.0) {
+                            const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap_m = clamp_val(-1.10 * dv_m, -3.8, 0.0);
+                            if (ac > cap_m) {
+                                const double wm = w_vm * smoothstep((a_in - 0.15) / 0.50);
+                                a_xy_mpc[0] += wm * (cap_m - ac) * ux; a_xy_mpc[1] += wm * (cap_m - ac) * uy;
+                                w_ov_g = std::max(w_ov_g, wm * smoothstep(dv_m / 1.0));
+                            }
+                        }
+                    }
                 }
             }
             if (h_vref < 46.0 && h_vref > 10.0) {
@@ -453,14 +479,15 @@ struct V12MpcRef {
 
         double acc_l = 0.85 + 1.95 * smoothstep((el_lb - 0.42) / 0.55) * smoothstep((est.engine_throttle - lit_thr) / 0.030) + std::max(1.80 * w_unwind, 2.00 * w_ov_g);
         if (st.asds_active) acc_l = std::min(acc_l, 2.35 + 2.40 * w_unwind + 0.40 * w_ov_g);
+        if (any_fj_lb) acc_l = std::min(acc_l, 3.20);
         aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
-        aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = acc_l + 0.8;
+        aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
         // Exact high-q 3-engine fin handoff (fins stay active while 3-eng throttle < 0.215!) + 1-eng high-alt trim
         const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
         const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
         aopt.allow_fins = (fin_ho || fin_1e || any_fj_lb) && (est.fin_extension >= 0.05);
         aopt.force_passive_fins = st.lb_single_engine && (h_vref < 35.0);
-        const double rcs_db_raw = ((!st.asds_active) && (ba.q_pa > 3'500.0) && (fin_ho || el_lb < 0.65) && (!any_fj_lb) && (el_lb < 0.85)) ? 25'000.0 : (fin_ho ? 5'000.0 : 0.0);
+        const double rcs_db_raw = ((!st.asds_active) && (ba.q_pa > 3'500.0) && (fin_ho || el_lb < 0.65) && (el_lb < 0.85)) ? 25'000.0 : (fin_ho ? 5'000.0 : 0.0);
         st.land_rcs_db_filt = (rcs_db_raw > st.land_rcs_db_filt) ? rcs_db_raw : (st.land_rcs_db_filt + (1.0 - std::exp(-ctx.settings.control_dt_s / 0.14)) * (rcs_db_raw - st.land_rcs_db_filt));
         if (st.land_rcs_db_filt < 25.0) st.land_rcs_db_filt = 0.0;
         aopt.rcs_deadband_nm = st.land_rcs_db_filt;

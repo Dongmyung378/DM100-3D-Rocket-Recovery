@@ -186,12 +186,15 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double a_fast = 1.0 - std::exp(-dt / (0.70 * tau_nom)), a_slow = 1.0 - std::exp(-dt / (1.38 * tau_nom));
     const double max_df_f = fin_rate * 1.12 * dt, max_df_s = fin_rate * 0.88 * dt;
     const bool eo_quiet = (!fd.has_eo_time) || ((pkt.time_s - fd.eo_detected_time_s) > 0.80);
-    const bool allow_fj = ((ctx.st.phase == abi::PhaseId::AeroGlide) || (ctx.st.phase == abi::PhaseId::LandingBurn && est.pos_enu_m[2] > 180.0)) &&
-                          ((pkt.time_s - fd.fin_deploy_ready_s) > 0.40) && (q_pa >= 800.0) && eo_quiet;
+    const bool lb_fj_win = (ctx.st.phase == abi::PhaseId::LandingBurn) && (est.pos_enu_m[2] > 250.0) &&
+                           (ctx.st.lb_start_s >= 0.0) && ((pkt.time_s - ctx.st.lb_start_s) < 15.0);
+    const bool allow_fj = ((ctx.st.phase == abi::PhaseId::AeroGlide) || lb_fj_win) &&
+                          ((pkt.time_s - fd.fin_deploy_ready_s) > 0.40) && (q_pa >= 1'200.0) && eo_quiet;
 
     std::array<double, 4> env_err{0.0, 0.0, 0.0, 0.0}, signed_err{0.0, 0.0, 0.0, 0.0};
     constexpr double kFinRollSgn[4] = {1.0, -1.0, -1.0, 1.0};
     const double lead_jam_s = std::min(2.50, 1.40 + 0.85 * static_cast<double>(fd.delay_steps)) * dt;
+    int n_exceed = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         const double u_c = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
         fd.fin_fast_rad[i] = clamp_val(fd.fin_fast_rad[i] + clamp_val((u_c - fd.fin_fast_rad[i]) * a_fast, -max_df_f, max_df_f), -fin_lim, fin_lim);
@@ -209,13 +212,14 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         const double hi = std::max(fd.fin_fast_rad[i], fd.fin_slow_rad[i]) + deg2rad(0.18);
         env_err[i] = (meas < lo) ? (lo - meas) : ((meas > hi) ? (meas - hi) : 0.0);
         signed_err[i] = meas - 0.5 * (fd.fin_fast_rad[i] + fd.fin_slow_rad[i]);
+        if (env_err[i] > deg2rad(0.85)) ++n_exceed;
     }
     for (std::size_t i = 0; i < 4; ++i) {
-        if (fd.fin_jammed[i] || !allow_fj) { fd.fin_mismatch_cnt[i] = 0; continue; }
+        if (fd.fin_jammed[i] || !allow_fj || n_exceed != 1) { fd.fin_mismatch_cnt[i] = 0; continue; }
         double max_other = 0.0;
-        for (std::size_t k = 0; k < 4; ++k) { if (k != i) max_other = std::max(max_other, env_err[k]); }
+        for (std::size_t k = 0; k < 4; ++k) { if (k != i && !fd.fin_jammed[k]) max_other = std::max(max_other, env_err[k]); }
         const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
-        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.80));
+        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.85));
         const bool strong_iso = isolated && (env_err[i] > deg2rad(1.25));
         if (roll_corrob || (strong_iso && (++fd.fin_mismatch_cnt[i] >= 2))) {
             fd.fin_jammed[i] = true;
@@ -459,9 +463,26 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     }
 
     Allocation3DOutputCpp aout = ctx.allocator.allocate(inp);
+    double eff_rcs_z_lim = std::min(ctx.vehicle.rcs_roll_torque_limit_nm, 12'000.0);
+    if (any_fj && (!est.upper_attached) && inp.has_fin_ref) {
+        const double tau_fin_cur_z = inp.fin_ref_torque_body_nm[2];
+        double tau_fin_cmd_z = tau_fin_cur_z;
+        if (inp.has_fin_jacobian_3x4) {
+            for (std::size_t j = 0; j < 4; ++j) tau_fin_cmd_z += inp.fin_jacobian_3x4[8 + j] * (aout.fin_deflection_rad[j] - inp.fin_ref_deflection_rad[j]);
+        }
+        const double rcs_z = aout.rcs_torque_body_nm[2], sgn_z = (rcs_z >= 0.0) ? 1.0 : -1.0;
+        const double fin_same_dir = std::max({0.0, sgn_z * tau_fin_cur_z, sgn_z * tau_fin_cmd_z});
+        if (fin_same_dir > 1.0) {
+            const double rcs_headroom = std::max(0.0, I_low[2] * deg2rad(3.55) - fin_same_dir);
+            if (std::abs(rcs_z) > rcs_headroom) aout.rcs_torque_body_nm[2] = sgn_z * rcs_headroom;
+            eff_rcs_z_lim = std::min(eff_rcs_z_lim, rcs_headroom);
+        }
+    }
     if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 &&
-        ctx.st.fdir.has_fj_time && (est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.45) {
-        aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -550.0, 550.0);
+        ctx.st.fdir.has_fj_time && (est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.65) {
+        const double r_cap_fj = (ba.q_pa > 10'000.0) ? 200.0 : 550.0;
+        aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -r_cap_fj, r_cap_fj);
+        eff_rcs_z_lim = std::min(eff_rcs_z_lim, r_cap_fj);
     }
     // High-q AeroGlide fin-actuator phase-lead compensation (eliminates lag overshoot!)
     if (opts.allow_fins && (!any_fj) && (!est.upper_attached) && ba.q_pa > 6'000.0 && est.fin_extension > 0.5 && est.engine_throttle < 0.12) {
@@ -477,6 +498,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     in.valid = true; in.upper_attached = est.upper_attached; in.on_pad = est.on_pad; in.touchdown_detected = est.touchdown_detected;
     in.has_thrust_tilt = opts.has_thrust_tilt; in.fins_active = active_fin_model && opts.allow_fins; in.main_prop_kg = est.main_propellant_kg;
     in.lever_arm_m = lever; in.sizing_thrust_n = t_sizing; in.q_pa = ba.q_pa; in.gimbal_soft_limit_rad = opts.gimbal_soft_limit_rad;
+    in.eff_rcs_z_lim = eff_rcs_z_lim; in.any_fj = any_fj;
     in.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s; in.last_om_50hz = est.omega_body_rad_s; in.target_om_body = opts.target_omega_body_rad_s;
     in.i_diag = I_low; in.kd_vec = kd_vec; in.a_lims = a_lims; in.base_alpha_des_xy = {alpha_des[0], alpha_des[1]};
     in.base_gimbal_rad = aout.gimbal_rad; in.base_rcs_nm = aout.rcs_torque_body_nm; in.base_fin_rad = aout.fin_deflection_rad;
@@ -548,20 +570,21 @@ inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& ome
         for (std::size_t j = 0; j < 4; ++j) { if (!in.fin_jammed[j]) j_sq += in.fin_roll_jac_nm_per_rad[j] * in.fin_roll_jac_nm_per_rad[j]; }
         if (in.fins_active && j_sq > 1.0e6) {
             const double fin_lim = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
+            const double df_cap = (in.any_fj && in.q_pa > 10'000.0) ? deg2rad(0.85) : deg2rad(2.5);
             double applied = 0.0;
             for (std::size_t j = 0; j < 4; ++j) {
                 if (!in.fin_jammed[j]) {
-                    const double df_j = clamp_val(rem_roll * in.fin_roll_jac_nm_per_rad[j] / j_sq, -deg2rad(2.5), deg2rad(2.5));
+                    const double df_j = clamp_val(rem_roll * in.fin_roll_jac_nm_per_rad[j] / j_sq, -df_cap, df_cap);
                     cmd_io.fin_deflection_rad[j] = clamp_val(in.base_fin_rad[j] + df_j, -fin_lim, fin_lim);
                     applied += df_j * in.fin_roll_jac_nm_per_rad[j];
                 }
             }
             rem_roll -= applied;
         }
-        const double r_z = std::min(ctx.vehicle.rcs_roll_torque_limit_nm, 12'000.0);
+        const double r_z = std::min({ctx.vehicle.rcs_roll_torque_limit_nm, 12'000.0, in.eff_rcs_z_lim});
         cmd_io.rcs_torque_nm[2] = (std::abs(in.base_rcs_nm[2]) > 1.0 || std::abs(rem_roll) > 250.0)
                                       ? clamp_val(in.base_rcs_nm[2] + rem_roll, -r_z, r_z)
-                                      : in.base_rcs_nm[2];
+                                      : clamp_val(in.base_rcs_nm[2], -r_z, r_z);
     }
 }
 

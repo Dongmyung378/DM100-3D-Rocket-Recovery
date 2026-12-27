@@ -30,6 +30,8 @@ namespace dm100::fsw::v12 {
 struct V12InnerState {
     bool valid{false}, upper_attached{true}, on_pad{true}, touchdown_detected{false}, has_thrust_tilt{false}, fins_active{false};
     double main_prop_kg{0.0}, lever_arm_m{10.0}, sizing_thrust_n{0.0}, q_pa{0.0}, gimbal_soft_limit_rad{0.0};
+    double eff_rcs_z_lim{12'000.0};
+    bool any_fj{false};
     Vec3 gyro_bias_body_rad_s{0.0, 0.0, 0.0}, last_om_50hz{0.0, 0.0, 0.0}, target_om_body{0.0, 0.0, 0.0};
     Vec3 i_diag{1.0e6, 1.0e6, 2.0e4}, kd_vec{2.5, 2.5, 3.0}, a_lims{deg2rad(6.0), deg2rad(6.0), deg2rad(12.0)};
     Vec2 base_gimbal_rad{0.0, 0.0};
@@ -75,13 +77,12 @@ struct V12State {
     double asc_meco_reserve_kg{10'600.0}, asc_cutoff_time_s{-1.0}, asc_max_q_seen_pa{0.0};
 
     // Flip, Boostback, Coast, EntryBurn, AeroGlide
-    bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, glide_has_prev_iip{false};
+    bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, eb_tailoff{false}, glide_has_prev_iip{false};
     bool glide_has_iip_filt{false}, glide_prev_blackout{false};
-    int bb_gn_stage{0};
-    double flip_start_s{-1.0}, bb_start_s{-1.0}, bb_ullage_end_s{-1.0}, bb_burn_rem_s{0.0};
-    double bb_last_replan_s{-1e9}, bb_gn_t0{0.0}, eb_start_s{-1.0}, eb_ullage_end_s{-1.0};
+    double flip_start_s{-1.0}, bb_start_s{-1.0}, bb_ullage_end_s{-1.0}, bb_end_s{0.0};
+    double bb_last_replan_s{-1e9}, eb_start_s{-1.0}, eb_ullage_end_s{-1.0}, eb_tailoff_s{-1.0};
     double glide_start_s{-1.0}, glide_last_iip_s{-1e9}, drag_scale_est{1.0};
-    Vec2 bb_dir_xy{-1.0, 0.0}, bb_gn_dir0{-1.0, 0.0}, bb_gn_p0{0.0, 0.0}, bb_gn_pt{0.0, 0.0};
+    Vec2 bb_dir_xy{-1.0, 0.0}, bb_dir_tgt_xy{-1.0, 0.0};
     Vec2 eb_steer_deg{0.0, 0.0}, eb_iip_vel_xy{0.0, 0.0}, glide_iip_xy{0.0, 0.0}, glide_iip_vel_xy{0.0, 0.0};
     Vec2 glide_iip_filt_xy{0.0, 0.0}, glide_alpha_deg{0.0, 0.0};
 

@@ -47,72 +47,99 @@ namespace dm100::fsw::v12 {
     );
 }
 
-inline void step_boostback_planner_v12(const V12Context& ctx, const abi::EstimatedState3DCpp& est, int bb_eng, bool force_init = false) noexcept {
+template <typename Fn>
+[[nodiscard]] inline double brentq_v12(Fn&& fn, double a, double b, double fa, double fb, double tol = 0.02, int max_it = 18) noexcept {
+    if (std::abs(fa) <= 1e-9) return a;
+    if (std::abs(fb) <= 1e-9) return b;
+    double c = a, fc = fa, d = b - a, e = d;
+    for (int it = 0; it < max_it; ++it) {
+        if (fb * fc > 0.0) { c = a; fc = fa; d = e = b - a; }
+        if (std::abs(fc) < std::abs(fb)) { a = b; b = c; c = a; fa = fb; fb = fc; fc = fa; }
+        const double m = 0.5 * (c - b);
+        if (std::abs(m) <= tol || std::abs(fb) <= 1e-9) return b;
+        if (std::abs(e) >= tol && std::abs(fa) > std::abs(fb)) {
+            const double s = fb / fa;
+            double p = 0.0, q = 0.0;
+            if (a == c) { p = 2.0 * m * s; q = 1.0 - s; }
+            else { const double q0 = fa / fc, r = fb / fc; p = s * (2.0 * m * q0 * (q0 - r) - (b - a) * (r - 1.0)); q = (q0 - 1.0) * (r - 1.0) * (s - 1.0); }
+            if (p > 0.0) q = -q; else p = -p;
+            if (2.0 * p < std::min(3.0 * m * q - std::abs(tol * q), std::abs(e * q))) { e = d; d = p / q; }
+            else { d = e = m; }
+        } else { d = e = m; }
+        a = b; fa = fb;
+        b += (std::abs(d) > tol) ? d : ((m > 0.0) ? tol : -tol);
+        fb = fn(b);
+    }
+    return b;
+}
+
+inline void step_boostback_planner_v12(const V12Context& ctx, const abi::EstimatedState3DCpp& est, int bb_eng, bool force_plan = false) noexcept {
     auto& st = ctx.st;
+    if ((!force_plan) && est.time_s < st.bb_last_replan_s + ctx.settings.boostback_replan_period_s - 1e-6) return;
+    st.bb_plan_init = true;
     const double az_bb = deg2rad(ctx.gnc_v2.launch_azimuth_deg);
     const bool bb_fault = (count_failed_engines(st.fdir) > 0) || (count_jammed_fins(st.fdir) > 0);
-    const double asds_bias = bb_fault ? 165.0 : 220.0, rtls_bias = bb_fault ? 0.0 : 480.0;
+    const double asds_bias = 165.0, rtls_bias = bb_fault ? -150.0 : 520.0;
     const Vec2 tgt = st.asds_active
                          ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + asds_bias * std::sin(az_bb), ctx.gnc_v2.asds_anchor_xy_m[1] + asds_bias * std::cos(az_bb)}
                          : Vec2{rtls_bias * std::sin(az_bb), rtls_bias * std::cos(az_bb)};
-    constexpr double kLoftCos = 0.984807753012208, da_fd = 0.05;
-    const double dt_rk = (st.phase == abi::PhaseId::Flip) ? 0.85 : 0.70, max_t = st.asds_active ? 32.0 : 76.0;
-
-    if ((!st.bb_plan_init) || force_init) {
-        st.bb_plan_init = true; st.bb_gn_stage = 0;
-        const Vec3 iip0 = predict_iip_v12(ctx, est, bb_eng, 0.0, {0.0, 0.0}, true, 1'200.0, 0.80);
-        const Vec2 miss0{tgt[0] - iip0[0], tgt[1] - iip0[1]};
-        const double mdist0 = std::hypot(miss0[0], miss0[1]);
-        if (mdist0 <= (st.asds_active ? 380.0 : 350.0) || est.main_propellant_kg < (st.asds_active ? 5'800.0 : 2'550.0)) {
-            st.bb_needed = false; st.bb_burn_rem_s = 0.0; st.bb_last_replan_s = est.time_s;
-            return;
-        }
-        st.bb_needed = true;
-        st.bb_dir_xy = {miss0[0] / mdist0, miss0[1] / mdist0};
-        st.bb_burn_rem_s = clamp_val(mdist0 / (st.asds_active ? 2'600.0 : 2'900.0), 1.5, max_t);
+    const double miss_tol = st.asds_active ? ((st.phase == abi::PhaseId::Boostback) ? 250.0 : 1'200.0) : ctx.settings.boostback_miss_tolerance_m;
+    const double dt_rk = 0.40, hz = ctx.settings.glide_handoff_altitude_m;
+    const Vec3 iip0 = predict_iip_v12(ctx, est, bb_eng, 0.0, st.bb_dir_xy, true, hz, dt_rk);
+    const Vec2 m0{iip0[0] - tgt[0], iip0[1] - tgt[1]};
+    const double md0 = std::hypot(m0[0], m0[1]);
+    if (md0 <= miss_tol || est.main_propellant_kg < (st.asds_active ? 5'800.0 : 2'450.0)) {
+        st.bb_needed = (st.phase == abi::PhaseId::Boostback);
+        st.bb_end_s = est.time_s;
         st.bb_last_replan_s = est.time_s;
         return;
     }
 
-    const double dt_fd = (st.bb_gn_t0 > 1.5) ? 0.80 : 0.40;
-    if (st.bb_gn_stage == 0) {
-        if (est.time_s < st.bb_last_replan_s + ((st.phase == abi::PhaseId::Flip) ? 0.60 : 0.65) - 1e-6) return;
-        st.bb_gn_t0 = clamp_val(st.bb_burn_rem_s, 0.0, max_t); st.bb_gn_dir0 = st.bb_dir_xy;
-        if (st.bb_gn_t0 < 2.2 && st.phase == abi::PhaseId::Boostback) {
-            const Vec3 iip0 = predict_iip_v12(ctx, est, bb_eng, 0.0, {0.0, 0.0}, true, 1'200.0, dt_rk);
-            const Vec2 e0{tgt[0] - iip0[0], tgt[1] - iip0[1]};
-            if (std::hypot(e0[0], e0[1]) <= (st.asds_active ? 240.0 : 220.0) || (e0[0] * st.bb_dir_xy[0] + e0[1] * st.bb_dir_xy[1]) <= 0.0) {
-                st.bb_burn_rem_s = 0.0; st.bb_last_replan_s = est.time_s; return;
-            }
+    Vec2 b_dir{-m0[0] / md0, -m0[1] / md0};
+    auto eval_proj = [&](double dur) noexcept -> double {
+        const Vec3 p = predict_iip_v12(ctx, est, bb_eng, dur, b_dir, true, hz, dt_rk);
+        return (p[0] - tgt[0]) * (-b_dir[0]) + (p[1] - tgt[1]) * (-b_dir[1]);
+    };
+    static constexpr std::array<double, 8> kLims{1.5, 4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 72.0};
+    auto solve_dur = [&]() noexcept -> double {
+        double pt = 0.0, pv = eval_proj(0.0), bt = 0.0, ba = std::abs(pv);
+        for (double lim : kLims) {
+            const double val = eval_proj(lim);
+            if (std::abs(val) < ba) { ba = std::abs(val); bt = lim; }
+            if (pv * val <= 0.0) return brentq_v12(eval_proj, pt, lim, pv, val, 0.02, 18);
+            pt = lim; pv = val;
         }
-        const Vec3 p0 = predict_iip_v12(ctx, est, bb_eng, st.bb_gn_t0, {st.bb_gn_dir0[0] * kLoftCos, st.bb_gn_dir0[1] * kLoftCos}, true, 1'200.0, dt_rk);
-        st.bb_gn_p0 = {p0[0], p0[1]}; st.bb_gn_stage = 1; return;
+        return st.asds_active ? std::min(bt, 12.0) : bt;
+    };
+    double dur = solve_dur();
+    const int n_ref = (st.asds_active && st.phase != abi::PhaseId::Boostback) ? 3 : 1;
+    Vec2 eff_m = m0;
+    for (int it = 0; it < n_ref; ++it) {
+        const Vec3 pr = predict_iip_v12(ctx, est, bb_eng, dur, b_dir, true, hz, dt_rk);
+        const Vec2 rv{pr[0] - tgt[0], pr[1] - tgt[1]};
+        const double rn = std::hypot(rv[0], rv[1]);
+        if (dur <= 1.0 || rn <= (it == 0 ? 40.0 : 180.0)) break;
+        eff_m = {eff_m[0] + 0.85 * rv[0], eff_m[1] + 0.85 * rv[1]};
+        const double en = std::hypot(eff_m[0], eff_m[1]);
+        if (en <= 1e-6) break;
+        const Vec2 bn{-eff_m[0] / en, -eff_m[1] / en};
+        const double da = clamp_val(std::atan2(b_dir[0] * bn[1] - b_dir[1] * bn[0], clamp_val(b_dir[0] * bn[0] + b_dir[1] * bn[1], -1.0, 1.0)),
+                                    -(st.asds_active ? (st.phase == abi::PhaseId::Boostback ? 0.04 : 0.80) : 0.30),
+                                    (st.asds_active ? (st.phase == abi::PhaseId::Boostback ? 0.04 : 0.80) : 0.30));
+        const double c = std::cos(da), s = std::sin(da);
+        Vec2 b2{c * b_dir[0] - s * b_dir[1], s * b_dir[0] + c * b_dir[1]};
+        const double n2 = std::max(std::hypot(b2[0], b2[1]), 1e-9);
+        b_dir = {b2[0] / n2, b2[1] / n2};
+        if (rn > 150.0) dur = solve_dur();
     }
-    if (st.bb_gn_stage == 1) {
-        const Vec3 pt = predict_iip_v12(ctx, est, bb_eng, st.bb_gn_t0 + dt_fd, {st.bb_gn_dir0[0] * kLoftCos, st.bb_gn_dir0[1] * kLoftCos}, true, 1'200.0, dt_rk);
-        st.bb_gn_pt = {pt[0], pt[1]}; st.bb_gn_stage = 2; return;
-    }
-    const double ca = std::cos(da_fd), sa = std::sin(da_fd);
-    const Vec2 d_ang{(st.bb_gn_dir0[0] * ca - st.bb_gn_dir0[1] * sa) * kLoftCos, (st.bb_gn_dir0[0] * sa + st.bb_gn_dir0[1] * ca) * kLoftCos};
-    const Vec3 pa = predict_iip_v12(ctx, est, bb_eng, std::max(st.bb_gn_t0, 1.0), d_ang, true, 1'200.0, dt_rk);
-    const double ex = tgt[0] - st.bb_gn_p0[0], ey = tgt[1] - st.bb_gn_p0[1];
-    const double j11 = (st.bb_gn_pt[0] - st.bb_gn_p0[0]) / dt_fd, j21 = (st.bb_gn_pt[1] - st.bb_gn_p0[1]) / dt_fd;
-    const double j12 = (pa[0] - st.bb_gn_p0[0]) / da_fd, j22 = (pa[1] - st.bb_gn_p0[1]) / da_fd;
-    const double det = j11 * j22 - j12 * j21;
-    double step_t = 0.0, step_a = 0.0;
-    if (std::abs(det) > 1e-3 * (std::hypot(j11, j21) * std::hypot(j12, j22) + 1.0)) {
-        step_t = (j22 * ex - j12 * ey) / det; step_a = (-j21 * ex + j11 * ey) / det;
-    } else {
-        step_t = (j11 * ex + j21 * ey) / (j11 * j11 + j21 * j21 + 1.0);
-    }
-    const double damp = (st.phase == abi::PhaseId::Flip) ? 0.90 : 0.80;
-    const double da_cmd = clamp_val(damp * step_a, -0.22, 0.22), cn = std::cos(da_cmd), sn = std::sin(da_cmd);
-    Vec2 dir_new{st.bb_gn_dir0[0] * cn - st.bb_gn_dir0[1] * sn, st.bb_gn_dir0[0] * sn + st.bb_gn_dir0[1] * cn};
-    const double dn = std::hypot(dir_new[0], dir_new[1]);
-    if (dn > 1e-9) dir_new = {dir_new[0] / dn, dir_new[1] / dn};
-    st.bb_dir_xy = dir_new;
-    st.bb_burn_rem_s = clamp_val(st.bb_burn_rem_s + clamp_val(damp * step_t, -9.0, 9.0), 0.0, max_t);
-    st.bb_gn_stage = 0; st.bb_last_replan_s = est.time_s;
+    const double max_d = st.asds_active ? 32.0 : 78.0;
+    if (st.phase == abi::PhaseId::Boostback && st.bb_start_s >= 0.0) dur = std::min(dur, std::max(0.0, max_d - (est.time_s - st.bb_start_s)));
+    else dur = std::min(dur, max_d);
+    st.bb_needed = (dur > 0.15);
+    st.bb_dir_tgt_xy = b_dir;
+    if (st.phase != abi::PhaseId::Boostback) st.bb_dir_xy = b_dir;
+    st.bb_end_s = est.time_s + dur;
+    st.bb_last_replan_s = est.time_s;
 }
 
 [[nodiscard]] inline abi::ActuatorCommand3DCpp step_flip_v12(const V12Context& ctx, const abi::EstimatedState3DCpp& est) noexcept {
@@ -120,28 +147,35 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     st.phase = abi::PhaseId::Flip;
     const bool allow_bb = (st.fdir.mission_mode != abi::MissionModeId::DownrangeSplashdownAbort);
     const int bb_eng = select_healthy_engine_mask(3, st.fdir.engine_failed).first;
-    if (st.flip_start_s < 0.0) { st.flip_start_s = est.time_s; if (allow_bb) step_boostback_planner_v12(ctx, est, bb_eng, true); }
-    else if (allow_bb && st.bb_needed) { step_boostback_planner_v12(ctx, est, bb_eng, false); }
-
-    const bool do_bb = allow_bb && st.bb_needed && (st.bb_burn_rem_s > 0.35);
+    if (st.flip_start_s < 0.0) {
+        st.flip_start_s = est.time_s;
+        if (allow_bb) step_boostback_planner_v12(ctx, est, bb_eng, true);
+        if (st.asds_active && (!st.bb_needed)) st.phase = abi::PhaseId::Coast;
+    }
+    const bool do_bb = allow_bb && st.bb_needed;
     const double vm = norm3(est.vel_enu_m_s);
-    const Vec3 dir_tgt = do_bb ? Vec3{st.bb_dir_xy[0] * 0.98480775, st.bb_dir_xy[1] * 0.98480775, 0.17364818}
+    const Vec3 dir_tgt = do_bb ? Vec3{st.bb_dir_xy[0], st.bb_dir_xy[1], 0.0}
                                : ((vm > 10.0) ? (est.vel_enu_m_s * (-1.0 / vm)) : Vec3{0.0, 0.0, 1.0});
     const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
     const double align_deg = rad2deg(std::acos(clamp_val(v3_dot({r_wb[2], r_wb[5], r_wb[8]}, dir_tgt), -1.0, 1.0)));
     const double flip_el = est.time_s - st.flip_start_s;
     if (do_bb) {
-        if ((flip_el >= 4.0 && align_deg <= 12.0 && rad2deg(norm3(est.omega_body_rad_s)) <= 6.0) || flip_el >= 22.0) {
-            st.phase = abi::PhaseId::Boostback; st.bb_start_s = est.time_s;
-            st.bb_ullage_end_s = est.time_s + (ctx.gnc_v2.use_ullage_sequencer ? 0.70 : 0.0); st.bb_gn_stage = 0;
+        if ((flip_el >= 4.0 && align_deg <= 2.5 && rad2deg(norm3(est.omega_body_rad_s)) <= 1.5) || flip_el >= 22.0) {
+            step_boostback_planner_v12(ctx, est, bb_eng, true);
+            if (st.bb_end_s <= est.time_s + (st.asds_active ? 0.15 : 0.10)) {
+                st.phase = abi::PhaseId::Coast;
+            } else {
+                st.phase = abi::PhaseId::Boostback; st.bb_start_s = est.time_s;
+                st.bb_ullage_end_s = est.time_s + (ctx.gnc_v2.use_ullage_sequencer ? 0.85 : 0.0);
+            }
         }
     } else if ((flip_el >= 4.0 && align_deg <= 18.0) || flip_el >= 20.0) {
         st.phase = abi::PhaseId::Coast;
     }
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 11.5; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 3.5;
-    aopt.roll_accel_limit_deg_s2 = 3.6; aopt.accel_guard_deg_s2 = 5.0; aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 66'000.0);
+    aopt.rate_limit_deg_s = 11.5; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 2.6;
+    aopt.roll_accel_limit_deg_s2 = 3.6; aopt.accel_guard_deg_s2 = 4.5; aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 66'000.0);
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
@@ -153,30 +187,43 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     auto& st = ctx.st;
     st.phase = abi::PhaseId::Boostback;
     const auto [bb_eng, bb_mask] = select_healthy_engine_mask(3, st.fdir.engine_failed);
-    const double bb_el = est.time_s - st.bb_start_s;
     const bool in_ullage = (est.time_s < st.bb_ullage_end_s);
-    if (!in_ullage) {
-        st.bb_burn_rem_s = std::max(0.0, st.bb_burn_rem_s - ctx.settings.control_dt_s);
+    if (in_ullage) {
+        st.bb_end_s += ctx.settings.control_dt_s;
+        st.bb_start_s += ctx.settings.control_dt_s;
+    } else if ((st.bb_end_s - est.time_s) > 0.15) {
         step_boostback_planner_v12(ctx, est, bb_eng, false);
     }
-    if ((!in_ullage) && ((st.bb_burn_rem_s <= 0.08 && bb_el > 1.2) || est.main_propellant_kg <= (st.asds_active ? 5'800.0 : 2'450.0) || bb_el >= (st.asds_active ? 32.0 : 78.0))) {
+    const double bb_el = std::max(0.0, est.time_s - st.bb_start_s);
+    const double t_rem_bb = st.bb_end_s - est.time_s;
+    if ((!in_ullage) && ((t_rem_bb <= 1e-6) || est.main_propellant_kg <= (st.asds_active ? 5'800.0 : 2'450.0) || bb_el >= (st.asds_active ? 32.0 : 78.0))) {
         st.phase = abi::PhaseId::Coast;
         abi::ActuatorCommand3DCpp cmd{};
         cmd.phase = abi::PhaseId::Coast; cmd.mission_mode = st.fdir.mission_mode; cmd.fdir_state = current_fdir_state_id(st.fdir);
         return cmd;
     }
 
-    const Vec3 dir_bb{st.bb_dir_xy[0] * 0.98480775, st.bb_dir_xy[1] * 0.98480775, 0.17364818};
+    // 50 Hz slew-rate filter on boostback direction (max 18 deg/s)
+    const double da_s = clamp_val(std::atan2(st.bb_dir_xy[0] * st.bb_dir_tgt_xy[1] - st.bb_dir_xy[1] * st.bb_dir_tgt_xy[0],
+                                             clamp_val(st.bb_dir_xy[0] * st.bb_dir_tgt_xy[0] + st.bb_dir_xy[1] * st.bb_dir_tgt_xy[1], -1.0, 1.0)),
+                                  -deg2rad(18.0) * ctx.settings.control_dt_s, deg2rad(18.0) * ctx.settings.control_dt_s);
+    const double cs = std::cos(da_s), ss = std::sin(da_s);
+    Vec2 bd_n{cs * st.bb_dir_xy[0] - ss * st.bb_dir_xy[1], ss * st.bb_dir_xy[0] + cs * st.bb_dir_xy[1]};
+    const double bdn = std::max(std::hypot(bd_n[0], bd_n[1]), 1e-9);
+    st.bb_dir_xy = {bd_n[0] / bdn, bd_n[1] / bdn};
+
+    const Vec3 dir_bb{st.bb_dir_xy[0], st.bb_dir_xy[1], 0.0};
     double thr = 0.0, ullage_n = in_ullage ? 3'600.0 : 0.0;
     if (!in_ullage) {
         const double p_pa = ctx.forecast_atmo->at(est.pos_enu_m[2])[1], mass = nominal_mass_kg(ctx, est);
         const double full_t = ctx.vehicle.sea_level_thrust_n + ctx.vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa);
-        const double max_frac = static_cast<double>(bb_eng) / 7.0, min_frac = ctx.vehicle.single_engine_min_throttle * max_frac;
-        const double bb_cap = ctx.traj_params.boostback_throttle_total * (static_cast<double>(bb_eng) / 3.0);
-        const double ramp = smoothstep((est.time_s - st.bb_ullage_end_s) / 2.00);
-        const double tail = (st.bb_burn_rem_s < 0.60) ? smoothstep(clamp_val(st.bb_burn_rem_s / 0.60, 0.0, 1.0)) : 1.0;
-        const double thr_g = (ctx.traj_params.boostback_max_load_g * kG0 * mass / 1.03) / std::max(full_t, 1.0);
-        thr = clamp_val(std::min(min_frac + ramp * tail * std::max(0.0, bb_cap - min_frac), thr_g), min_frac, max_frac);
+        const double min_m = std::max(ctx.vehicle.booster_dry_mass_kg() - 1'000.0, mass - 0.01 * ctx.vehicle.launch_mass_kg());
+        const auto [lo_b, hi_b] = ctx.vehicle.throttle_bounds(bb_eng);
+        const double bb_cap = (st.asds_active ? 1.0 : 0.84) * ctx.traj_params.boostback_throttle_total * (static_cast<double>(bb_eng) / 3.0);
+        const double ramp = smoothstep((bb_el - 0.15) / (st.asds_active ? 2.00 : 3.00));
+        const double tail = (t_rem_bb < 0.60) ? smoothstep(clamp_val(t_rem_bb / 0.60, 0.0, 1.0)) : 1.0;
+        const double thr_g = (ctx.traj_params.boostback_max_load_g * kG0 * min_m / 1.03) / std::max(full_t, 1.0);
+        thr = ctx.vehicle.quantize_throttle(clamp_val(std::min(lo_b + ramp * tail * std::max(0.0, bb_cap - lo_b), thr_g), lo_b, hi_b), bb_eng);
     }
 
     V12AttitudeOpts aopt{};
@@ -257,8 +304,10 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
                                                             mass, est.time_s, 0.40, *ctx.forecast_atmo, *ctx.forecast_wind, tp);
         pq = pr_eb.first; pqd = pr_eb.second;
         const bool prop_fl = (est.main_propellant_kg <= (st.fdir.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort ? 1'200.0 : 2'100.0));
-        if (eb_el > 2.5 && ((pq <= q_cut && pqd <= ctx.settings.entry_heat_cutoff_w_m2) || h <= 13'000.0 || prop_fl || eb_el >= 56.0)) {
-            st.eb_done = true; st.phase = abi::PhaseId::AeroGlide; st.glide_start_s = est.time_s;
+        const bool eb_cut = (eb_el > 2.5) && ((pq <= q_cut && pqd <= ctx.settings.entry_heat_cutoff_w_m2) || h <= 11'000.0 || prop_fl || eb_el >= 56.0);
+        if (eb_cut && !st.eb_tailoff) { st.eb_tailoff = true; st.eb_tailoff_s = est.time_s; }
+        if (st.eb_tailoff && ((est.time_s - st.eb_tailoff_s) >= 0.45 - 1e-6 || h <= 10'000.0 || prop_fl)) {
+            st.eb_done = true; st.eb_tailoff = false; st.phase = abi::PhaseId::AeroGlide; st.glide_start_s = est.time_s;
             st.glide_alpha_deg = {clamp_val(st.eb_steer_deg[0], -6.0, 6.0), clamp_val(st.eb_steer_deg[1], -6.0, 6.0)};
             abi::ActuatorCommand3DCpp cmd{};
             cmd.deploy_fins = true; cmd.phase = abi::PhaseId::AeroGlide; cmd.mission_mode = st.fdir.mission_mode; cmd.fdir_state = current_fdir_state_id(st.fdir);
@@ -277,7 +326,8 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
         const double drag_est = q * kPi * ctx.vehicle.body_radius_m * ctx.vehicle.body_radius_m * 1.45;
         const double max_t = std::max(0.0, (g_cap * kG0 * min_m - (1.15 - 0.07 * w_hiq) * drag_est) / 1.03);
         const double raw_thr = std::min(hi_eb, max_t / std::max(full_t, 1.0));
-        thr = ctx.vehicle.quantize_throttle(lo_eb + smoothstep((est.time_s - st.eb_ullage_end_s) / 0.85) * std::max(0.0, raw_thr - lo_eb), eb_eng);
+        const double tail_eb = st.eb_tailoff ? (1.0 - smoothstep((est.time_s - st.eb_tailoff_s) / 0.45)) : 1.0;
+        thr = ctx.vehicle.quantize_throttle(lo_eb + smoothstep((est.time_s - st.eb_ullage_end_s) / 0.85) * tail_eb * std::max(0.0, raw_thr - lo_eb), eb_eng);
     }
 
     const Vec3 v_retro = (spd > 10.0) ? (v_air * (-1.0 / spd)) : Vec3{0.0, 0.0, 1.0};
