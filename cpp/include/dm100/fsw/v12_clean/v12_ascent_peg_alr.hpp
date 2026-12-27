@@ -199,13 +199,12 @@ struct V12MecoPred {
 
     if (st.asc_cutoff_latched) {
         const Vec3 dir_sep = (v_air_mag > 10.0) ? (v_air * (1.0 / v_air_mag)) : Vec3{0.0, 0.0, 1.0};
-        const Vec4 q_sep = coords::pointing_dir_to_quat_wxyz(dir_sep);
         V12AttitudeOpts aopt{};
-        aopt.rate_limit_deg_s = 6.0;
-        aopt.accel_limit_deg_s2 = 3.2;
-        aopt.accel_guard_deg_s2 = 3.8;
+        aopt.rate_limit_deg_s = 5.0;
+        aopt.accel_limit_deg_s2 = 2.0;
+        aopt.accel_guard_deg_s2 = 3.0;
         aopt.roll_rate_damp_only = true;
-        const auto att = attitude_allocate_v12(ctx, est, q_sep, 0.0, aopt);
+        const auto att = attitude_allocate_v12(ctx, est, dir_sep, 0.0, aopt);
         abi::ActuatorCommand3DCpp cmd{};
         cmd.throttle_cmd = 0.0;
         cmd.active_engines = 0;
@@ -328,17 +327,16 @@ struct V12MecoPred {
     const double thr_g_cap = (4.35 * kG0 * mass / std::max(f_avail, 1.0)) * max_thr_frac;
     thr_req = clamp_val(std::min(thr_req, thr_g_cap), min_thr_frac, max_thr_frac);
 
-    const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 6.5;
-    aopt.roll_rate_limit_deg_s = 4.5;
-    aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 3.0;
-    aopt.accel_guard_deg_s2 = 3.6;
+    aopt.rate_limit_deg_s = 5.5;
+    aopt.roll_rate_limit_deg_s = 4.0;
+    aopt.accel_limit_deg_s2 = 2.1;
+    aopt.roll_accel_limit_deg_s2 = 2.5;
+    aopt.accel_guard_deg_s2 = 3.1;
     aopt.use_xy_torque_bias = (t_fly > 6.0);
     aopt.has_engine_mask_7 = true;
     aopt.engine_mask_7 = eng_mask;
-    const auto att = attitude_allocate_v12(ctx, est, q_des, thr_req, aopt);
+    const auto att = attitude_allocate_v12(ctx, est, dir_des, thr_req, aopt);
 
     abi::ActuatorCommand3DCpp cmd{};
     cmd.throttle_cmd = thr_req;

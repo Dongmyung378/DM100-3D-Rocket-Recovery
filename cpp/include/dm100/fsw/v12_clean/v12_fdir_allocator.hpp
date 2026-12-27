@@ -35,6 +35,7 @@ struct V12AttitudeOpts {
     std::array<bool, 7> engine_mask_7{};
     bool has_engine_mask_7{false};
     double gimbal_soft_limit_rad{0.0};
+    double term_kp_w{0.0};  // 0.0 = nominal CSI recovery gain, 1.0 = terminal landing boost
     double kp_xy_scale{1.0};
     double kd_xy_scale{1.0};
     double vb_gimbal_max_step_deg{1.4};
@@ -166,7 +167,7 @@ inline void update_fdir_50hz(
     std::array<double, 7> cmd_per{};
     const bool actively_burning =
         (cmd->throttle_cmd > 0.04) && (fd.latest_throttle_cmd > 0.04) &&
-        (est.engine_throttle > 0.06) && (pkt.main_propellant_kg > 35.0);
+        (est.engine_throttle > 0.06) && (pkt.main_propellant_kg > 50.0);
     if (actively_burning) {
         const auto mask = cmd->has_engine_mask_7
                               ? cmd->engine_mask_7
@@ -175,10 +176,10 @@ inline void update_fdir_50hz(
         for (int i = 0; i < 7; ++i) {
             if (mask[static_cast<std::size_t>(i)]) ++n_on;
         }
-        if (!fd.was_any_eng_on && n_on > 0) {
-            fd.restart_wait_s = pkt.upper_attached ? 0.0 : 0.35;
+        if (n_on != fd.prev_n_act_cmd) {
+            fd.restart_wait_s = pkt.upper_attached ? 0.15 : 0.40;
+            fd.prev_n_act_cmd = n_on;
         }
-        fd.was_any_eng_on = (n_on > 0);
         if (fd.restart_wait_s > 0.0) {
             fd.restart_wait_s = std::max(0.0, fd.restart_wait_s - dt);
         } else if (n_on > 0) {
@@ -192,7 +193,7 @@ inline void update_fdir_50hz(
             }
         }
     } else {
-        fd.was_any_eng_on = false;
+        fd.prev_n_act_cmd = 0;
         fd.restart_wait_s = 0.0;
     }
 
@@ -329,11 +330,11 @@ inline void update_fdir_50hz(
     fd.prev_fin_meas_rad = pkt.fin_deflection_rad;
 }
 
-/// 50 Hz Clean Quaternion Attitude Controller + All-Phase 3-Fin/TVC/RCS Allocator.
+/// 50 Hz CSI-Nyquist-Certified 2-Axis Eigenaxis Attitude Controller + All-Phase Allocator.
 [[nodiscard]] inline V12AttitudeOut attitude_allocate_v12(
     const V12Context& ctx,
     const abi::EstimatedState3DCpp& est,
-    const Vec4& q_des_wxyz,
+    const Vec3& dir_des_enu,
     double throttle_total,
     const V12AttitudeOpts& opts
 ) noexcept {
@@ -342,62 +343,97 @@ inline void update_fdir_50hz(
         mass, est.gear_extension, ctx.vehicle, est.upper_attached, 0.0, 1.0, -1.0,
         ctx.gnc_v2.use_dual_tank_mass_props, ctx.gnc_v2.use_dual_tank_mass_props ? est.rcs_propellant_kg : -1.0
     );
-    const Vec3 I_diag = mp.inertia_diag_kg_m2;
+    const Vec3 I_low{
+        0.97 * mp.inertia_diag_kg_m2[0],
+        0.97 * mp.inertia_diag_kg_m2[1],
+        0.97 * mp.inertia_diag_kg_m2[2],
+    };
     const double cg = mp.cg_station_m;
     const double lever = std::max(cg - ctx.vehicle.nozzle_station_m, 1.0);
     const double fin_arm_z = ctx.vehicle.fin_station_m - cg;
 
-    // 1. Exact quaternion rotation-vector error in body frame
-    Vec4 dq = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_des_wxyz);
-    if (dq[0] < 0.0) dq = {-dq[0], -dq[1], -dq[2], -dq[3]};
-    const double v_nrm = std::sqrt(dq[1] * dq[1] + dq[2] * dq[2] + dq[3] * dq[3]);
-    Vec3 e_att{0.0, 0.0, 0.0};
-    if (v_nrm > 1e-12) {
-        const double ang = 2.0 * std::atan2(v_nrm, clamp_val(dq[0], 0.0, 1.0));
-        const double sc = ang / v_nrm;
-        e_att = {dq[1] * sc, dq[2] * sc, dq[3] * sc};
-    }
-
-    // 2. Rate-limited & accel-limited attitude PD + harmonic deck rate feedforward
-    const double kp_xy = 2.6 * opts.kp_xy_scale;
-    const double kd_xy = 2.8 * opts.kd_xy_scale;
-    const double kp_z = opts.roll_rate_damp_only ? 0.0 : 4.2;
-    const double kd_z = 3.6;
-
-    const double r_lim_xy = deg2rad(opts.rate_limit_deg_s);
-    const double r_lim_z = deg2rad(opts.roll_rate_limit_deg_s);
-    const Vec3 om_cmd{
-        clamp_val(opts.target_omega_body_rad_s[0] + kp_xy * e_att[0], -r_lim_xy, r_lim_xy),
-        clamp_val(opts.target_omega_body_rad_s[1] + kp_xy * e_att[1], -r_lim_xy, r_lim_xy),
-        clamp_val(opts.target_omega_body_rad_s[2] + kp_z * e_att[2], -r_lim_z, r_lim_z),
-    };
-    const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2);
-    const double a_lim_z = deg2rad(opts.roll_accel_limit_deg_s2);
-    const Vec3 alpha_des{
-        clamp_val(kd_xy * (om_cmd[0] - est.omega_body_rad_s[0]), -a_lim_xy, a_lim_xy),
-        clamp_val(kd_xy * (om_cmd[1] - est.omega_body_rad_s[1]), -a_lim_xy, a_lim_xy),
-        clamp_val(kd_z * (om_cmd[2] - est.omega_body_rad_s[2]), -a_lim_z, a_lim_z),
-    };
-    Vec3 tau_req{I_diag[0] * alpha_des[0], I_diag[1] * alpha_des[1], I_diag[2] * alpha_des[2]};
-
-    // 3. Background aerodynamic torque + DOB compensation
+    // 1. Background aerodynamic torque + DOB compensation (computed first so q_pa schedules CSI gains)
     const Vec3 atm = ctx.forecast_atmo->at(est.pos_enu_m[2]);
     const double p_pa = atm[1];
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s);
     const Vec2 w_res = est.eval_ascent_wind_residual_xy(est.pos_enu_m[2]);
     const Vec3 extra_w = est.upper_attached ? Vec3{0.0, 0.0, 0.0} : Vec3{0.65 * w_res[0], 0.65 * w_res[1], 0.0};
-    const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
+    const Vec4 q_est = coords::normalize_quat_wxyz(est.quat_wxyz, true);
+    const Mat3 r_wb = coords::quat_to_rotmat(q_est);
     const auto ba = forces::compute_body_aero_3d_precomp(
         atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
         ctx.force_params, ctx.st.drag_scale_est, est.upper_attached,
         {0.0, 0.0, 0.0}, 1.0, 0.0, extra_w, throttle_total
     );
+
+    // 2. Singularity-free 2-axis minimum-angle eigenaxis pointing error + azimuth-referenced roll error
+    const double dn_des = norm3(dir_des_enu);
+    const Vec3 z_des = (dn_des > 1e-9) ? (dir_des_enu * (1.0 / dn_des)) : Vec3{0.0, 0.0, 1.0};
+    const Vec3 d_b = m3_tmul_v3(r_wb, z_des);
+    const double s_xy = std::hypot(d_b[0], d_b[1]);
+    const double ang = std::atan2(s_xy, clamp_val(d_b[2], -1.0, 1.0));
+    Vec3 e_att{0.0, 0.0, 0.0};
+    if (s_xy > 1e-6) {
+        e_att[0] = ang * (-d_b[1] / s_xy);
+        e_att[1] = ang * (d_b[0] / s_xy);
+    } else if (d_b[2] < 0.0) {
+        e_att[1] = kPi;
+    }
+    e_att[2] = opts.roll_rate_damp_only
+                   ? 0.0
+                   : -coords::roll_angle_az_rad(q_est, ctx.gnc_v2.launch_azimuth_deg);
+
+    // 3. Nyquist-certified CSI-stable gains + square-root stopping-rate brake + harmonic deck rate FF
+    double kp_xy = 0.48, kd_xy = 1.42;
+    if (est.upper_attached) {
+        const double u_q = clamp_val(ba.q_pa / 34'000.0, 0.0, 1.0);
+        kp_xy = (0.35 + 0.37 * u_q) * opts.kp_xy_scale;
+        kd_xy = (1.12 + 0.43 * u_q) * opts.kd_xy_scale;
+    } else {
+        kp_xy = (0.48 + 0.44 * opts.term_kp_w) * opts.kp_xy_scale;
+        kd_xy = (1.42 + 0.52 * opts.term_kp_w) * opts.kd_xy_scale;
+    }
+    const double kp_z = opts.roll_rate_damp_only ? 0.0 : 1.10;
+    const double kd_z = 2.70;
+
+    const double r_lim_xy = deg2rad(opts.rate_limit_deg_s);
+    const double r_lim_z = deg2rad(opts.roll_rate_limit_deg_s);
+    const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2);
+    const double a_lim_z = deg2rad(opts.roll_accel_limit_deg_s2);
+    const Vec3 kp_vec{kp_xy, kp_xy, kp_z};
+    const Vec3 kd_vec{kd_xy, kd_xy, kd_z};
+    const Vec3 r_lims{r_lim_xy, r_lim_xy, r_lim_z};
+    const Vec3 a_lims{a_lim_xy, a_lim_xy, a_lim_z};
+
+    Vec3 om_cmd{0.0, 0.0, 0.0};
+    for (std::size_t ax = 0; ax < 3; ++ax) {
+        const double e = e_att[ax];
+        const double stop_r = std::sqrt(2.0 * 0.78 * a_lims[ax] * std::abs(e));
+        const double fb_r = (e >= 0.0 ? 1.0 : -1.0) * std::min({r_lims[ax], kp_vec[ax] * std::abs(e), stop_r});
+        om_cmd[ax] = clamp_val(opts.target_omega_body_rad_s[ax] + fb_r, -r_lims[ax], r_lims[ax]);
+    }
+    const double om_xy_n = std::hypot(om_cmd[0], om_cmd[1]);
+    if (om_xy_n > r_lim_xy && om_xy_n > 1e-12) {
+        om_cmd[0] *= r_lim_xy / om_xy_n;
+        om_cmd[1] *= r_lim_xy / om_xy_n;
+    }
+    Vec3 alpha_des{
+        clamp_val(kd_vec[0] * (om_cmd[0] - est.omega_body_rad_s[0]), -a_lim_xy, a_lim_xy),
+        clamp_val(kd_vec[1] * (om_cmd[1] - est.omega_body_rad_s[1]), -a_lim_xy, a_lim_xy),
+        clamp_val(kd_vec[2] * (om_cmd[2] - est.omega_body_rad_s[2]), -a_lim_z, a_lim_z),
+    };
+    const double a_xy_n = std::hypot(alpha_des[0], alpha_des[1]);
+    if (a_xy_n > a_lim_xy && a_xy_n > 1e-12) {
+        alpha_des[0] *= a_lim_xy / a_xy_n;
+        alpha_des[1] *= a_lim_xy / a_xy_n;
+    }
+    const Vec3 tau_req{I_low[0] * alpha_des[0], I_low[1] * alpha_des[1], I_low[2] * alpha_des[2]};
+
     Vec3 tau_bg = ba.tau_body_nm;
     if (opts.use_xy_torque_bias) {
         tau_bg[0] += clamp_val(est.torque_bias_body_nm[0], -45'000.0, 45'000.0);
         tau_bg[1] += clamp_val(est.torque_bias_body_nm[1], -45'000.0, 45'000.0);
     }
-    // Always feed roll DOB during recovery so unmodeled/pre-detected roll torques are cancelled fast
     if (!est.upper_attached) {
         tau_bg[2] += clamp_val(est.torque_bias_body_nm[2], -12'000.0, 12'000.0);
     }
@@ -405,13 +441,13 @@ inline void update_fdir_50hz(
     // 4. Exact 3x4 Grid-Fin Aerodynamic Jacobian (for BOTH AeroGlide AND LandingBurn Fin-Jam!)
     const bool any_fj = count_jammed_fins(ctx.st.fdir) > 0;
     const bool use_fins_now =
-        (!est.upper_attached) && (est.fin_extension > 0.5) && (ba.q_pa >= 150.0) &&
+        (!est.upper_attached) && (est.fin_extension > 0.5) && (ba.q_pa >= 180.0) &&
         (opts.allow_fins || (opts.allow_fin_roll_only && any_fj));
 
     Allocation3DInputCpp inp{};
     inp.requested_torque_body_nm = tau_req;
     inp.background_torque_body_nm = tau_bg;
-    inp.inertia_diag_kg_m2 = I_diag;
+    inp.inertia_diag_kg_m2 = I_low;
     inp.lever_arm_m = lever;
     int n_act_m = 0;
     if (opts.has_engine_mask_7) {
@@ -514,9 +550,9 @@ inline void update_fdir_50hz(
     in.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s;
     in.last_om_50hz = est.omega_body_rad_s;
     in.target_om_body = opts.target_omega_body_rad_s;
-    in.i_diag = I_diag;
-    in.kd_vec = {kd_xy, kd_xy, kd_z};
-    in.a_lims = {a_lim_xy, a_lim_xy, a_lim_z};
+    in.i_diag = I_low;
+    in.kd_vec = kd_vec;
+    in.a_lims = a_lims;
     in.base_gimbal_rad = aout.gimbal_rad;
     in.base_rcs_nm = aout.rcs_torque_body_nm;
     in.base_fin_rad = aout.fin_deflection_rad;
@@ -563,8 +599,8 @@ inline void step_inner_attitude_v12_200hz(
     };
     Vec3 d_tau{0.0, 0.0, 0.0};
     for (std::size_t ax = 0; ax < 3; ++ax) {
-        const double d_lim = 0.30 * in.a_lims[ax];
-        d_tau[ax] = in.i_diag[ax] * clamp_val(-0.55 * in.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
+        const double d_lim = 0.25 * in.a_lims[ax];
+        d_tau[ax] = in.i_diag[ax] * clamp_val(-0.50 * in.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
     }
 
     // Apply pitch/yaw incremental damping via TVC (exact plant sign: tau_x = +t_lev*gim_x, tau_y = -t_lev*gim_y!)

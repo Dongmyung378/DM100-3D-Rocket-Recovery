@@ -70,7 +70,7 @@ struct V12FdirState {
     std::array<bool, 7> engine_failed{};
     bool has_eo_time{false};
     double eo_detected_time_s{0.0};
-    bool was_any_eng_on{false};
+    int prev_n_act_cmd{0};
     double restart_wait_s{0.0};
 
     // Hinge-saturation-immune interval fin-jam observer
@@ -120,13 +120,20 @@ struct V12State {
     Vec2 bb_dir_xy{-1.0, 0.0};
     double bb_burn_rem_s{0.0};
     double bb_last_replan_s{-1e9};
+    int bb_gn_stage{0};
+    double bb_gn_t0{0.0};
+    Vec2 bb_gn_dir0{-1.0, 0.0};
+    Vec2 bb_gn_p0{0.0, 0.0};
+    Vec2 bb_gn_pt{0.0, 0.0};
     bool eb_done{false};
     double eb_start_s{-1.0};
     double eb_ullage_end_s{-1.0};
     Vec2 eb_steer_deg{0.0, 0.0};
     double glide_start_s{-1.0};
     double glide_last_iip_s{-1e9};
+    bool glide_has_prev_iip{false};
     Vec2 glide_iip_xy{0.0, 0.0};
+    Vec2 glide_iip_vel_xy{0.0, 0.0};
     Vec2 glide_alpha_deg{0.0, 0.0};
     double drag_scale_est{1.0};
 
