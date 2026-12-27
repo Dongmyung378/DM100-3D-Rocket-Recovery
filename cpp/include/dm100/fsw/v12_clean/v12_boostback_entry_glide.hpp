@@ -66,7 +66,11 @@ inline void step_boostback_planner_v12(
 ) noexcept {
     sync_traj_params_v12(ctx, est, bb_eng);
     auto& st = ctx.st;
-    const Vec2 tgt = st.asds_active ? ctx.gnc_v2.asds_anchor_xy_m : Vec2{0.0, 0.0};
+    const double az_bb = deg2rad(ctx.gnc_v2.launch_azimuth_deg);
+    const Vec2 tgt = st.asds_active
+                         ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + 450.0 * std::sin(az_bb),
+                                ctx.gnc_v2.asds_anchor_xy_m[1] + 450.0 * std::cos(az_bb)}
+                         : Vec2{350.0 * std::sin(az_bb), 350.0 * std::cos(az_bb)};
     constexpr double kLoftCos = 0.984807753012208;
     const double dt_rk = (st.phase == abi::PhaseId::Flip) ? 0.95 : 0.80;
 
@@ -211,11 +215,11 @@ inline void step_boostback_planner_v12(
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 11.5;
-    aopt.roll_rate_limit_deg_s = 4.5;
+    aopt.roll_rate_limit_deg_s = 7.0;
     aopt.accel_limit_deg_s2 = 3.5;
-    aopt.roll_accel_limit_deg_s2 = 3.2;
+    aopt.roll_accel_limit_deg_s2 = 3.6;
     aopt.accel_guard_deg_s2 = 5.0;
-    aopt.roll_rate_damp_only = true;
+    aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 58'000.0);
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
 
     abi::ActuatorCommand3DCpp cmd{};
@@ -350,10 +354,11 @@ inline void step_boostback_planner_v12(
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 9.0;
-    aopt.roll_rate_limit_deg_s = 4.5;
+    aopt.roll_rate_limit_deg_s = 8.0;
     aopt.accel_limit_deg_s2 = 3.0;
-    aopt.roll_accel_limit_deg_s2 = 3.2;
+    aopt.roll_accel_limit_deg_s2 = 4.0;
     aopt.accel_guard_deg_s2 = 4.5;
+    aopt.roll_rate_damp_only = false;
     aopt.allow_fins = false;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
 
@@ -425,14 +430,14 @@ inline void step_boostback_planner_v12(
     if ((!in_ullage) && st.fdir.mission_mode != abi::MissionModeId::DownrangeSplashdownAbort) {
         if (est.time_s >= st.glide_last_iip_s + 0.45 - 1e-6) {
             sync_traj_params_v12(ctx, est, eb_eng);
-            const Vec3 iip3 = predict_iip_v12(ctx, est, 0.0, {0.0, 0.0}, false, 1'000.0, 0.50);
+            const Vec3 iip3 = predict_iip_v12(ctx, est, 0.0, {0.0, 0.0}, false, 850.0, 0.50);
             st.glide_iip_xy = {iip3[0], iip3[1]};
             st.glide_last_iip_s = est.time_s;
         }
         const Vec2 tgt = target_xy_enu(ctx, est.time_s + 55.0);
         const Vec2 err{tgt[0] - st.glide_iip_xy[0], tgt[1] - st.glide_iip_xy[1]};
-        const double max_st_deg = 12.5 * (1.0 - 0.55 * smoothstep((q - 12'000.0) / 14'000.0));
-        Vec2 raw_st{clamp_val(err[0] / 240.0, -max_st_deg, max_st_deg), clamp_val(err[1] / 240.0, -max_st_deg, max_st_deg)};
+        const double max_st_deg = 13.5 * (1.0 - 0.50 * smoothstep((q - 12'000.0) / 14'000.0));
+        Vec2 raw_st{clamp_val(err[0] / 160.0, -max_st_deg, max_st_deg), clamp_val(err[1] / 160.0, -max_st_deg, max_st_deg)};
         const double sn = std::hypot(raw_st[0], raw_st[1]);
         if (sn > max_st_deg && sn > 1e-6) raw_st = {raw_st[0] * max_st_deg / sn, raw_st[1] * max_st_deg / sn};
         st.eb_steer_deg = {
@@ -521,11 +526,11 @@ inline void step_boostback_planner_v12(
 
         // Calibrated inverse-sensitivity gain (deg per meter of IIP error) + smooth ramp & pre-ignition taper
         const double h_above = std::max(h - h_ignite_m, 150.0);
-        const double k_gl = clamp_val(18.0 / std::max(h_above, 400.0), 0.008, 0.048);
-        const double ramp = smoothstep((est.time_s - st.glide_start_s) / 2.0);
-        const double q_guard = 1.0 - 0.45 * smoothstep((q - 17'000.0) / 13'000.0);
-        const double h_taper = smoothstep((h - h_ignite_m - 220.0) / 420.0);
-        double max_a_deg = clamp_val((any_fj ? 7.0 : 15.0) * q_guard * (0.20 + 0.80 * h_taper), 2.5, 15.0);
+        const double k_gl = clamp_val(34.0 / std::max(h_above, 350.0), 0.022, 0.090);
+        const double ramp = smoothstep((est.time_s - st.glide_start_s) / 1.8);
+        const double q_guard = 1.0 - 0.40 * smoothstep((q - 18'000.0) / 14'000.0);
+        const double h_taper = smoothstep((h - h_ignite_m - 180.0) / 380.0);
+        double max_a_deg = clamp_val((any_fj ? 7.0 : 16.5) * q_guard * (0.25 + 0.75 * h_taper), 2.5, 16.5);
         if (est.gps_blackout) max_a_deg = std::min(max_a_deg, 4.0);
 
         Vec2 a_cmd_deg{k_gl * ex * ramp, k_gl * ey * ramp};

@@ -280,10 +280,16 @@ struct V12MpcRef {
         req.t_max_n = t_max;
         req.isp_eff_s = ctx.vehicle.sea_level_isp_s;
         req.gravity_m_s2 = g_loc;
-        req.v_touchdown_m_s = 0.65;
+        // Hand off cleanly to VerticalBrake at z_tgt_mpc = 13.0 m (with zero tilt & centered over pad!)
+        const double z_tgt_mpc = (h_foot > 28.0) ? 13.0 : 0.0;
+        const double v_tgt_mpc = (z_tgt_mpc > 1.0)
+                                     ? std::min(std::sqrt(0.50 * 0.50 + 2.0 * 1.25 * z_tgt_mpc),
+                                                std::max(2.5, -vz_rel + 0.5))
+                                     : 0.52;
+        req.v_touchdown_m_s = v_tgt_mpc;
         req.a_aero_now_enu_m_s2 = a_dist_obs;
         req.ground_effect_coeff = 0.06;
-        req.z_target_m = 0.0;
+        req.z_target_m = z_tgt_mpc;
         req.moving_deck = st.asds_active;
         req.wave_sync_weight = ctx.gnc_v2.asds_wave_sync_weight;
         req.v90_mode = true;
@@ -323,7 +329,7 @@ struct V12MpcRef {
     }
 
     // 8. Compute Nominal Guidance Acceleration `u_des` (m/s^2, thrust-only specific force)
-    const double v_td_tgt = is_abort ? 0.85 : (st.asds_active ? 0.62 : 0.58);
+    const double v_td_tgt = is_abort ? 0.85 : (st.asds_active ? 0.52 : 0.48);
     Vec3 u_nom{0.0, 0.0, g_loc};
     if (is_abort) {
         // Safe soft splashdown: brake vertical speed monotonically, divert >= 28 m clear of pad on wave-off
@@ -338,33 +344,33 @@ struct V12MpcRef {
         }
         u_nom = {ax_ab, ay_ab, az_cmd};
     } else if (st.lb_in_vertical_body) {
-        // Monotonic Zero-Hover VerticalBrake WITH exact kinematic feedforward (+a_dec -> vz_td = 0.58 m/s!)
-        const double a_dec = st.asds_active ? 2.10 : 2.25;
+        // Soft Monotonic Zero-Hover VerticalBrake (a_dec=1.15 -> vz_td = 0.50-0.75 m/s << 1.50 m/s!)
+        const double a_dec = st.asds_active ? 1.15 : 1.18;
         const double vz_ref = -std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_dec * std::max(0.0, h_foot));
         const double az_cmd = clamp_val(
             g_loc + a_dec + 2.8 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass
         );
-        const double kp_xy = 0.85 + 0.40 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
-        const double kd_xy = 2.10 + 0.45 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
+        const double kp_xy = 0.90 + 0.40 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
+        const double kd_xy = 2.15 + 0.45 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
         u_nom = {
             -kp_xy * p_rel_xy[0] - kd_xy * v_rel_xy[0] - a_dist_obs[0],
             -kp_xy * p_rel_xy[1] - kd_xy * v_rel_xy[1] - a_dist_obs[1],
             az_cmd,
         };
     } else {
-        // Powered approach: closed-loop tracking around 5 Hz ADMM MPC reference, else ZEM/ZEV glideslope
+        // Powered approach: closed-loop tracking around 5 Hz ADMM MPC (NOTE: a_ref[0..1] is NET accel -> subtract a_dist_obs[0..1]!)
         const V12MpcRef mpc_ref = eval_mpc_ref_v12(st, est.time_s);
         if (mpc_ref.valid && st.lb_single_engine) {
             const double z_foot_w = st.asds_active ? (h_foot + p_tgt[2]) : h_foot;
-            const double kp_m = 0.38;
-            const double kd_m = 1.15;
+            const double kp_m = 0.35 + (st.asds_active ? 0.75 : 0.60) * smoothstep((r_xy_now - 1.5) / 2.5);
+            const double kd_m = 1.30;
             u_nom = {
-                mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + kd_m * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0]),
-                mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + kd_m * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1]),
+                (mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + kd_m * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0])) - a_dist_obs[0],
+                (mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + kd_m * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1])) - a_dist_obs[1],
                 mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_foot_w) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]),
             };
         } else {
-            const double tgo = clamp_val(2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 4.0), 1.2, 32.0);
+            const double tgo = clamp_val(2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 4.0), 1.2, 28.0);
             const double a_br_z =
                 st.lb_single_engine
                     ? ((vz_rel * vz_rel - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_foot - 1.0, 1.0), 2.0))
@@ -374,9 +380,18 @@ struct V12MpcRef {
             const double ay_zem = (-5.0 * p_rel_xy[1] / (tgo * tgo) - 3.6 * v_rel_xy[1] / tgo) - a_dist_obs[1];
             u_nom = {ax_zem, ay_zem, az_cmd};
         }
-        // Strict Zero-Climb / Zero-Hover downward monotonicity guard above h=1.2 m
-        if (h_foot > 1.2 && vz_rel > -0.50) {
-            u_nom[2] = std::min(u_nom[2], std::max(t_min / mass, g_loc - 0.90 - a_dist_obs[2]));
+        // Unified Hoverslam Descent-Speed Floor (physically forbids climb, hover & crawl!)
+        if (h_foot > 3.5) {
+            const double a_min_fl = std::max(0.0, t_min / mass - g_loc);
+            const double a_fl = st.asds_active ? std::max(0.55, a_min_fl + 0.35)
+                                               : std::max(0.75, a_min_fl + 0.45);
+            const double vz_floor = std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_fl * std::max(h_foot, 0.0));
+            if (-vz_rel < vz_floor) {
+                const double u_z_cap = std::max(
+                    t_min / mass, g_loc - a_dist_obs[2] - 2.4 * (vz_floor - (-vz_rel))
+                );
+                u_nom[2] = std::min(u_nom[2], u_z_cap);
+            }
         }
     }
 

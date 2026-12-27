@@ -251,7 +251,7 @@ struct V12MecoPred {
         const double pitch_corr_deg = clamp_val(0.62 * h_err_km * w_post_q, -5.5, 6.5);
         st.asc_pitch_trim_deg += 0.12 * (pitch_corr_deg - st.asc_pitch_trim_deg);
 
-        // 6b. Pre-Max-Q DOLILU + Dynamic q*alpha-Headroom FTS Crossrange Corridor Guard
+        // 6b. Pre-Max-Q DOLILU + Post-Max-Q Launch-Azimuth Corridor Restoration (FTS <= 25 km!)
         const double g_loc = local_gravity_m_s2(ctx, h);
         const double disc_iip = std::max(0.0, est.vel_enu_m_s[2] * est.vel_enu_m_s[2] + 2.0 * g_loc * std::max(0.0, h));
         const double t_iip = (est.vel_enu_m_s[2] + std::sqrt(disc_iip)) / std::max(g_loc, 1.0);
@@ -259,25 +259,28 @@ struct V12MecoPred {
         const double iip_cr_m = iip_xy[0] * u_cr[0] + iip_xy[1] * u_cr[1];
         const double v_cr_m_s = est.vel_enu_m_s[0] * u_cr[0] + est.vel_enu_m_s[1] * u_cr[1];
 
-        // Compute allowed yaw steering angle: tiny safe share during high-q, full authority once q < 18 kPa!
         const double max_alpha_q_deg =
             (q_pa >= 18'000.0) ? clamp_val(2.0 - 0.8 * smoothstep((q_pa - 22'000.0) / 10'000.0), 0.9, 2.0)
                                : (2.0 + 4.8 * w_q_free);
 
         double yaw_bias_deg = 0.0;
+        if (st.asc_past_max_q || q_pa < 15'000.0) {
+            // Pull velocity azimuth smoothly back to launch_az_rad + closed-loop crossrange nulling
+            const double cr_corr_deg = clamp_val(-0.48 * (iip_cr_m / 1'000.0) - 0.11 * v_cr_m_s, -15.0, 15.0);
+            const double az_tgt = launch_az_rad + deg2rad(cr_corr_deg);
+            double d_az = az_tgt - az_air;
+            while (d_az > kPi) d_az -= 2.0 * kPi;
+            while (d_az < -kPi) d_az += 2.0 * kPi;
+            const double w_corr = st.asc_past_max_q ? 1.0 : (0.35 * w_q_free);
+            yaw_bias_deg += clamp_val(w_corr * rad2deg(d_az) * std::max(std::cos(fpa_air), 0.35), -max_alpha_q_deg, max_alpha_q_deg);
+        }
         if (!st.asc_past_max_q && q_pa < 16'000.0) {
-            // Pre-Max-Q DOLILU upwind crosswind lead
             yaw_bias_deg += rad2deg(st.dolilu_yaw_bias_rad) * (1.0 - smoothstep((q_pa - 10'000.0) / 6'000.0));
         }
-        // Closed-loop FTS crossrange restoration (prevents >25 km corridor drift both at & after Max-Q)
-        const double fts_trigger_m = st.asc_past_max_q ? 6'000.0 : 12'500.0;
-        if (std::abs(iip_cr_m) > fts_trigger_m) {
-            const double excess_km = (std::abs(iip_cr_m) - fts_trigger_m) / 1'000.0;
+        if (!st.asc_past_max_q && std::abs(iip_cr_m) > 11'500.0) {
+            const double excess_km = (std::abs(iip_cr_m) - 11'500.0) / 1'000.0;
             const double sign_cr = (iip_cr_m > 0.0) ? -1.0 : 1.0;
-            const double fts_gain = st.asc_past_max_q ? 0.55 : 0.22;
-            yaw_bias_deg += sign_cr * std::min(max_alpha_q_deg, fts_gain * excess_km);
-        } else if (st.asc_past_max_q && std::abs(v_cr_m_s) > 15.0) {
-            yaw_bias_deg += clamp_val(-0.04 * v_cr_m_s, -2.5, 2.5);
+            yaw_bias_deg += sign_cr * std::min(max_alpha_q_deg, 0.25 * excess_km);
         }
 
         // 6c. Zero-Lag IMU Normal-Force Aerodynamic Load Relief (ALR) CBF (q >= 12 kPa)
