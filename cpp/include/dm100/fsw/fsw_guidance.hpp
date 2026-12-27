@@ -5927,13 +5927,13 @@ private:
                 const double loft_deg = std::min(24.0, bb_exc / 60.0 + h_def / 600.0);
                 // 2) Too-steep / Stage-2 ECI energy recovery (exact 4-step gravity-turn prediction:
                 //    zero activation on nominal RTLS flights; strong authority strictly when
-                //    finite-burn boostback < 4,900 kg & predicted MECO vh_eci < 1,310 m/s).
-                const double bb_headroom = smoothstep((4'900.0 - v110_bb_req_kg) / 850.0);
+                //    finite-burn boostback < 5,400 kg & predicted MECO vh_eci < 1,330 m/s).
+                const double bb_headroom = smoothstep((5'400.0 - v110_bb_req_kg) / 900.0);
                 const double h_headroom = smoothstep((v110_h_meco_pred - 56'000.0) / 3'500.0);
-                const double s2_def = std::max(0.0, 1'310.0 - v110_vh_eci_meco);
+                const double s2_def = std::max(0.0, 1'330.0 - v110_vh_eci_meco);
                 const double h_exc = std::max(0.0, v110_h_meco_pred - 63'500.0);
                 const double flat_deg =
-                    bb_headroom * h_headroom * std::min(44.0, s2_def / 3.6 + h_exc / 420.0);
+                    bb_headroom * h_headroom * std::min(46.0, s2_def / 3.0 + h_exc / 420.0);
                 v110_peg_flat_w = smoothstep((flat_deg * w_peg - 4.0) / 8.0);
                 d_peg_deg = flat_deg - loft_deg;
             } else {
@@ -6497,7 +6497,7 @@ private:
                         : 0.0;
                 const double fts_hqa_open =
                     (!asds_mode_active_)
-                        ? (1.20 *
+                        ? (0.95 *
                            std::max({
                                w_hi_cr_hq * smoothstep((est.pos_enu_m[2] - 5'500.0) / 2'000.0) *
                                    smoothstep((abs_iip_cr - 4'500.0) / 3'000.0),
@@ -6572,7 +6572,7 @@ private:
                         (1.0 - smoothstep((q_pa - 29'500.0) / 2'500.0));
                     if (w_div_b > 1e-6) {
                         const double b_sgn = (iip_cr_s_alr > 0.0) ? -1.0 : 1.0;
-                        const double py_eff_b = flow_y_eff + b_sgn * deg2rad(3.75) * w_div_b;
+                        const double py_eff_b = flow_y_eff + b_sgn * deg2rad(3.50) * w_div_b;
                         if ((py_eff_b - pitch_y) * b_sgn > 0.0) {
                             pitch_y = py_eff_b;
                             dy_a = pitch_y - dep * flow_y_eff;
@@ -6582,12 +6582,12 @@ private:
             }
             const double d_norm = std::hypot(dx_a, dy_a);
             if (d_norm > allow && d_norm > 1e-12) {
-                if (gnc_v2.use_v110_general_gnc && (!asds_mode_active_) && abs_iip_cr > 7'000.0) {
-                    // Lexicographic range-safety priority with preserved longitudinal pitch margin:
-                    // reserve up to 0.86*allow for FTS (ramping to 0.98*allow only > 17 km) so
-                    // steep S2-starved flights (|iip_cr| <= 16 km) keep >= 0.51*allow for pitch_x!
+                if (gnc_v2.use_v110_general_gnc && (!asds_mode_active_) && abs_iip_cr > 18'500.0) {
+                    // Lexicographic range-safety priority strictly when approaching the 22.5 km
+                    // M90 corridor (> 18.5 km) so steep S2-starved flights below 18 km keep full
+                    // proportional pitchover authority while severe FTS threats get first priority!
                     const double dy_frac =
-                        0.86 + 0.12 * smoothstep((abs_iip_cr - 16'500.0) / 3'500.0);
+                        0.88 + 0.10 * smoothstep((abs_iip_cr - 18'500.0) / 3'000.0);
                     const double dy_cap = dy_frac * allow;
                     const double dy_use = clamp_val(dy_a, -dy_cap, dy_cap);
                     const double dx_rem = std::sqrt(std::max(0.0, allow * allow - dy_use * dy_use));

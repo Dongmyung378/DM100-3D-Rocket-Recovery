@@ -1561,35 +1561,10 @@ private:
                     const bool use_deck_axis =
                         req.moving_deck && (k >= k_vert) &&
                         ((!cfg.use_v82_mode) || alt_rel <= 12.0 || (v_xy_0 < 2.2 && r_xy_0 < 4.0));
-                    Vec3 axis_k = use_deck_axis ? n_hat : z_up;
-                    double th_lim_k = theta_lim_rad[ks];
-                    if (req.v110_mode && use_v90_wind_cone_f && (!use_deck_axis) &&
-                        k < k_vert && alt_rel > 32.0) {
-                        // v11.0 Pillar 4A: Wind-equilibrium centered tilt cone strictly above
-                        // vertical alignment (k < k_vert, h > 32 m) so strong wind never chokes
-                        // upwind braking while terminal VB handoff tilt (k >= k_vert) stays crisp!
-                        const std::size_t ka = ks;
-                        const double w_eq_k = smoothstep((alt_rel - 32.0) / 24.0);
-                        const double eq_x = -w_eq_k * a_ext[ka][0];
-                        const double eq_y = -w_eq_k * a_ext[ka][1];
-                        const double eq_z = std::max(req.gravity_m_s2, 1.0);
-                        const double eq_nrm = std::sqrt(eq_x * eq_x + eq_y * eq_y + eq_z * eq_z);
-                        if (eq_nrm > 1e-6) {
-                            axis_k = {eq_x / eq_nrm, eq_y / eq_nrm, eq_z / eq_nrm};
-                        }
-                    }
-                    Vec3 w_new = project_thrust_cone(
-                        v_in, a_min_k[ks], a_max_k[ks], th_lim_k, axis_k
+                    const Vec3& axis_k = use_deck_axis ? n_hat : z_up;
+                    const Vec3 w_new = project_thrust_cone(
+                        v_in, a_min_k[ks], a_max_k[ks], theta_lim_rad[ks], axis_k
                     );
-                    if (req.v110_mode && use_v90_wind_cone_f && (!use_deck_axis) &&
-                        k < k_vert && alt_rel > 32.0) {
-                        // Intersect with tight physical body-tilt cap around z_up
-                        const double abs_cap_rad =
-                            std::min(deg2rad(21.0), th_lim_k + deg2rad(3.5));
-                        w_new = project_thrust_cone(
-                            w_new, a_min_k[ks], a_max_k[ks], abs_cap_rad, z_up
-                        );
-                    }
                     const double u_hat_v[3]{uh0, uh1, uh2};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         const double dw = std::abs(w_new[ax] - w[ax][ks]);
