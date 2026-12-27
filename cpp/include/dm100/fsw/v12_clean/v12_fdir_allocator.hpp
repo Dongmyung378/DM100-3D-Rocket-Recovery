@@ -49,6 +49,7 @@ struct V12AttitudeOut {
 };
 
 inline void fdir_record_command(V12FdirState& fd, const abi::ActuatorCommand3DCpp& cmd) noexcept {
+    fd.latest_throttle_cmd = cmd.throttle_cmd;
     if (fd.fifo_count < V12FdirState::kFifoCap) {
         fd.cmd_fifo[(fd.fifo_head + fd.fifo_count) % V12FdirState::kFifoCap] = cmd;
         ++fd.fifo_count;
@@ -163,7 +164,10 @@ inline void update_fdir_50hz(
     // --- 1. Engine-Out FDIR (7-engine median Pc + nozzle-lever torque corroboration; 0 EO_FP) ---
     std::array<bool, 7> act{};
     std::array<double, 7> cmd_per{};
-    if (cmd->throttle_cmd > 1e-4 && pkt.main_propellant_kg > 0.0) {
+    const bool actively_burning =
+        (cmd->throttle_cmd > 0.04) && (fd.latest_throttle_cmd > 0.04) &&
+        (est.engine_throttle > 0.06) && (pkt.main_propellant_kg > 35.0);
+    if (actively_burning) {
         const auto mask = cmd->has_engine_mask_7
                               ? cmd->engine_mask_7
                               : abi::default_engine_mask_for_count(cmd->active_engines);
@@ -172,7 +176,7 @@ inline void update_fdir_50hz(
             if (mask[static_cast<std::size_t>(i)]) ++n_on;
         }
         if (!fd.was_any_eng_on && n_on > 0) {
-            fd.restart_wait_s = pkt.upper_attached ? 0.0 : 0.22;
+            fd.restart_wait_s = pkt.upper_attached ? 0.0 : 0.35;
         }
         fd.was_any_eng_on = (n_on > 0);
         if (fd.restart_wait_s > 0.0) {
@@ -200,11 +204,11 @@ inline void update_fdir_50hz(
         fd.eng_on_timer[i] = act[i] ? (fd.eng_on_timer[i] + dt) : 0.0;
         fd.eng_thr_hat[i] += (cmd_per[i] - fd.eng_thr_hat[i]) * a_eng;
         fd.eng_pc_hat[i] += (fd.eng_thr_hat[i] - fd.eng_pc_hat[i]) * a_pc;
-        if (pkt.has_chamber_p_7 && act[i] && fd.eng_on_timer[i] >= 0.35 && fd.eng_pc_hat[i] >= 0.25) {
+        if (pkt.has_chamber_p_7 && act[i] && fd.eng_on_timer[i] >= 0.45 && fd.eng_pc_hat[i] >= 0.28) {
             active_pc[n_act_steady++] = pkt.engine_chamber_pressure_ratio_7[i];
         }
     }
-    if (pkt.has_chamber_p_7 && (!pkt.hold_down_clamped)) {
+    if (pkt.has_chamber_p_7 && (!pkt.hold_down_clamped) && actively_burning) {
         double med_pc = 0.0;
         if (n_act_steady >= 3) {
             for (int a = 1; a < n_act_steady; ++a) {
@@ -221,7 +225,7 @@ inline void update_fdir_50hz(
         const double a_dist = norm3(est.accel_bias_world_m_s2);
         const double tb_xy = std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
         for (std::size_t i = 0; i < 7; ++i) {
-            if (fd.engine_failed[i] || !act[i] || fd.eng_on_timer[i] < 0.35 || fd.eng_pc_hat[i] < 0.25) {
+            if (fd.engine_failed[i] || !act[i] || fd.eng_on_timer[i] < 0.45 || fd.eng_pc_hat[i] < 0.28) {
                 fd.eng_low_cnt[i] = 0;
                 continue;
             }
@@ -409,10 +413,24 @@ inline void update_fdir_50hz(
     inp.background_torque_body_nm = tau_bg;
     inp.inertia_diag_kg_m2 = I_diag;
     inp.lever_arm_m = lever;
+    int n_act_m = 0;
+    if (opts.has_engine_mask_7) {
+        for (bool b : opts.engine_mask_7) {
+            if (b) ++n_act_m;
+        }
+    }
+    if (n_act_m <= 0) n_act_m = (throttle_total > 0.50) ? 7 : ((throttle_total > 0.20) ? 3 : 1);
     const double f1_full = single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
-    const double t_sizing = (throttle_total > 1e-4) ? (throttle_total * 7.0 * f1_full) : 0.0;
+    const double per_cmd = clamp_val(throttle_total * (7.0 / static_cast<double>(n_act_m)), 0.0, 1.2);
+    const double per_cur = clamp_val(est.engine_throttle * (7.0 / static_cast<double>(n_act_m)), 0.0, 1.2);
+    const double t_sizing =
+        (throttle_total > 1e-4) ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, per_cmd))
+                                : 0.0;
     inp.sizing_thrust_n = t_sizing;
-    inp.current_thrust_n = (est.engine_throttle > 1e-4) ? (est.engine_throttle * 7.0 * f1_full) : 0.0;
+    inp.current_thrust_n =
+        (est.engine_throttle > 1e-4)
+            ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, per_cur))
+            : 0.0;
     inp.fin_arm_z_m = fin_arm_z;
     inp.dynamic_pressure_pa = ba.q_pa;
     inp.fin_extension = est.fin_extension;
@@ -549,16 +567,23 @@ inline void step_inner_attitude_v12_200hz(
         d_tau[ax] = in.i_diag[ax] * clamp_val(-0.55 * in.kd_vec[ax] * d_om[ax], -d_lim, d_lim);
     }
 
-    // Apply pitch/yaw incremental damping via TVC (when powered and not in VerticalBrake lateral shear)
+    // Apply pitch/yaw incremental damping via TVC (exact plant sign: tau_x = +t_lev*gim_x, tau_y = -t_lev*gim_y!)
     const double t_lev = (in.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3)
                              ? (in.lever_arm_m * in.sizing_thrust_n)
                              : 0.0;
     const double gim_lim = deg2rad(ctx.vehicle.gimbal_limit_deg);
+    const double g_step_max = deg2rad(ctx.vehicle.gimbal_rate_deg_s) * dt_inner_s;
     if (t_lev > 1.0 && (!in.has_thrust_tilt)) {
-        const double dg_x = clamp_val(d_tau[1] / t_lev, -deg2rad(1.5), deg2rad(1.5));
-        const double dg_y = clamp_val(-d_tau[0] / t_lev, -deg2rad(1.5), deg2rad(1.5));
-        cmd_io.gimbal_rad[0] = clamp_val(in.base_gimbal_rad[0] + dg_x, -gim_lim, gim_lim);
-        cmd_io.gimbal_rad[1] = clamp_val(in.base_gimbal_rad[1] + dg_y, -gim_lim, gim_lim);
+        const double d_gy = clamp_val(-d_tau[1] / t_lev, -g_step_max, g_step_max);
+        const double d_gx = clamp_val(d_tau[0] / t_lev, -g_step_max, g_step_max);
+        double new_gy = in.base_gimbal_rad[0] + d_gy;
+        double new_gx = in.base_gimbal_rad[1] + d_gx;
+        const double g_mag = std::hypot(new_gy, new_gx);
+        if (g_mag > gim_lim && g_mag > 1e-12) {
+            new_gy *= gim_lim / g_mag;
+            new_gx *= gim_lim / g_mag;
+        }
+        cmd_io.gimbal_rad = {new_gy, new_gx};
     } else if (!in.upper_attached) {
         const double r_xy = ctx.vehicle.eff_rcs_xy_max();
         cmd_io.rcs_torque_nm[0] = clamp_val(in.base_rcs_nm[0] + d_tau[0], -r_xy, r_xy);

@@ -144,8 +144,8 @@ struct V12MecoPred {
         }
         // Pre-bias azimuth upwind before Max-Q so winter jetstreams push IIP toward centerline
         st.dolilu_yaw_bias_rad = deg2rad(clamp_val(-0.075 * w_cr_int, -2.6, 2.6));
-        st.asc_kick_deg = ctx.st.asds_active ? 6.6 : (is_retro_sso ? 4.3 : 5.4);
-        st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg;
+        st.asc_kick_deg = ctx.st.asds_active ? 4.85 : (is_retro_sso ? 4.40 : 5.15);
+        st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 120.0;
     }
 
     // --- 3. Current atmospheric & dynamic state ---
@@ -163,35 +163,35 @@ struct V12MecoPred {
     const bool eo_active = (n_healthy < 7);
     const bool abort_mode = (m_mode == abi::MissionModeId::DownrangeSplashdownAbort);
 
-    // --- 4. Coupled 4-Step PEG Target Reserve & Altitude Floor (Retro-SSO + Ascent-EO S1/S2 Handoff) ---
-    double base_res = ctx.vehicle.ascent_separation_min_main_propellant_kg;
-    if (abort_mode) {
-        base_res = 4'200.0;
-    } else if (eo_active) {
-        base_res = std::min(base_res, ctx.st.asds_active ? 8'500.0 : 10'200.0);
-    }
+    // --- 4. Coupled 4-Step PEG Target Reserve (STRICTLY obeys episode_runner separation gate!) ---
+    const double sep_min_gate =
+        abort_mode ? 3'500.0
+                   : (eo_active ? std::min(ctx.vehicle.ascent_separation_min_main_propellant_kg, 9'500.0)
+                                : ctx.vehicle.ascent_separation_min_main_propellant_kg);
+    double base_res = abort_mode ? 4'200.0
+                                 : (eo_active ? std::min(ctx.vehicle.ascent_separation_min_main_propellant_kg,
+                                                         ctx.st.asds_active ? 8'550.0 : 10'150.0)
+                                              : ctx.vehicle.ascent_separation_min_main_propellant_kg);
     const V12MecoPred pred_nom = predict_ascent_meco_4step(
         ctx, est, n_healthy, base_res, launch_az_rad, deg2rad(st.asc_pitch_trim_deg)
     );
-    // S1/S2 Energy Handoff: if predicted MECO inertial speed falls below Stage-2 700 km + deorbit floor,
-    // extend S1 burn cleanly while keeping >= 9,600 kg (RTLS) / 7,900 kg (ASDS) booster reserve
-    const double v_iner_floor = ctx.st.asds_active ? 1'940.0 : (is_retro_sso ? 1'490.0 : 1'760.0);
-    double m_res_cmd = base_res;
-    if ((!abort_mode) && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
+    // S1/S2 Energy Handoff on EO: allow burning down toward sep_min_gate + 140 kg (NEVER below gate!)
+    const double v_iner_floor = ctx.st.asds_active ? 1'920.0 : (is_retro_sso ? 1'490.0 : 1'760.0);
+    double m_res_cmd = std::max(base_res, sep_min_gate) + 120.0;
+    if ((!abort_mode) && eo_active && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
         const double dv_short = v_iner_floor - pred_nom.v_iner_m_s;
-        const double extra_burn = clamp_val(dv_short * 9.5, 0.0, is_retro_sso || eo_active ? 950.0 : 500.0);
-        const double res_floor = ctx.st.asds_active ? 7'900.0 : (eo_active ? 9'550.0 : 9'800.0);
-        m_res_cmd = std::max(res_floor, base_res - extra_burn);
+        const double extra_burn = clamp_val(dv_short * 9.5, 0.0, 950.0);
+        m_res_cmd = std::max(sep_min_gate + 140.0, m_res_cmd - extra_burn);
     }
     st.asc_meco_reserve_kg = m_res_cmd;
 
     // --- 5. MECO Cutoff & Quiet Separation Alignment ---
     const double h = est.pos_enu_m[2];
     const double v_mag = norm3(est.vel_enu_m_s);
-    const double h_hi_cut = ctx.st.asds_active ? 68'000.0 : 69'000.0;
+    const double h_hi_cut = ctx.st.asds_active ? 70'500.0 : 70'500.0;
     const bool ready_meco =
-        st.asc_past_max_q && (h >= 46'000.0) && (v_mag >= 1'330.0) &&
-        ((est.main_propellant_kg <= st.asc_meco_reserve_kg + 120.0) || (h >= h_hi_cut));
+        st.asc_past_max_q && (h >= 46'000.0) && (v_mag >= 1'320.0) &&
+        ((est.main_propellant_kg <= st.asc_meco_reserve_kg) || (h >= h_hi_cut));
     if (ready_meco && (!st.asc_cutoff_latched)) {
         st.asc_cutoff_latched = true;
         st.asc_cutoff_time_s = est.time_s;
@@ -245,7 +245,7 @@ struct V12MecoPred {
         const double az_air = (v_h > 1e-4) ? std::atan2(v_hat[0], v_hat[1]) : launch_az_rad;
 
         // 6a. PEG MECO Altitude Regulator (smoothly gated out during peak q >= 18 kPa!)
-        const double h_tgt = ctx.st.asds_active ? 56'500.0 : (is_retro_sso ? 60'500.0 : 59'500.0);
+        const double h_tgt = ctx.st.asds_active ? 65'500.0 : (is_retro_sso ? 62'000.0 : 61'500.0);
         const double h_err_km = (h_tgt - pred_nom.h_meco_m) / 1'000.0;
         const double w_q_free = 1.0 - smoothstep((q_pa - 12'000.0) / 6'500.0);
         const double w_post_q = st.asc_past_max_q ? 1.0 : (0.35 * w_q_free);
@@ -330,11 +330,11 @@ struct V12MecoPred {
 
     const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 7.5;
-    aopt.roll_rate_limit_deg_s = 5.0;
-    aopt.accel_limit_deg_s2 = 3.2;
-    aopt.roll_accel_limit_deg_s2 = 3.2;
-    aopt.accel_guard_deg_s2 = 4.2;
+    aopt.rate_limit_deg_s = 6.5;
+    aopt.roll_rate_limit_deg_s = 4.5;
+    aopt.accel_limit_deg_s2 = 2.6;
+    aopt.roll_accel_limit_deg_s2 = 3.0;
+    aopt.accel_guard_deg_s2 = 3.6;
     aopt.use_xy_torque_bias = (t_fly > 6.0);
     aopt.has_engine_mask_7 = true;
     aopt.engine_mask_7 = eng_mask;

@@ -30,69 +30,106 @@ namespace dm100::fsw::v12 {
     return h_est;
 }
 
-/// Exact numerical monotonic 3->1 (or 2->1 EO) hoverslam stopping height [m] (zero heap, ~0.015 ms).
+/// Exact two-stage (3->1 / 2->1 EO) monotonic hoverslam ignition height [m] (~830-930 m, zero hover).
 [[nodiscard]] inline double compute_hoverslam_ignition_height_v12(
     const V12Context& ctx, const abi::EstimatedState3DCpp& est
 ) noexcept {
-    const double vz0 = est.vel_enu_m_s[2];
-    if (vz0 >= -5.0) return 0.0;
-    const int n3_avail = select_healthy_engine_mask(3, ctx.st.fdir.engine_failed).first;
-    const int n_init = std::max(1, n3_avail);
+    const double vz_down = std::max(0.0, -est.vel_enu_m_s[2]);
+    constexpr double v_td = 0.55;
+    if (vz_down <= v_td) return 0.0;
+
+    const int n_a = std::max(1, select_healthy_engine_mask(3, ctx.st.fdir.engine_failed).first);
     const double mass0 = nominal_mass_kg(ctx, est);
-    const double g = local_gravity_m_s2(ctx, 500.0);
-    const double f1_sl = single_engine_thrust_n(ctx.vehicle, 101'325.0, 1.0);
-    const double mdot1 = ctx.vehicle.sea_level_thrust_n / (7.0 * ctx.vehicle.sea_level_isp_s * kG0);
-    const double s_ax = kPi * ctx.vehicle.body_radius_m * ctx.vehicle.body_radius_m;
+    const double g = local_gravity_m_s2(ctx, clamp_val(est.pos_enu_m[2], 0.0, 2'500.0));
+    const Vec3 atm = ctx.forecast_atmo->at(clamp_val(est.pos_enu_m[2], 0.0, 2'500.0));
+    const double p_pa = atm[1], rho = atm[2];
+    const double r = ctx.vehicle.body_radius_m;
+    const double cda = clamp_val(ctx.st.drag_scale_est, 0.78, 1.05) *
+                       (ctx.vehicle.axial_cd_descent * (kPi * r * r) +
+                        ctx.vehicle.fin_base_cd * 0.5 * ctx.vehicle.fin_installed_area_m2);
 
-    // 1. Account for ignition + ullage spool delay (0.55 s freefall before thrust builds)
-    const double t_ign_lag = ctx.gnc_v2.use_ullage_sequencer ? 0.58 : 0.25;
-    double vz = vz0 - g * t_ign_lag;
-    double dh = (-vz0) * t_ign_lag + 0.5 * g * t_ign_lag * t_ign_lag;
-
-    // 2. Simulate monotonic 3-engine (~0.84 throttle) -> 1-engine (~0.76 throttle) deceleration to vz=-1.0
-    double m = mass0;
-    double h_approx = std::max(200.0, est.pos_enu_m[2]);
-    constexpr double kDt = 0.08;
-    for (int k = 0; k < 450 && vz < -1.0; ++k) {
-        const double rho = ctx.forecast_atmo->at(std::max(0.0, h_approx))[2];
-        const double drag = 0.5 * rho * vz * vz * s_ax * 1.40 * ctx.st.drag_scale_est;
-        const bool use_1eng = (vz > -46.0);
-        const int n_e = use_1eng ? 1 : n_init;
-        const double eta = use_1eng ? 0.74 : 0.84;
-        const double thrust = static_cast<double>(n_e) * f1_sl * eta;
-        const double a_z = (thrust + drag) / std::max(m, ctx.vehicle.booster_dry_mass_kg()) - g;
-        if (a_z <= 0.5) {
-            dh += 4'000.0;
-            break;
-        }
-        const double step_dt = std::min(kDt, (-1.0 - vz) / a_z);
-        dh += (-vz) * step_dt - 0.5 * a_z * step_dt * step_dt;
-        vz += a_z * step_dt;
-        m = std::max(ctx.vehicle.booster_dry_mass_kg(), m - static_cast<double>(n_e) * eta * mdot1 * step_dt);
-        h_approx = std::max(0.0, h_approx - (-vz) * step_dt);
+    // 1. Freefall during ullage + ignition spool lag
+    const double t_lag =
+        ctx.settings.ignition_delay_budget_s +
+        static_cast<double>(ctx.sensor_cfg.observation_delay_steps + ctx.sensor_cfg.action_delay_steps) *
+            ctx.settings.control_dt_s;
+    double v = vz_down;
+    double dist = 0.0;
+    const double dt_lag = t_lag / 8.0;
+    for (int k = 0; k < 8; ++k) {
+        const double dv = g - (0.5 * rho * v * v * cda) / mass0;
+        dist += v * dt_lag + 0.5 * dv * dt_lag * dt_lag;
+        v = std::max(v_td, v + dv * dt_lag);
     }
 
-    // Small lateral energy allowance so angled hoverslam maintains zero climb & zero crawl
-    const Vec2 tgt = target_xy_enu(ctx, est.time_s + 24.0);
-    const double r_xy = std::hypot(est.pos_enu_m[0] - tgt[0], est.pos_enu_m[1] - tgt[1]);
-    const double lat_pad = clamp_val(0.28 * r_xy, 0.0, 220.0);
-    return clamp_val(dh * 1.06 + lat_pad + 35.0, 400.0, 3'600.0);
+    // 2. Stage-B (1-engine) smooth zero-hover deceleration profile [a_lo -> a_hi over h_shape]
+    const double t_min_1 = single_engine_thrust_n(ctx.vehicle, p_pa, ctx.vehicle.single_engine_min_throttle);
+    const double t_max_1 = single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
+    const double m_b = std::max(ctx.vehicle.booster_dry_mass_kg(), mass0 - 700.0);
+    const double m_light = std::max(ctx.vehicle.booster_dry_mass_kg(), m_b - 0.011 * ctx.vehicle.launch_mass_kg());
+    const double a_min_1 = std::max(0.40, t_min_1 / m_b - g);
+    const double a_min_w = std::max(a_min_1, 1.04 * t_min_1 / m_light - g);
+    const double a_max_1 = std::max(a_min_w + 2.5, t_max_1 / m_b - g);
+    const double a_lo = clamp_val(std::max(1.55, a_min_w + 0.35), 1.55, std::max(1.55, a_max_1 - 3.0));
+    const double a_hi = std::min(a_max_1 - 1.85, std::max(a_lo + 2.6, a_min_1 + 0.56 * (a_max_1 - a_min_1)));
+    const double h_shape = ctx.st.asds_active ? 575.0 : 540.0;
+    const double v_top = std::sqrt(v_td * v_td + (a_lo + a_hi) * h_shape);
+    const double v_sw = std::min(ctx.settings.landing_v_switch_m_s, std::max(ctx.st.asds_active ? 80.0 : 78.0, 0.92 * v_top));
+
+    // 3. Stage-A (3-engine or 2-engine EO) braking distance from v down to v_sw
+    const double f_a = static_cast<double>(n_a) * single_engine_thrust_n(ctx.vehicle, p_pa, 0.90);
+    const double f_a_cap = std::min(f_a, (ctx.st.asds_active ? 3.55 : 3.85) * kG0 * mass0);
+    const double mdot_a = (f_a_cap / std::max(t_max_1, 1.0)) *
+                          (ctx.vehicle.sea_level_thrust_n / (7.0 * ctx.vehicle.sea_level_isp_s * kG0));
+    double m = mass0;
+    constexpr double kDt = 0.08;
+    for (int k = 0; k < 250 && v > v_sw; ++k) {
+        const double drag = 0.5 * rho * v * v * cda;
+        const double a_dec = std::max(2.0, (f_a_cap + drag) / m - g);
+        const double step_dt = std::min(kDt, (v - v_sw) / a_dec);
+        dist += v * step_dt - 0.5 * a_dec * step_dt * step_dt;
+        v -= a_dec * step_dt;
+        m = std::max(ctx.vehicle.booster_dry_mass_kg(), m - mdot_a * step_dt);
+    }
+
+    // 4. Exact Stage-B distance from v down to v_td along the shaped curve
+    double h_b = 0.0;
+    if (v >= v_top) {
+        h_b = h_shape + (v * v - v_top * v_top) / std::max(2.0 * a_hi, 1.0);
+    } else if (v > v_td) {
+        // Solve 2*a_lo*h + ((a_hi - a_lo)/h_shape)*h^2 = v^2 - v_td^2
+        const double k_s = (a_hi - a_lo) / std::max(h_shape, 1.0);
+        const double rhs = v * v - v_td * v_td;
+        h_b = (-a_lo + std::sqrt(a_lo * a_lo + k_s * rhs)) / std::max(k_s, 1e-6);
+    }
+    const double margin = ctx.st.asds_active ? 95.0 : 88.0;
+    return clamp_val(dist + h_b + margin, 480.0, 2'800.0);
 }
 
-/// Evaluate 5 Hz FOH ADMM MPC trajectory at current time.
-[[nodiscard]] inline std::pair<bool, Vec3> eval_mpc_accel_v12(const V12State& st, double t_s) noexcept {
-    if (!st.has_mpc_sol || !st.mpc_sol.feasible || st.mpc_sol.n_steps <= 0) return {false, {0.0, 0.0, 0.0}};
+struct V12MpcRef {
+    bool valid{false};
+    Vec3 p_ref{0.0, 0.0, 0.0};
+    Vec3 v_ref{0.0, 0.0, 0.0};
+    Vec3 a_ref{0.0, 0.0, 0.0};
+};
+
+/// Evaluate 5 Hz FOH ADMM MPC reference (position, velocity & thrust acceleration).
+[[nodiscard]] inline V12MpcRef eval_mpc_ref_v12(const V12State& st, double t_s) noexcept {
+    if (!st.has_mpc_sol || !st.mpc_sol.feasible || st.mpc_sol.n_steps <= 0) return {};
     const double el = t_s - st.mpc_sol.plan_start_s;
-    if (el < -0.05 || el > st.mpc_sol.flight_time_s + 0.5) return {false, {0.0, 0.0, 0.0}};
+    if (el < -0.05 || el > st.mpc_sol.flight_time_s + 0.5) return {};
     const double u = clamp_val(el / std::max(st.mpc_sol.dt_s, 1e-4), 0.0, static_cast<double>(st.mpc_sol.n_steps - 1));
     const auto k = static_cast<std::size_t>(u);
-    if (st.mpc_sol.is_foh && k + 1 < 16) {
-        const double f = u - static_cast<double>(k);
-        const Vec3& a0 = st.mpc_sol.accel_enu_m_s2[k];
-        const Vec3& a1 = st.mpc_sol.accel_enu_m_s2[k + 1];
-        return {true, {a0[0] + f * (a1[0] - a0[0]), a0[1] + f * (a1[1] - a0[1]), a0[2] + f * (a1[2] - a0[2])}};
-    }
-    return {true, st.mpc_sol.accel_enu_m_s2[std::min<std::size_t>(k, 15)]};
+    const double f = u - static_cast<double>(k);
+    auto lerp3 = [&](const auto& arr) noexcept -> Vec3 {
+        const std::size_t k0 = std::min(k, arr.size() - 1);
+        const std::size_t k1 = std::min(k + 1, arr.size() - 1);
+        const Vec3& a0 = arr[k0];
+        const Vec3& a1 = arr[k1];
+        return {a0[0] + f * (a1[0] - a0[0]), a0[1] + f * (a1[1] - a0[1]), a0[2] + f * (a1[2] - a0[2])};
+    };
+    const Vec3 a_ref = st.mpc_sol.is_foh ? lerp3(st.mpc_sol.accel_enu_m_s2) : st.mpc_sol.accel_enu_m_s2[std::min<std::size_t>(k, 15)];
+    return {true, lerp3(st.mpc_sol.pos_enu_m), lerp3(st.mpc_sol.vel_enu_m_s), a_ref};
 }
 
 /// Phase 7: Zero-Hover Monotonic LandingBurn (3->1 + 5 Hz ADMM MPC + CLF-CBF VerticalBrake).
@@ -138,8 +175,13 @@ namespace dm100::fsw::v12 {
                                    : Vec2{est.vel_enu_m_s[0] - v_tgt[0], est.vel_enu_m_s[1] - v_tgt[1]};
     const double vz_rel = est.vel_enu_m_s[2] - v_tgt[2];
 
-    // 2. Clean 3->1 (or 2->1 EO) monotonic step-down logic
-    if ((!st.lb_single_engine) && (vz_rel > -52.0 || h_foot < 230.0)) {
+    // 2. Clean 3->1 (or 2->1 EO) monotonic step-down logic matching the Stage-B hoverslam curve
+    const double t_max_1_now = single_engine_thrust_n(ctx.vehicle, atm[1], 1.0);
+    const double a_max_1_net = std::max(2.5, t_max_1_now / mass - g_loc);
+    const double v_sw_cap = std::min(ctx.settings.landing_v_switch_m_s, st.asds_active ? 76.0 : 74.0);
+    const double h_stop_1_safe = (vz_rel * vz_rel) / (2.0 * std::max(a_max_1_net - 1.2, 2.0)) + 90.0;
+    if ((!st.lb_single_engine) &&
+        (((-vz_rel) <= v_sw_cap && h_foot >= h_stop_1_safe) || (-vz_rel) <= 56.0 || h_foot <= 360.0)) {
         st.lb_single_engine = true;
     }
     const auto [lb_eng, lb_mask] = select_healthy_engine_mask(st.lb_single_engine ? 1 : 3, st.fdir.engine_failed);
@@ -216,8 +258,9 @@ namespace dm100::fsw::v12 {
         (ba.f_world_n[2] + f_ge_z + f_gv[2]) / mass + clamp_val(est.accel_bias_world_m_s2[2], -2.0, 2.0),
     };
 
-    // 7. 5 Hz Native C++20 ADMM GFOLD MPC Solve (for 1-engine terminal approach above VerticalBrake)
-    if ((!is_abort) && (!st.lb_in_vertical_body) && h_foot > 10.0 && est.time_s >= st.mpc_next_solve_s - 1e-6) {
+    // 7. 5 Hz Native C++20 ADMM GFOLD MPC Solve (ONLY during 1-engine terminal approach above VerticalBrake)
+    if ((!is_abort) && st.lb_single_engine && (!st.lb_in_vertical_body) && h_foot > 15.0 &&
+        est.time_s >= st.mpc_next_solve_s - 1e-6) {
         abi::MpcRequestCpp req{};
         req.time_s = est.time_s;
         req.pos0_enu_m = {
@@ -300,16 +343,26 @@ namespace dm100::fsw::v12 {
             az_cmd,
         };
     } else {
-        // Powered approach: use ADMM MPC reference if valid, else ZEM/ZEV monotonic glideslope
-        const auto [mpc_ok, u_mpc] = eval_mpc_accel_v12(st, est.time_s);
-        if (mpc_ok && st.lb_single_engine) {
-            u_nom = u_mpc;
+        // Powered approach: closed-loop tracking around 5 Hz ADMM MPC reference, else ZEM/ZEV glideslope
+        const V12MpcRef mpc_ref = eval_mpc_ref_v12(st, est.time_s);
+        if (mpc_ref.valid && st.lb_single_engine) {
+            const double z_foot_w = st.asds_active ? (h_foot + p_tgt[2]) : h_foot;
+            const double kp_m = 0.38;
+            const double kd_m = 1.15;
+            u_nom = {
+                mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + kd_m * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0]),
+                mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + kd_m * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1]),
+                mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_foot_w) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]),
+            };
         } else {
             const double tgo = clamp_val(2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 4.0), 1.2, 32.0);
-            const double a_br_z = (vz_rel * vz_rel - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_foot - 1.0, 1.0), 2.0);
+            const double a_br_z =
+                st.lb_single_engine
+                    ? ((vz_rel * vz_rel - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_foot - 1.0, 1.0), 2.0))
+                    : std::min(0.88 * t_max / mass - g_loc, (st.asds_active ? 3.4 : 3.7) * kG0 - g_loc);
             const double az_cmd = clamp_val(g_loc + a_br_z - a_dist_obs[2], t_min / mass, t_max / mass);
-            const double ax_zem = (-6.0 * p_rel_xy[0] / (tgo * tgo) - 4.0 * v_rel_xy[0] / tgo) - a_dist_obs[0];
-            const double ay_zem = (-6.0 * p_rel_xy[1] / (tgo * tgo) - 4.0 * v_rel_xy[1] / tgo) - a_dist_obs[1];
+            const double ax_zem = (-5.0 * p_rel_xy[0] / (tgo * tgo) - 3.6 * v_rel_xy[0] / tgo) - a_dist_obs[0];
+            const double ay_zem = (-5.0 * p_rel_xy[1] / (tgo * tgo) - 3.6 * v_rel_xy[1] / tgo) - a_dist_obs[1];
             u_nom = {ax_zem, ay_zem, az_cmd};
         }
     }
@@ -394,11 +447,11 @@ namespace dm100::fsw::v12 {
     const Vec4 q_des = coords::pointing_dir_to_quat_wxyz(dir_des);
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = st.lb_in_vertical_body ? 7.5 : 11.0;
-    aopt.roll_rate_limit_deg_s = 10.0;
-    aopt.accel_limit_deg_s2 = st.lb_in_vertical_body ? 6.5 : 8.5;
-    aopt.roll_accel_limit_deg_s2 = 12.0;
-    aopt.accel_guard_deg_s2 = 10.0;
+    aopt.rate_limit_deg_s = st.lb_in_vertical_body ? 7.0 : 9.5;
+    aopt.roll_rate_limit_deg_s = 8.5;
+    aopt.accel_limit_deg_s2 = st.lb_in_vertical_body ? 4.2 : 4.8;
+    aopt.roll_accel_limit_deg_s2 = 7.5;
+    aopt.accel_guard_deg_s2 = st.lb_in_vertical_body ? 6.2 : 6.8;
     aopt.allow_fin_roll_only = true;  // Active 3-fin + RCS roll cancellation during LandingBurn fin-jam!
     aopt.has_thrust_tilt = has_thrust_tilt;
     aopt.thrust_tilt_body_xy = thrust_tilt_b;

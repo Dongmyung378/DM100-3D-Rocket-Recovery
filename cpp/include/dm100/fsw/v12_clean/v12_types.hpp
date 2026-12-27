@@ -87,6 +87,7 @@ struct V12FdirState {
     abi::MissionModeId mission_mode{abi::MissionModeId::Rtls};
     bool has_abort_time{false};
     double abort_triggered_time_s{0.0};
+    double latest_throttle_cmd{0.0};
     bool has_last_t{false};
     double last_t_s{0.0};
 };
@@ -112,6 +113,8 @@ struct V12State {
 
     // Flip, Boostback, Coast, EntryBurn, AeroGlide state
     double flip_start_s{-1.0};
+    bool bb_needed{false};
+    bool bb_plan_init{false};
     double bb_start_s{-1.0};
     double bb_ullage_end_s{-1.0};
     Vec2 bb_dir_xy{-1.0, 0.0};
