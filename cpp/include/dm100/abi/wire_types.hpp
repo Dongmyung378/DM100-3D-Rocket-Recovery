@@ -200,6 +200,9 @@ struct EstimatedState3DCpp {
     Vec2 eso_wind_resid_xy_m_s{0.0, 0.0};
     double eso_wind_alt_m{0.0};
     double eso_cd_scale_est{1.0};
+    // v11.0 Pillar 2: Zero-lag thrust-immune b_z-orthogonal ascent IMU normal-accel residual [m/s^2]
+    bool has_v110_asc_a_perp{false};
+    Vec3 v110_asc_a_perp_enu_m_s2{0.0, 0.0, 0.0};
 
     /// Piecewise-linear evaluation of causal ascent-learned unforecast wind residual [m/s] (z in [0, 22.5 km]).
     [[nodiscard]] Vec2 eval_ascent_wind_residual_xy(double alt_m) const noexcept {

@@ -220,6 +220,9 @@ public:
     double v100_eso_cd_scale_{1.0};
     Vec2 v100_eso_wind_xy_{0.0, 0.0};
     double v100_eso_wind_alt_m_{0.0};
+    // v11.0 Pillar 2: Zero-lag thrust-immune b_z-orthogonal ascent normal-accel residual
+    bool v110_asc_a_perp_valid_{false};
+    Vec3 v110_asc_a_perp_enu_{0.0, 0.0, 0.0};
 
     [[nodiscard]] static double med3(double a, double b, double c) noexcept {
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
@@ -1908,6 +1911,8 @@ private:
             // 4. Separate causal world aerodynamic/thrust disturbance observer
             if (pkt.on_pad || pkt.touchdown_detected) {
                 a_dist_world_ = {0.0, 0.0, 0.0};
+                v110_asc_a_perp_valid_ = false;
+                v110_asc_a_perp_enu_ = {0.0, 0.0, 0.0};
             } else if (dt > 1e-9) {
                 const auto sw = strapdown_world_accel(pkt, q, a_meas);
                 const Vec3 a_w_nom = nominal_world_accel(pkt, q, v3_sub(om_meas, b_g));
@@ -2132,6 +2137,16 @@ private:
                             };
                             const double a_par = v3_dot(a_res, bz);
                             const Vec2 a_perp_xy{a_res[0] - a_par * bz[0], a_res[1] - a_par * bz[1]};
+                            if (gnc_v2.use_v110_general_gnc) {
+                                const double a_p_lpf = 1.0 - std::exp(-dt / 0.09);
+                                for (std::size_t ip = 0; ip < 3; ++ip) {
+                                    const double raw_p =
+                                        clamp_val(a_res[ip] - a_par * bz[ip], -6.0, 6.0);
+                                    v110_asc_a_perp_enu_[ip] +=
+                                        a_p_lpf * (raw_p - v110_asc_a_perp_enu_[ip]);
+                                }
+                                v110_asc_a_perp_valid_ = true;
+                            }
                             const double m_asc_w = std::max(nominal_mass(pkt), 10'000.0);
                             const double s_ref_w = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
                             const double k_w_asc =
@@ -2189,6 +2204,10 @@ private:
                                     v100_wind_has_obs_ = true;
                                 }
                             }
+                        } else if (gnc_v2.use_v110_general_gnc &&
+                                   ((!pkt.upper_attached) || q_e < 2'000.0)) {
+                            v110_asc_a_perp_valid_ = false;
+                            v110_asc_a_perp_enu_ = {0.0, 0.0, 0.0};
                         }
                         // C. Causal 3D Descent ESO (Phase 2): Drag/density scale & alpha-orthogonal wind residual
                         if ((!pkt.upper_attached) && pkt.engine_throttle < 0.02 && q_e > 1'400.0 &&
@@ -2367,6 +2386,10 @@ private:
             out.eso_wind_resid_xy_m_s = v100_eso_wind_xy_;
             out.eso_wind_alt_m = v100_eso_wind_alt_m_;
             out.eso_cd_scale_est = v100_eso_cd_scale_;
+        }
+        if (gnc_v2.use_v110_general_gnc) {
+            out.has_v110_asc_a_perp = v110_asc_a_perp_valid_;
+            out.v110_asc_a_perp_enu_m_s2 = v110_asc_a_perp_enu_;
         }
         return out;
     }
