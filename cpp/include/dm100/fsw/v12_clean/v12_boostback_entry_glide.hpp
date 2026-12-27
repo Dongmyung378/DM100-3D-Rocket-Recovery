@@ -454,10 +454,11 @@ inline void step_boostback_planner_v12(
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 6.5;
-    aopt.roll_rate_limit_deg_s = 6.5;
-    aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 4.0;
-    aopt.accel_guard_deg_s2 = 4.2;
+    aopt.roll_rate_limit_deg_s = 7.0;
+    const double eb_q_sc = smoothstep((q - 12'000.0) / 7'000.0);
+    aopt.accel_limit_deg_s2 = st.asds_active ? (1.60 - 0.55 * eb_q_sc) : 1.80;
+    aopt.roll_accel_limit_deg_s2 = 4.2;
+    aopt.accel_guard_deg_s2 = st.asds_active ? (2.10 - 0.65 * eb_q_sc) : 2.60;
     aopt.allow_fins = (est.fin_extension > 0.5) && (q >= 450.0);
     aopt.use_xy_torque_bias = (!in_ullage && (est.time_s - st.eb_ullage_end_s) > 1.2);
     aopt.has_engine_mask_7 = !in_ullage;
@@ -565,10 +566,10 @@ inline void step_boostback_planner_v12(
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 8.5;
-    aopt.roll_rate_limit_deg_s = 7.0;
+    aopt.roll_rate_limit_deg_s = any_fj ? 10.0 : 7.5;
     aopt.accel_limit_deg_s2 = 3.2;
-    aopt.roll_accel_limit_deg_s2 = 5.0;
-    aopt.accel_guard_deg_s2 = 5.2;
+    aopt.roll_accel_limit_deg_s2 = any_fj ? 9.5 : 6.0;
+    aopt.accel_guard_deg_s2 = any_fj ? 9.5 : 5.2;
     aopt.allow_fins = true;
     aopt.use_xy_torque_bias = true;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);

@@ -282,12 +282,9 @@ struct V12MpcRef {
     const double lead_floor = 0.65 + 0.35 * smoothstep((v_xy_now - 3.5) / 4.5);
     double tau_lead = 2.15 * clamp_val((h_foot - 20.0) / 60.0, lead_floor, 1.0);
     const double t_go_kin = 2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 1.0);
-    tau_lead = std::min(tau_lead, 0.55 * t_go_kin);
-    if (r_xy_now < 14.0) {
-        const double w_near = 1.0 - smoothstep((r_xy_now - 7.5) / 6.5);
-        const double tau_near = 0.82 + 1.33 * smoothstep((h_foot - 16.0) / 22.0);
-        tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * tau_near);
-    }
+    // Taper lead smoothly as h -> 14 m for ALL r_xy so ADMM never arrives 20 m short!
+    const double tau_h_cap = 0.68 + 1.47 * smoothstep((h_foot - 14.0) / 28.0);
+    tau_lead = std::min({tau_lead, 0.44 * t_go_kin, tau_h_cap});
     const double dt_mid = std::min(0.70, 0.40 * tau_lead);
     const double tx_mid = clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(20.0), deg2rad(20.0));
     const double ty_mid = clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(20.0), deg2rad(20.0));
@@ -472,20 +469,23 @@ struct V12MpcRef {
                 mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + kd_m * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
                 mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + kd_m * (mpc_ref.v_ref[1] - v_lead_mpc[1]),
             };
-            // Attitude-reversal inward-overshoot guard (prevents r02-c000 pad overshoot while preserving pull-in!)
-            if (h_foot < 55.0 && r_xy_now > 0.6 && r_xy_now < 18.0) {
+            // Near-pad & mid-altitude attitude-reversal inward-overshoot guard (prevents r02-c000 & r00-c060!)
+            if (h_foot < 150.0 && r_xy_now > 0.6) {
                 const double ux_in = -p_rel_xy[0] / r_xy_now;
                 const double uy_in = -p_rel_xy[1] / r_xy_now;
                 const double v_in = v_rel_xy[0] * ux_in + v_rel_xy[1] * uy_in;
                 const double a_cur_in = a_now_xy[0] * ux_in + a_now_xy[1] * uy_in;
-                const double tau_ov = 1.05 + 0.30 * smoothstep(a_cur_in / 0.80);
+                const bool mid_alt = (h_foot >= 45.0 && r_xy_now > 20.0);
+                const double tau_ov = mid_alt ? 1.55 : (1.05 + 0.30 * smoothstep(a_cur_in / 0.80));
                 const double v_eff = v_in + tau_ov * clamp_val(a_cur_in, -1.8, 2.2);
                 const double r_eff = std::max(0.0, r_xy_now - tau_ov * std::max(0.0, v_in) - 0.45 * tau_ov * tau_ov * std::max(0.0, a_cur_in));
-                const double dv_ov = v_eff - std::sqrt(2.0 * 0.55 * r_eff);
-                const double w_ov = (1.0 - smoothstep((h_foot - 36.0) / 16.0)) * (1.0 - smoothstep((r_xy_now - 10.0) / 6.0)) * smoothstep((v_eff - 0.65) / 0.35);
+                const double dv_ov = v_eff - std::sqrt(2.0 * (mid_alt ? 1.20 : 0.55) * r_eff);
+                const double w_ov = mid_alt
+                                        ? (smoothstep((v_in - 4.5) / 2.5) * smoothstep((a_cur_in - 0.15) / 0.50))
+                                        : ((1.0 - smoothstep((h_foot - 38.0) / 16.0)) * (1.0 - smoothstep((r_xy_now - 14.0) / 6.0)) * smoothstep((v_eff - 0.65) / 0.35));
                 if (dv_ov > 0.0 && w_ov > 1e-4) {
                     const double a_in_cmd = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
-                    const double a_in_cap = clamp_val(-1.60 * dv_ov, -2.0, 0.0);
+                    const double a_in_cap = clamp_val(-(mid_alt ? 1.15 : 1.60) * dv_ov, mid_alt ? -3.6 : -2.2, 0.0);
                     if (a_in_cmd > a_in_cap) {
                         const double da = w_ov * (a_in_cap - a_in_cmd);
                         a_xy_mpc[0] += da * ux_in;
@@ -588,35 +588,38 @@ struct V12MpcRef {
     Vec3 target_om_b{0.0, 0.0, 0.0};
 
     double vb_fb_rate_lim = 0.0;
+    double vb_rel_tl_deg = 0.0;
     if (st.lb_in_vertical_body && (!is_abort)) {
-        // Steady wind-trim lean (<= 1.4 deg into wind, fading cleanly near deck) +
-        // Exact `f_center` TVC+RCS lateral shear (ALWAYS active, gracefully yields to attitude straightening!)
-        const double wt_cap_rad = deg2rad(0.85 + 0.65 * smoothstep((h_foot - 1.5) / 5.0));
-        const Vec2 raw_wt{
-            clamp_val(-a_dist_obs[0] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
-            clamp_val(-a_dist_obs[1] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
-        };
-        const double a_wt = 1.0 - std::exp(-ctx.settings.control_dt_s / 0.45);
-        st.vb_wind_trim_xy[0] += a_wt * (raw_wt[0] - st.vb_wind_trim_xy[0]);
-        st.vb_wind_trim_xy[1] += a_wt * (raw_wt[1] - st.vb_wind_trim_xy[1]);
+        // Freeze wind-trim target below h = 2.6 m so final 1.2 s has ZERO commanded angular rate -> cr < 0.25 deg/s!
+        if (h_foot > 2.6) {
+            const double wt_cap_rad = deg2rad(0.95 + 0.55 * smoothstep((h_foot - 2.6) / 4.5));
+            const Vec2 raw_wt{
+                clamp_val(-a_dist_obs[0] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
+                clamp_val(-a_dist_obs[1] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
+            };
+            const double a_wt = 1.0 - std::exp(-ctx.settings.control_dt_s / 0.45);
+            st.vb_wind_trim_xy[0] += a_wt * (raw_wt[0] - st.vb_wind_trim_xy[0]);
+            st.vb_wind_trim_xy[1] += a_wt * (raw_wt[1] - st.vb_wind_trim_xy[1]);
+        }
         dir_des = {n_d[0] + st.vb_wind_trim_xy[0], n_d[1] + st.vb_wind_trim_xy[1], n_d[2]};
         const double dn_vb = norm3(dir_des);
         if (dn_vb > 1e-9) dir_des = dir_des * (1.0 / dn_vb);
 
         const Vec3 zb_now{r_wb[2], r_wb[5], r_wb[8]};
         const double tilt_err_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, dir_des), -1.0, 1.0)));
+        vb_rel_tl_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, n_d), -1.0, 1.0)));
         const double om_err_deg = rad2deg(std::hypot(om_w[0] - om_d_w[0], om_w[1] - om_d_w[1]));
         const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.30);
 
-        // Exact `f_center` = lateral thrust already provided by current body tilt; clamp ONLY `df` within RCS!
-        double lat_frac = 0.84;
-        const double w_v_need = std::max(smoothstep((v_xy_now - 0.16) / 0.16), smoothstep((r_xy_now - 1.40) / 0.40));
-        lat_frac *= 1.0 - 0.45 * (1.0 - 0.60 * w_v_need) * smoothstep((tilt_err_deg - 1.10) / 0.90) *
+        // If tilted >= 4.5 deg (emergency upright recovery!), yield lateral shear to 0 so 100% RCS snaps upright!
+        double lat_frac = 0.84 * (1.0 - smoothstep((vb_rel_tl_deg - 3.2) / 1.5));
+        const double w_v_need = std::max(smoothstep((v_xy_now - 0.24) / 0.16), smoothstep((r_xy_now - 1.50) / 0.35));
+        lat_frac *= 1.0 - 0.50 * (1.0 - 0.55 * w_v_need) * smoothstep((tilt_err_deg - 1.10) / 0.90) *
                               smoothstep((h_foot - 0.50) / 0.70);
-        if (h_foot < 1.5) {
-            const double w_cr_g = smoothstep((om_err_deg - 0.24) / 0.16) * (1.0 - smoothstep((h_foot - 0.50) / 0.95)) *
+        if (h_foot < 1.8) {
+            const double w_cr_g = smoothstep((om_err_deg - 0.16) / 0.14) * (1.0 - smoothstep((h_foot - 0.60) / 1.15)) *
                                   (1.0 - w_v_need);
-            lat_frac *= (1.0 - 0.45 * w_cr_g);
+            lat_frac *= (1.0 - 0.65 * w_cr_g);
         }
         const double lever = std::max(cg - ctx.vehicle.nozzle_station_m, 1.0);
         const double f_lat_max = lat_frac * vb_ramp * ctx.vehicle.eff_rcs_xy_max() / lever;
@@ -636,14 +639,15 @@ struct V12MpcRef {
             std::asin(clamp_val(f_req_b[1] / f_mag, -0.35, 0.35)),
         };
 
-        // Direct harmonic deck angular-rate feedforward + smooth fb_rate_lim taper -> cr < 0.25 deg/s!!
         if (st.asds_active) {
             target_om_b = m3_tmul_v3(r_wb, om_d_w);
             target_om_b[2] = 0.0;
         }
-        const double rel_tl_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, n_d), -1.0, 1.0)));
-        vb_fb_rate_lim = 0.08 + 5.80 * smoothstep((h_foot - 1.15) / 3.20) +
-                         2.80 * smoothstep((rel_tl_deg - 2.15) / 0.65) * smoothstep((h_foot - 0.30) / 0.55);
+        // STRICTLY gate low-rate cr taper on upright (< 4.5 deg) so large tilt ALWAYS snaps upright at 10 deg/s!
+        if (vb_rel_tl_deg < 4.5) {
+            vb_fb_rate_lim = 0.05 + 5.80 * smoothstep((h_foot - 1.35) / 3.00) +
+                             2.20 * smoothstep((vb_rel_tl_deg - 2.48) / 0.55) * smoothstep((h_foot - 0.65) / 0.55);
+        }
     } else {
         const double f_xy = std::hypot(f_req_w[0], f_req_w[1]);
         const double f_xy_cap = f_req_w[2] * std::tan(max_tilt_rad);
@@ -658,15 +662,17 @@ struct V12MpcRef {
     const double thr_raw = (norm3(f_req_w) / std::max(t_max, 1.0)) * max_frac;
     const double thr = clamp_val(thr_raw, min_frac, max_frac);
 
+    const bool vb_upright = st.lb_in_vertical_body && (vb_rel_tl_deg < 4.5);
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = st.lb_in_vertical_body ? (2.8 + 4.2 * smoothstep((h_foot - 1.8) / 4.2)) : 9.0;
+    aopt.rate_limit_deg_s = vb_upright ? (2.8 + 4.2 * smoothstep((h_foot - 1.8) / 4.2)) : (st.lb_in_vertical_body ? 10.5 : 9.0);
     aopt.fb_rate_limit_deg_s = vb_fb_rate_lim;
     aopt.roll_rate_limit_deg_s = 7.5;
-    aopt.accel_limit_deg_s2 = st.lb_in_vertical_body ? (2.6 + 2.2 * smoothstep((h_foot - 1.2) / 3.0)) : 3.6;
+    aopt.accel_limit_deg_s2 = vb_upright ? (2.6 + 2.4 * smoothstep((h_foot - 1.2) / 3.0)) : (st.lb_in_vertical_body ? 5.6 : 3.6);
     aopt.roll_accel_limit_deg_s2 = 5.0;
-    aopt.accel_guard_deg_s2 = st.lb_in_vertical_body ? 5.2 : 5.8;
-    aopt.allow_fins = (!st.lb_in_vertical_body) && (h_foot > 35.0) && (ba.q_pa >= 350.0);
-    aopt.allow_fin_roll_only = true;  // Active 3-fin + RCS roll cancellation on fin-jam at all altitudes!
+    aopt.accel_guard_deg_s2 = st.lb_in_vertical_body ? 6.2 : 5.8;
+    // Active fins ONLY during initial 0.60 s ignition spool-up (matches v11.0 block2_fin_handoff!) or fin-jam roll!
+    aopt.allow_fins = (!st.lb_single_engine) && (el_lb < 0.60) && (ba.q_pa >= 400.0);
+    aopt.allow_fin_roll_only = true;
     aopt.has_thrust_tilt = has_thrust_tilt;
     aopt.thrust_tilt_body_xy = thrust_tilt_b;
     aopt.use_xy_torque_bias = true;
@@ -674,8 +680,8 @@ struct V12MpcRef {
     aopt.has_engine_mask_7 = true;
     aopt.engine_mask_7 = lb_mask;
     aopt.term_kp_w = st.lb_in_vertical_body ? 1.0 : (st.lb_single_engine ? 0.65 : 0.20);
-    aopt.kp_xy_scale = st.lb_in_vertical_body ? 1.38 : 1.0;
-    aopt.kd_xy_scale = st.lb_in_vertical_body ? 1.22 : 1.0;
+    aopt.kp_xy_scale = st.lb_in_vertical_body ? (vb_upright ? 1.38 : 1.65) : 1.0;
+    aopt.kd_xy_scale = st.lb_in_vertical_body ? (1.22 + 0.22 * (1.0 - smoothstep((h_foot - 1.2) / 2.2))) : 1.0;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr, aopt);
 
     ctx.last_diag.vertical_body = st.lb_in_vertical_body;
