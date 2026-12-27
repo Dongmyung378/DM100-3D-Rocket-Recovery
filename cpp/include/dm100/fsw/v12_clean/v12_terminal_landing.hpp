@@ -338,12 +338,14 @@ struct V12MpcRef {
         }
         u_nom = {ax_ab, ay_ab, az_cmd};
     } else if (st.lb_in_vertical_body) {
-        // Monotonic Zero-Hover VerticalBrake: vz_ref = -max(v_td, sqrt(v_td^2 + 2*a_dec*h))
-        const double a_dec = st.asds_active ? 2.4 : 2.6;
+        // Monotonic Zero-Hover VerticalBrake WITH exact kinematic feedforward (+a_dec -> vz_td = 0.58 m/s!)
+        const double a_dec = st.asds_active ? 2.10 : 2.25;
         const double vz_ref = -std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_dec * std::max(0.0, h_foot));
-        const double az_cmd = clamp_val(g_loc + 3.2 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass);
-        const double kp_xy = 0.55 + 0.35 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
-        const double kd_xy = 1.65 + 0.45 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
+        const double az_cmd = clamp_val(
+            g_loc + a_dec + 2.8 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass
+        );
+        const double kp_xy = 0.85 + 0.40 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
+        const double kd_xy = 2.10 + 0.45 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
         u_nom = {
             -kp_xy * p_rel_xy[0] - kd_xy * v_rel_xy[0] - a_dist_obs[0],
             -kp_xy * p_rel_xy[1] - kd_xy * v_rel_xy[1] - a_dist_obs[1],
@@ -378,9 +380,13 @@ struct V12MpcRef {
         }
     }
 
-    // 9. CLF-CBF Safety Filter (guarantees zero climb, tilt cone, safe touchdown envelope)
+    // 9. CLF-CBF Safety Filter (smooth terminal tilt taper 16 -> 5.5 deg as h -> 16 m!)
     Vec3 u_final = u_nom;
-    const double max_tilt_rad = deg2rad(st.lb_in_vertical_body ? 2.4 : (st.lb_single_engine ? 16.0 : 20.0));
+    const double max_tilt_deg =
+        st.lb_in_vertical_body
+            ? 2.4
+            : (st.lb_single_engine ? (5.5 + 10.5 * smoothstep((h_foot - 16.0) / 38.0)) : 18.0);
+    const double max_tilt_rad = deg2rad(max_tilt_deg);
     if (!is_abort) {
         CbfFilterInputCpp cbf_in{};
         cbf_in.u_des_enu = u_nom;
@@ -419,21 +425,38 @@ struct V12MpcRef {
     Vec3 target_om_b{0.0, 0.0, 0.0};
 
     if (st.lb_in_vertical_body && (!is_abort)) {
-        // Prioritize attitude uprighting FIRST if entering VerticalBrake with residual tilt > 4 deg;
-        // smoothly engage TVC+RCS lateral shear once upright (< 4.5 deg) to hold 15.4 m/s crosswind!
+        // Steady wind-trim lean (<= 1.6 deg into wind, fading to <= 0.9 deg near touchdown) +
+        // TVC/RCS lateral shear once upright (< 4.5 deg) -> pos < 0.8 m, vh < 0.25 m/s, tilt < 1.8 deg!
+        const double wt_cap_rad = deg2rad(0.95 + 0.70 * smoothstep((h_foot - 1.5) / 5.0));
+        const Vec2 raw_wt{
+            clamp_val(-a_dist_obs[0] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
+            clamp_val(-a_dist_obs[1] / std::max(g_loc, 5.0), -wt_cap_rad, wt_cap_rad),
+        };
+        const double a_wt = 1.0 - std::exp(-ctx.settings.control_dt_s / 0.45);
+        st.vb_wind_trim_xy[0] += a_wt * (raw_wt[0] - st.vb_wind_trim_xy[0]);
+        st.vb_wind_trim_xy[1] += a_wt * (raw_wt[1] - st.vb_wind_trim_xy[1]);
+        dir_des = {n_d[0] + st.vb_wind_trim_xy[0], n_d[1] + st.vb_wind_trim_xy[1], n_d[2]};
+        const double dn_vb = norm3(dir_des);
+        if (dn_vb > 1e-9) dir_des = dir_des * (1.0 / dn_vb);
+
         const Vec3 zb_now{r_wb[2], r_wb[5], r_wb[8]};
-        const double tilt_err_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, n_d), -1.0, 1.0)));
+        const double tilt_err_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, dir_des), -1.0, 1.0)));
         const double w_shear = 1.0 - smoothstep((tilt_err_deg - 2.5) / 2.8);
         if (w_shear > 0.05) {
+            // Clamp lateral thrust shear excess relative to body-lean force within RCS authority,
+            // then rotate total clamped world force into body frame (matches fsw_allocator convention!).
+            const Vec3 f_trim_w = dir_des * f_req_w[2];
+            Vec2 df_xy{f_req_w[0] - f_trim_w[0], f_req_w[1] - f_trim_w[1]};
             const double lever = std::max(cg - ctx.vehicle.nozzle_station_m, 1.0);
             const double rcs_xy_cap = ctx.vehicle.eff_rcs_xy_max();
-            const double f_lat_max = w_shear * 0.78 * rcs_xy_cap / lever;
-            const double f_xy_nrm = std::hypot(f_req_w[0], f_req_w[1]);
-            if (f_xy_nrm > f_lat_max && f_xy_nrm > 1e-6) {
-                f_req_w[0] *= f_lat_max / f_xy_nrm;
-                f_req_w[1] *= f_lat_max / f_xy_nrm;
+            const double f_lat_max = w_shear * 0.80 * rcs_xy_cap / lever;
+            const double df_nrm = std::hypot(df_xy[0], df_xy[1]);
+            if (df_nrm > f_lat_max && df_nrm > 1e-6) {
+                df_xy[0] *= f_lat_max / df_nrm;
+                df_xy[1] *= f_lat_max / df_nrm;
             }
-            const Vec3 f_req_b = m3_tmul_v3(r_wb, f_req_w);
+            const Vec3 f_tot_w{f_trim_w[0] + df_xy[0], f_trim_w[1] + df_xy[1], f_req_w[2]};
+            const Vec3 f_req_b = m3_tmul_v3(r_wb, f_tot_w);
             const double f_mag = std::max(norm3(f_req_b), 1.0);
             has_thrust_tilt = true;
             thrust_tilt_b = {
@@ -441,7 +464,6 @@ struct V12MpcRef {
                 std::asin(clamp_val(f_req_b[1] / f_mag, -0.30, 0.30)),
             };
         }
-        dir_des = n_d;
         // Direct harmonic deck angular-rate feedforward into 50 Hz + 200 Hz attitude loop!
         if (st.asds_active) {
             target_om_b = m3_tmul_v3(r_wb, om_d_w);

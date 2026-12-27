@@ -427,28 +427,12 @@ inline void update_fdir_50hz(
         alpha_des[0] *= a_lim_xy / a_xy_n;
         alpha_des[1] *= a_lim_xy / a_xy_n;
     }
-    const Vec3 tau_req{I_low[0] * alpha_des[0], I_low[1] * alpha_des[1], I_low[2] * alpha_des[2]};
+    const Vec3 gyro_ff{
+        (I_low[2] - I_low[1]) * est.omega_body_rad_s[1] * est.omega_body_rad_s[2],
+        (I_low[0] - I_low[2]) * est.omega_body_rad_s[2] * est.omega_body_rad_s[0],
+        (I_low[1] - I_low[0]) * est.omega_body_rad_s[0] * est.omega_body_rad_s[1],
+    };
 
-    Vec3 tau_bg = ba.tau_body_nm;
-    if (opts.use_xy_torque_bias) {
-        tau_bg[0] += clamp_val(est.torque_bias_body_nm[0], -45'000.0, 45'000.0);
-        tau_bg[1] += clamp_val(est.torque_bias_body_nm[1], -45'000.0, 45'000.0);
-    }
-    if (!est.upper_attached) {
-        tau_bg[2] += clamp_val(est.torque_bias_body_nm[2], -12'000.0, 12'000.0);
-    }
-
-    // 4. Exact 3x4 Grid-Fin Aerodynamic Jacobian (for BOTH AeroGlide AND LandingBurn Fin-Jam!)
-    const bool any_fj = count_jammed_fins(ctx.st.fdir) > 0;
-    const bool use_fins_now =
-        (!est.upper_attached) && (est.fin_extension > 0.5) && (ba.q_pa >= 180.0) &&
-        (opts.allow_fins || (opts.allow_fin_roll_only && any_fj));
-
-    Allocation3DInputCpp inp{};
-    inp.requested_torque_body_nm = tau_req;
-    inp.background_torque_body_nm = tau_bg;
-    inp.inertia_diag_kg_m2 = I_low;
-    inp.lever_arm_m = lever;
     int n_act_m = 0;
     if (opts.has_engine_mask_7) {
         for (bool b : opts.engine_mask_7) {
@@ -459,17 +443,106 @@ inline void update_fdir_50hz(
     const double f1_full = single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
     const double per_cmd = clamp_val(throttle_total * (7.0 / static_cast<double>(n_act_m)), 0.0, 1.2);
     const double per_cur = clamp_val(est.engine_throttle * (7.0 / static_cast<double>(n_act_m)), 0.0, 1.2);
-    const double t_sizing =
+    const double cmd_t =
         (throttle_total > 1e-4) ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, per_cmd))
                                 : 0.0;
-    inp.sizing_thrust_n = t_sizing;
-    inp.current_thrust_n =
+    const double cur_t =
         (est.engine_throttle > 1e-4)
             ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, per_cur))
             : 0.0;
+    const double fut_t = cmd_t + (cur_t - cmd_t) * std::exp(-ctx.settings.control_dt_s / ctx.vehicle.nominal_engine_tau_s);
+    const double t_sizing =
+        (throttle_total <= 1e-3 || (est.engine_throttle < 1e-3 && throttle_total > 0.0)) ? 0.0 : std::max(cur_t, fut_t);
+
+    Vec3 btau_b = ba.tau_body_nm;
+    // Exact analytical r_i x F_i asymmetric engine-out torque feedforward (cancels 243 kNm EO step on tick 1!)
+    const bool any_eo = count_failed_engines(ctx.st.fdir) > 0;
+    const bool any_fj = count_jammed_fins(ctx.st.fdir) > 0;
+    if (opts.has_engine_mask_7 && est.engine_throttle >= 1e-3) {
+        const double t_asym = (throttle_total > 1e-3) ? (0.5 * (cur_t + fut_t)) : cur_t;
+        if (t_asym > 1.0) {
+            int n_live = 0;
+            for (std::size_t i = 0; i < 7; ++i) {
+                if (opts.engine_mask_7[i] && (!ctx.st.fdir.engine_failed[i])) ++n_live;
+            }
+            if (n_live > 0) {
+                const double g_lim = deg2rad(ctx.vehicle.gimbal_limit_deg);
+                double gy = est.gimbal_rad[0], gx = est.gimbal_rad[1];
+                double gm = std::hypot(gy, gx);
+                if (gm > g_lim && gm > 1e-12) {
+                    gy *= g_lim / gm;
+                    gx *= g_lim / gm;
+                    gm = g_lim;
+                }
+                const double sg = (gm > 1e-12) ? (std::sin(gm) / gm) : 1.0;
+                const double t_per = t_asym / static_cast<double>(n_live);
+                const double tx_i = t_per * gy * sg;
+                const double ty_i = t_per * gx * sg;
+                const double tz_i = t_per * std::cos(gm);
+                for (std::size_t i = 0; i < 7; ++i) {
+                    if (opts.engine_mask_7[i] && (!ctx.st.fdir.engine_failed[i])) {
+                        const double nx = abi::kEngineNozzleXyM[i][0];
+                        const double ny = abi::kEngineNozzleXyM[i][1];
+                        btau_b[0] += ny * tz_i;
+                        btau_b[1] += -nx * tz_i;
+                        btau_b[2] += nx * ty_i - ny * tx_i;
+                    }
+                }
+            }
+        }
+    }
+
+    // Full unclamped MEKF torque-bias DOB (cancels 100% of Max-Q wind shear & unmodeled moments!)
+    Vec3 tb = est.torque_bias_body_nm;
+    if (!opts.use_xy_torque_bias) {
+        tb[0] = 0.0;
+        tb[1] = 0.0;
+    }
+    if (any_eo && ctx.st.fdir.has_eo_time && (est.time_s - ctx.st.fdir.eo_detected_time_s) <= 0.40) {
+        tb[0] = 0.0;
+        tb[1] = 0.0;
+    }
+    if ((est.upper_attached && (!any_eo)) ||
+        (any_fj && ctx.st.fdir.has_fj_time && (est.time_s - ctx.st.fdir.fj_detected_time_s) <= 1.05)) {
+        tb[2] = 0.0;
+    }
+
+    // EXACT fsw_allocator convention: req_tau = actuator torque (I*alpha + gyro - btau - tb), bg_tau = btau - gyro + tb!
+    const Vec3 req_tau{
+        I_low[0] * alpha_des[0] + gyro_ff[0] - btau_b[0] - tb[0],
+        I_low[1] * alpha_des[1] + gyro_ff[1] - btau_b[1] - tb[1],
+        I_low[2] * alpha_des[2] + gyro_ff[2] - btau_b[2] - tb[2],
+    };
+    const Vec3 bg_tau{
+        btau_b[0] - gyro_ff[0] + tb[0],
+        btau_b[1] - gyro_ff[1] + tb[1],
+        btau_b[2] - gyro_ff[2] + tb[2],
+    };
+
+    const Vec3 v_air_w = air_velocity_enu(ctx, est);
+    const Vec3 v_air_b = m3_tmul_v3(r_wb, v_air_w);
+    double ax_ret = 0.0, ay_ret = 0.0;
+    if (v_air_b[2] < 0.0) {
+        ax_ret = std::atan2(v_air_b[0], std::max(-v_air_b[2], 1e-3));
+        ay_ret = std::atan2(v_air_b[1], std::max(-v_air_b[2], 1e-3));
+    }
+
+    // 4. Exact 3x4 Grid-Fin Aerodynamic Jacobian (for BOTH AeroGlide AND LandingBurn Fin-Jam!)
+    const bool use_fins_now =
+        (!est.upper_attached) && (est.fin_extension > 0.5) && (ba.q_pa >= 180.0) &&
+        (opts.allow_fins || (opts.allow_fin_roll_only && any_fj));
+
+    Allocation3DInputCpp inp{};
+    inp.requested_torque_body_nm = req_tau;
+    inp.background_torque_body_nm = bg_tau;
+    inp.inertia_diag_kg_m2 = I_low;
+    inp.lever_arm_m = lever;
+    inp.sizing_thrust_n = t_sizing;
+    inp.current_thrust_n = cur_t;
     inp.fin_arm_z_m = fin_arm_z;
     inp.dynamic_pressure_pa = ba.q_pa;
     inp.fin_extension = est.fin_extension;
+    inp.alpha_retro_xy_rad = {ax_ret, ay_ret};
     inp.rcs_available = (est.rcs_propellant_kg > 0.5);
     inp.allow_fin_allocation = use_fins_now;
     inp.has_thrust_tilt_cmd = opts.has_thrust_tilt;

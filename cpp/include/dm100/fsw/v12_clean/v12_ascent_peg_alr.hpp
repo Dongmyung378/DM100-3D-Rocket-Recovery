@@ -144,7 +144,7 @@ struct V12MecoPred {
         }
         // Pre-bias azimuth upwind before Max-Q so winter jetstreams push IIP toward centerline
         st.dolilu_yaw_bias_rad = deg2rad(clamp_val(-0.075 * w_cr_int, -2.6, 2.6));
-        st.asc_kick_deg = ctx.st.asds_active ? 4.85 : (is_retro_sso ? 4.40 : 5.15);
+        st.asc_kick_deg = ctx.st.asds_active ? 5.10 : (is_retro_sso ? 6.80 : 5.55);
         st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 120.0;
     }
 
@@ -244,7 +244,7 @@ struct V12MecoPred {
         const double az_air = (v_h > 1e-4) ? std::atan2(v_hat[0], v_hat[1]) : launch_az_rad;
 
         // 6a. PEG MECO Altitude Regulator (smoothly gated out during peak q >= 18 kPa!)
-        const double h_tgt = ctx.st.asds_active ? 65'500.0 : (is_retro_sso ? 62'000.0 : 61'500.0);
+        const double h_tgt = ctx.st.asds_active ? 66'500.0 : (is_retro_sso ? 57'500.0 : 62'000.0);
         const double h_err_km = (h_tgt - pred_nom.h_meco_m) / 1'000.0;
         const double w_q_free = 1.0 - smoothstep((q_pa - 12'000.0) / 6'500.0);
         const double w_post_q = st.asc_past_max_q ? 1.0 : (0.35 * w_q_free);
@@ -328,12 +328,12 @@ struct V12MecoPred {
     thr_req = clamp_val(std::min(thr_req, thr_g_cap), min_thr_frac, max_thr_frac);
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 5.5;
-    aopt.roll_rate_limit_deg_s = 4.0;
-    aopt.accel_limit_deg_s2 = 2.1;
-    aopt.roll_accel_limit_deg_s2 = 2.5;
-    aopt.accel_guard_deg_s2 = 3.1;
-    aopt.use_xy_torque_bias = (t_fly > 6.0);
+    aopt.rate_limit_deg_s = 6.0;
+    aopt.roll_rate_limit_deg_s = 4.5;
+    aopt.accel_limit_deg_s2 = 2.6;
+    aopt.roll_accel_limit_deg_s2 = 2.8;
+    aopt.accel_guard_deg_s2 = 3.5;
+    aopt.use_xy_torque_bias = (t_fly > 2.0);
     aopt.has_engine_mask_7 = true;
     aopt.engine_mask_7 = eng_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr_req, aopt);
