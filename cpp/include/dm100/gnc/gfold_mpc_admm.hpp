@@ -401,18 +401,6 @@ public:
                         w_pen_hi
                     );
                 }
-                if (req.v110_mode && best.feasible && best.term_pos_err_m > 0.30 &&
-                    tf_hi > best.flight_time_s + 0.25) {
-                    const double tf_mid_v110 = 0.5 * (best.flight_time_s + tf_hi);
-                    const auto pidx = static_cast<std::size_t>(ranked[0].idx);
-                    try_tf(
-                        tf_mid_v110,
-                        req.probe_deck_pos_enu[pidx],
-                        req.probe_deck_vel_enu[pidx],
-                        req.probe_deck_normal_enu[pidx],
-                        ranked[0].wave_pen
-                    );
-                }
             }
             if (!best.feasible) {
                 const auto pidx = static_cast<std::size_t>(ranked[0].idx);
