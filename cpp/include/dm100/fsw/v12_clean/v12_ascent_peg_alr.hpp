@@ -136,22 +136,10 @@ struct V12MecoPred {
 
     if (!st.dolilu_computed) {
         st.dolilu_computed = true;
-        // Downwind (+w_cr) pre-Max-Q DOLILU lead cancels Max-Q upwind weathercocking drift!
+        // Gentle surface crosswind DOLILU lead only (large aloft crosswind kick causes FTS drift!)
         const Vec3 w1 = forecast_wind_at(ctx, 1'000.0, 15.0);
-        const Vec3 w4 = forecast_wind_at(ctx, 4'000.0, 35.0);
-        const Vec3 w10 = forecast_wind_at(ctx, 10'000.0, 58.0);
         const double w1_cr = w1[0] * u_cr[0] + w1[1] * u_cr[1];
-        const double w4_cr = w4[0] * u_cr[0] + w4[1] * u_cr[1];
-        const double w10_cr = w10[0] * u_cr[0] + w10[1] * u_cr[1];
-        const double same_sign_cr =
-            (w1_cr * w10_cr > 0.0)
-                ? (0.36 * w1_cr * smoothstep((std::abs(w1_cr) - 5.0) / 3.0) *
-                   smoothstep((std::abs(w10_cr) - 35.0) / 6.0))
-                : 0.0;
-        const double kick_y_deg =
-            ctx.st.asds_active
-                ? clamp_val(0.18 * w1_cr + 0.08 * w4_cr + 0.05 * w10_cr, -6.5, 6.5)
-                : clamp_val(0.11 * w1_cr + 0.08 * w4_cr + 0.06 * w10_cr + 0.45 * same_sign_cr, -7.5, 7.5);
+        const double kick_y_deg = clamp_val(0.035 * w1_cr, -1.2, 1.2);
         st.dolilu_yaw_bias_rad = deg2rad(kick_y_deg);
         st.asc_kick_deg = ctx.st.asds_active ? 5.10 : (is_polar ? (6.20 + 1.20 * retro_frac) : 5.55);
         st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 185.0;

@@ -301,27 +301,24 @@ struct V12VbOut {
         out.target_om_b = m3_tmul_v3(in.r_wb, in.om_d_w);
         out.target_om_b[2] = 0.0;
     }
-    const bool upright = (rel_tl_deg < 4.5);
+    const double w_hi_tl = smoothstep((rel_tl_deg - 3.8) / 1.4) * smoothstep((h - 0.75) / 1.20);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
-    if (upright) {
-        out.rate_limit_deg_s = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
-        out.fb_rate_limit_deg_s =
-            0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
-            0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-            2.20 * smoothstep((rel_tl_deg - 2.15) / 0.55) * smoothstep((h - 0.25) / 0.55) +
-            1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55);
-        if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
-        out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80));
-    } else {
-        out.rate_limit_deg_s = 9.0;
-        out.fb_rate_limit_deg_s = 0.0;
-    }
+    const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
+    out.fb_rate_limit_deg_s =
+        0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
+        0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
+        2.40 * smoothstep((rel_tl_deg - 2.30) / 0.65) * smoothstep((h - 0.58) / 0.65) +
+        1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
+        3.80 * w_hi_tl;
+    out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;
+    if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
+    out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl);
     out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.4) / 1.0);
     out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.2;
     out.term_kp_w = std::max({
         smoothstep((rel_tl_deg - 2.35) / 0.65),
         0.75 * smoothstep((tl_err_deg - 1.6) / 1.2) * smoothstep((h - 0.70) / 0.60),
-        upright ? 0.0 : 1.0,
+        w_hi_tl,
     });
     return out;
 }

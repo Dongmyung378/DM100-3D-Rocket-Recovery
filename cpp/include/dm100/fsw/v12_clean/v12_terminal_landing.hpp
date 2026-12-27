@@ -267,7 +267,7 @@ struct V12MpcRef {
         req.gravity_m_s2 = g_loc; req.v_touchdown_m_s = v_td_tgt; req.ground_effect_coeff = 0.06; req.z_target_m = 0.0;
         req.a_aero_now_enu_m_s2 = {(ba.f_world_n[0] + fa_fw[0]) / mass + st.land_bxy_smooth[0], (ba.f_world_n[1] + fa_fw[1]) / mass + st.land_bxy_smooth[1], (ba.f_world_n[2] + fa_fw[2]) / mass + st.land_bz_smooth};
         req.moving_deck = st.asds_active; req.v90_mode = req.v100_mode = req.v110_mode = true;
-        req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 10.5 || r_xy_now > 130.0);
+        req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 8.5 || r_xy_now > 110.0 || std::hypot(a_dist_obs[0], a_dist_obs[1]) > 0.45);
         req.a_wind_stat_xy_m_s2 = {(ba_st.f_world_n[0] + fa_st_f[0]) / mass + st.land_bxy_smooth[0], (ba_st.f_world_n[1] + fa_st_f[1]) / mass + st.land_bxy_smooth[1]};
         if ((!st.asds_active) && el_lb > 14.0) req.rtls_tf_budget_s = std::max(1.8, std::max(1.12 * t_go_kin, 29.0 - el_lb));
         if (st.asds_active) {
@@ -353,7 +353,7 @@ struct V12MpcRef {
             u_nom = {a_xy3[0] - a_dist_obs[0], a_xy3[1] - a_dist_obs[1], clamp_val(a_br3 + g_loc - a_dist_obs[2], t_min / mass, t_max / mass)};
         } else if (mpc_ref.valid) {
             const double z_fw = st.asds_active ? (h_vref + p_tgt[2]) : h_vref;
-            const double kp_m = 0.35 + (st.asds_active ? 0.95 : 0.75) * smoothstep((r_xy_now - 1.5) / 2.0);
+            const double kp_m = 0.35 + 0.95 * smoothstep((r_xy_now - 1.5) / 2.0);
             Vec2 a_xy_mpc{mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + 1.30 * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
                           mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
             if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
@@ -512,8 +512,9 @@ struct V12MpcRef {
     if (meco3 && est.has_radar_foot_height && est.radar_foot_height_m > 0.15) meco3 = false;
     if (meco3) { thr = 0.0; cmd_eng = 0; has_thrust_tilt = false; }
 
+    const double roll_err_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
     aopt.roll_rate_limit_deg_s = st.lb_in_vertical_body ? std::min(7.5, aopt.rate_limit_deg_s) : 7.5;
-    aopt.roll_accel_limit_deg_s2 = (el_lb < 0.65 && ba.q_pa > 4'000.0) ? 1.5 : (st.asds_active ? 2.2 : 4.5);
+    aopt.roll_accel_limit_deg_s2 = (el_lb < 0.65 && ba.q_pa > 4'000.0) ? 1.5 : (st.asds_active ? (2.4 + 2.0 * smoothstep((roll_err_lb - 1.5) / 1.5)) : 4.5);
     aopt.has_thrust_tilt = has_thrust_tilt; aopt.thrust_tilt_body_xy = thrust_tilt_b; aopt.use_xy_torque_bias = true;
     aopt.target_omega_body_rad_s = target_om_b; aopt.has_engine_mask_7 = (cmd_eng > 0); aopt.engine_mask_7 = lb_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr, aopt);

@@ -159,8 +159,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
     const double align_deg = rad2deg(std::acos(clamp_val(v3_dot({r_wb[2], r_wb[5], r_wb[8]}, dir_tgt), -1.0, 1.0)));
     const double flip_el = est.time_s - st.flip_start_s;
+    const double align_lim = st.asds_active ? 2.5 : 9.0, om_lim = st.asds_active ? 1.5 : 4.5;
     if (do_bb) {
-        if ((flip_el >= 4.0 && align_deg <= 2.5 && rad2deg(norm3(est.omega_body_rad_s)) <= 1.5) || flip_el >= 22.0) {
+        if ((flip_el >= 4.0 && align_deg <= align_lim && rad2deg(norm3(est.omega_body_rad_s)) <= om_lim) || flip_el >= 22.0) {
             step_boostback_planner_v12(ctx, est, bb_eng, true);
             if (st.bb_end_s <= est.time_s + (st.asds_active ? 0.15 : 0.10)) {
                 st.phase = abi::PhaseId::Coast;
@@ -219,16 +220,17 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
         const double full_t = ctx.vehicle.sea_level_thrust_n + ctx.vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa);
         const double min_m = std::max(ctx.vehicle.booster_dry_mass_kg() - 1'000.0, mass - 0.01 * ctx.vehicle.launch_mass_kg());
         const auto [lo_b, hi_b] = ctx.vehicle.throttle_bounds(bb_eng);
-        const double bb_cap = (st.asds_active ? 1.0 : 0.84) * ctx.traj_params.boostback_throttle_total * (static_cast<double>(bb_eng) / 3.0);
-        const double ramp = smoothstep((bb_el - 0.15) / (st.asds_active ? 2.00 : 3.00));
+        const double bb_cap = ctx.traj_params.boostback_throttle_total * (static_cast<double>(bb_eng) / 3.0);
+        const double ramp = smoothstep((bb_el - 0.15) / 2.00);
         const double tail = (t_rem_bb < 0.60) ? smoothstep(clamp_val(t_rem_bb / 0.60, 0.0, 1.0)) : 1.0;
         const double thr_g = (ctx.traj_params.boostback_max_load_g * kG0 * min_m / 1.03) / std::max(full_t, 1.0);
         thr = ctx.vehicle.quantize_throttle(clamp_val(std::min(lo_b + ramp * tail * std::max(0.0, bb_cap - lo_b), thr_g), lo_b, hi_b), bb_eng);
     }
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 7.0; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 4.0; aopt.accel_guard_deg_s2 = 4.2; aopt.gimbal_soft_limit_rad = deg2rad(4.2);
+    aopt.rate_limit_deg_s = 6.5; aopt.roll_rate_limit_deg_s = 5.0; aopt.accel_limit_deg_s2 = 1.6;
+    aopt.roll_accel_limit_deg_s2 = 2.0; aopt.accel_guard_deg_s2 = 2.6; aopt.gimbal_soft_limit_rad = deg2rad(4.0);
+    aopt.roll_rate_damp_only = true;
     aopt.use_xy_torque_bias = (!in_ullage && (est.time_s - st.bb_ullage_end_s) > 1.2);
     aopt.has_engine_mask_7 = !in_ullage; aopt.engine_mask_7 = bb_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_bb, thr, aopt);
@@ -513,7 +515,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     double gl_acc_guard = 1.45 - (st.asds_active ? 0.50 : 0.42) * hi_q_gl;
     if (!any_fj) {
         const double r_urge = std::max(smoothstep((roll_err_gl - 0.25) / 0.65), smoothstep((roll_rate_gl - 0.40) / 0.80));
-        gl_acc_guard = std::max(gl_acc_guard, (st.asds_active ? 1.15 : 1.30) + 0.60 * r_urge + 0.85 * smoothstep((roll_rate_gl - 1.50) / 0.80));
+        gl_acc_guard = std::max(gl_acc_guard, (st.asds_active ? 1.25 : 1.35) + 0.70 * r_urge + 1.40 * smoothstep((roll_err_gl - 1.20) / 1.00) + 0.95 * smoothstep((roll_rate_gl - 1.40) / 0.80));
     } else if (roll_err_gl > 0.8 || roll_rate_gl > 1.5) {
         gl_acc_guard = std::max(gl_acc_guard, (st.fdir.has_fj_time && (est.time_s - st.fdir.fj_detected_time_s) > 1.0) ? 2.9 : 2.25);
     }
