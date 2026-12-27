@@ -310,10 +310,12 @@ struct V12MpcRef {
 
     // 6. Guidance Dispatch (VerticalBrake vs 1-eng MPC vs 3-eng/Abort)
     Vec3 f_req_w{0.0, 0.0, t_min}, dir_des{0.0, 0.0, 1.0}, target_om_b{0.0, 0.0, 0.0};
-    Vec2 thrust_tilt_b{0.0, 0.0};
+    Vec2 thrust_tilt_b{0.0, 0.0}, a_mpc_log{0.0, 0.0};
+    double max_tilt_log_deg = 0.0;
     bool has_thrust_tilt = false;
     V12AttitudeOpts aopt{};
     double w_unwind = 0.0, w_ov_g = 0.0;
+    const bool any_fj_lb = count_jammed_fins(st.fdir) > 0, any_eo_lb = count_failed_engines(st.fdir) > 0;
 
     if (st.lb_in_vertical_body && (!is_abort)) {
         const V12VbOut vb = compute_vertical_brake_v12(ctx, est, {mass, cg, g_loc, h_vref, v_td_tgt, t_min_1, t_max_1, tilt_x, tilt_y, rate_tx, rate_ty, el_lb, p_rel_xy, v_rel_xy, vz_rel, a_dist_obs, n_d, om_d_w, om_w, r_wb});
@@ -386,6 +388,7 @@ struct V12MpcRef {
             }
             u_nom = {a_xy_mpc[0] - a_dist_obs[0], a_xy_mpc[1] - a_dist_obs[1],
                      mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_fw) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]) - a_cor[2] - (f_ge_z + f_gv[2]) / mass};
+            a_mpc_log = {a_xy_mpc[0], a_xy_mpc[1]};
         } else {
             const double a_br = (vz_dn * vz_dn - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_vref - 1.0, 1.0), 2.0), tgo = clamp_val(t_go_kin, 1.2, 26.0);
             u_nom = {(-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0],
@@ -428,10 +431,11 @@ struct V12MpcRef {
         const double f_xy = std::hypot(f_req_w[0], f_req_w[1]), f_xy_cap = f_req_w[2] * std::tan(max_tilt_rad);
         if (f_xy > f_xy_cap && f_xy > 1e-6) { f_req_w[0] *= f_xy_cap / f_xy; f_req_w[1] *= f_xy_cap / f_xy; }
 
-        // Static aero-torque gimbal-trim subtraction (actual thrust = body + gimbal points along f_req_w)
+        // Static aero-torque gimbal-trim subtraction (exact match to fsw_guidance: throttle_for_base_drag=0.0!)
+        max_tilt_log_deg = rad2deg(max_tilt_rad);
         const Mat3 r_dir = coords::quat_to_rotmat(coords::pointing_dir_to_quat_wxyz(f_req_w));
         const auto ba_dir = forces::compute_body_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_dir, {0, 0, 0}, cg,
-                                                                 ctx.force_params, 1.0, false, {0, 0, 0}, 1.0, 0.0, {0, 0, 0}, est.engine_throttle);
+                                                                 ctx.force_params, 1.0, false, {0, 0, 0}, 1.0, 0.0, {0, 0, 0}, 0.0);
         const double denom_gd = std::max(std::max(cg - ctx.vehicle.nozzle_station_m, 1.0) * std::max(norm3(f_req_w), t_min), 1.0);
         const double lim_gd = 0.85 * std::sin(deg2rad(ctx.vehicle.gimbal_limit_deg));
         const double g_trim_x = std::asin(clamp_val(ba_dir.tau_body_nm[1] / denom_gd, -lim_gd, lim_gd));
@@ -451,29 +455,58 @@ struct V12MpcRef {
         if (st.asds_active) acc_l = std::min(acc_l, 2.35 + 2.40 * w_unwind + 0.40 * w_ov_g);
         aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
         aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = acc_l + 0.8;
-        aopt.allow_fins = ((!st.lb_single_engine) && (el_lb < 0.60) && (ba.q_pa >= 400.0)) || (count_jammed_fins(st.fdir) > 0 && ba.q_pa >= 400.0);
+        // Exact high-q 3-engine fin handoff (fins stay active while 3-eng throttle < 0.215!) + 1-eng high-alt trim
+        const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
+        const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
+        aopt.allow_fins = (fin_ho || fin_1e || any_fj_lb) && (est.fin_extension >= 0.05);
         aopt.force_passive_fins = st.lb_single_engine && (h_vref < 35.0);
+        const double rcs_db_raw = ((!st.asds_active) && (ba.q_pa > 3'500.0) && (fin_ho || el_lb < 0.65) && (!any_fj_lb) && (el_lb < 0.85)) ? 25'000.0 : (fin_ho ? 5'000.0 : 0.0);
+        st.land_rcs_db_filt = (rcs_db_raw > st.land_rcs_db_filt) ? rcs_db_raw : (st.land_rcs_db_filt + (1.0 - std::exp(-ctx.settings.control_dt_s / 0.14)) * (rcs_db_raw - st.land_rcs_db_filt));
+        if (st.land_rcs_db_filt < 25.0) st.land_rcs_db_filt = 0.0;
+        aopt.rcs_deadband_nm = st.land_rcs_db_filt;
         aopt.term_kp_w = std::max(w_unwind, w_ov_g);
-        if ((!is_abort) && (count_failed_engines(st.fdir) == 0)) aopt.gimbal_soft_limit_rad = deg2rad(st.asds_active ? (h_vref < 25.0 ? 4.5 : 5.2) : 7.5);
+        if ((!is_abort) && (!any_eo_lb)) aopt.gimbal_soft_limit_rad = deg2rad(st.asds_active ? (h_vref < 25.0 ? 4.5 : 5.2) : 7.5);
     }
 
-    const double thr = throttle_for_thrust_v12(ctx.vehicle, norm3(f_req_w), p_pa, lb_eng);
+    double thr = throttle_for_thrust_v12(ctx.vehicle, norm3(f_req_w), p_pa, lb_eng);
+    int cmd_eng = lb_eng;
+    // Fast-spool 3-engine ignition kick (gives 2.5x TVC authority during high-q ignition!)
+    if ((!st.lb_single_engine) && (!st.lb_in_vertical_body) && (!any_eo_lb) && lb_eng == 3 && el_lb < 0.45 && est.engine_throttle < (st.asds_active ? 0.180 : 0.210)) {
+        const double full_t = ctx.vehicle.sea_level_thrust_n + ctx.vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa);
+        const double kick_f = std::max(0.0, 4.05 * mass * kG0 - norm3(ba.f_world_n + fa_fw));
+        thr = std::max(thr, ctx.vehicle.quantize_throttle(std::min(st.asds_active ? 0.34 : 0.33, kick_f / std::max(full_t, 1.0)), 3));
+    }
+    if (st.lb_single_engine && (!st.lb_in_vertical_body) && est.engine_throttle > 0.02 && lb_eng == 1) {
+        const double w_gim = smoothstep((rad2deg(std::hypot(est.gimbal_rad[0], est.gimbal_rad[1])) - 0.35) / 0.75);
+        const double max_up = 0.0068 + (1.0 - w_gim) * 0.025;
+        if (thr > est.engine_throttle + max_up) thr = ctx.vehicle.quantize_throttle(std::max(lo1, est.engine_throttle + max_up), 1);
+    }
+    bool meco3 = st.asds_active ? (st.lb_single_engine && h_vref <= 0.15 && vz_rel >= 0.20) : (st.lb_single_engine && h_vref <= 0.25 && est.vel_enu_m_s[2] >= 0.05);
+    if (meco3 && est.has_radar_foot_height && est.radar_foot_height_m > 0.15) meco3 = false;
+    if (meco3) { thr = 0.0; cmd_eng = 0; has_thrust_tilt = false; }
+
     aopt.roll_rate_limit_deg_s = st.lb_in_vertical_body ? std::min(7.5, aopt.rate_limit_deg_s) : 7.5;
     aopt.roll_accel_limit_deg_s2 = (el_lb < 0.65 && ba.q_pa > 4'000.0) ? 1.5 : (st.asds_active ? 2.2 : 4.5);
     aopt.has_thrust_tilt = has_thrust_tilt; aopt.thrust_tilt_body_xy = thrust_tilt_b; aopt.use_xy_torque_bias = true;
-    aopt.target_omega_body_rad_s = target_om_b; aopt.has_engine_mask_7 = true; aopt.engine_mask_7 = lb_mask;
+    aopt.target_omega_body_rad_s = target_om_b; aopt.has_engine_mask_7 = (cmd_eng > 0); aopt.engine_mask_7 = lb_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr, aopt);
 
+    const double dd_n = std::max(norm3(dir_des), 1e-9);
+    ctx.last_diag.lb_tcmd_x_deg = rad2deg(std::atan2(dir_des[0] / dd_n, std::max(dir_des[2] / dd_n, 0.1)));
+    ctx.last_diag.lb_tcmd_y_deg = rad2deg(std::atan2(dir_des[1] / dd_n, std::max(dir_des[2] / dd_n, 0.1)));
+    ctx.last_diag.lb_max_tilt_deg = max_tilt_log_deg;
+    ctx.last_diag.lb_a_mpc_x = a_mpc_log[0]; ctx.last_diag.lb_a_mpc_y = a_mpc_log[1];
+    ctx.last_diag.lb_a_aero_x = a_dist_obs[0]; ctx.last_diag.lb_a_aero_y = a_dist_obs[1];
     ctx.last_diag.vertical_body = st.lb_in_vertical_body; ctx.last_diag.mpc_solves = st.mpc_solves;
     ctx.last_diag.mpc_valid_solves = st.mpc_valid_solves; ctx.last_diag.mpc_converged_solves = st.mpc_converged_solves;
     ctx.last_diag.mpc_max_iter = st.mpc_max_iter; ctx.last_diag.socp_solver_used = (st.mpc_valid_solves > 0);
     ctx.last_diag.socp_solve_ms = st.mpc_max_solve_ms;
 
     abi::ActuatorCommand3DCpp cmd{};
-    cmd.throttle_cmd = thr; cmd.active_engines = lb_eng; cmd.gimbal_rad = att.gimbal_rad;
+    cmd.throttle_cmd = thr; cmd.active_engines = cmd_eng; cmd.gimbal_rad = att.gimbal_rad;
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.fin_deflection_rad = att.fin_deflection_rad;
     cmd.deploy_fins = true; cmd.deploy_gear = st.lb_gear_latched; cmd.phase = abi::PhaseId::LandingBurn;
-    cmd.has_engine_mask_7 = true; cmd.engine_mask_7 = lb_mask;
+    cmd.has_engine_mask_7 = (cmd_eng > 0); cmd.engine_mask_7 = lb_mask;
     cmd.has_engine_throttles_7 = att.has_engine_throttles_7; cmd.engine_throttles_7 = att.engine_throttles_7;
     cmd.mission_mode = st.fdir.mission_mode; cmd.fdir_state = current_fdir_state_id(st.fdir);
     return cmd;

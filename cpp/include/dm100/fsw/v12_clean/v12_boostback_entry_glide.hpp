@@ -329,9 +329,10 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
         st.glide_iip_filt_xy = iip_eff; st.glide_has_iip_filt = true;
     } else {
         const double dx_f = iip_eff[0] - st.glide_iip_filt_xy[0], dy_f = iip_eff[1] - st.glide_iip_filt_xy[1];
-        const double a_f = 1.0 - std::exp(-ctx.settings.control_dt_s / 0.55);
+        const double tau_iip = (st.glide_prev_blackout && !est.gps_blackout) ? 0.55 : 0.22;
+        const double a_f = 1.0 - std::exp(-ctx.settings.control_dt_s / tau_iip);
         double sx = a_f * dx_f, sy = a_f * dy_f;
-        const double max_s = ((st.glide_prev_blackout && !est.gps_blackout) || std::hypot(dx_f, dy_f) > 60.0 ? 180.0 : 450.0) * ctx.settings.control_dt_s;
+        const double max_s = ((st.glide_prev_blackout && !est.gps_blackout) || std::hypot(dx_f, dy_f) > 60.0 ? 180.0 : 520.0) * ctx.settings.control_dt_s;
         const double sn = std::hypot(sx, sy);
         if (sn > max_s && sn > 1e-9) { sx *= max_s / sn; sy *= max_s / sn; }
         st.glide_iip_filt_xy[0] += sx; st.glide_iip_filt_xy[1] += sy;
@@ -376,10 +377,14 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
 
         const double mach = spd / std::sqrt(1.4 * kRAir * std::max(atm[0], 150.0)), dm = (mach - 1.06) / 0.26;
         const double w_trans = std::exp(-(dm * dm)) * smoothstep((q - 6'000.0) / 3'000.0), w_sup = smoothstep((mach - 0.88) / 0.34);
-        const double r_stab = (1.0 - 0.45 * smoothstep((std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz))) - 1.8) / 1.5)) *
-                              (1.0 - 0.45 * smoothstep((rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1])) - 2.0) / 1.5));
+        const double r_abs = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+        const double om_xy_deg = rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
+        const double r_stab = (1.0 - 0.45 * smoothstep((r_abs - 1.8) / 1.5)) * (1.0 - 0.45 * smoothstep((om_xy_deg - 2.0) / 1.5));
+        const double hi_z_cap = 6.0 + ((any_fj ? 15.0 : 18.5) - 6.0) * (1.0 - smoothstep((h - 26'500.0) / 8'000.0));
+        const double iip_err = std::hypot(st.glide_iip_xy[0] - tgt[0], st.glide_iip_xy[1] - tgt[1]);
+        const double alpha_low = st.asds_active ? (7.5 + 7.0 * std::max(smoothstep((h - 2'200.0) / 1'400.0), smoothstep((iip_err - 140.0) / 160.0))) : 15.0;
         const double alpha_env = ((1.0 - w_sup) * 14.5 + w_sup * (st.asds_active ? 4.8 : 6.4)) * (1.0 - 0.88 * w_trans) * r_stab;
-        double max_a = std::min({alpha_env, (st.asds_active ? 104.0 : 108.0) / std::max(q * 1e-3, 1.0), 15.0}) * smoothstep((h - (h_ignite_m + 280.0)) / 420.0);
+        double max_a = std::min({hi_z_cap, alpha_env, (st.asds_active ? 104.0 : 108.0) / std::max(q * 1e-3, 1.0), alpha_low, 15.0}) * smoothstep((h - (h_ignite_m + 280.0)) / 420.0);
         if (est.gps_blackout) max_a = std::min(max_a, 4.2 - 1.8 * smoothstep((q - 5'000.0) / 5'000.0));
 
         const double ramp = smoothstep((est.time_s - st.glide_start_s) / 1.80);
@@ -416,8 +421,23 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 9.0; aopt.roll_rate_limit_deg_s = any_fj ? 10.0 : 7.5; aopt.accel_limit_deg_s2 = 2.0;
-    aopt.roll_accel_limit_deg_s2 = any_fj ? 9.5 : 6.0; aopt.accel_guard_deg_s2 = any_fj ? 9.5 : 3.2;
+    const double hi_q_gl = any_fj ? 0.0 : smoothstep((q - 6'000.0) / 7'000.0);
+    const double roll_err_gl = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+    const double roll_rate_gl = std::abs(rad2deg(est.omega_body_rad_s[2]));
+    const double om_xy_gl = rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
+    double gl_acc_lim = 1.12 - (st.asds_active ? 0.42 : 0.34) * hi_q_gl;
+    double gl_acc_guard = 1.45 - (st.asds_active ? 0.50 : 0.42) * hi_q_gl;
+    if (!any_fj) {
+        const double r_urge = std::max(smoothstep((roll_err_gl - 0.25) / 0.65), smoothstep((roll_rate_gl - 0.40) / 0.80));
+        gl_acc_guard = std::max(gl_acc_guard, (st.asds_active ? 1.15 : 1.30) + 0.60 * r_urge + 0.85 * smoothstep((roll_rate_gl - 1.50) / 0.80));
+    } else if (roll_err_gl > 0.8 || roll_rate_gl > 1.5) {
+        gl_acc_guard = std::max(gl_acc_guard, (st.fdir.has_fj_time && (est.time_s - st.fdir.fj_detected_time_s) > 1.0) ? 2.9 : 2.25);
+    }
+    aopt.rate_limit_deg_s = 8.0; aopt.roll_rate_limit_deg_s = any_fj ? 10.0 : 7.5;
+    aopt.accel_limit_deg_s2 = any_fj ? 2.0 : gl_acc_lim;
+    aopt.roll_accel_limit_deg_s2 = any_fj ? 9.5 : 5.5;
+    aopt.accel_guard_deg_s2 = any_fj ? std::max(gl_acc_guard, 3.2) : gl_acc_guard;
+    aopt.rcs_deadband_nm = any_fj ? 3'500.0 : ((q > 1'000.0) ? (5'000.0 * smoothstep((est.fin_extension - 0.10) / 0.35) * (1.0 - std::max(smoothstep((om_xy_gl - 0.50) / 0.50), smoothstep((roll_rate_gl - 0.20) / 0.25)))) : 0.0);
     aopt.allow_fins = true; aopt.use_xy_torque_bias = true;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
 

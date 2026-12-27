@@ -122,6 +122,46 @@ inline void reset_v12_state(V12State& st, const abi::GncV2ConfigCpp& gv2, const 
     ctx.last_diag.has_wave_off_time = st.has_wave_off_time;
     ctx.last_diag.wave_off_time_s = st.wave_off_time_s;
 
+    // 7. Advance internal delayed fin & gimbal actuator models (exact plant-lag mirror)
+    const std::size_t act_d = static_cast<std::size_t>(std::max(0, ctx.sensor_cfg.action_delay_steps));
+    if (st.fin_q_cnt < V12State::kActQCap) {
+        st.fin_cmd_q[(st.fin_q_head + st.fin_q_cnt++) % V12State::kActQCap] = cmd.fin_deflection_rad;
+    } else {
+        st.fin_cmd_q[st.fin_q_head] = cmd.fin_deflection_rad;
+        st.fin_q_head = (st.fin_q_head + 1) % V12State::kActQCap;
+    }
+    Vec4 fin_exec = cmd.fin_deflection_rad;
+    if (st.fin_q_cnt > act_d) { fin_exec = st.fin_cmd_q[st.fin_q_head]; st.fin_q_head = (st.fin_q_head + 1) % V12State::kActQCap; --st.fin_q_cnt; }
+    else if (act_d > 0) { fin_exec = {0.0, 0.0, 0.0, 0.0}; }
+    if (est.upper_attached || est.fin_extension < 0.05) {
+        st.fin_model_rad = {0.0, 0.0, 0.0, 0.0};
+    } else {
+        const double a_f = 1.0 - std::exp(-ctx.settings.control_dt_s / std::max(ctx.vehicle.fin_actuator_tau_s, 1e-4));
+        const double max_df = deg2rad(ctx.vehicle.fin_deflection_rate_deg_s) * ctx.settings.control_dt_s, fl = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
+        for (std::size_t j = 0; j < 4; ++j) {
+            st.fin_model_rad[j] = st.fdir.fin_jammed[j] ? st.fdir.fin_jam_angles_rad[j]
+                                                        : clamp_val(st.fin_model_rad[j] + clamp_val((fin_exec[j] - st.fin_model_rad[j]) * a_f, -max_df, max_df), -fl, fl);
+        }
+    }
+    if (st.gim_q_cnt < V12State::kActQCap) {
+        st.gim_cmd_q[(st.gim_q_head + st.gim_q_cnt++) % V12State::kActQCap] = cmd.gimbal_rad;
+    } else {
+        st.gim_cmd_q[st.gim_q_head] = cmd.gimbal_rad;
+        st.gim_q_head = (st.gim_q_head + 1) % V12State::kActQCap;
+    }
+    Vec2 gim_exec = cmd.gimbal_rad;
+    if (st.gim_q_cnt > act_d) { gim_exec = st.gim_cmd_q[st.gim_q_head]; st.gim_q_head = (st.gim_q_head + 1) % V12State::kActQCap; --st.gim_q_cnt; }
+    else if (act_d > 0) { gim_exec = {0.0, 0.0}; }
+    {
+        const double dt_h = 0.5 * ctx.settings.control_dt_s, a_g = 1.0 - std::exp(-dt_h / std::max(ctx.vehicle.gimbal_tau_s, 1e-4));
+        const double max_dg = deg2rad(ctx.vehicle.gimbal_rate_deg_s) * dt_h, gl = deg2rad(ctx.vehicle.gimbal_limit_deg);
+        for (int sub = 0; sub < 2; ++sub) {
+            for (std::size_t j = 0; j < 2; ++j) st.gimbal_model_rad[j] = clamp_val(st.gimbal_model_rad[j] + clamp_val((gim_exec[j] - st.gimbal_model_rad[j]) * a_g, -max_dg, max_dg), -gl, gl);
+            const double gn = std::hypot(st.gimbal_model_rad[0], st.gimbal_model_rad[1]);
+            if (gn > gl && gn > 1e-12) { st.gimbal_model_rad[0] *= gl / gn; st.gimbal_model_rad[1] *= gl / gn; }
+        }
+    }
+
     ctx.estimator.record_command(est.time_s, cmd);
     if (ctx.gnc_v2.use_fdir_v2) {
         fdir_record_command(st.fdir, cmd);

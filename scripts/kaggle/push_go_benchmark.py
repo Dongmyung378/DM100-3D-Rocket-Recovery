@@ -559,6 +559,7 @@ def build_cert_v21_waves(
     *,
     vehicle_gen: str = "v120",
     include_fixed_corners: bool = False,
+    max_per_worker: int = 115,
 ) -> list[dict[int, list[dict[str, object]]]]:
     """Build balanced Env v2.1 certification waves (9,560 pure random or 10,180 w/ 620 corners)."""
     g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
@@ -656,7 +657,7 @@ def build_cert_v21_waves(
                 }
             )
     shards.sort(key=lambda j: (-int(j["expected_n"]), str(j["job_id"])))
-    max_per_worker = 115
+    max_per_worker = max(100, int(max_per_worker))
     waves: list[dict[int, list[dict[str, object]]]] = []
     for sh in shards:
         placed = False
@@ -1137,6 +1138,12 @@ def main() -> None:
         help="For --tier cert-v21: include the 620 fixed deterministic corner cases once (seed 1 only)",
     )
     parser.add_argument(
+        "--max-per-worker",
+        type=int,
+        default=115,
+        help="For --tier cert-v21: max flights packed per Kaggle worker per wave (e.g., 1280 for 2 mega-waves)",
+    )
+    parser.add_argument(
         "--cert-seed-offset",
         type=int,
         default=0,
@@ -1206,6 +1213,7 @@ def main() -> None:
             4,
             vehicle_gen=args.vehicle_gen,
             include_fixed_corners=args.include_fixed_corners,
+            max_per_worker=args.max_per_worker,
         )
         if args.print_manifest or args.wave is None:
             _print_cert_manifest(waves, include_catch=False, vehicle_gen=args.vehicle_gen)

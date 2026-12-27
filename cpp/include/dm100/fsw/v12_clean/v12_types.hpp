@@ -23,6 +23,7 @@
 #include "dm100/gnc/notch_filter.hpp"
 #include "dm100/gnc/trajectory_pred.hpp"
 #include "dm100/linalg.hpp"
+#include "dm100/srp_ge_feed.hpp"
 
 namespace dm100::fsw::v12 {
 
@@ -36,6 +37,11 @@ struct V12InnerState {
     Vec4 base_fin_rad{0.0, 0.0, 0.0, 0.0};
     std::array<bool, 4> fin_jammed{false, false, false, false};
     Vec4 fin_jam_angles_rad{0.0, 0.0, 0.0, 0.0}, fin_roll_jac_nm_per_rad{0.0, 0.0, 0.0, 0.0};
+    Vec2 base_alpha_des_xy{0.0, 0.0};
+    bool l1_init{false};
+    Vec2 l1_om_pred{0.0, 0.0}, l1_sigma_hat{0.0, 0.0}, l1_u_filt{0.0, 0.0};
+    std::array<Vec2, 4> l1_act_fifo{};
+    std::size_t l1_fifo_idx{0};
 };
 
 struct V12FdirState {
@@ -90,6 +96,16 @@ struct V12State {
     Vec3 prev_u_land{0.0, 0.0, 9.81}, mode_blend_u0{0.0, 0.0, 9.81};
     std::array<Vec2, 8> vb_v_hist{};
     std::size_t vb_v_hist_cnt{0}, vb_v_hist_idx{0};
+    double land_rcs_db_filt{0.0};
+
+    // Clean internal delayed actuator models (lag-free fin Jacobian & VerticalBrake gimbal prediction)
+    static constexpr std::size_t kActQCap = 16;
+    Vec4 fin_model_rad{0.0, 0.0, 0.0, 0.0};
+    std::array<Vec4, kActQCap> fin_cmd_q{};
+    std::size_t fin_q_head{0}, fin_q_cnt{0};
+    Vec2 gimbal_model_rad{0.0, 0.0};
+    std::array<Vec2, kActQCap> gim_cmd_q{};
+    std::size_t gim_q_head{0}, gim_q_cnt{0};
 
     // Cached ASDS deck telemetry
     bool has_deck_meas{false};

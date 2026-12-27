@@ -141,7 +141,12 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     if (pkt.has_chamber_p_7 && (!pkt.hold_down_clamped) && burning) {
         double med_pc = 0.0;
         if (n_steady >= 3) {
-            std::sort(active_pc, active_pc + n_steady);
+            for (int a = 1; a < n_steady; ++a) {
+                const double key = active_pc[a];
+                int b = a - 1;
+                while (b >= 0 && active_pc[b] > key) { active_pc[b + 1] = active_pc[b]; --b; }
+                active_pc[b + 1] = key;
+            }
             med_pc = active_pc[n_steady / 2];
         }
         const double a_dist = norm3(est.accel_bias_world_m_s2), tb_xy = std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]);
@@ -224,15 +229,40 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const Vec3 I_low{0.97 * mp.inertia_diag_kg_m2[0], 0.97 * mp.inertia_diag_kg_m2[1], 0.97 * mp.inertia_diag_kg_m2[2]};
     const double cg = mp.cg_station_m, lever = std::max(cg - ctx.vehicle.nozzle_station_m, 1.0);
     const Vec3 atm = ctx.forecast_atmo->at(est.pos_enu_m[2]);
-    const double p_pa = atm[1];
+    const double t_k = atm[0], p_pa = atm[1], rho = atm[2];
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s);
-    const Vec2 w_res = est.eval_ascent_wind_residual_xy(est.pos_enu_m[2]);
-    const Vec3 extra_w = est.upper_attached ? Vec3{0.0, 0.0, 0.0} : Vec3{0.65 * w_res[0], 0.65 * w_res[1], 0.0};
     const Vec4 q_est = coords::normalize_quat_wxyz(est.quat_wxyz, true);
     const Mat3 r_wb = coords::quat_to_rotmat(q_est);
+
+    int n_act_m = 0;
+    if (opts.has_engine_mask_7) { for (bool b : opts.engine_mask_7) { if (b) ++n_act_m; } }
+    if (n_act_m <= 0) n_act_m = (throttle_total > 0.50) ? 7 : ((throttle_total > 0.20) ? 3 : 1);
+    const int n_cur_m = (est.active_engines > 0) ? est.active_engines : n_act_m;
+    const double f1_full = single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
+    const double cmd_t = (throttle_total > 1e-4) ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, clamp_val(throttle_total * (7.0 / n_act_m), 0.0, 1.2))) : 0.0;
+    const double cur_t = (est.engine_throttle > 1e-4) ? (static_cast<double>(n_cur_m) * single_engine_thrust_n(ctx.vehicle, p_pa, clamp_val(est.engine_throttle * (7.0 / n_cur_m), 0.0, 1.2))) : 0.0;
+    const double fut_t = cmd_t + (cur_t - cmd_t) * std::exp(-ctx.settings.control_dt_s / ctx.vehicle.nominal_engine_tau_s);
+    const double t_sizing = (throttle_total <= 1e-3 || (est.engine_throttle < 1e-3 && throttle_total > 0.0)) ? 0.0 : std::max(cur_t, fut_t);
+
+    // Match fsw_estimator tau_model 100%: drag_scale=1.0, extra_w=0, exact SRP drag/CP shift!
+    double srp_drag_mult = 1.0, srp_cp_shift = 0.0;
+    if (ctx.gnc_v2.use_srp_iip_feedforward && (!est.upper_attached) && est.engine_throttle >= 1e-3) {
+        const double t_srp_mid = (throttle_total > 1e-3) ? (0.5 * (cur_t + fut_t)) : cur_t;
+        if (t_srp_mid > 1.0) {
+            const Vec3 v_air_s{est.vel_enu_m_s[0] - w_fc[0], est.vel_enu_m_s[1] - w_fc[1], est.vel_enu_m_s[2] - w_fc[2]};
+            const double spd_s = norm3(v_air_s);
+            if (spd_s > 1.0) {
+                const double q_s = 0.5 * rho * spd_s * spd_s;
+                const double mach_s = spd_s / std::sqrt(1.4 * kRAir * std::max(t_k, 150.0));
+                const double vz_b_s = r_wb[2] * v_air_s[0] + r_wb[5] * v_air_s[1] + r_wb[8] * v_air_s[2];
+                srp_drag_mult = sys::srp_nominal_drag_multiplier(mach_s, vz_b_s, t_srp_mid, q_s, ctx.vehicle.body_radius_m, ctx.gnc_v2.srp_nominal_eta, false);
+                srp_cp_shift = sys::srp_nominal_cp_shift_m(mach_s, vz_b_s, t_srp_mid, q_s, ctx.vehicle.body_radius_m, -1.4, 2.0, false);
+            }
+        }
+    }
     const auto ba = forces::compute_body_aero_3d_precomp(
-        atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg, ctx.force_params, ctx.st.drag_scale_est,
-        est.upper_attached, {0.0, 0.0, 0.0}, 1.0, 0.0, extra_w, throttle_total
+        atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg, ctx.force_params, 1.0,
+        est.upper_attached, {0.0, 0.0, 0.0}, srp_drag_mult, srp_cp_shift, {0.0, 0.0, 0.0}, 0.0
     );
 
     const double dn_des = norm3(dir_des_enu);
@@ -248,10 +278,12 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         const double u_q = clamp_val(ba.q_pa / 34'000.0, 0.0, 1.0);
         kp_xy = (0.35 + 0.37 * u_q) * opts.kp_xy_scale; kd_xy = (1.12 + 0.43 * u_q) * opts.kd_xy_scale;
     } else {
-        kp_xy = (0.48 + 0.44 * opts.term_kp_w) * opts.kp_xy_scale; kd_xy = (1.42 + 0.52 * opts.term_kp_w) * opts.kd_xy_scale;
+        kp_xy = (0.48 + 0.44 * opts.term_kp_w) * opts.kp_xy_scale;
+        const double kd_base = (opts.fb_rate_limit_deg_s > 0.0) ? (ctx.st.asds_active ? 1.85 : 1.80) : 1.42;
+        kd_xy = (kd_base + 0.55 * opts.term_kp_w) * opts.kd_xy_scale;
     }
-    const double kp_z = opts.roll_rate_damp_only ? 0.0 : (est.upper_attached ? 1.15 : 1.65);
-    const double kd_z = est.upper_attached ? 2.70 : 2.95;
+    const double kp_z = opts.roll_rate_damp_only ? 0.0 : 1.10;
+    const double kd_z = 2.70;
     const double r_lim_xy = deg2rad(opts.rate_limit_deg_s), r_lim_z = deg2rad(opts.roll_rate_limit_deg_s);
     const double fb_lim_xy = (opts.fb_rate_limit_deg_s > 0.0) ? std::min(r_lim_xy, deg2rad(opts.fb_rate_limit_deg_s)) : r_lim_xy;
     const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2), a_lim_z = deg2rad(opts.roll_accel_limit_deg_s2);
@@ -273,20 +305,15 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     };
     const double a_xy_n = std::hypot(alpha_des[0], alpha_des[1]);
     if (a_xy_n > a_lim_xy && a_xy_n > 1e-12) { alpha_des[0] *= a_lim_xy / a_xy_n; alpha_des[1] *= a_lim_xy / a_xy_n; }
+    const double a_tot_n = norm3(alpha_des);
+    const double hi_q_pwr = (!est.upper_attached && throttle_total > 0.05 && ba.q_pa >= 1'500.0) ? smoothstep((ba.q_pa - 1'500.0) / 3'500.0) : 0.0;
+    const double vec_cap = deg2rad(std::min(opts.accel_guard_deg_s2, est.upper_attached ? 3.6 : ((opts.has_thrust_tilt && ba.q_pa < 600.0 ? 8.2 : 5.5) - 1.0 * hi_q_pwr)));
+    if (a_tot_n > vec_cap && a_tot_n > 1e-12) alpha_des = alpha_des * (vec_cap / a_tot_n);
     const Vec3 gyro_ff{
         (I_low[2] - I_low[1]) * est.omega_body_rad_s[1] * est.omega_body_rad_s[2],
         (I_low[0] - I_low[2]) * est.omega_body_rad_s[2] * est.omega_body_rad_s[0],
         (I_low[1] - I_low[0]) * est.omega_body_rad_s[0] * est.omega_body_rad_s[1],
     };
-
-    int n_act_m = 0;
-    if (opts.has_engine_mask_7) { for (bool b : opts.engine_mask_7) { if (b) ++n_act_m; } }
-    if (n_act_m <= 0) n_act_m = (throttle_total > 0.50) ? 7 : ((throttle_total > 0.20) ? 3 : 1);
-    const double f1_full = single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
-    const double cmd_t = (throttle_total > 1e-4) ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, clamp_val(throttle_total * (7.0 / n_act_m), 0.0, 1.2))) : 0.0;
-    const double cur_t = (est.engine_throttle > 1e-4) ? (static_cast<double>(n_act_m) * single_engine_thrust_n(ctx.vehicle, p_pa, clamp_val(est.engine_throttle * (7.0 / n_act_m), 0.0, 1.2))) : 0.0;
-    const double fut_t = cmd_t + (cur_t - cmd_t) * std::exp(-ctx.settings.control_dt_s / ctx.vehicle.nominal_engine_tau_s);
-    const double t_sizing = (throttle_total <= 1e-3 || (est.engine_throttle < 1e-3 && throttle_total > 0.0)) ? 0.0 : std::max(cur_t, fut_t);
 
     Vec3 btau_b = ba.tau_body_nm;
     const bool any_eo = count_failed_engines(ctx.st.fdir) > 0, any_fj = count_jammed_fins(ctx.st.fdir) > 0;
@@ -318,14 +345,15 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const bool passive_low_q = fins_deployed && ((ba.q_pa < ctx.vehicle.fin_control_min_q_pa) || (opts.force_passive_fins && ba.q_pa < 180.0));
     if (passive_low_q) {
         btau_b = btau_b + forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
-                                                               est.fin_deflection_rad, est.fin_extension, ctx.force_params, ctx.st.drag_scale_est,
-                                                               false, {0.0, 0.0, 0.0}, extra_w).tau_body_nm;
+                                                               est.fin_deflection_rad, est.fin_extension, ctx.force_params, 1.0,
+                                                               false, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}).tau_body_nm;
     }
     const bool active_fin_model = fins_deployed && (!passive_low_q) && (ba.q_pa >= ctx.vehicle.fin_control_min_q_pa);
 
     const Vec3 req_tau{I_low[0] * alpha_des[0] + gyro_ff[0] - btau_b[0] - tb[0], I_low[1] * alpha_des[1] + gyro_ff[1] - btau_b[1] - tb[1], I_low[2] * alpha_des[2] + gyro_ff[2] - btau_b[2] - tb[2]};
     const Vec3 bg_tau{btau_b[0] - gyro_ff[0] + tb[0], btau_b[1] - gyro_ff[1] + tb[1], btau_b[2] - gyro_ff[2] + tb[2]};
-    const Vec3 v_air_b = m3_tmul_v3(r_wb, air_velocity_enu(ctx, est));
+    const Vec3 v_air_nom{est.vel_enu_m_s[0] - w_fc[0], est.vel_enu_m_s[1] - w_fc[1], est.vel_enu_m_s[2] - w_fc[2]};
+    const Vec3 v_air_b = m3_tmul_v3(r_wb, v_air_nom);
     const double ax_ret = (v_air_b[2] < 0.0) ? std::atan2(v_air_b[0], std::max(-v_air_b[2], 1e-3)) : 0.0;
     const double ay_ret = (v_air_b[2] < 0.0) ? std::atan2(v_air_b[1], std::max(-v_air_b[2], 1e-3)) : 0.0;
 
@@ -342,34 +370,69 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     inp.base_throttle_total = throttle_total; inp.single_engine_full_thrust_n = f1_full;
     inp.gimbal_soft_limit_rad = opts.gimbal_soft_limit_rad; inp.vb_gimbal_max_step_deg = opts.vb_gimbal_max_step_deg;
 
+    // Delayed gimbal predictor for VerticalBrake RCS-TVC phase matching (eliminates last-meter rocking!)
+    if (opts.has_thrust_tilt) {
+        Vec2 g_pred = ctx.st.gimbal_model_rad;
+        if (ctx.st.gim_q_cnt > 0) {
+            const double dt_gp = 0.5 * ctx.settings.control_dt_s;
+            const double a_gp = 1.0 - std::exp(-dt_gp / std::max(ctx.vehicle.gimbal_tau_s, 1e-4));
+            const double max_gp = deg2rad(ctx.vehicle.gimbal_rate_deg_s) * dt_gp, g_lp = deg2rad(ctx.vehicle.gimbal_limit_deg);
+            for (std::size_t qi = 0; qi < ctx.st.gim_q_cnt; ++qi) {
+                const Vec2& u_gp = ctx.st.gim_cmd_q[(ctx.st.gim_q_head + qi) % V12State::kActQCap];
+                for (int sub = 0; sub < 2; ++sub) {
+                    for (std::size_t j = 0; j < 2; ++j) g_pred[j] = clamp_val(g_pred[j] + clamp_val((u_gp[j] - g_pred[j]) * a_gp, -max_gp, max_gp), -g_lp, g_lp);
+                    const double gn = std::hypot(g_pred[0], g_pred[1]);
+                    if (gn > g_lp && gn > 1e-12) { g_pred[0] *= g_lp / gn; g_pred[1] *= g_lp / gn; }
+                }
+            }
+        }
+        inp.has_vb_gimbal_model = true; inp.vb_gimbal_model_rad = g_pred;
+        inp.vb_rcs_valve_tau_s = ctx.vehicle.eff_rcs_valve_tau();
+    }
+
+    // Central-difference 3x4 Fin Jacobian around clean internal fin_model_rad (zero stall singularity!)
     Vec4 roll_jac_4{0.0, 0.0, 0.0, 0.0};
     if (active_fin_model) {
-        inp.has_current_fin_deflection = inp.has_nominal_fin_deflection = true;
-        inp.current_fin_deflection_rad = inp.nominal_fin_deflection_rad = est.fin_deflection_rad;
         const double fl_ref = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
+        Vec4 h_fin = ctx.st.fin_model_rad;
+        if (any_fj && ctx.st.fin_q_cnt > 0) {
+            const double dt_h = 0.5 * ctx.settings.control_dt_s;
+            const double a_h = 1.0 - std::exp(-dt_h / std::max(ctx.vehicle.fin_actuator_tau_s, 1e-4));
+            const double max_h = deg2rad(ctx.vehicle.fin_deflection_rate_deg_s) * dt_h;
+            for (std::size_t qi = 0; qi < ctx.st.fin_q_cnt; ++qi) {
+                const Vec4& u_p = ctx.st.fin_cmd_q[(ctx.st.fin_q_head + qi) % V12State::kActQCap];
+                for (std::size_t j = 0; j < 4; ++j) {
+                    if (ctx.st.fdir.fin_jammed[j]) continue;
+                    for (int sub = 0; sub < 2; ++sub) h_fin[j] = clamp_val(h_fin[j] + clamp_val((u_p[j] - h_fin[j]) * a_h, -max_h, max_h), -fl_ref, fl_ref);
+                }
+            }
+        }
         Vec4 f_ref{};
         for (std::size_t j = 0; j < 4; ++j) {
-            const double def_j = (j < 2) ? ay_ret : ax_ret;
             f_ref[j] = ctx.st.fdir.fin_jammed[j] ? ctx.st.fdir.fin_jam_angles_rad[j]
-                                                 : clamp_val(opts.allow_fins ? est.fin_deflection_rad[j] : def_j, -fl_ref, fl_ref);
+                                                 : clamp_val(any_fj ? h_fin[j] : ctx.st.fin_model_rad[j], -fl_ref, fl_ref);
         }
-        const auto fa0 = forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
-                                                              f_ref, est.fin_extension, ctx.force_params, ctx.st.drag_scale_est,
-                                                              false, {0.0, 0.0, 0.0}, extra_w);
+        auto eval_fin = [&](const Vec4& d4) noexcept -> Vec3 {
+            return forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
+                                                        d4, est.fin_extension, ctx.force_params, 1.0,
+                                                        false, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}).tau_body_nm;
+        };
+        const Vec3 t_ref = eval_fin(f_ref);
         std::array<double, 12> jac{};
-        constexpr double kEps = 0.015;
+        const double u_fin = deg2rad(1.0), inv2u = 1.0 / (2.0 * u_fin);
         for (std::size_t j = 0; j < 4; ++j) {
-            Vec4 fp = f_ref; fp[j] += kEps;
-            const auto fap = forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
-                                                                  fp, est.fin_extension, ctx.force_params, ctx.st.drag_scale_est,
-                                                                  false, {0.0, 0.0, 0.0}, extra_w);
-            const Vec3 col = (fap.tau_body_nm - fa0.tau_body_nm) * (1.0 / kEps);
+            Vec4 fp = f_ref, fm = f_ref;
+            fp[j] += u_fin; fm[j] -= u_fin;
+            const Vec3 col = (eval_fin(fp) - eval_fin(fm)) * inv2u;
             jac[0 + j] = col[0]; jac[4 + j] = col[1]; jac[8 + j] = col[2];
             if (!ctx.st.fdir.fin_jammed[j]) roll_jac_4[j] = col[2];
         }
         inp.has_fin_jacobian_3x4 = inp.has_fin_ref = true;
-        inp.fin_jacobian_3x4 = jac; inp.fin_ref_deflection_rad = f_ref; inp.fin_ref_torque_body_nm = fa0.tau_body_nm;
+        inp.fin_jacobian_3x4 = jac; inp.fin_ref_deflection_rad = f_ref; inp.fin_ref_torque_body_nm = t_ref;
+        inp.has_nominal_fin_deflection = true;
+        inp.nominal_fin_deflection_rad = any_fj ? h_fin : ctx.st.fin_model_rad;
         if (any_fj) {
+            inp.has_current_fin_deflection = true; inp.current_fin_deflection_rad = est.fin_deflection_rad;
             inp.has_fin_jammed_mask = true; inp.fin_jammed_mask = ctx.st.fdir.fin_jammed;
             inp.fin_jammed_angles_rad = ctx.st.fdir.fin_jam_angles_rad;
             inp.has_fin_jam_elapsed = ctx.st.fdir.has_fj_time;
@@ -377,13 +440,23 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         }
     }
 
-    const auto aout = ctx.allocator.allocate(inp);
+    Allocation3DOutputCpp aout = ctx.allocator.allocate(inp);
+    // High-q AeroGlide fin-actuator phase-lead compensation (eliminates lag overshoot!)
+    if (opts.allow_fins && (!any_fj) && (!est.upper_attached) && ba.q_pa > 6'000.0 && est.fin_extension > 0.5 && est.engine_throttle < 0.12) {
+        const double f_lim_ld = deg2rad(ctx.vehicle.fin_deflection_limit_deg), du_cap = deg2rad(2.5);
+        double lead_g = 0.55 * (1.0 - 0.50 * smoothstep((ba.q_pa - 12'000.0) / 5'000.0));
+        if (ctx.st.asds_active && est.engine_throttle > 0.01) lead_g = 0.0;
+        for (std::size_t j = 0; j < 4; ++j) {
+            const double du = clamp_val(aout.fin_deflection_rad[j] - ctx.st.fin_model_rad[j], -du_cap, du_cap);
+            aout.fin_deflection_rad[j] = clamp_val(aout.fin_deflection_rad[j] + lead_g * du, -f_lim_ld, f_lim_ld);
+        }
+    }
     auto& in = ctx.st.inner;
     in.valid = true; in.upper_attached = est.upper_attached; in.on_pad = est.on_pad; in.touchdown_detected = est.touchdown_detected;
-    in.has_thrust_tilt = opts.has_thrust_tilt; in.fins_active = active_fin_model; in.main_prop_kg = est.main_propellant_kg;
+    in.has_thrust_tilt = opts.has_thrust_tilt; in.fins_active = active_fin_model && opts.allow_fins; in.main_prop_kg = est.main_propellant_kg;
     in.lever_arm_m = lever; in.sizing_thrust_n = t_sizing; in.q_pa = ba.q_pa; in.gimbal_soft_limit_rad = opts.gimbal_soft_limit_rad;
     in.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s; in.last_om_50hz = est.omega_body_rad_s; in.target_om_body = opts.target_omega_body_rad_s;
-    in.i_diag = I_low; in.kd_vec = kd_vec; in.a_lims = a_lims;
+    in.i_diag = I_low; in.kd_vec = kd_vec; in.a_lims = a_lims; in.base_alpha_des_xy = {alpha_des[0], alpha_des[1]};
     in.base_gimbal_rad = aout.gimbal_rad; in.base_rcs_nm = aout.rcs_torque_body_nm; in.base_fin_rad = aout.fin_deflection_rad;
     in.fin_jammed = ctx.st.fdir.fin_jammed; in.fin_jam_angles_rad = ctx.st.fdir.fin_jam_angles_rad; in.fin_roll_jac_nm_per_rad = roll_jac_4;
 
@@ -392,7 +465,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
 
 /// Clean 200 Hz inner attitude rate-damping & signed Moore-Penrose fin-jam roll suppression loop.
 inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& omega_imu_raw_rad_s, double dt_inner_s, abi::ActuatorCommand3DCpp& cmd_io) noexcept {
-    const auto& in = ctx.st.inner;
+    auto& in = ctx.st.inner;
     if (!in.valid || in.on_pad || in.touchdown_detected || dt_inner_s <= 0.0) return;
     ctx.last_diag.inner_loop_ticks = ++ctx.st.inner_ticks;
 
@@ -407,6 +480,25 @@ inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& ome
     }
 
     const double t_lev = (in.sizing_thrust_n > 1.0 && cmd_io.throttle_cmd > 1e-3) ? (in.lever_arm_m * in.sizing_thrust_n) : 0.0;
+    if (t_lev > 1.0 && (!in.has_thrust_tilt) && (!in.upper_attached)) {
+        if (!in.l1_init) {
+            in.l1_om_pred = {om[0], om[1]}; in.l1_sigma_hat = {0.0, 0.0}; in.l1_u_filt = {0.0, 0.0};
+            in.l1_act_fifo.fill({0.0, 0.0}); in.l1_fifo_idx = 0; in.l1_init = true;
+        } else {
+            const Vec2 a_del = in.l1_act_fifo[in.l1_fifo_idx];
+            const double a_c = 1.0 - std::exp(-5.3407075 * dt_inner_s);
+            for (std::size_t ax = 0; ax < 2; ++ax) {
+                const double e_om = in.l1_om_pred[ax] - om[ax];
+                in.l1_om_pred[ax] += (in.base_alpha_des_xy[ax] + a_del[ax] + in.l1_sigma_hat[ax] - 2.5 * e_om) * dt_inner_s;
+                in.l1_sigma_hat[ax] = clamp_val(in.l1_sigma_hat[ax] - 18.0 * e_om * dt_inner_s, -deg2rad(5.0), deg2rad(5.0));
+                in.l1_u_filt[ax] += a_c * (-0.65 * in.l1_sigma_hat[ax] - in.l1_u_filt[ax]);
+                d_tau[ax] += in.i_diag[ax] * clamp_val(in.l1_u_filt[ax], -0.35 * in.a_lims[ax], 0.35 * in.a_lims[ax]);
+            }
+        }
+    } else {
+        in.l1_init = false;
+    }
+
     const double gim_lim = (in.gimbal_soft_limit_rad > 1e-6) ? std::min(deg2rad(ctx.vehicle.gimbal_limit_deg), in.gimbal_soft_limit_rad) : deg2rad(ctx.vehicle.gimbal_limit_deg);
     const double g_step = deg2rad(ctx.vehicle.gimbal_rate_deg_s) * dt_inner_s;
     if (t_lev > 1.0 && (!in.has_thrust_tilt)) {
@@ -414,8 +506,13 @@ inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& ome
         double new_gx = in.base_gimbal_rad[1] + clamp_val(d_tau[0] / t_lev, -g_step, g_step);
         const double gm = std::hypot(new_gy, new_gx);
         if (gm > gim_lim && gm > 1e-12) { new_gy *= gim_lim / gm; new_gx *= gim_lim / gm; }
+        if (in.l1_init) {
+            in.l1_act_fifo[in.l1_fifo_idx] = {t_lev * (new_gx - in.base_gimbal_rad[1]) / std::max(in.i_diag[0], 1.0),
+                                              -t_lev * (new_gy - in.base_gimbal_rad[0]) / std::max(in.i_diag[1], 1.0)};
+            in.l1_fifo_idx = (in.l1_fifo_idx + 1u) % 4u;
+        }
         cmd_io.gimbal_rad = {new_gy, new_gx};
-    } else if (!in.upper_attached) {
+    } else if ((!in.upper_attached) && (!in.has_thrust_tilt)) {
         const double r_xy = ctx.vehicle.eff_rcs_xy_max();
         for (std::size_t ax = 0; ax < 2; ++ax) {
             cmd_io.rcs_torque_nm[ax] = (std::abs(in.base_rcs_nm[ax]) > 1.0 || std::abs(d_tau[ax]) > 1'500.0)
