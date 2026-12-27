@@ -171,7 +171,10 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         }
     }
 
-    // 2. Hinge-Saturation-Immune `< 0.20 s` Interval Fin-Jam FDIR
+    // 2. Fast `< 0.12 s` Interval + Roll-Corroborated Fin-Jam FDIR & Live Hardover Angle Tracker (0 FinJamFP)
+    const double om_z_now = pkt.omega_body_rad_s[2];
+    const double om_z_acc_deg_s2 = rad2deg((om_z_now - fd.prev_om_z_rad_s) / std::max(dt, 1e-4));
+    fd.prev_om_z_rad_s = om_z_now;
     if (pkt.upper_attached || pkt.fin_extension < 0.96) {
         fd.fin_fast_rad = fd.fin_slow_rad = fd.prev_fin_meas_rad = pkt.fin_deflection_rad;
         fd.fin_mismatch_cnt = {0, 0, 0, 0}; fd.fin_deploy_ready_s = -1.0;
@@ -180,37 +183,47 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     if (fd.fin_deploy_ready_s < 0.0) fd.fin_deploy_ready_s = pkt.time_s;
     const double fin_lim = deg2rad(ctx.vehicle.fin_deflection_limit_deg), fin_rate = deg2rad(ctx.vehicle.fin_deflection_rate_deg_s);
     const double tau_nom = std::max(ctx.vehicle.fin_actuator_tau_s, 0.015);
-    const double a_fast = 1.0 - std::exp(-dt / (0.65 * tau_nom)), a_slow = 1.0 - std::exp(-dt / (1.45 * tau_nom));
-    const double max_df_f = fin_rate * 1.15 * dt, max_df_s = fin_rate * 0.80 * dt;
-    const double hinge_cl = ctx.force_params.fin_hinge_limit_nm / std::max(std::max(q_pa, 1.0) * ctx.force_params.fin_per_area_m2 * ctx.force_params.fin_hinge_arm_m, 1e-6);
-    const double hinge_cap = std::min(fin_lim, hinge_cl / std::max(ctx.force_params.fin_lift_slope_rad_inv, 0.5));
+    const double a_fast = 1.0 - std::exp(-dt / (0.70 * tau_nom)), a_slow = 1.0 - std::exp(-dt / (1.38 * tau_nom));
+    const double max_df_f = fin_rate * 1.12 * dt, max_df_s = fin_rate * 0.88 * dt;
     const bool eo_quiet = (!fd.has_eo_time) || ((pkt.time_s - fd.eo_detected_time_s) > 0.80);
     const bool allow_fj = ((ctx.st.phase == abi::PhaseId::AeroGlide) || (ctx.st.phase == abi::PhaseId::LandingBurn && est.pos_enu_m[2] > 180.0)) &&
-                          ((pkt.time_s - fd.fin_deploy_ready_s) > 0.60) && (q_pa >= 1'200.0) && (q_pa <= 22'000.0) &&
-                          (rad2deg(norm3(est.omega_body_rad_s)) < 18.0) && eo_quiet;
+                          ((pkt.time_s - fd.fin_deploy_ready_s) > 0.40) && (q_pa >= 800.0) && eo_quiet;
 
-    std::array<bool, 4> stuck_now{false, false, false, false};
-    int n_stuck = 0;
+    std::array<double, 4> env_err{0.0, 0.0, 0.0, 0.0}, signed_err{0.0, 0.0, 0.0, 0.0};
+    constexpr double kFinRollSgn[4] = {1.0, -1.0, -1.0, 1.0};
+    const double lead_jam_s = std::min(2.50, 1.40 + 0.85 * static_cast<double>(fd.delay_steps)) * dt;
     for (std::size_t i = 0; i < 4; ++i) {
-        const double u_sat = clamp_val(cmd->fin_deflection_rad[i], -hinge_cap, hinge_cap);
-        fd.fin_fast_rad[i] = clamp_val(fd.fin_fast_rad[i] + clamp_val((u_sat - fd.fin_fast_rad[i]) * a_fast, -max_df_f, max_df_f), -fin_lim, fin_lim);
-        fd.fin_slow_rad[i] = clamp_val(fd.fin_slow_rad[i] + clamp_val((u_sat - fd.fin_slow_rad[i]) * a_slow, -max_df_s, max_df_s), -fin_lim, fin_lim);
-        if (fd.fin_jammed[i] || !allow_fj) { fd.fin_mismatch_cnt[i] = 0; continue; }
+        const double u_c = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
+        fd.fin_fast_rad[i] = clamp_val(fd.fin_fast_rad[i] + clamp_val((u_c - fd.fin_fast_rad[i]) * a_fast, -max_df_f, max_df_f), -fin_lim, fin_lim);
+        fd.fin_slow_rad[i] = clamp_val(fd.fin_slow_rad[i] + clamp_val((u_c - fd.fin_slow_rad[i]) * a_slow, -max_df_s, max_df_s), -fin_lim, fin_lim);
         const double meas = pkt.fin_deflection_rad[i];
-        const double lo = std::min(fd.fin_fast_rad[i], fd.fin_slow_rad[i]), hi = std::max(fd.fin_fast_rad[i], fd.fin_slow_rad[i]);
-        const double env_err = (meas < lo) ? (lo - meas) : ((meas > hi) ? (meas - hi) : 0.0);
-        if ((env_err > deg2rad(2.5)) && (std::abs(u_sat - meas) > deg2rad(3.0)) && (std::abs(meas - fd.prev_fin_meas_rad[i]) < deg2rad(0.26))) {
-            stuck_now[i] = true; ++n_stuck;
+        if (fd.fin_jammed[i]) {
+            // Live hardover/stuck jam angle tracking (prevents 80 deg roll on slewing hardover jams!)
+            const double v_raw = clamp_val((meas - fd.prev_fin_meas_rad[i]) / std::max(dt, 1e-4), -fin_rate, fin_rate);
+            fd.fin_jam_vel_rad_s[i] = (std::abs(meas - fd.prev_fin_meas_rad[i]) < deg2rad(0.18)) ? (0.30 * fd.fin_jam_vel_rad_s[i]) : (0.55 * fd.fin_jam_vel_rad_s[i] + 0.45 * v_raw);
+            fd.fin_jam_angles_rad[i] = clamp_val(meas + fd.fin_jam_vel_rad_s[i] * lead_jam_s, -fin_lim, fin_lim);
+            fd.fin_mismatch_cnt[i] = 0;
+            continue;
         }
+        const double lo = std::min(fd.fin_fast_rad[i], fd.fin_slow_rad[i]) - deg2rad(0.18);
+        const double hi = std::max(fd.fin_fast_rad[i], fd.fin_slow_rad[i]) + deg2rad(0.18);
+        env_err[i] = (meas < lo) ? (lo - meas) : ((meas > hi) ? (meas - hi) : 0.0);
+        signed_err[i] = meas - 0.5 * (fd.fin_fast_rad[i] + fd.fin_slow_rad[i]);
     }
     for (std::size_t i = 0; i < 4; ++i) {
-        if (fd.fin_jammed[i] || !allow_fj) continue;
-        if (stuck_now[i] && n_stuck == 1) {
-            if (++fd.fin_mismatch_cnt[i] >= 4) {
-                fd.fin_jammed[i] = true; fd.fin_jam_angles_rad[i] = pkt.fin_deflection_rad[i];
-                if (!fd.has_fj_time) { fd.has_fj_time = true; fd.fj_detected_time_s = pkt.time_s; }
-            }
-        } else {
+        if (fd.fin_jammed[i] || !allow_fj) { fd.fin_mismatch_cnt[i] = 0; continue; }
+        double max_other = 0.0;
+        for (std::size_t k = 0; k < 4; ++k) { if (k != i) max_other = std::max(max_other, env_err[k]); }
+        const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
+        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.80));
+        const bool strong_iso = isolated && (env_err[i] > deg2rad(1.25));
+        if (roll_corrob || (strong_iso && (++fd.fin_mismatch_cnt[i] >= 2))) {
+            fd.fin_jammed[i] = true;
+            const double v0 = clamp_val((pkt.fin_deflection_rad[i] - fd.prev_fin_meas_rad[i]) / std::max(dt, 1e-4), -fin_rate, fin_rate);
+            fd.fin_jam_vel_rad_s[i] = (std::abs(pkt.fin_deflection_rad[i] - fd.prev_fin_meas_rad[i]) > deg2rad(0.24)) ? v0 : 0.0;
+            fd.fin_jam_angles_rad[i] = clamp_val(pkt.fin_deflection_rad[i] + fd.fin_jam_vel_rad_s[i] * lead_jam_s, -fin_lim, fin_lim);
+            if (!fd.has_fj_time) { fd.has_fj_time = true; fd.fj_detected_time_s = pkt.time_s; }
+        } else if (!strong_iso) {
             fd.fin_mismatch_cnt[i] = std::max(0, fd.fin_mismatch_cnt[i] - 1);
         }
     }
@@ -286,7 +299,12 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double kd_z = 2.70;
     const double r_lim_xy = deg2rad(opts.rate_limit_deg_s), r_lim_z = deg2rad(opts.roll_rate_limit_deg_s);
     const double fb_lim_xy = (opts.fb_rate_limit_deg_s > 0.0) ? std::min(r_lim_xy, deg2rad(opts.fb_rate_limit_deg_s)) : r_lim_xy;
-    const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2), a_lim_z = deg2rad(opts.roll_accel_limit_deg_s2);
+    const bool any_fj_a = count_jammed_fins(ctx.st.fdir) > 0;
+    double roll_a_lim_deg = opts.roll_accel_limit_deg_s2;
+    if (any_fj_a && ctx.st.fdir.has_fj_time && ba.q_pa >= 8'000.0 && ((est.time_s - ctx.st.fdir.fj_detected_time_s) <= 2.50 || ba.q_pa >= 15'500.0)) {
+        roll_a_lim_deg = std::min(roll_a_lim_deg, 0.85 + 1.55 * smoothstep((std::abs(rad2deg(e_att[2])) - 1.7) / 1.3));
+    }
+    const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2), a_lim_z = deg2rad(roll_a_lim_deg);
     const Vec3 kp_vec{kp_xy, kp_xy, kp_z}, kd_vec{kd_xy, kd_xy, kd_z}, r_lims{r_lim_xy, r_lim_xy, r_lim_z};
     const Vec3 fb_lims{fb_lim_xy, fb_lim_xy, r_lim_z}, a_lims{a_lim_xy, a_lim_xy, a_lim_z};
 
@@ -441,6 +459,10 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     }
 
     Allocation3DOutputCpp aout = ctx.allocator.allocate(inp);
+    if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 &&
+        ctx.st.fdir.has_fj_time && (est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.45) {
+        aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -550.0, 550.0);
+    }
     // High-q AeroGlide fin-actuator phase-lead compensation (eliminates lag overshoot!)
     if (opts.allow_fins && (!any_fj) && (!est.upper_attached) && ba.q_pa > 6'000.0 && est.fin_extension > 0.5 && est.engine_throttle < 0.12) {
         const double f_lim_ld = deg2rad(ctx.vehicle.fin_deflection_limit_deg), du_cap = deg2rad(2.5);

@@ -56,6 +56,8 @@ struct V12FdirState {
     std::array<int, 7> eng_low_cnt{};
     std::array<bool, 7> engine_failed{};
     Vec4 fin_fast_rad{0.0, 0.0, 0.0, 0.0}, fin_slow_rad{0.0, 0.0, 0.0, 0.0}, prev_fin_meas_rad{0.0, 0.0, 0.0, 0.0};
+    Vec4 fin_jam_vel_rad_s{0.0, 0.0, 0.0, 0.0};
+    double prev_om_z_rad_s{0.0};
     std::array<int, 4> fin_mismatch_cnt{0, 0, 0, 0};
     std::array<bool, 4> fin_jammed{false, false, false, false};
     Vec4 fin_jam_angles_rad{0.0, 0.0, 0.0, 0.0};
@@ -80,7 +82,7 @@ struct V12State {
     double bb_last_replan_s{-1e9}, bb_gn_t0{0.0}, eb_start_s{-1.0}, eb_ullage_end_s{-1.0};
     double glide_start_s{-1.0}, glide_last_iip_s{-1e9}, drag_scale_est{1.0};
     Vec2 bb_dir_xy{-1.0, 0.0}, bb_gn_dir0{-1.0, 0.0}, bb_gn_p0{0.0, 0.0}, bb_gn_pt{0.0, 0.0};
-    Vec2 eb_steer_deg{0.0, 0.0}, glide_iip_xy{0.0, 0.0}, glide_iip_vel_xy{0.0, 0.0};
+    Vec2 eb_steer_deg{0.0, 0.0}, eb_iip_vel_xy{0.0, 0.0}, glide_iip_xy{0.0, 0.0}, glide_iip_vel_xy{0.0, 0.0};
     Vec2 glide_iip_filt_xy{0.0, 0.0}, glide_alpha_deg{0.0, 0.0};
 
     // Terminal Landing, ADMM MPC & VerticalBrake

@@ -322,7 +322,7 @@ struct V12MpcRef {
         f_req_w = vb.f_req_w; dir_des = vb.dir_des; has_thrust_tilt = true; thrust_tilt_b = vb.thrust_tilt_b; target_om_b = vb.target_om_b;
         aopt.rate_limit_deg_s = vb.rate_limit_deg_s; aopt.fb_rate_limit_deg_s = vb.fb_rate_limit_deg_s;
         aopt.accel_limit_deg_s2 = vb.accel_limit_deg_s2; aopt.accel_guard_deg_s2 = vb.accel_guard_deg_s2;
-        aopt.term_kp_w = vb.term_kp_w; aopt.force_passive_fins = true;
+        aopt.term_kp_w = vb.term_kp_w; aopt.kp_xy_scale = vb.kp_xy_scale; aopt.kd_xy_scale = vb.kd_xy_scale; aopt.force_passive_fins = true;
     } else {
         Vec3 u_nom{0.0, 0.0, g_loc};
         const double max_tilt_rad = [&]() noexcept {

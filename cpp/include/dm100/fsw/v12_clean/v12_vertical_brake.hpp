@@ -307,10 +307,11 @@ struct V12VbOut {
         out.rate_limit_deg_s = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
         out.fb_rate_limit_deg_s =
             0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
-            0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.18) / 0.50) +
-            2.80 * smoothstep((rel_tl_deg - 2.25) / 0.65) * smoothstep((h - 0.30) / 0.50) +
-            1.60 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.25) / 0.45);
+            0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
+            2.60 * smoothstep((rel_tl_deg - 2.30) / 0.65) * smoothstep((h - 0.55) / 0.65) +
+            1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55);
         if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
+        out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80));
     } else {
         out.rate_limit_deg_s = 9.0;
         out.fb_rate_limit_deg_s = 0.0;
