@@ -4667,4 +4667,27 @@ def run_flight_3d(
                 "accel_anomaly_detected": bool(ctrl.estimator.sensor_fdir_accel_anomaly),
                 "radar_clamp_isolated": bool(ctrl.estimator.sensor_fdir_radar_clamp_isolated),
             }
+        if scfg.gnc_v2.use_v120_clean_gnc or bool((scen.suite_metadata or {}).get("spec_v21")):
+            pv2 = scfg.physics_v2
+            if plant.separation_record is not None:
+                summary["separation_record"] = dict(plant.separation_record)
+            tm_raw = getattr(ctrl, "_fsw_timing_metrics", None)
+            if isinstance(tm_raw, dict):
+                summary["fsw_timing_metrics"] = dict(tm_raw)
+            summary["fault_injection_truth"] = {
+                "engine_out_injected": pv2.engine_out_index is not None,
+                "fin_jam_injected": pv2.fin_jam_index is not None,
+                "radar_fault_injected": (pv2.sensor_fault_radar_stuck_time_s is not None)
+                or (
+                    pv2.sensor_fault_radar_bias_time_s is not None
+                    and abs(pv2.sensor_fault_radar_bias_m) > 1e-9
+                ),
+                "gyro_fault_injected": (
+                    pv2.sensor_fault_gyro_ramp_time_s is not None
+                    and abs(pv2.sensor_fault_gyro_ramp_deg_s2) > 1e-9
+                ),
+            }
+            from dm100_3d.spec_v21 import evaluate_spec_v21_case
+
+            summary["spec_v21_metrics"] = evaluate_spec_v21_case(summary)
     return summary, plant.replay_frames

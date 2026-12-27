@@ -310,6 +310,7 @@ abi::GncV2ConfigCpp extract_gnc_v2(nb::handle gv2_obj, bool strict_isolation) {
     g.use_v100_mr_gear = nb::cast<bool>(gv2_obj.attr("use_v100_mr_gear"));
     g.use_v100_200hz_sprt_fdir = nb::cast<bool>(gv2_obj.attr("use_v100_200hz_sprt_fdir"));
     g.use_v110_general_gnc = nb::cast<bool>(gv2_obj.attr("use_v110_general_gnc"));
+    g.use_v120_clean_gnc = nb::cast<bool>(gv2_obj.attr("use_v120_clean_gnc"));
     return g;
 }
 
@@ -1477,6 +1478,16 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         sr["altitude_m"] = r.separation_record.altitude_m;
         sr["speed_m_s"] = r.separation_record.speed_m_s;
         sr["main_propellant_kg"] = r.separation_record.main_propellant_kg;
+        sr["pos_enu_m"] = std::make_tuple(
+            r.separation_record.pos_enu_m[0],
+            r.separation_record.pos_enu_m[1],
+            r.separation_record.pos_enu_m[2]
+        );
+        sr["vel_enu_m_s"] = std::make_tuple(
+            r.separation_record.vel_enu_m_s[0],
+            r.separation_record.vel_enu_m_s[1],
+            r.separation_record.vel_enu_m_s[2]
+        );
         sr["checks_before_separation"] = ch;
         sr["linear_momentum_residual_kg_m_s"] = r.separation_record.linear_momentum_residual_kg_m_s;
         plant_obj.attr("separation_record") = sr;
@@ -1729,6 +1740,32 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
         nb::arg("socp_solve_ms") = r.fsw_diag.socp_solve_ms
     );
     ctrl_obj.attr("_inner_loop_ticks") = r.fsw_diag.inner_loop_ticks;
+    {
+        auto hist_p99 = [](const std::array<int, 32>& h, int total, double bin_w_ms, double max_ms) -> double {
+            if (total <= 0) return 0.0;
+            const int target = static_cast<int>(std::ceil(0.99 * static_cast<double>(total)));
+            int cum = 0;
+            for (std::size_t i = 0; i < 32; ++i) {
+                cum += h[i];
+                if (cum >= target) {
+                    return (i == 31) ? max_ms : std::min(max_ms, static_cast<double>(i + 1) * bin_w_ms);
+                }
+            }
+            return max_ms;
+        };
+        nb::dict tm;
+        const int sc = r.fsw_diag.fsw_step_calls;
+        const int ic = r.fsw_diag.fsw_inner_calls;
+        tm["step_calls"] = sc;
+        tm["step_mean_ms"] = (sc > 0) ? (r.fsw_diag.fsw_step_total_ms / static_cast<double>(sc)) : 0.0;
+        tm["step_p99_ms"] = hist_p99(r.fsw_diag.fsw_step_hist_100us, sc, 0.1, r.fsw_diag.fsw_step_max_ms);
+        tm["step_max_ms"] = r.fsw_diag.fsw_step_max_ms;
+        tm["inner_calls"] = ic;
+        tm["inner_mean_ms"] = (ic > 0) ? (r.fsw_diag.fsw_inner_total_ms / static_cast<double>(ic)) : 0.0;
+        tm["inner_p99_ms"] = hist_p99(r.fsw_diag.fsw_inner_hist_50us, ic, 0.05, r.fsw_diag.fsw_inner_max_ms);
+        tm["inner_max_ms"] = r.fsw_diag.fsw_inner_max_ms;
+        ctrl_obj.attr("_fsw_timing_metrics") = tm;
+    }
     ctrl_obj.attr("rtls_to_asds_divert") = r.fsw_diag.rtls_to_asds_divert;
     ctrl_obj.attr("wave_off_divert") = r.fsw_diag.wave_off_divert;
     ctrl_obj.attr("wave_off_time_s") =

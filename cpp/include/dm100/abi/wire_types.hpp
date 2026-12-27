@@ -374,6 +374,15 @@ struct FswDiagnosticsCpp {
     double lb_a_mpc_y{0.0};
     double lb_a_aero_x{0.0};
     double lb_a_aero_y{0.0};
+    // v12.0 Gate 6 real-time FSW execution timing (read-only telemetry; zero control impact)
+    int fsw_step_calls{0};
+    double fsw_step_total_ms{0.0};
+    double fsw_step_max_ms{0.0};
+    std::array<int, 32> fsw_step_hist_100us{};
+    int fsw_inner_calls{0};
+    double fsw_inner_total_ms{0.0};
+    double fsw_inner_max_ms{0.0};
+    std::array<int, 32> fsw_inner_hist_50us{};
 };
 
 /// Dual-tank geometry parameters matching config.py:DualTankGeometry.
@@ -655,6 +664,8 @@ struct GncV2ConfigCpp {
     bool use_v100_200hz_sprt_fdir{false};
     // v11.0 Generalization-First Closed-Loop GNC (default false == 100% bit-identical v8.2 & v10.1)
     bool use_v110_general_gnc{false};
+    // v12.0 Clean-Sheet Modular GNC (default false == 100% bit-identical v8.2, v10.1 & v11.0)
+    bool use_v120_clean_gnc{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

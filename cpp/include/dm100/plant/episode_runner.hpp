@@ -30,6 +30,7 @@
 #include "dm100/forces_3d.hpp"
 #include "dm100/fsw/fsw_estimator.hpp"
 #include "dm100/fsw/fsw_guidance.hpp"
+#include "dm100/fsw/rt_platform.hpp"
 #include "dm100/linalg.hpp"
 #include "dm100/plant/mujoco_c_bridge.hpp"
 #include "dm100/plant/plant_physics_v2.hpp"
@@ -278,6 +279,8 @@ struct SeparationRecordCpp {
     double speed_m_s{0.0};
     double main_propellant_kg{0.0};
     double linear_momentum_residual_kg_m_s{0.0};
+    Vec3 pos_enu_m{0.0, 0.0, 0.0};
+    Vec3 vel_enu_m_s{0.0, 0.0, 0.0};
     std::array<bool, 8> checks{};  // alt, spd, q, rate, alpha, reserve, eng_off, max_q
 };
 
@@ -688,6 +691,15 @@ public:
     bool has_plant_liftoff_time_{false};
     double plant_liftoff_time_s_{0.0};
     bool last_saha_blackout_{false};
+    // v12.0 Gate 6 read-only FSW timing accumulators (zero control/physics impact)
+    int rt_fsw_step_calls_{0};
+    double rt_fsw_step_total_ms_{0.0};
+    double rt_fsw_step_max_ms_{0.0};
+    std::array<int, 32> rt_fsw_step_hist_100us_{};
+    int rt_fsw_inner_calls_{0};
+    double rt_fsw_inner_total_ms_{0.0};
+    double rt_fsw_inner_max_ms_{0.0};
+    std::array<int, 32> rt_fsw_inner_hist_50us_{};
     Stage2PlumeStateCpp stage2_plume_state_{};
     std::uint64_t v32_aux_rng_state_{0};
     bool radar_stuck_latched_{false};
@@ -848,7 +860,14 @@ public:
 
         while (outcome == "running") {
             const abi::TelemetryPacket3DCpp pkt = build_telemetry();
+            const std::uint64_t t_step0 = rt::monotonic_ns();
             const abi::ActuatorCommand3DCpp cmd = ctrl->step(pkt);
+            const double step_ms = rt::elapsed_ms(t_step0, rt::monotonic_ns());
+            ++rt_fsw_step_calls_;
+            rt_fsw_step_total_ms_ += step_ms;
+            if (step_ms > rt_fsw_step_max_ms_) rt_fsw_step_max_ms_ = step_ms;
+            const int sbin = std::clamp(static_cast<int>(step_ms * 10.0), 0, 31);
+            ++rt_fsw_step_hist_100us_[static_cast<std::size_t>(sbin)];
             if (v2_replay) {
                 step_mpc_solve_ms_ = ctrl->last_diag.last_step_mpc_solve_ms;
                 step_has_mpc_traj_ =
@@ -985,6 +1004,14 @@ public:
             res.fin_jam_triggered_time_s = fault_model.fin_jam_triggered_time_s;
         }
         res.fsw_diag = ctrl->last_diag;
+        res.fsw_diag.fsw_step_calls = rt_fsw_step_calls_;
+        res.fsw_diag.fsw_step_total_ms = rt_fsw_step_total_ms_;
+        res.fsw_diag.fsw_step_max_ms = rt_fsw_step_max_ms_;
+        res.fsw_diag.fsw_step_hist_100us = rt_fsw_step_hist_100us_;
+        res.fsw_diag.fsw_inner_calls = rt_fsw_inner_calls_;
+        res.fsw_diag.fsw_inner_total_ms = rt_fsw_inner_total_ms_;
+        res.fsw_diag.fsw_inner_max_ms = rt_fsw_inner_max_ms_;
+        res.fsw_diag.fsw_inner_hist_50us = rt_fsw_inner_hist_50us_;
         res.hold_down_clamped = hold_down_clamped_;
         res.ullage_burns_completed = ullage_state_.ullage_burns_completed;
         res.ullage_vapor_ingestion_events = ullage_state_.vapor_ingestion_events;
@@ -1642,6 +1669,8 @@ private:
         res.separation_record.speed_m_s = norm3(imp.booster_vel_enu_m_s);
         res.separation_record.main_propellant_kg = main_prop_kg;
         res.separation_record.linear_momentum_residual_kg_m_s = imp.linear_momentum_residual_kg_m_s;
+        res.separation_record.pos_enu_m = imp.booster_pos_enu_m;
+        res.separation_record.vel_enu_m_s = imp.booster_vel_enu_m_s;
         res.separation_record.checks = checks;
     }
 
@@ -1996,7 +2025,14 @@ private:
                     }
                     const Vec4* fin_res_200 =
                         ctrl->gnc_v2.use_v100_200hz_sprt_fdir ? &fin_deflection : nullptr;
+                    const std::uint64_t t_in0 = rt::monotonic_ns();
                     ctrl->step_inner_attitude_200hz(om_imu_200, 0.005, cmd, fin_res_200);
+                    const double in_ms = rt::elapsed_ms(t_in0, rt::monotonic_ns());
+                    ++rt_fsw_inner_calls_;
+                    rt_fsw_inner_total_ms_ += in_ms;
+                    if (in_ms > rt_fsw_inner_max_ms_) rt_fsw_inner_max_ms_ = in_ms;
+                    const int ibin = std::clamp(static_cast<int>(in_ms * 20.0), 0, 31);
+                    ++rt_fsw_inner_hist_50us_[static_cast<std::size_t>(ibin)];
                 }
             }
             // 1. Actuator dynamics

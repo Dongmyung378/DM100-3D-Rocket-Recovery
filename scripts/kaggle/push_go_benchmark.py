@@ -509,9 +509,18 @@ def _cert_suite_specs(*, include_catch: bool = True, vehicle_gen: str = "v82") -
     ]
     if not include_catch:
         specs = [sp for sp in specs if not _is_catch_job(sp)]
-    if vehicle_gen in ("v90", "v100", "v110"):
-        is_v100 = vehicle_gen in ("v100", "v110")
-        is_v110 = vehicle_gen == "v110"
+    if vehicle_gen in ("v90", "v100", "v110", "v120"):
+        is_v100 = vehicle_gen in ("v100", "v110", "v120")
+        g_rtls = (
+            "dm100r_v120"
+            if vehicle_gen == "v120"
+            else ("dm100r_v110" if vehicle_gen == "v110" else "dm100r_v100")
+        )
+        g_asds = (
+            "dm100r_asds_wet_v120"
+            if vehicle_gen == "v120"
+            else ("dm100r_asds_wet_v110" if vehicle_gen == "v110" else "dm100r_asds_wet_v100")
+        )
         v_remap = {
             "dm100_r_v82": "dm100_r_v100" if is_v100 else "dm100_r_v90",
             "dm100_r_asds_v82": "dm100_r_asds_v100" if is_v100 else "dm100_r_asds_v90",
@@ -521,8 +530,8 @@ def _cert_suite_specs(*, include_catch: bool = True, vehicle_gen: str = "v82") -
             "dm100r_asds_wet_v82": "dm100r_asds_wet_v100",
         } if is_v100 else {}
         g_remap = {
-            "dm100r_v82": "dm100r_v110" if is_v110 else "dm100r_v100",
-            "dm100r_asds_wet_v82": "dm100r_asds_wet_v110" if is_v110 else "dm100r_asds_wet_v100",
+            "dm100r_v82": g_rtls,
+            "dm100r_asds_wet_v82": g_asds,
         } if is_v100 else {}
         specs = [
             {
@@ -535,6 +544,136 @@ def _cert_suite_specs(*, include_catch: bool = True, vehicle_gen: str = "v82") -
             for sp in specs
         ]
     return specs
+
+
+def _gnc_presets_for_gen(vehicle_gen: str) -> tuple[str, str]:
+    if vehicle_gen == "v120":
+        return "dm100r_v120", "dm100r_asds_wet_v120"
+    if vehicle_gen == "v110":
+        return "dm100r_v110", "dm100r_asds_wet_v110"
+    return "dm100r_v100", "dm100r_asds_wet_v100"
+
+
+def build_cert_v21_waves(
+    num_workers: int = 4,
+    *,
+    vehicle_gen: str = "v120",
+    include_fixed_corners: bool = False,
+) -> list[dict[int, list[dict[str, object]]]]:
+    """Build balanced Env v2.1 certification waves (9,560 pure random or 10,180 w/ 620 corners)."""
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
+    specs: list[dict[str, object]] = [
+        {
+            "job_id": "certv21_rtls_4000",
+            "domain": "1_RTLS_CertV21_4000",
+            "suite": "go-cert-v21-rtls-4000",
+            "total_n": 4000,
+            "num_shards": 40,
+            "vehicle_preset": "dm100_r_v100",
+            "physics_v2_preset": "dm100r_v100",
+            "gnc_v2_preset": g_rtls,
+            "cases": "",
+        },
+        {
+            "job_id": "certv21_asds_4000",
+            "domain": "2_ASDS_CertV21_4000",
+            "suite": "go-cert-v21-asds-wet-4000",
+            "total_n": 4000,
+            "num_shards": 40,
+            "vehicle_preset": "dm100_r_asds_v100",
+            "physics_v2_preset": "dm100r_asds_wet_v100",
+            "gnc_v2_preset": g_asds,
+            "cases": "",
+        },
+        {
+            "job_id": "certv21_flt_rtls_750",
+            "domain": "3_Fault_RTLS_V21_750",
+            "suite": "go-cert-v21-fault-rtls-750",
+            "total_n": 750,
+            "num_shards": 10,
+            "vehicle_preset": "dm100_r_v100",
+            "physics_v2_preset": "dm100r_v100",
+            "gnc_v2_preset": g_rtls,
+            "cases": "",
+        },
+        {
+            "job_id": "certv21_flt_asds_750",
+            "domain": "4_Fault_ASDS_V21_750",
+            "suite": "go-cert-v21-fault-asds-750",
+            "total_n": 750,
+            "num_shards": 10,
+            "vehicle_preset": "dm100_r_asds_v100",
+            "physics_v2_preset": "dm100r_asds_wet_v100",
+            "gnc_v2_preset": g_asds,
+            "cases": "",
+        },
+        {
+            "job_id": "certv21_ascent_eo_rtls_30",
+            "domain": "5_AscentEO_V21_60",
+            "suite": "v120-ascent-eo-60",
+            "total_n": 30,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_v100",
+            "physics_v2_preset": "dm100r_v100",
+            "gnc_v2_preset": g_rtls,
+            "cases": ",".join(f"v120aeo-rtls-{i:02d}" for i in range(1, 31)),
+        },
+        {
+            "job_id": "certv21_ascent_eo_asds_30",
+            "domain": "5_AscentEO_V21_60",
+            "suite": "v120-ascent-eo-60",
+            "total_n": 30,
+            "num_shards": 1,
+            "vehicle_preset": "dm100_r_asds_v100",
+            "physics_v2_preset": "dm100r_asds_wet_v100",
+            "gnc_v2_preset": g_asds,
+            "cases": ",".join(f"v120aeo-asds-{i:02d}" for i in range(1, 31)),
+        },
+    ]
+    if include_fixed_corners:
+        legacy_specs = _cert_suite_specs(include_catch=False, vehicle_gen=vehicle_gen)
+        for sp in legacy_specs:
+            if str(sp["domain"]).startswith("6_Corner"):
+                specs.append(sp)
+    shards: list[dict[str, object]] = []
+    for sp in specs:
+        n_sh = int(sp["num_shards"])
+        tot = int(sp["total_n"])
+        for s_idx in range(n_sh):
+            exp_n = (tot - s_idx + n_sh - 1) // n_sh
+            jid = f"{sp['job_id']}_s{s_idx:02d}" if n_sh > 1 else str(sp["job_id"])
+            shards.append(
+                {
+                    "job_id": jid,
+                    "domain": str(sp["domain"]),
+                    "suite": str(sp["suite"]),
+                    "shard": f"{s_idx}/{n_sh}",
+                    "vehicle_preset": str(sp["vehicle_preset"]),
+                    "physics_v2_preset": str(sp["physics_v2_preset"]),
+                    "gnc_v2_preset": str(sp["gnc_v2_preset"]),
+                    "cases": str(sp["cases"]),
+                    "expected_n": exp_n,
+                }
+            )
+    shards.sort(key=lambda j: (-int(j["expected_n"]), str(j["job_id"])))
+    max_per_worker = 115
+    waves: list[dict[int, list[dict[str, object]]]] = []
+    for sh in shards:
+        placed = False
+        sh_n = int(sh["expected_n"])
+        for w in waves:
+            loads = [(sum(int(j["expected_n"]) for j in w[s]), s) for s in range(num_workers)]
+            loads.sort()
+            best_load, best_slot = loads[0]
+            if best_load + sh_n <= max_per_worker:
+                w[best_slot].append(sh)
+                placed = True
+                break
+        if not placed:
+            new_w: dict[int, list[dict[str, object]]] = {s: [] for s in range(num_workers)}
+            new_w[0].append(sh)
+            waves.append(new_w)
+    return waves
 
 
 def build_cert_waves(
@@ -648,9 +787,7 @@ def build_probe_matrix() -> dict[int, list[dict[str, object]]]:
 
 def build_v110_ood_matrix(vehicle_gen: str = "v110") -> dict[int, list[dict[str, object]]]:
     """Return balanced 4-worker 320-flight True OOD Distribution-Shift Generalization matrix."""
-    is_v110 = vehicle_gen == "v110"
-    g_rtls = "dm100r_v110" if is_v110 else "dm100r_v100"
-    g_asds = "dm100r_asds_wet_v110" if is_v110 else "dm100r_asds_wet_v100"
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
     s1_cases = ",".join(f"v110ood-s1-az-{i:03d}" for i in range(1, 81))
     s2_r_cases = ",".join(f"v110ood-s2-shear-rtls-{i:03d}" for i in range(1, 41))
     s2_a_cases = ",".join(f"v110ood-s2-shear-asds-{i:03d}" for i in range(1, 41))
@@ -761,9 +898,7 @@ def build_v110_ood_matrix(vehicle_gen: str = "v110") -> dict[int, list[dict[str,
 
 def build_v100_stress_matrix(vehicle_gen: str = "v100") -> dict[int, list[dict[str, object]]]:
     """Return balanced 4-worker S5-RTLS (150) + S5-ASDS (151) + fault-mc-160 (160) matrix (461 flights)."""
-    is_v110 = vehicle_gen == "v110"
-    g_rtls = "dm100r_v110" if is_v110 else "dm100r_v100"
-    g_asds = "dm100r_asds_wet_v110" if is_v110 else "dm100r_asds_wet_v100"
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
     s5_rtls_cases = ",".join(f"gocfrtls-s5-disp-{i:03d}" for i in range(1, 151))
     s5_asds_cases = ",".join(
         ["gocfasds-s4-jet-129"] + [f"gocfasds-s5-disp-{i:03d}" for i in range(1, 151)]
@@ -820,6 +955,71 @@ def build_v100_stress_matrix(vehicle_gen: str = "v100") -> dict[int, list[dict[s
                 "cases": "",
                 "expected_n": 80,
             },
+        ],
+    }
+
+
+def build_v120_ascent_eo_matrix(vehicle_gen: str = "v120") -> dict[int, list[dict[str, object]]]:
+    """Balanced 4-worker 60-flight S0-Ascent-EO matrix (30 RTLS + 30 ASDS)."""
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
+    r_all = [f"v120aeo-rtls-{i:02d}" for i in range(1, 31)]
+    a_all = [f"v120aeo-asds-{i:02d}" for i in range(1, 31)]
+    return {
+        0: [{"job_id": "v120_aeo_rtls_0", "domain": "1_AscentEO_RTLS_30", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": ",".join(r_all[:15]), "expected_n": 15}],
+        1: [{"job_id": "v120_aeo_rtls_1", "domain": "1_AscentEO_RTLS_30", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": ",".join(r_all[15:]), "expected_n": 15}],
+        2: [{"job_id": "v120_aeo_asds_0", "domain": "2_AscentEO_ASDS_30", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": ",".join(a_all[:15]), "expected_n": 15}],
+        3: [{"job_id": "v120_aeo_asds_1", "domain": "2_AscentEO_ASDS_30", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": ",".join(a_all[15:]), "expected_n": 15}],
+    }
+
+
+def build_v120_ood_blind_matrix(vehicle_gen: str = "v120") -> dict[int, list[dict[str, object]]]:
+    """Balanced 4-worker 320-flight Gate 5 Blind OOD matrix (`v120-ood-blind-320`)."""
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
+    s1_cases = ",".join(f"v120ood-s1-az-{i:03d}" for i in range(1, 81))
+    s2_r_cases = ",".join(f"v120ood-s2-shear-rtls-{i:03d}" for i in range(1, 41))
+    s2_a_cases = ",".join(f"v120ood-s2-shear-asds-{i:03d}" for i in range(1, 41))
+    s3_r_cases = ",".join(f"v120ood-s3-disp-rtls-{i:03d}" for i in range(1, 41))
+    s3_a_cases = ",".join(f"v120ood-s3-disp-asds-{i:03d}" for i in range(1, 41))
+    s4_sea_cases = ",".join(f"v120ood-s4-sea5-{i:03d}" for i in range(1, 41))
+    s4_fr_cases = ",".join(f"v120ood-s4-flt-rtls-{i:03d}" for i in range(1, 41, 2))
+    s4_fa_cases = ",".join(f"v120ood-s4-flt-asds-{i:03d}" for i in range(2, 41, 2))
+    return {
+        0: [{"job_id": "v120_ood_s1_az_80", "domain": "1_OODV12_MultiAz_RTLS_80", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": s1_cases, "expected_n": 80}],
+        1: [
+            {"job_id": "v120_ood_s2_r_40", "domain": "2_OODV12_Shear_RTLS_40", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": s2_r_cases, "expected_n": 40},
+            {"job_id": "v120_ood_s2_a_40", "domain": "2_OODV12_Shear_ASDS_40", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": s2_a_cases, "expected_n": 40},
+        ],
+        2: [
+            {"job_id": "v120_ood_s3_r_40", "domain": "3_OODV12_WindDisp_RTLS_40", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": s3_r_cases, "expected_n": 40},
+            {"job_id": "v120_ood_s3_a_40", "domain": "3_OODV12_WindDisp_ASDS_40", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": s3_a_cases, "expected_n": 40},
+        ],
+        3: [
+            {"job_id": "v120_ood_s4_sea5_40", "domain": "4_OODV12_Sea5_ASDS_40", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": s4_sea_cases, "expected_n": 40},
+            {"job_id": "v120_ood_s4_fr_20", "domain": "4_OODV12_Fault_RTLS_20", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": s4_fr_cases, "expected_n": 20},
+            {"job_id": "v120_ood_s4_fa_20", "domain": "4_OODV12_Fault_ASDS_20", "suite": "v120-ood-blind-320", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": s4_fa_cases, "expected_n": 20},
+        ],
+    }
+
+
+def build_env_v21_dev_matrix(vehicle_gen: str = "v110") -> dict[int, list[dict[str, object]]]:
+    """Balanced 4-worker 760-flight Env v2.1 dev/baseline matrix (use --cert-seed-offset 50000)."""
+    g_rtls, g_asds = _gnc_presets_for_gen(vehicle_gen)
+    r_aeo = ",".join(f"v120aeo-rtls-{i:02d}" for i in range(1, 31))
+    a_aeo = ",".join(f"v120aeo-asds-{i:02d}" for i in range(1, 31))
+    return {
+        0: [
+            {"job_id": "ev21_dev_rtls_200", "domain": "1_EnvV21_RTLS_200", "suite": "go-cert-v21-rtls-4000", "shard": "0/20", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": "", "expected_n": 200},
+        ],
+        1: [
+            {"job_id": "ev21_dev_asds_200", "domain": "2_EnvV21_ASDS_200", "suite": "go-cert-v21-asds-wet-4000", "shard": "0/20", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": "", "expected_n": 200},
+        ],
+        2: [
+            {"job_id": "ev21_dev_frtls_150", "domain": "3_EnvV21_FaultRTLS_150", "suite": "go-cert-v21-fault-rtls-750", "shard": "0/5", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": "", "expected_n": 150},
+            {"job_id": "ev21_dev_aeo_r30", "domain": "5_EnvV21_AscentEO_60", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_v100", "physics_v2_preset": "dm100r_v100", "gnc_v2_preset": g_rtls, "cases": r_aeo, "expected_n": 30},
+        ],
+        3: [
+            {"job_id": "ev21_dev_fasds_150", "domain": "4_EnvV21_FaultASDS_150", "suite": "go-cert-v21-fault-asds-750", "shard": "0/5", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": "", "expected_n": 150},
+            {"job_id": "ev21_dev_aeo_a30", "domain": "5_EnvV21_AscentEO_60", "suite": "v120-ascent-eo-60", "shard": "0/1", "vehicle_preset": "dm100_r_asds_v100", "physics_v2_preset": "dm100r_asds_wet_v100", "gnc_v2_preset": g_asds, "cases": a_aeo, "expected_n": 30},
         ],
     }
 
@@ -906,10 +1106,14 @@ def _print_cert_manifest(
     )
     print(f"[GO-CERT MANIFEST] Total={total_all} flights across {len(waves)} waves (4 workers/wave)")
     print("-" * 88)
-    for sp in _cert_suite_specs(include_catch=include_catch, vehicle_gen=vehicle_gen):
-        print(
-            f"  {str(sp['suite']):26s} | N={int(sp['total_n']):5d} | shards={int(sp['num_shards']):2d} | {sp['domain']}"
-        )
+    by_sd: dict[tuple[str, str], list[int]] = {}
+    for w in waves:
+        for jobs in w.values():
+            for j in jobs:
+                key = (str(j["suite"]), str(j["domain"]))
+                by_sd.setdefault(key, []).append(int(j["expected_n"]))
+    for (su, dom), counts in by_sd.items():
+        print(f"  {su:28s} | N={sum(counts):5d} | shards={len(counts):2d} | {dom}")
     print("-" * 88)
     for wi, w in enumerate(waves, start=1):
         wn = sum(int(j["expected_n"]) for jobs in w.values() for j in jobs)
@@ -923,9 +1127,14 @@ def main() -> None:
     )
     parser.add_argument(
         "--tier",
-        choices=("fast", "full-diag", "cert", "probe", "v100-stress", "v110-ood"),
+        choices=("fast", "full-diag", "cert", "cert-v21", "probe", "v100-stress", "v110-ood", "v120-ascent-eo", "v120-ood-blind", "env-v21-dev"),
         default="fast",
-        help="Benchmark tier: fast (345), full-diag (565/520), cert (10,620/10,120), probe (168), v100-stress (461), v110-ood (320)",
+        help="Benchmark tier: fast, full-diag, cert, cert-v21, probe, v100-stress, v110-ood, v120-ascent-eo, v120-ood-blind, env-v21-dev",
+    )
+    parser.add_argument(
+        "--include-fixed-corners",
+        action="store_true",
+        help="For --tier cert-v21: include the 620 fixed deterministic corner cases once (seed 1 only)",
     )
     parser.add_argument(
         "--cert-seed-offset",
@@ -955,9 +1164,9 @@ def main() -> None:
     parser.add_argument("--backend", default="cpp_full")
     parser.add_argument(
         "--vehicle-gen",
-        choices=("v82", "v90", "v100", "v110"),
+        choices=("v82", "v90", "v100", "v110", "v120"),
         default="v82",
-        help="Vehicle generation preset remap: v82 (default), v90 (Block 3 100t), v100 (SOTA Rev 2 100t), or v110 (Generalization-First Closed-Loop GNC)",
+        help="Vehicle generation preset remap: v82 (default), v90, v100, v110, or v120 (Clean-Sheet Modular GNC)",
     )
     parser.add_argument(
         "--strict-fsw-isolation",
@@ -989,9 +1198,41 @@ def main() -> None:
             raise ValueError(f"Wave {k}/{m} out of range (expected M={len(waves)}, 1 <= k <= {len(waves)})")
         matrix = waves[k - 1]
         tier_label = f"GO-CERT wave {k}/{m}"
-        if args.vehicle_gen in ("v90", "v100", "v110"):
+        if args.vehicle_gen in ("v90", "v100", "v110", "v120"):
             tier_label = f"{tier_label}-{args.vehicle_gen.upper()}"
         staging_dir = args.staging_dir or Path(f"artifacts/kaggle_go_cert_w{k:02d}_staging")
+    elif args.tier == "cert-v21":
+        waves = build_cert_v21_waves(
+            4,
+            vehicle_gen=args.vehicle_gen,
+            include_fixed_corners=args.include_fixed_corners,
+        )
+        if args.print_manifest or args.wave is None:
+            _print_cert_manifest(waves, include_catch=False, vehicle_gen=args.vehicle_gen)
+            if args.wave is None:
+                return
+        assert args.wave is not None
+        parts = args.wave.strip().split("/")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid --wave {args.wave!r}; expected '<k>/<M>'")
+        k, m = int(parts[0]), int(parts[1])
+        if m != len(waves) or not (1 <= k <= m):
+            raise ValueError(f"Wave {k}/{m} out of range (expected M={len(waves)}, 1 <= k <= {len(waves)})")
+        matrix = waves[k - 1]
+        tier_label = f"ENV-V21-CERT wave {k}/{m}-{args.vehicle_gen.upper()}"
+        staging_dir = args.staging_dir or Path(f"artifacts/kaggle_env21_cert_w{k:02d}_staging")
+    elif args.tier == "v120-ascent-eo":
+        matrix = build_v120_ascent_eo_matrix(vehicle_gen=args.vehicle_gen)
+        tier_label = f"V120-ASCENT-EO-{args.vehicle_gen.upper()}"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_v120_aeo_staging")
+    elif args.tier == "v120-ood-blind":
+        matrix = build_v120_ood_blind_matrix(vehicle_gen=args.vehicle_gen)
+        tier_label = f"V120-OOD-BLIND-{args.vehicle_gen.upper()}"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_v120_ood_blind_staging")
+    elif args.tier == "env-v21-dev":
+        matrix = build_env_v21_dev_matrix(vehicle_gen=args.vehicle_gen)
+        tier_label = f"ENV-V21-DEV-{args.vehicle_gen.upper()}"
+        staging_dir = args.staging_dir or Path("artifacts/kaggle_env21_dev_staging")
     elif args.tier == "probe":
         matrix = build_probe_matrix()
         tier_label = "GO-PROBE-V90"
@@ -1013,9 +1254,9 @@ def main() -> None:
         tier_label = "GO-FAST"
         staging_dir = args.staging_dir or Path("artifacts/kaggle_go_fast_staging")
 
-    if args.vehicle_gen in ("v90", "v100", "v110") and args.tier not in ("cert", "probe", "v100-stress", "v110-ood"):
-        is_v100 = args.vehicle_gen in ("v100", "v110")
-        is_v110 = args.vehicle_gen == "v110"
+    if args.vehicle_gen in ("v90", "v100", "v110", "v120") and args.tier not in ("cert", "cert-v21", "probe", "v100-stress", "v110-ood", "v120-ascent-eo", "v120-ood-blind", "env-v21-dev"):
+        is_v100 = args.vehicle_gen in ("v100", "v110", "v120")
+        g_rtls, g_asds = _gnc_presets_for_gen(args.vehicle_gen)
         remap = {
             "dm100_r_v82": "dm100_r_v100" if is_v100 else "dm100_r_v90",
             "dm100_r_asds_v82": "dm100_r_asds_v100" if is_v100 else "dm100_r_asds_v90",
@@ -1025,8 +1266,8 @@ def main() -> None:
             "dm100r_asds_wet_v82": "dm100r_asds_wet_v100",
         } if is_v100 else {}
         g_remap = {
-            "dm100r_v82": "dm100r_v110" if is_v110 else "dm100r_v100",
-            "dm100r_asds_wet_v82": "dm100r_asds_wet_v110" if is_v110 else "dm100r_asds_wet_v100",
+            "dm100r_v82": g_rtls,
+            "dm100r_asds_wet_v82": g_asds,
         } if is_v100 else {}
         matrix = {
             slot: [
