@@ -1892,6 +1892,32 @@ public:
                 if (m_mode == abi::MissionModeId::DownrangeSplashdownAbort) {
                     raw_st = {0.0, 0.0};
                     tau_eb_st = 0.70;
+                } else if (gnc_v2.use_v110_general_gnc && gnc_v2.use_structural_filter) {
+                    // v11.0 Pillar 3A: Exact load-bounded EntryBurn IIP pre-steering (replaces
+                    // v7.0/v10.1 1.5 deg high-q choke; keeps q*alpha <= 108 kPa*deg ASDS / 88 RTLS).
+                    const double q_kpa_eb = std::max(q_pa * 1e-3, 1.0);
+                    double eb_lim_v2 =
+                        asds_mode_active_
+                            ? std::min({eb_lim, 9.0, 108.0 / q_kpa_eb})
+                            : std::min({eb_lim, 7.0, 88.0 / q_kpa_eb});
+                    if ((!asds_mode_active_) && est.gps_blackout) {
+                        eb_lim_v2 = std::min(eb_lim_v2, 3.5);
+                    }
+                    const double q_taper =
+                        asds_mode_active_
+                            ? smoothstep((pq - (eff_entry_q_cutoff + 500.0)) / 5'500.0)
+                            : smoothstep((pq - (s.entry_q_cutoff_pa + 1'500.0)) / 7'500.0);
+                    const double k_eb = asds_mode_active_ ? -0.024 : -0.015;
+                    raw_st = {
+                        k_eb * (err_xy[0] + 3.0 * eb_iip_vel_xy_m_s_[0]) * q_taper * eb_ramp,
+                        k_eb * (err_xy[1] + 3.0 * eb_iip_vel_xy_m_s_[1]) * q_taper * eb_ramp,
+                    };
+                    const double st_nrm = std::hypot(raw_st[0], raw_st[1]);
+                    if (st_nrm > eb_lim_v2 && st_nrm > 1e-9) {
+                        raw_st[0] *= eb_lim_v2 / st_nrm;
+                        raw_st[1] *= eb_lim_v2 / st_nrm;
+                    }
+                    tau_eb_st = 0.65;
                 } else if (gnc_v2.use_structural_filter) {
                     double eb_lim_v2 =
                         asds_mode_active_
@@ -2199,12 +2225,24 @@ public:
                                       ? (0.07 + 0.130 * q_lift_w_asds)
                                       : (0.07 + (non_east_gl ? 0.130 : 0.180) * q_lift_w_rtls))
                                : 0.07);
-                const double k_gl = clamp_val(
+                double k_gl = clamp_val(
                     k_gl_base * (5'000.0 / std::max(h_above, 1'500.0)),
                     k_gl_lo,
                     gnc_v2.use_v82_zerohover_glide ? 0.33
                                                    : (vehicle.use_v50_full_thermo_tvc ? 0.34 : 0.28)
                 );
+                if (gnc_v2.use_v110_general_gnc) {
+                    // v11.0 Pillar 3B: Physics-Jacobian AeroGlide sensitivity gain J_alpha = 0.5*a_lift*t_eff^2
+                    // Automatically adapts to air density, mass, drag dispersion, and remaining glide time.
+                    const double vz_gl_dn = std::max(-est.vel_enu_m_s[2], 55.0);
+                    const double t_gl_eff = clamp_val(h_above / vz_gl_dn, 4.0, 17.0);
+                    const double s_ax_gl = kPi * vehicle.body_radius_m * vehicle.body_radius_m;
+                    const double a_lift_deg =
+                        (q_pa * s_ax_gl * std::max(vehicle.slender_lift_slope, 1.5) * deg2rad(1.0)) /
+                        std::max(mass, 5'000.0);
+                    const double j_alpha_m_deg = 0.5 * a_lift_deg * t_gl_eff * t_gl_eff;
+                    k_gl = clamp_val(2.85 / std::max(j_alpha_m_deg, 6.0), 0.145, 0.35);
+                }
                 const double iip_err_pre_v82 =
                     gnc_v2.use_v82_zerohover_glide
                         ? (asds_mode_active_
@@ -2254,7 +2292,45 @@ public:
                 double q_cap = 0.0;
                 double w_trans_gl = 0.0;
                 double mach_gl = 0.0;
-                if (gnc_v2.use_v82_zerohover_glide) {
+                if (gnc_v2.use_v110_general_gnc && gnc_v2.use_v82_zerohover_glide) {
+                    // v11.0 Pillar 3B: Clean Physical-Envelope AeroGlide (replaces stacked triple-counted
+                    // q_pa penalties in qa_num_v82; preserves structural q*alpha <= 108 kPa*deg, Mach 1.06
+                    // transonic notch, and angular-rate stability margin without starving diverts).
+                    const double t_k_gl = forecast_atmo->at(est.pos_enu_m[2])[0];
+                    mach_gl = norm3(v_air) / std::sqrt(1.4 * kRAir * std::max(t_k_gl, 150.0));
+                    const double dm_gl = (mach_gl - 1.06) / 0.26;
+                    w_trans_gl =
+                        std::exp(-(dm_gl * dm_gl)) * smoothstep((q_pa - 6'000.0) / 3'000.0);
+                    const double w_sup = smoothstep((mach_gl - 0.88) / 0.34);
+                    const double alpha_sub = 14.5;
+                    const double alpha_sup = asds_mode_active_ ? 4.8 : 6.4;
+                    const double om_xy_gl0 =
+                        rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
+                    const double r_stab =
+                        (1.0 - 0.45 * smoothstep((r_abs_gl0 - 1.8) / 1.5)) *
+                        (1.0 - 0.45 * smoothstep((om_xy_gl0 - 2.0) / 1.5));
+                    double alpha_env =
+                        ((1.0 - w_sup) * alpha_sub + w_sup * alpha_sup) *
+                        (1.0 - 0.88 * w_trans_gl) * r_stab;
+                    const double qa_lim_v110 = asds_mode_active_ ? 104.0 : 108.0;
+                    const double alpha_qa = qa_lim_v110 / std::max(q_pa * 1e-3, 1.0);
+                    // Smooth low-altitude authority taper before landing-burn ignition (never chokes diverts)
+                    const double iip_err_v110 =
+                        asds_mode_active_
+                            ? std::hypot(
+                                  cached_iip_xy_m[0] - asds_target_xy_[0],
+                                  cached_iip_xy_m[1] - asds_target_xy_[1]
+                              )
+                            : std::hypot(cached_iip_xy_m[0], cached_iip_xy_m[1]);
+                    const double alpha_low_v110 =
+                        asds_mode_active_
+                            ? (7.5 + 7.0 * std::max(
+                                               smoothstep((h - 2'200.0) / 1'400.0),
+                                               smoothstep((iip_err_v110 - 140.0) / 160.0)
+                                           ))
+                            : 15.0;
+                    q_cap = std::min({hi_z_cap, alpha_env, alpha_qa, alpha_low_v110, 15.0});
+                } else if (gnc_v2.use_v82_zerohover_glide) {
                     // v8.2 SpaceX Falcon 9-grade lifting-body glide:
                     // 12-15 deg subsonic (Mach < 0.88), 6-8 deg supersonic, clean Mach 1.06 notch,
                     // q*alpha <= 98 kPa*deg for aa <= 5.0 deg/s^2 with 1.20 m^2 fins.
@@ -5817,12 +5893,13 @@ private:
 
         double v110_peg_ang_open_deg = 0.0;
         double v110_peg_y_w = 0.0;
-        if (v110_peg_valid && t_asc >= t_kick_end && q_pa < 19'000.0 &&
+        double v110_peg_flat_w = 0.0;
+        if (v110_peg_valid && t_asc >= t_kick_end && q_pa < 19'800.0 &&
             est.pos_enu_m[2] > 14'000.0 && v110_t_go_peg > 2.5) {
             // v11.0 Pillar 1: Post-Max-Q Closed-Loop Energy-Balance & Cross-Track IIP-Nulling PEG
             // Strictly below 20 kPa HQA gate (zero high-Q AoA penalty), azimuth-invariant.
-            const double w_peg = smoothstep((17'500.0 - q_pa) / 7'500.0) *
-                                 smoothstep((est.pos_enu_m[2] - 15'000.0) / 5'500.0) *
+            const double w_peg = smoothstep((19'800.0 - q_pa) / 5'500.0) *
+                                 smoothstep((est.pos_enu_m[2] - 14'500.0) / 5'000.0) *
                                  smoothstep((v110_t_go_peg - 2.5) / 3.5);
             double d_peg_deg = 0.0;
             if (!asds_mode_active_) {
@@ -5830,14 +5907,15 @@ private:
                 const double bb_exc = std::max(0.0, v110_bb_req_kg - 6'900.0);
                 const double h_def = std::max(0.0, 55'500.0 - v110_h_meco_pred);
                 const double loft_deg = std::min(24.0, bb_exc / 60.0 + h_def / 600.0);
-                // 2) Too-steep / Stage-2 ECI energy recovery (zero activation on nominal flights;
-                //    strong authority when finite-burn boostback < 5,700 kg & vh_eci < 1,215 m/s)
-                const double bb_headroom = smoothstep((5'700.0 - v110_bb_req_kg) / 1'100.0);
+                // 2) Too-steep / Stage-2 ECI energy recovery (only when finite-burn boostback
+                //    has large margin < 5,300 kg & vh_eci < 1,245 m/s -> fixes r23-c017 cleanly!)
+                const double bb_headroom = smoothstep((5'300.0 - v110_bb_req_kg) / 950.0);
                 const double h_headroom = smoothstep((v110_h_meco_pred - 56'000.0) / 4'000.0);
-                const double s2_def = std::max(0.0, 1'215.0 - v110_vh_eci_meco);
+                const double s2_def = std::max(0.0, 1'245.0 - v110_vh_eci_meco);
                 const double h_exc = std::max(0.0, v110_h_meco_pred - 63'500.0);
                 const double flat_deg =
-                    bb_headroom * h_headroom * std::min(32.0, s2_def / 8.5 + h_exc / 520.0);
+                    bb_headroom * h_headroom * std::min(38.0, s2_def / 6.2 + h_exc / 480.0);
+                v110_peg_flat_w = smoothstep((flat_deg * w_peg - 4.0) / 8.0);
                 d_peg_deg = flat_deg - loft_deg;
             } else {
                 const double h_def_a = std::max(0.0, 53'500.0 - v110_h_meco_pred);
@@ -5847,7 +5925,7 @@ private:
             pitch_x += deg2rad(d_peg_deg) * w_peg;
 
             // 3) Closed-loop cross-track IIP-nulling PEG (independent of 10 km forecast wind;
-            //    eliminates post-Max-Q high-altitude jet-shear FTS excursions at z=20..35 km).
+            //    unlocks immediately at q < 19.8 kPa to stop post-Max-Q jet-shear FTS excursions).
             double d_peg_y_deg = 0.0;
             if (!asds_mode_active_) {
                 const double p_cr_p = has_custom_az
@@ -5859,12 +5937,12 @@ private:
                     (vz_p + std::sqrt(std::max(0.0, vz_p * vz_p + 2.0 * kG0 * z_p))) / kG0;
                 const double iip_cr_p = p_cr_p + v_in_cr * t_imp_p;
                 const double abs_iip_p = std::abs(iip_cr_p);
-                if (abs_iip_p > 7'500.0) {
-                    v110_peg_y_w = smoothstep((19'000.0 - q_pa) / 3'000.0) *
-                                   smoothstep((est.pos_enu_m[2] - 14'000.0) / 3'000.0) *
-                                   smoothstep((abs_iip_p - 7'500.0) / 4'000.0);
+                if (abs_iip_p > 7'000.0) {
+                    v110_peg_y_w = smoothstep((19'800.0 - q_pa) / 2'200.0) *
+                                   smoothstep((est.pos_enu_m[2] - 13'000.0) / 2'500.0) *
+                                   smoothstep((abs_iip_p - 7'000.0) / 3'500.0);
                     const double y_cmd =
-                        clamp_val(-(iip_cr_p / 520.0 + v_in_cr / 4.2), -36.0, 36.0);
+                        clamp_val(-(iip_cr_p / 480.0 + v_in_cr / 3.8), -38.0, 38.0);
                     if (y_cmd * (-iip_cr_p) > 0.0 && v110_peg_y_w > 1e-6) {
                         const double py_tgt = flow_inert_y + deg2rad(y_cmd);
                         if ((py_tgt - pitch_y) * (-iip_cr_p) > 0.0) {
@@ -5970,11 +6048,12 @@ private:
                     2.85 + 16.0 * smoothstep((19'000.0 - q_pa) / 7'000.0);
                 ang_budget = std::max(ang_budget, steep_ang_deg * v101_asds_steep_w);
             }
-            if (gnc_v2.use_v110_general_gnc && v110_peg_ang_open_deg > 1e-3 && q_pa < 19'000.0) {
+            if (gnc_v2.use_v110_general_gnc && v110_peg_ang_open_deg > 1e-3 && q_pa < 19'800.0) {
                 ang_budget = std::max(ang_budget, v110_peg_ang_open_deg + 3.5);
             }
-            if (gnc_v2.use_v110_general_gnc && v110_peg_y_w > 1e-6 && q_pa < 19'000.0) {
-                v90_fts_loq_slew_w = std::max(v90_fts_loq_slew_w, v110_peg_y_w);
+            if (gnc_v2.use_v110_general_gnc && q_pa < 19'800.0 &&
+                (v110_peg_y_w > 1e-6 || v110_peg_flat_w > 1e-6)) {
+                v90_fts_loq_slew_w = std::max({v90_fts_loq_slew_w, v110_peg_y_w, 0.70 * v110_peg_flat_w});
             }
             const bool is_polar_fts =
                 vehicle.use_v50_full_thermo_tvc &&
@@ -6364,33 +6443,42 @@ private:
             double q_alpha_frac =
                 vehicle.rcs_proportional_mode ? std::min(q_alpha_frac_raw, v90_qa_fts_ceil)
                                               : q_alpha_frac_raw;
-            if (gnc_v2.use_v110_general_gnc && v110_peg_y_w > 1e-6 && q_pa < 19'000.0) {
-                q_alpha_frac = std::max(q_alpha_frac, 0.86 * v110_peg_y_w);
+            if (gnc_v2.use_v110_general_gnc && q_pa < 19'800.0) {
+                if (v110_peg_y_w > 1e-6) {
+                    q_alpha_frac = std::max(q_alpha_frac, 0.87 * v110_peg_y_w);
+                }
+                if (v110_peg_flat_w > 1e-6) {
+                    q_alpha_frac = std::max(q_alpha_frac, 0.82 * v110_peg_flat_w);
+                }
             }
-            if (gnc_v2.use_v110_general_gnc && q_pa >= 15'000.0) {
-                // v11.0 Pillar 2: Unified High-Q Load-Relief CBF (smooth ramp from 15->19.5 kPa;
-                // closed-loop diverging crossrange FTS opening independent of 10 km forecast wind).
-                const double w_cbf_q = smoothstep((q_pa - 15'000.0) / 4'500.0);
+            if (gnc_v2.use_v110_general_gnc && q_pa >= vehicle.safety_high_q_alpha_min_q_pa) {
+                // v11.0 Pillar 2: Unified High-Q Load-Relief CBF strictly at q >= 20 kPa.
+                // Never chokes post-Max-Q exit (q < 20 kPa, z > 11.5 km) so FTS & PEG unlock
+                // immediately exiting Max-Q!
                 const double w_hi_cr_hq = smoothstep((std::abs(w10_cr) - 12.2) / 2.2);
                 const double iip_cr_signed = p_cr_b + v_in_cr * t_imp_fb;
                 const double w_div_cr_hq =
                     ((!asds_mode_active_) && (iip_cr_signed * v_in_cr > 0.0))
-                        ? (smoothstep((est.pos_enu_m[2] - 8'500.0) / 2'500.0) *
-                           smoothstep((abs_iip_cr - 6'500.0) / 3'000.0))
+                        ? (smoothstep((est.pos_enu_m[2] - 8'000.0) / 2'500.0) *
+                           smoothstep((abs_iip_cr - 6'000.0) / 3'000.0))
                         : 0.0;
                 const double fts_hqa_open =
                     (!asds_mode_active_)
-                        ? (0.65 *
+                        ? (0.95 *
                            std::max({
                                w_hi_cr_hq * smoothstep((est.pos_enu_m[2] - 5'500.0) / 2'000.0) *
                                    smoothstep((abs_iip_cr - 4'500.0) / 3'000.0),
                                smoothstep((est.pos_enu_m[2] - 10'500.0) / 2'500.0) *
-                                   smoothstep((abs_iip_cr - 10'500.0) / 3'500.0),
+                                   smoothstep((abs_iip_cr - 10'000.0) / 3'500.0),
                                w_div_cr_hq,
                            }))
                         : 0.0;
-                const double cbf_lim = 4.60 - (4.60 - (2.60 + fts_hqa_open)) * w_cbf_q;
-                ang_budget = std::min(ang_budget, cbf_lim);
+                ang_budget = std::min(ang_budget, 2.60 + fts_hqa_open);
+            } else if (gnc_v2.use_v110_general_gnc && q_pa > 15'500.0 &&
+                       est.pos_enu_m[2] < 11'500.0 && abs_iip_cr < 14'000.0) {
+                // Smooth pre-20 kPa CBF entry taper strictly while climbing INTO Max-Q (z < 11.5 km).
+                const double w_pre_hqa = smoothstep((q_pa - 15'500.0) / 4'500.0);
+                ang_budget = std::min(ang_budget, 4.60 - 2.00 * w_pre_hqa);
             } else if (gnc_v2.use_v100_sota_gnc && q_pa >= vehicle.safety_high_q_alpha_min_q_pa) {
                 // v10.1 Wave 5: Keep strict 2.96 deg high-Q AoA cap on low-crosswind flights
                 // (s5-disp-045/101), opening up to 3.44 deg on high-crosswind FTS flights
