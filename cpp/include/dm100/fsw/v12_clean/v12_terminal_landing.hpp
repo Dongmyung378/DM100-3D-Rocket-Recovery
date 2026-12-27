@@ -253,14 +253,23 @@ struct V12MpcRef {
         atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
         ctx.force_params, st.drag_scale_est, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle
     );
+    Vec3 fa_fw{0.0, 0.0, 0.0};
+    if (est.fin_extension >= 0.05) {
+        const auto fa_lb = forces::compute_fins_aero_3d_precomp(
+            atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
+            est.fin_deflection_rad, est.fin_extension, ctx.force_params, st.drag_scale_est,
+            false, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}
+        );
+        fa_fw = fa_lb.f_world_n;
+    }
     const double h_noz = h_foot - ctx.vehicle.gear_foot_station_m + ctx.vehicle.nozzle_station_m;
     const double t_cur_n = est.engine_throttle * 7.0 * f1_full;
     const double f_ge_z = ground_effect_lift_ff(h_noz, t_cur_n);
     const Vec3 f_gv = ground_vortex_ff(h_noz, t_cur_n, v_air);
     const Vec3 a_dist_obs{
-        (ba.f_world_n[0] + f_gv[0]) / mass + clamp_val(est.accel_bias_world_m_s2[0], -2.5, 2.5),
-        (ba.f_world_n[1] + f_gv[1]) / mass + clamp_val(est.accel_bias_world_m_s2[1], -2.5, 2.5),
-        (ba.f_world_n[2] + f_ge_z + f_gv[2]) / mass + clamp_val(est.accel_bias_world_m_s2[2], -2.0, 2.0),
+        (ba.f_world_n[0] + fa_fw[0] + f_gv[0]) / mass + clamp_val(est.accel_bias_world_m_s2[0], -2.5, 2.5),
+        (ba.f_world_n[1] + fa_fw[1] + f_gv[1]) / mass + clamp_val(est.accel_bias_world_m_s2[1], -2.5, 2.5),
+        (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + clamp_val(est.accel_bias_world_m_s2[2], -2.0, 2.0),
     };
 
     // Exact Smith-Predictor attitude-lag compensation (cancels ~2.15 s CSI attitude phase lag -> ZERO lateral oscillation!)
@@ -459,20 +468,47 @@ struct V12MpcRef {
             const double z_foot_w = st.asds_active ? (h_foot + p_tgt[2]) : h_foot;
             const double kp_m = 0.35 + (st.asds_active ? 0.85 : 0.65) * smoothstep((r_xy_now - 1.5) / 2.0);
             const double kd_m = 1.30;
+            Vec2 a_xy_mpc{
+                mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + kd_m * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
+                mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + kd_m * (mpc_ref.v_ref[1] - v_lead_mpc[1]),
+            };
+            // Attitude-reversal inward-overshoot guard (prevents r02-c000 pad overshoot while preserving pull-in!)
+            if (h_foot < 55.0 && r_xy_now > 0.6 && r_xy_now < 18.0) {
+                const double ux_in = -p_rel_xy[0] / r_xy_now;
+                const double uy_in = -p_rel_xy[1] / r_xy_now;
+                const double v_in = v_rel_xy[0] * ux_in + v_rel_xy[1] * uy_in;
+                const double a_cur_in = a_now_xy[0] * ux_in + a_now_xy[1] * uy_in;
+                const double tau_ov = 1.05 + 0.30 * smoothstep(a_cur_in / 0.80);
+                const double v_eff = v_in + tau_ov * clamp_val(a_cur_in, -1.8, 2.2);
+                const double r_eff = std::max(0.0, r_xy_now - tau_ov * std::max(0.0, v_in) - 0.45 * tau_ov * tau_ov * std::max(0.0, a_cur_in));
+                const double dv_ov = v_eff - std::sqrt(2.0 * 0.55 * r_eff);
+                const double w_ov = (1.0 - smoothstep((h_foot - 36.0) / 16.0)) * (1.0 - smoothstep((r_xy_now - 10.0) / 6.0)) * smoothstep((v_eff - 0.65) / 0.35);
+                if (dv_ov > 0.0 && w_ov > 1e-4) {
+                    const double a_in_cmd = a_xy_mpc[0] * ux_in + a_xy_mpc[1] * uy_in;
+                    const double a_in_cap = clamp_val(-1.60 * dv_ov, -2.0, 0.0);
+                    if (a_in_cmd > a_in_cap) {
+                        const double da = w_ov * (a_in_cap - a_in_cmd);
+                        a_xy_mpc[0] += da * ux_in;
+                        a_xy_mpc[1] += da * uy_in;
+                    }
+                }
+            }
             u_nom = {
-                (mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + kd_m * (mpc_ref.v_ref[0] - v_lead_mpc[0])) - a_dist_obs[0],
-                (mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + kd_m * (mpc_ref.v_ref[1] - v_lead_mpc[1])) - a_dist_obs[1],
+                a_xy_mpc[0] - a_dist_obs[0],
+                a_xy_mpc[1] - a_dist_obs[1],
                 mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_foot_w) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]),
             };
         } else {
-            const double tgo = clamp_val(2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 4.0), 1.2, 28.0);
+            const double tgo = st.lb_single_engine
+                                   ? clamp_val(2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 4.0), 1.2, 28.0)
+                                   : clamp_val(1.35 * std::max(h_foot, 1.0) / std::max(-vz_rel, 25.0), 4.5, 13.0);
             const double a_br_z =
                 st.lb_single_engine
                     ? ((vz_rel * vz_rel - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_foot - 1.0, 1.0), 2.0))
                     : std::min(0.88 * t_max / mass - g_loc, (st.asds_active ? 3.4 : 3.7) * kG0 - g_loc);
             const double az_cmd = clamp_val(g_loc + a_br_z - a_dist_obs[2], t_min / mass, t_max / mass);
-            const double ax_zem = (-5.0 * p_rel_xy[0] / (tgo * tgo) - 3.6 * v_rel_xy[0] / tgo) - a_dist_obs[0];
-            const double ay_zem = (-5.0 * p_rel_xy[1] / (tgo * tgo) - 3.6 * v_rel_xy[1] / tgo) - a_dist_obs[1];
+            const double ax_zem = (-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0];
+            const double ay_zem = (-5.5 * p_rel_xy[1] / (tgo * tgo) - 3.8 * v_rel_xy[1] / tgo) - a_dist_obs[1];
             u_nom = {ax_zem, ay_zem, az_cmd};
         }
         // Unified Hoverslam Descent-Speed Floor (physically forbids climb, hover & crawl!)
@@ -493,20 +529,23 @@ struct V12MpcRef {
         }
     }
 
-    // 9. Dynamic Approach Tilt Cone (stays open when r_err > 4 m, tapers cleanly to 2.5 deg when centered!) + CLF-CBF
+    // 9. Dynamic Approach Tilt Cone (+ wind-trim headroom for 15.4 m/s gale winds!) + CLF-CBF
     Vec3 u_final = u_nom;
     const double r_stop_now = std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]);
     const double r_err_cone = std::max({r_xy_now, r_stop_now, 2.0 * v_xy_now});
+    const double a_w_lat = std::hypot(a_dist_obs[0], a_dist_obs[1]);
+    const double wt_head_deg = std::min(9.5, rad2deg(std::atan2(a_w_lat, std::max(u_nom[2], 5.0)))) * smoothstep((h_foot - 6.0) / 5.5);
     const double max_tilt_deg =
         st.lb_in_vertical_body
             ? 2.4
             : (st.lb_single_engine
                    ? clamp_val(
-                         2.4 + 15.6 * smoothstep((r_err_cone - 2.2) / 14.0) * smoothstep((h_foot - 8.0) / 18.0) +
+                         2.4 + wt_head_deg +
+                             16.0 * smoothstep((r_err_cone - 2.2) / 14.0) * smoothstep((h_foot - 7.5) / 16.0) +
                              5.5 * smoothstep((r_xy_now - 85.0) / 40.0) * smoothstep((h_foot - 65.0) / 50.0),
-                         2.4, 22.0
+                         2.4, 24.0
                      )
-                   : 18.0);
+                   : 20.0);
     const double max_tilt_rad = deg2rad(max_tilt_deg);
     if ((!is_abort) && (!st.lb_in_vertical_body)) {
         CbfFilterInputCpp cbf_in{};
@@ -626,7 +665,8 @@ struct V12MpcRef {
     aopt.accel_limit_deg_s2 = st.lb_in_vertical_body ? (2.6 + 2.2 * smoothstep((h_foot - 1.2) / 3.0)) : 3.6;
     aopt.roll_accel_limit_deg_s2 = 5.0;
     aopt.accel_guard_deg_s2 = st.lb_in_vertical_body ? 5.2 : 5.8;
-    aopt.allow_fin_roll_only = true;  // Active 3-fin + RCS roll cancellation during LandingBurn fin-jam!
+    aopt.allow_fins = (!st.lb_in_vertical_body) && (h_foot > 35.0) && (ba.q_pa >= 350.0);
+    aopt.allow_fin_roll_only = true;  // Active 3-fin + RCS roll cancellation on fin-jam at all altitudes!
     aopt.has_thrust_tilt = has_thrust_tilt;
     aopt.thrust_tilt_body_xy = thrust_tilt_b;
     aopt.use_xy_torque_bias = true;

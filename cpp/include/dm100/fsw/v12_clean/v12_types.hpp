@@ -51,7 +51,7 @@ struct V12InnerState {
     Vec4 base_fin_rad{0.0, 0.0, 0.0, 0.0};
     std::array<bool, 4> fin_jammed{false, false, false, false};
     Vec4 fin_jam_angles_rad{0.0, 0.0, 0.0, 0.0};
-    double fin_roll_eff_nm_per_rad{0.0};
+    Vec4 fin_roll_jac_nm_per_rad{0.0, 0.0, 0.0, 0.0};
 };
 
 /// Clean `< 0.20 s` hinge-saturation-immune FDIR state (zero FinJamFP / zero EO_FP).

@@ -522,6 +522,19 @@ inline void update_fdir_50hz(
         tb[2] = 0.0;
     }
 
+    // 4. Exact 3x4 Grid-Fin Aerodynamic Jacobian (EntryBurn, AeroGlide, high-q LandingBurn & Fin-Jam!)
+    const bool fins_deployed = (!est.upper_attached) && (est.fin_extension >= 0.05);
+    const bool use_fins_now = fins_deployed && (ba.q_pa >= 180.0) && (opts.allow_fins || any_fj);
+    if (fins_deployed && (!use_fins_now) && (ba.q_pa >= 50.0)) {
+        // Passive deployed grid-fin aerodynamic torque MUST be in btau_b so TVC/RCS cancels it!
+        const auto fa_pas = forces::compute_fins_aero_3d_precomp(
+            atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
+            est.fin_deflection_rad, est.fin_extension, ctx.force_params, ctx.st.drag_scale_est,
+            false, {0.0, 0.0, 0.0}, extra_w
+        );
+        btau_b = btau_b + fa_pas.tau_body_nm;
+    }
+
     // EXACT fsw_allocator convention: req_tau = actuator torque (I*alpha + gyro - btau - tb), bg_tau = btau - gyro + tb!
     const Vec3 req_tau{
         I_low[0] * alpha_des[0] + gyro_ff[0] - btau_b[0] - tb[0],
@@ -542,11 +555,6 @@ inline void update_fdir_50hz(
         ay_ret = std::atan2(v_air_b[1], std::max(-v_air_b[2], 1e-3));
     }
 
-    // 4. Exact 3x4 Grid-Fin Aerodynamic Jacobian (for BOTH AeroGlide AND LandingBurn Fin-Jam!)
-    const bool use_fins_now =
-        (!est.upper_attached) && (est.fin_extension > 0.5) && (ba.q_pa >= 180.0) &&
-        (opts.allow_fins || (opts.allow_fin_roll_only && any_fj));
-
     Allocation3DInputCpp inp{};
     inp.requested_torque_body_nm = req_tau;
     inp.background_torque_body_nm = bg_tau;
@@ -559,7 +567,7 @@ inline void update_fdir_50hz(
     inp.fin_extension = est.fin_extension;
     inp.alpha_retro_xy_rad = {ax_ret, ay_ret};
     inp.rcs_available = (est.rcs_propellant_kg > 0.5);
-    inp.allow_fin_allocation = use_fins_now;
+    inp.allow_fin_allocation = use_fins_now && opts.allow_fins;
     inp.has_thrust_tilt_cmd = opts.has_thrust_tilt;
     inp.thrust_tilt_cmd_body_xy = opts.thrust_tilt_body_xy;
     inp.current_gimbal_rad = est.gimbal_rad;
@@ -572,12 +580,17 @@ inline void update_fdir_50hz(
     inp.single_engine_full_thrust_n = f1_full;
     inp.gimbal_soft_limit_rad = opts.gimbal_soft_limit_rad;
     inp.vb_gimbal_max_step_deg = opts.vb_gimbal_max_step_deg;
+    if (fins_deployed) {
+        inp.has_current_fin_deflection = true;
+        inp.current_fin_deflection_rad = est.fin_deflection_rad;
+    }
 
-    double roll_eff_sum = 0.0;
+    Vec4 roll_jac_4{0.0, 0.0, 0.0, 0.0};
     if (use_fins_now) {
-        Vec4 f_ref = {0.0, 0.0, 0.0, 0.0};
+        Vec4 f_ref = {ay_ret, ay_ret, ax_ret, ax_ret};
+        const double fl_ref = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
         for (std::size_t j = 0; j < 4; ++j) {
-            if (ctx.st.fdir.fin_jammed[j]) f_ref[j] = ctx.st.fdir.fin_jam_angles_rad[j];
+            f_ref[j] = ctx.st.fdir.fin_jammed[j] ? ctx.st.fdir.fin_jam_angles_rad[j] : clamp_val(f_ref[j], -fl_ref, fl_ref);
         }
         const auto fa0 = forces::compute_fins_aero_3d_precomp(
             atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
@@ -585,7 +598,7 @@ inline void update_fdir_50hz(
             false, {0.0, 0.0, 0.0}, extra_w
         );
         std::array<double, 12> jac{};
-        constexpr double kEps = 0.015;  // ~0.86 deg central finite difference
+        constexpr double kEps = 0.015;
         for (std::size_t j = 0; j < 4; ++j) {
             Vec4 fp = f_ref;
             fp[j] += kEps;
@@ -595,17 +608,11 @@ inline void update_fdir_50hz(
                 false, {0.0, 0.0, 0.0}, extra_w
             );
             const Vec3 col = (fap.tau_body_nm - fa0.tau_body_nm) * (1.0 / kEps);
-            if (opts.allow_fin_roll_only && (!opts.allow_fins)) {
-                // During LandingBurn fin-jam: dedicate 3 healthy fins cleanly to roll cancellation
-                jac[0 + j] = 0.0;
-                jac[4 + j] = 0.0;
-                jac[8 + j] = col[2];
-            } else {
-                jac[0 + j] = col[0];
-                jac[4 + j] = col[1];
-                jac[8 + j] = col[2];
-            }
-            if (!ctx.st.fdir.fin_jammed[j]) roll_eff_sum += std::abs(col[2]);
+            // ALWAYS pass TRUE 3x4 Jacobian so TVC cancels 100% of asymmetric pitch/yaw fin-jam coupling!
+            jac[0 + j] = col[0];
+            jac[4 + j] = col[1];
+            jac[8 + j] = col[2];
+            if (!ctx.st.fdir.fin_jammed[j]) roll_jac_4[j] = col[2];
         }
         inp.has_fin_jacobian_3x4 = true;
         inp.fin_jacobian_3x4 = jac;
@@ -646,7 +653,7 @@ inline void update_fdir_50hz(
     in.base_fin_rad = aout.fin_deflection_rad;
     in.fin_jammed = ctx.st.fdir.fin_jammed;
     in.fin_jam_angles_rad = ctx.st.fdir.fin_jam_angles_rad;
-    in.fin_roll_eff_nm_per_rad = roll_eff_sum;
+    in.fin_roll_jac_nm_per_rad = roll_jac_4;
 
     return {
         aout.gimbal_rad,
@@ -714,18 +721,24 @@ inline void step_inner_attitude_v12_200hz(
         cmd_io.rcs_torque_nm[1] = clamp_val(in.base_rcs_nm[1] + d_tau[1], -r_xy, r_xy);
     }
 
-    // Apply fast 200 Hz roll damping via healthy fins (if active) + proportional RCS roll
+    // Apply fast 200 Hz roll damping via signed Moore-Penrose healthy fin Jacobian + proportional RCS roll
     if (!in.upper_attached) {
         double rem_roll = d_tau[2];
-        if (in.fins_active && in.fin_roll_eff_nm_per_rad > 100.0) {
+        double j_sq = 0.0;
+        for (std::size_t j = 0; j < 4; ++j) {
+            if (!in.fin_jammed[j]) j_sq += in.fin_roll_jac_nm_per_rad[j] * in.fin_roll_jac_nm_per_rad[j];
+        }
+        if (in.fins_active && j_sq > 1.0e6) {
             const double fin_lim = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
-            const double df_roll = clamp_val(rem_roll / in.fin_roll_eff_nm_per_rad, -deg2rad(3.0), deg2rad(3.0));
+            double applied_roll = 0.0;
             for (std::size_t j = 0; j < 4; ++j) {
                 if (!in.fin_jammed[j]) {
-                    cmd_io.fin_deflection_rad[j] = clamp_val(in.base_fin_rad[j] + df_roll, -fin_lim, fin_lim);
+                    const double df_j = clamp_val(rem_roll * in.fin_roll_jac_nm_per_rad[j] / j_sq, -deg2rad(2.5), deg2rad(2.5));
+                    cmd_io.fin_deflection_rad[j] = clamp_val(in.base_fin_rad[j] + df_j, -fin_lim, fin_lim);
+                    applied_roll += df_j * in.fin_roll_jac_nm_per_rad[j];
                 }
             }
-            rem_roll -= df_roll * in.fin_roll_eff_nm_per_rad;
+            rem_roll -= applied_roll;
         }
         const double r_z = ctx.vehicle.rcs_roll_torque_limit_nm;
         cmd_io.rcs_torque_nm[2] = clamp_val(in.base_rcs_nm[2] + rem_roll, -r_z, r_z);

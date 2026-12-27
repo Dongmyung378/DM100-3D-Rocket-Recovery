@@ -68,8 +68,8 @@ inline void step_boostback_planner_v12(
     auto& st = ctx.st;
     const double az_bb = deg2rad(ctx.gnc_v2.launch_azimuth_deg);
     const Vec2 tgt = st.asds_active
-                         ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + 965.0 * std::sin(az_bb),
-                                ctx.gnc_v2.asds_anchor_xy_m[1] + 965.0 * std::cos(az_bb)}
+                         ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + 1'045.0 * std::sin(az_bb),
+                                ctx.gnc_v2.asds_anchor_xy_m[1] + 1'045.0 * std::cos(az_bb)}
                          : Vec2{350.0 * std::sin(az_bb), 350.0 * std::cos(az_bb)};
     constexpr double kLoftCos = 0.984807753012208;
     const double dt_rk = (st.phase == abi::PhaseId::Flip) ? 0.95 : 0.80;
@@ -80,8 +80,8 @@ inline void step_boostback_planner_v12(
         const Vec3 iip0 = predict_iip_v12(ctx, est, 0.0, {0.0, 0.0}, true, 1'200.0, 0.90);
         const Vec2 miss0{tgt[0] - iip0[0], tgt[1] - iip0[1]};
         const double mdist0 = std::hypot(miss0[0], miss0[1]);
-        const double skip_tol = st.asds_active ? 420.0 : 350.0;
-        const double prop_min = st.asds_active ? 4'800.0 : 4'000.0;
+        const double skip_tol = st.asds_active ? 380.0 : 350.0;
+        const double prop_min = st.asds_active ? 4'200.0 : 4'000.0;
         if (mdist0 <= skip_tol || est.main_propellant_kg < prop_min) {
             st.bb_needed = false;
             st.bb_burn_rem_s = 0.0;
@@ -454,10 +454,11 @@ inline void step_boostback_planner_v12(
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 6.5;
-    aopt.roll_rate_limit_deg_s = 4.5;
+    aopt.roll_rate_limit_deg_s = 6.5;
     aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 3.2;
+    aopt.roll_accel_limit_deg_s2 = 4.0;
     aopt.accel_guard_deg_s2 = 4.2;
+    aopt.allow_fins = (est.fin_extension > 0.5) && (q >= 450.0);
     aopt.use_xy_torque_bias = (!in_ullage && (est.time_s - st.eb_ullage_end_s) > 1.2);
     aopt.has_engine_mask_7 = !in_ullage;
     aopt.engine_mask_7 = eb_mask;
@@ -468,6 +469,7 @@ inline void step_boostback_planner_v12(
     cmd.active_engines = in_ullage ? 0 : eb_eng;
     cmd.gimbal_rad = att.gimbal_rad;
     cmd.rcs_torque_nm = att.rcs_torque_nm;
+    cmd.fin_deflection_rad = att.fin_deflection_rad;
     cmd.deploy_fins = true;
     cmd.phase = abi::PhaseId::EntryBurn;
     cmd.has_engine_mask_7 = !in_ullage;
