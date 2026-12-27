@@ -860,9 +860,9 @@ public:
 
         while (outcome == "running") {
             const abi::TelemetryPacket3DCpp pkt = build_telemetry();
-            const std::uint64_t t_step0 = rt::monotonic_ns();
+            const std::uint64_t t_step0 = fsw::rt::monotonic_ns();
             const abi::ActuatorCommand3DCpp cmd = ctrl->step(pkt);
-            const double step_ms = rt::elapsed_ms(t_step0, rt::monotonic_ns());
+            const double step_ms = fsw::rt::elapsed_ms(t_step0, fsw::rt::monotonic_ns());
             ++rt_fsw_step_calls_;
             rt_fsw_step_total_ms_ += step_ms;
             if (step_ms > rt_fsw_step_max_ms_) rt_fsw_step_max_ms_ = step_ms;
@@ -2025,9 +2025,9 @@ private:
                     }
                     const Vec4* fin_res_200 =
                         ctrl->gnc_v2.use_v100_200hz_sprt_fdir ? &fin_deflection : nullptr;
-                    const std::uint64_t t_in0 = rt::monotonic_ns();
+                    const std::uint64_t t_in0 = fsw::rt::monotonic_ns();
                     ctrl->step_inner_attitude_200hz(om_imu_200, 0.005, cmd, fin_res_200);
-                    const double in_ms = rt::elapsed_ms(t_in0, rt::monotonic_ns());
+                    const double in_ms = fsw::rt::elapsed_ms(t_in0, fsw::rt::monotonic_ns());
                     ++rt_fsw_inner_calls_;
                     rt_fsw_inner_total_ms_ += in_ms;
                     if (in_ms > rt_fsw_inner_max_ms_) rt_fsw_inner_max_ms_ = in_ms;

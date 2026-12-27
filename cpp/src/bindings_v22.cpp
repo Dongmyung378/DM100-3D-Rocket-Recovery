@@ -6,7 +6,9 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -1743,7 +1745,7 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     {
         auto hist_p99 = [](const std::array<int, 32>& h, int total, double bin_w_ms, double max_ms) -> double {
             if (total <= 0) return 0.0;
-            const int target = static_cast<int>(std::ceil(0.99 * static_cast<double>(total)));
+            const int target = (99 * total + 99) / 100;
             int cum = 0;
             for (std::size_t i = 0; i < 32; ++i) {
                 cum += h[i];
