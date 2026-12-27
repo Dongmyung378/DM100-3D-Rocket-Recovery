@@ -150,11 +150,11 @@ struct V12MecoPred {
                 : 0.0;
         const double kick_y_deg =
             ctx.st.asds_active
-                ? clamp_val(0.32 * w1_cr + 0.12 * w4_cr + 0.08 * w10_cr, -13.0, 13.0)
-                : clamp_val(0.15 * w1_cr + 0.11 * w4_cr + 0.09 * w10_cr + same_sign_cr, -14.5, 14.5);
+                ? clamp_val(0.18 * w1_cr + 0.08 * w4_cr + 0.05 * w10_cr, -6.5, 6.5)
+                : clamp_val(0.11 * w1_cr + 0.08 * w4_cr + 0.06 * w10_cr + 0.45 * same_sign_cr, -7.5, 7.5);
         st.dolilu_yaw_bias_rad = deg2rad(kick_y_deg);
-        st.asc_kick_deg = ctx.st.asds_active ? 6.20 : (is_polar ? (7.40 + 2.40 * retro_frac) : 5.80);
-        st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 55.0;
+        st.asc_kick_deg = ctx.st.asds_active ? 6.20 : (is_polar ? (6.20 + 1.20 * retro_frac) : 5.75);
+        st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 185.0;
     }
 
     // --- 3. Current atmospheric & dynamic state ---
@@ -184,13 +184,13 @@ struct V12MecoPred {
     const V12MecoPred pred_nom = predict_ascent_meco_4step(
         ctx, est, n_healthy, base_res, launch_az_rad, deg2rad(-st.asc_pitch_trim_deg)
     );
-    // S1/S2 Energy Handoff on EO: allow burning down toward sep_min_gate + 80 kg (NEVER below gate!)
+    // S1/S2 Energy Handoff on EO: keep >= 185 kg above separation gate (covers spool tail-off & gauge noise!)
     const double v_iner_floor = ctx.st.asds_active ? 1'950.0 : (is_polar ? 1'560.0 : 1'790.0);
-    double m_res_cmd = std::max(base_res, sep_min_gate) + 55.0;
+    double m_res_cmd = std::max(base_res, sep_min_gate) + 185.0;
     if ((!abort_mode) && eo_active && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
         const double dv_short = v_iner_floor - pred_nom.v_iner_m_s;
         const double extra_burn = clamp_val(dv_short * 9.5, 0.0, 950.0);
-        m_res_cmd = std::max(sep_min_gate + 80.0, m_res_cmd - extra_burn);
+        m_res_cmd = std::max(sep_min_gate + 195.0, m_res_cmd - extra_burn);
     }
     st.asc_meco_reserve_kg = m_res_cmd;
 
@@ -264,16 +264,16 @@ struct V12MecoPred {
         const double rem_prop = std::max(0.0, est.main_propellant_kg - sep_min_gate);
         const double tot_burn = std::max(ctx.vehicle.main_propellant_kg - sep_min_gate, 1.0);
         const double frac = clamp_val(1.0 - rem_prop / tot_burn, 0.0, 1.0);
-        const double h_tgt = ctx.st.asds_active ? 61'500.0 : (is_polar ? 54'500.0 : 59'500.0);
+        const double h_tgt = ctx.st.asds_active ? 61'500.0 : (is_polar ? 60'500.0 : 59'500.0);
         const double target_gt_deg =
-            ctx.st.asds_active ? 48.0 : (is_polar ? std::min(58.0, 52.0 + 18.0 * retro_frac) : 40.5);
+            ctx.st.asds_active ? 47.5 : (is_polar ? (42.0 + 6.0 * retro_frac) : 40.0);
         const double h_err_km = (pred_nom.h_meco_m - h_tgt) / 1'000.0;
         const double hi_z_push = 22.0 * smoothstep((h - 36'000.0) / 10'000.0) * smoothstep((vz - 480.0) / 220.0);
-        const double trim_raw_deg = clamp_val(0.95 * h_err_km + hi_z_push, -14.0, 22.0);
+        const double trim_raw_deg = clamp_val(0.95 * h_err_km + hi_z_push, -14.0, 20.0);
         st.asc_pitch_trim_deg += 0.14 * (trim_raw_deg - st.asc_pitch_trim_deg);
         if (h > 4'500.0) {
             const double w_gt = smoothstep((h - 4'500.0) / 5'500.0);
-            const double px_prog = deg2rad(clamp_val(target_gt_deg * frac + st.asc_pitch_trim_deg * smoothstep((frac - 0.25) / 0.20), 4.0, 72.0));
+            const double px_prog = deg2rad(clamp_val(target_gt_deg * frac + st.asc_pitch_trim_deg * smoothstep((frac - 0.25) / 0.20), 4.0, 62.0));
             // Smoothly steer downrange pitch toward target gravity-turn + PEG program
             pitch_x = (1.0 - w_gt) * pitch_x + w_gt * px_prog;
         }
@@ -284,9 +284,9 @@ struct V12MecoPred {
         const Vec2 iip_xy{est.pos_enu_m[0] + est.vel_enu_m_s[0] * t_iip, est.pos_enu_m[1] + est.vel_enu_m_s[1] * t_iip};
         const double iip_cr_m = iip_xy[0] * u_cr[0] + iip_xy[1] * u_cr[1];
         const double abs_iip_cr = std::abs(iip_cr_m);
-        if (h > 7'500.0) {
-            const double w_fts_h = smoothstep((h - 7'500.0) / 3'500.0);
-            const double py_corr_deg = clamp_val(-1.05 * (iip_cr_m / 1'000.0) - 0.14 * v_cr, -32.0, 32.0);
+        if (h > 4'500.0) {
+            const double w_fts_h = smoothstep((h - 4'500.0) / 3'000.0);
+            const double py_corr_deg = clamp_val(-1.25 * (iip_cr_m / 1'000.0) - 0.18 * v_cr, -34.0, 34.0);
             pitch_y = flow_y + w_fts_h * deg2rad(py_corr_deg);
         }
 
@@ -316,18 +316,18 @@ struct V12MecoPred {
         }
 
         // 6d. Strict Dynamic q*alpha Structural Envelope Clamp against v_air_hat
-        //     - q >= 19.2 kPa: strictly <= min(3.45 deg, 105 kPa*deg / q_kPa) -> 0 high-q alpha / Max-Q flips!
+        //     - q >= 18.5 kPa: strictly <= min(2.45 deg, 84 kPa*deg / q_kPa) -> gust headroom for 0 high-q alpha!
         //     - q < 9.5 kPa  : opens smoothly to 36 deg for full vacuum PEG & FTS corridor recovery!
         const double q_kpa = std::max(q_pa * 1e-3, 0.1);
         double alpha_budget_deg = 36.0;
-        if (q_pa >= 19'200.0) {
-            alpha_budget_deg = std::min(3.45, 105.0 / q_kpa);
+        if (q_pa >= 18'500.0) {
+            alpha_budget_deg = std::min(2.45, 84.0 / q_kpa);
         } else if (q_pa >= 9'500.0) {
-            const double u_mq = smoothstep((q_pa - 9'500.0) / 9'700.0);
-            alpha_budget_deg = std::min((1.0 - u_mq) * 8.0 + u_mq * 3.45, 112.0 / q_kpa);
+            const double u_mq = smoothstep((q_pa - 9'500.0) / 9'000.0);
+            alpha_budget_deg = std::min((1.0 - u_mq) * 7.5 + u_mq * 2.45, 96.0 / q_kpa);
         } else {
             const double u_lq = smoothstep((q_pa - 1'500.0) / 8'000.0);
-            alpha_budget_deg = (1.0 - u_lq) * 36.0 + u_lq * 8.0;
+            alpha_budget_deg = (1.0 - u_lq) * 36.0 + u_lq * 7.5;
         }
         // Lexicographic FTS priority: when |iip_cr| > 15 km at low/mid q, prioritize cross-track restoration!
         const double cos_a = clamp_val(v3_dot(dir_raw, v_air_hat), -1.0, 1.0);

@@ -21,6 +21,7 @@ namespace dm100::fsw::v12 {
 
 struct V12AttitudeOpts {
     double rate_limit_deg_s{10.0};
+    double fb_rate_limit_deg_s{0.0};  // Optional separate feedback rate cap (preserves harmonic deck FF!)
     double roll_rate_limit_deg_s{8.0};
     double accel_limit_deg_s2{4.0};
     double roll_accel_limit_deg_s2{6.0};
@@ -287,10 +288,15 @@ inline void update_fdir_50hz(
         std::min(fin_lim, hinge_cl_max / std::max(ctx.force_params.fin_lift_slope_rad_inv, 0.5));
 
     const bool eo_quiet = (!fd.has_eo_time) || ((pkt.time_s - fd.eo_detected_time_s) > 0.80);
+    const double om_mag_deg = rad2deg(norm3(est.omega_body_rad_s));
     const bool phase_allows_fj =
-        (ctx.st.phase == abi::PhaseId::AeroGlide || ctx.st.phase == abi::PhaseId::LandingBurn) &&
-        ((pkt.time_s - fd.fin_deploy_ready_s) > 0.60) && (q_pa >= 1'200.0) && eo_quiet;
+        ((ctx.st.phase == abi::PhaseId::AeroGlide) ||
+         (ctx.st.phase == abi::PhaseId::LandingBurn && est.pos_enu_m[2] > 180.0)) &&
+        ((pkt.time_s - fd.fin_deploy_ready_s) > 0.60) && (q_pa >= 1'200.0) && (q_pa <= 22'000.0) &&
+        (om_mag_deg < 18.0) && eo_quiet;
 
+    std::array<bool, 4> stuck_now{false, false, false, false};
+    int n_stuck_now = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         const double u_sat = clamp_val(cmd->fin_deflection_rad[i], -hinge_def_cap, hinge_def_cap);
         fd.fin_fast_rad[i] = clamp_val(
@@ -311,14 +317,19 @@ inline void update_fdir_50hz(
         const double env_err = (meas < lo) ? (lo - meas) : ((meas > hi) ? (meas - hi) : 0.0);
         const double dm = std::abs(meas - fd.prev_fin_meas_rad[i]);
         const double cmd_gap = std::abs(u_sat - meas);
-        // Frozen fin (|dm| < 0.28 deg/tick) outside actuator envelope by > 2.4 deg while commanded away
-        const bool stuck_tick =
-            (env_err > deg2rad(2.4)) && (cmd_gap > deg2rad(2.8)) && (dm < deg2rad(0.28));
-        if (stuck_tick) {
+        if ((env_err > deg2rad(2.5)) && (cmd_gap > deg2rad(3.0)) && (dm < deg2rad(0.26))) {
+            stuck_now[i] = true;
+            ++n_stuck_now;
+        }
+    }
+    // Common-mode aero hinge stall affects >= 2 fins simultaneously -> NEVER latch false FinJamFP!
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (fd.fin_jammed[i] || !phase_allows_fj) continue;
+        if (stuck_now[i] && n_stuck_now == 1) {
             ++fd.fin_mismatch_cnt[i];
             if (fd.fin_mismatch_cnt[i] >= 4) {  // 4 ticks = 0.08 s -> total detection ~0.12-0.16 s!
                 fd.fin_jammed[i] = true;
-                fd.fin_jam_angles_rad[i] = meas;
+                fd.fin_jam_angles_rad[i] = pkt.fin_deflection_rad[i];
                 if (!fd.has_fj_time) {
                     fd.has_fj_time = true;
                     fd.fj_detected_time_s = pkt.time_s;
@@ -394,23 +405,26 @@ inline void update_fdir_50hz(
         kp_xy = (0.48 + 0.44 * opts.term_kp_w) * opts.kp_xy_scale;
         kd_xy = (1.42 + 0.52 * opts.term_kp_w) * opts.kd_xy_scale;
     }
-    const double kp_z = opts.roll_rate_damp_only ? 0.0 : 1.10;
-    const double kd_z = 2.70;
+    const double kp_z = opts.roll_rate_damp_only ? 0.0 : (est.upper_attached ? 1.15 : 1.65);
+    const double kd_z = est.upper_attached ? 2.70 : 2.95;
 
     const double r_lim_xy = deg2rad(opts.rate_limit_deg_s);
+    const double fb_lim_xy =
+        (opts.fb_rate_limit_deg_s > 0.0) ? std::min(r_lim_xy, deg2rad(opts.fb_rate_limit_deg_s)) : r_lim_xy;
     const double r_lim_z = deg2rad(opts.roll_rate_limit_deg_s);
     const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2);
     const double a_lim_z = deg2rad(opts.roll_accel_limit_deg_s2);
     const Vec3 kp_vec{kp_xy, kp_xy, kp_z};
     const Vec3 kd_vec{kd_xy, kd_xy, kd_z};
     const Vec3 r_lims{r_lim_xy, r_lim_xy, r_lim_z};
+    const Vec3 fb_lims{fb_lim_xy, fb_lim_xy, r_lim_z};
     const Vec3 a_lims{a_lim_xy, a_lim_xy, a_lim_z};
 
     Vec3 om_cmd{0.0, 0.0, 0.0};
     for (std::size_t ax = 0; ax < 3; ++ax) {
         const double e = e_att[ax];
         const double stop_r = std::sqrt(2.0 * 0.78 * a_lims[ax] * std::abs(e));
-        const double fb_r = (e >= 0.0 ? 1.0 : -1.0) * std::min({r_lims[ax], kp_vec[ax] * std::abs(e), stop_r});
+        const double fb_r = (e >= 0.0 ? 1.0 : -1.0) * std::min({fb_lims[ax], kp_vec[ax] * std::abs(e), stop_r});
         om_cmd[ax] = clamp_val(opts.target_omega_body_rad_s[ax] + fb_r, -r_lims[ax], r_lims[ax]);
     }
     const double om_xy_n = std::hypot(om_cmd[0], om_cmd[1]);
