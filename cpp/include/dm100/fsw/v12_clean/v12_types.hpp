@@ -156,6 +156,9 @@ struct V12State {
     Vec3 prev_u_land{0.0, 0.0, 9.81};
     Vec2 prev_theta_dot{0.0, 0.0};
     Vec2 vb_wind_trim_xy{0.0, 0.0};
+    std::array<Vec2, 8> vb_v_hist{};
+    std::size_t vb_v_hist_cnt{0};
+    std::size_t vb_v_hist_idx{0};
     bool has_td_start{false};
     double td_start_s{0.0};
     bool wave_off_divert{false};

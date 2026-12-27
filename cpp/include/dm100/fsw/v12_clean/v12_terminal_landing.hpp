@@ -233,19 +233,19 @@ struct V12MpcRef {
         return cmd;
     }
 
-    // 5. Enter VerticalBrake smoothly below h_vb_lim (delay slightly to 9 m if still finishing lateral divert)
+    // 5. Enter VerticalBrake crisply below h_vb_lim (delay slightly if finishing lateral divert)
     const double r_xy_now = std::hypot(p_rel_xy[0], p_rel_xy[1]);
     const double v_xy_now = std::hypot(v_rel_xy[0], v_rel_xy[1]);
-    const double h_vb_lim = 14.0 - 5.0 * std::max(
-                                             smoothstep((r_xy_now - (st.asds_active ? 3.6 : 3.2)) / 2.2),
-                                             smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)
+    const double h_vb_lim = 10.5 - 3.5 * std::max(
+                                             smoothstep((r_xy_now - (st.asds_active ? 3.2 : 2.8)) / 2.0),
+                                             smoothstep((v_xy_now - (st.asds_active ? 2.5 : 2.0)) / 1.6)
                                          );
-    if (st.lb_single_engine && (!st.lb_in_vertical_body) && (h_foot <= h_vb_lim) && (vz_rel > -16.0)) {
+    if (st.lb_single_engine && (!st.lb_in_vertical_body) && (h_foot <= h_vb_lim) && (vz_rel > -14.0)) {
         st.lb_in_vertical_body = true;
         st.lb_vb_start_s = est.time_s;
     }
 
-    // 6. Aerodynamic + ground-effect + ground-vortex feedforward
+    // 6. Aerodynamic + ground-effect + ground-vortex feedforward & Smith-Predictor Attitude-Lag Lead
     const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s);
     const Vec3 v_air = air_velocity_enu(ctx, est);
@@ -263,54 +263,111 @@ struct V12MpcRef {
         (ba.f_world_n[2] + f_ge_z + f_gv[2]) / mass + clamp_val(est.accel_bias_world_m_s2[2], -2.0, 2.0),
     };
 
-    // 7. 5 Hz Native C++20 ADMM GFOLD MPC Solve (ONLY during 1-engine terminal approach inside 650 m!)
-    if ((!is_abort) && st.lb_single_engine && (!st.lb_in_vertical_body) && h_foot > 15.0 && r_xy_now < 650.0 &&
-        est.time_s >= st.mpc_next_solve_s - 1e-6) {
+    // Exact Smith-Predictor attitude-lag compensation (cancels ~2.15 s CSI attitude phase lag -> ZERO lateral oscillation!)
+    const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1));
+    const double tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
+    const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
+    const double rate_tx = om_w[1];
+    const double rate_ty = -om_w[0];
+    const double v_td_tgt = is_abort ? 0.85 : (st.asds_active ? 0.56 : 0.52);
+    const double lead_floor = 0.65 + 0.35 * smoothstep((v_xy_now - 3.5) / 4.5);
+    double tau_lead = 2.15 * clamp_val((h_foot - 20.0) / 60.0, lead_floor, 1.0);
+    const double t_go_kin = 2.0 * std::max(h_foot, 1.0) / std::max(-vz_rel + v_td_tgt, 1.0);
+    tau_lead = std::min(tau_lead, 0.55 * t_go_kin);
+    if (r_xy_now < 14.0) {
+        const double w_near = 1.0 - smoothstep((r_xy_now - 7.5) / 6.5);
+        const double tau_near = 0.82 + 1.33 * smoothstep((h_foot - 16.0) / 22.0);
+        tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * tau_near);
+    }
+    const double dt_mid = std::min(0.70, 0.40 * tau_lead);
+    const double tx_mid = clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(20.0), deg2rad(20.0));
+    const double ty_mid = clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(20.0), deg2rad(20.0));
+    const double a_t_now = std::max(t_min / mass, t_cur_n / mass);
+    const Vec2 a_now_xy{
+        a_t_now * std::sin(tx_mid) + a_dist_obs[0],
+        a_t_now * std::sin(ty_mid) + a_dist_obs[1],
+    };
+    const Vec2 p_lead_mpc{
+        est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.5 * a_now_xy[0] * tau_lead * tau_lead,
+        est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead + 0.5 * a_now_xy[1] * tau_lead * tau_lead,
+    };
+    const Vec2 v_lead_mpc{
+        est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead,
+        est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead,
+    };
+
+    // 7. 5 Hz Native C++20 ADMM GFOLD MPC Solve (Smith-predicted state, stationary wind, z_target_m = 0.0!)
+    const double el_lb = std::max(0.0, est.time_s - st.lb_start_s);
+    if ((!is_abort) && st.lb_single_engine && (!st.lb_in_vertical_body) && h_foot > 16.0 && r_xy_now < 650.0 &&
+        st.mpc_solves < 220 && est.time_s >= st.mpc_next_solve_s - 1e-6) {
+        // Stationary upright near-ground surface wind accel (v_xy = 0, z = 15 m, R = I -> zero tilt-lift coupling!)
+        const Vec3 atm_15 = ctx.forecast_atmo->at(15.0);
+        const Vec3 w_15 = forecast_wind_at(ctx, 15.0, est.time_s);
+        const auto ba_st = forces::compute_body_aero_3d_precomp(
+            atm_15, w_15, {0.0, 0.0, -6.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}, {0.0, 0.0, 0.0}, cg,
+            ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle
+        );
+        Vec3 fa_st_f{0.0, 0.0, 0.0};
+        if (est.fin_extension >= 0.05) {
+            const auto fa_st = forces::compute_fins_aero_3d(
+                15.0, {0.0, 0.0, -6.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}, {0.0, 0.0, 0.0}, cg,
+                {0.0, 0.0, 0.0, 0.0}, est.fin_extension, *ctx.forecast_atmo, *ctx.forecast_wind, est.time_s,
+                ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}
+            );
+            fa_st_f = fa_st.f_world_n;
+        }
+        const Vec2 a_wind_stat_xy{
+            (ba_st.f_world_n[0] + fa_st_f[0]) / mass + clamp_val(est.accel_bias_world_m_s2[0], -2.0, 2.0),
+            (ba_st.f_world_n[1] + fa_st_f[1]) / mass + clamp_val(est.accel_bias_world_m_s2[1], -2.0, 2.0),
+        };
+
         abi::MpcRequestCpp req{};
         req.time_s = est.time_s;
         req.pos0_enu_m = {
-            est.pos_enu_m[0],
-            est.pos_enu_m[1],
+            p_lead_mpc[0],
+            p_lead_mpc[1],
             st.asds_active ? (std::max(0.5, h_foot) + p_tgt[2]) : std::max(0.5, h_foot),
         };
-        req.vel0_enu_m_s = {est.vel_enu_m_s[0], est.vel_enu_m_s[1], std::min(est.vel_enu_m_s[2], -0.5)};
+        req.vel0_enu_m_s = {v_lead_mpc[0], v_lead_mpc[1], std::min(est.vel_enu_m_s[2], -0.5)};
         req.mass0_kg = mass;
         req.dry_mass_kg = ctx.vehicle.booster_dry_mass_kg();
         req.t_min_n = t_min;
         req.t_max_n = t_max;
         req.isp_eff_s = ctx.vehicle.sea_level_isp_s;
         req.gravity_m_s2 = g_loc;
-        // Hand off cleanly to VerticalBrake at z_tgt_mpc = 13.0 m (with zero tilt & centered over pad!)
-        const double z_tgt_mpc = (h_foot > 28.0) ? 13.0 : 0.0;
-        const double v_tgt_mpc = (z_tgt_mpc > 1.0)
-                                     ? std::min(std::sqrt(0.50 * 0.50 + 2.0 * 1.25 * z_tgt_mpc),
-                                                std::max(2.5, -vz_rel + 0.5))
-                                     : 0.52;
-        req.v_touchdown_m_s = v_tgt_mpc;
+        req.v_touchdown_m_s = v_td_tgt;
         req.a_aero_now_enu_m_s2 = a_dist_obs;
         req.ground_effect_coeff = 0.06;
-        req.z_target_m = z_tgt_mpc;
+        req.z_target_m = 0.0;
         req.moving_deck = st.asds_active;
-        req.wave_sync_weight = ctx.gnc_v2.asds_wave_sync_weight;
+        const double sync_sc = smoothstep((h_foot - 25.0) / 60.0) * (1.0 - 0.20 * smoothstep((h_foot - 350.0) / 100.0));
+        req.wave_sync_weight = ctx.gnc_v2.asds_wave_sync_weight * sync_sc;
         req.v90_mode = true;
         req.v100_mode = true;
         req.v110_mode = true;
-        req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_fc[0], w_fc[1]) > 9.5);
-        req.a_wind_stat_xy_m_s2 = {ba.f_world_n[0] / mass, ba.f_world_n[1] / mass};
+        req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 10.5 || r_xy_now > 130.0);
+        req.a_wind_stat_xy_m_s2 = a_wind_stat_xy;
+        if ((!st.asds_active) && el_lb > 14.0) {
+            req.rtls_tf_budget_s = std::max(1.8, std::max(1.12 * t_go_kin, 29.0 - el_lb));
+        }
         if (st.asds_active) {
-            // 5-probe (high) / 7-probe (low) wave-sync window -> fast < 0.7 ms solves!
-            const double tgo_est = clamp_val(2.0 * h_foot / std::max(-vz_rel + 0.7, 3.0), 3.0, 28.0);
-            const int n_pr = (h_foot > 250.0) ? 5 : 7;
-            const int half = n_pr / 2;
-            req.n_deck_probes = n_pr;
-            for (int pi = 0; pi < n_pr; ++pi) {
-                const double tf_p = std::max(2.0, tgo_est + (pi - half) * 0.60);
+            // 7-probe wave-sync window centered on 1.14 * t_kin -> fast < 0.8 ms solves!
+            static constexpr std::array<double, 7> kOffs{-1.5, -0.75, 0.0, 0.75, 1.5, 2.5, 3.8};
+            const double pos_sc = std::max(sync_sc, smoothstep((h_foot - 14.0) / 22.0));
+            const double k_nom = 1.14 * (1.0 - 0.12 * smoothstep((el_lb + 1.14 * t_go_kin - 32.5) / 1.4));
+            req.n_deck_probes = 7;
+            for (std::size_t pi = 0; pi < 7; ++pi) {
+                const double sc_i = (kOffs[pi] > 0.0) ? pos_sc : sync_sc;
+                double tf_p = std::max(1.2, k_nom * t_go_kin + sc_i * kOffs[pi]);
+                if (el_lb > 16.0) {
+                    tf_p = std::min(tf_p, std::max(1.2, 33.2 - el_lb) + 0.35 * std::max(0.0, kOffs[pi]));
+                }
                 const DeckPredictionCpp pr = predict_deck_at(ctx, est.time_s + tf_p);
-                req.probe_tfs_s[static_cast<std::size_t>(pi)] = tf_p;
-                req.probe_deck_pos_enu[static_cast<std::size_t>(pi)] = pr.pos_enu_m;
-                req.probe_deck_vel_enu[static_cast<std::size_t>(pi)] = pr.vel_enu_m_s;
-                req.probe_deck_normal_enu[static_cast<std::size_t>(pi)] = pr.normal_enu;
-                req.probe_deck_omega_enu[static_cast<std::size_t>(pi)] = pr.omega_world_rad_s;
+                req.probe_tfs_s[pi] = tf_p;
+                req.probe_deck_pos_enu[pi] = pr.pos_enu_m;
+                req.probe_deck_vel_enu[pi] = pr.vel_enu_m_s;
+                req.probe_deck_normal_enu[pi] = pr.normal_enu;
+                req.probe_deck_omega_enu[pi] = pr.omega_world_rad_s;
             }
         }
         const abi::MpcSolutionCpp sol = ctx.native_mpc.solve_online_mpc(req);
@@ -329,10 +386,8 @@ struct V12MpcRef {
     }
 
     // 8. Compute Nominal Guidance Acceleration `u_des` (m/s^2, thrust-only specific force)
-    const double v_td_tgt = is_abort ? 0.85 : (st.asds_active ? 0.52 : 0.48);
     Vec3 u_nom{0.0, 0.0, g_loc};
     if (is_abort) {
-        // Safe soft splashdown: brake vertical speed monotonically, divert >= 28 m clear of pad on wave-off
         const double vz_ref = -std::max(v_td_tgt, std::sqrt(std::max(0.0, 2.0 * 7.5 * std::max(0.0, h_foot - 2.0))));
         const double az_cmd = clamp_val(g_loc + 2.4 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass);
         double ax_ab = clamp_val(-0.85 * v_rel_xy[0] - a_dist_obs[0], -3.0, 3.0);
@@ -344,29 +399,53 @@ struct V12MpcRef {
         }
         u_nom = {ax_ab, ay_ab, az_cmd};
     } else if (st.lb_in_vertical_body) {
-        // Soft Monotonic Zero-Hover VerticalBrake (a_dec=1.15 -> vz_td = 0.50-0.75 m/s << 1.50 m/s!)
-        const double a_dec = st.asds_active ? 1.15 : 1.18;
-        const double vz_ref = -std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_dec * std::max(0.0, h_foot));
-        const double az_cmd = clamp_val(
-            g_loc + a_dec + 2.8 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass
+        // 8-tap (0.16 s @ 50 Hz) FIR Flex-1/Flex-2 Notch on horizontal velocity
+        st.vb_v_hist[st.vb_v_hist_idx] = v_rel_xy;
+        st.vb_v_hist_idx = (st.vb_v_hist_idx + 1) % 8;
+        if (st.vb_v_hist_cnt < 8) ++st.vb_v_hist_cnt;
+        Vec2 v_xy_f{0.0, 0.0};
+        for (std::size_t k = 0; k < st.vb_v_hist_cnt; ++k) {
+            v_xy_f[0] += st.vb_v_hist[k][0];
+            v_xy_f[1] += st.vb_v_hist[k][1];
+        }
+        const double inv_c = 1.0 / static_cast<double>(st.vb_v_hist_cnt);
+        v_xy_f = {v_xy_f[0] * inv_c, v_xy_f[1] * inv_c};
+
+        // Positive-TWR Monotonic Zero-Hover VerticalBrake (a_dec ALWAYS > t_min/m - g -> ZERO mid-air climb!)
+        const double a_min_vb = std::max(0.0, t_min / mass - g_loc);
+        const double a_dec = std::max(st.asds_active ? 1.55 : 1.65, a_min_vb + 0.38);
+        const double h_vb_flare = st.asds_active ? std::max(0.0, h_foot) : std::max(0.0, h_foot - 0.32);
+        const double a_vb_ff = st.asds_active ? a_dec : (a_dec * smoothstep(h_vb_flare / 0.20));
+        const double vz_ref = -std::sqrt(v_td_tgt * v_td_tgt + 2.0 * a_dec * h_vb_flare);
+        const double a_vb_req = std::max(
+            a_vb_ff, (vz_rel * vz_rel - v_td_tgt * v_td_tgt) / (2.0 * std::max(h_vb_flare, 0.25))
         );
-        const double kp_xy = 0.90 + 0.40 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
-        const double kd_xy = 2.15 + 0.45 * (1.0 - smoothstep((h_foot - 2.0) / 8.0));
-        u_nom = {
-            -kp_xy * p_rel_xy[0] - kd_xy * v_rel_xy[0] - a_dist_obs[0],
-            -kp_xy * p_rel_xy[1] - kd_xy * v_rel_xy[1] - a_dist_obs[1],
-            az_cmd,
-        };
+        double az_cmd = clamp_val(
+            g_loc + a_vb_req + 2.2 * (vz_ref - vz_rel) - a_dist_obs[2], t_min / mass, t_max / mass
+        );
+        // Anti-hover vertical speed floor inside VerticalBrake (never stall above deck!)
+        if (h_foot > 0.20 && (-vz_rel) < std::max(0.42, 0.82 * v_td_tgt)) {
+            az_cmd = t_min / mass;
+        }
+        // Crisp velocity-cascade horizontal hold
+        Vec2 des_v{-0.82 * p_rel_xy[0], -0.82 * p_rel_xy[1]};
+        const double dv_n = std::hypot(des_v[0], des_v[1]);
+        if (dv_n > 3.2 && dv_n > 1e-6) des_v = {des_v[0] * 3.2 / dv_n, des_v[1] * 3.2 / dv_n};
+        const double k_vb = 3.2 + 0.8 * smoothstep((h_foot - 1.5) / 4.0);
+        Vec2 a_xy_vb{k_vb * (des_v[0] - v_xy_f[0]), k_vb * (des_v[1] - v_xy_f[1])};
+        const double av_n = std::hypot(a_xy_vb[0], a_xy_vb[1]);
+        if (av_n > 3.8 && av_n > 1e-6) a_xy_vb = {a_xy_vb[0] * 3.8 / av_n, a_xy_vb[1] * 3.8 / av_n};
+        u_nom = {a_xy_vb[0] - a_dist_obs[0], a_xy_vb[1] - a_dist_obs[1], az_cmd};
     } else {
-        // Powered approach: closed-loop tracking around 5 Hz ADMM MPC (NOTE: a_ref[0..1] is NET accel -> subtract a_dist_obs[0..1]!)
+        // Powered approach: Smith-predictor closed-loop tracking around 5 Hz ADMM MPC!
         const V12MpcRef mpc_ref = eval_mpc_ref_v12(st, est.time_s);
         if (mpc_ref.valid && st.lb_single_engine) {
             const double z_foot_w = st.asds_active ? (h_foot + p_tgt[2]) : h_foot;
-            const double kp_m = 0.35 + (st.asds_active ? 0.75 : 0.60) * smoothstep((r_xy_now - 1.5) / 2.5);
+            const double kp_m = 0.35 + (st.asds_active ? 0.85 : 0.65) * smoothstep((r_xy_now - 1.5) / 2.0);
             const double kd_m = 1.30;
             u_nom = {
-                (mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + kd_m * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0])) - a_dist_obs[0],
-                (mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + kd_m * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1])) - a_dist_obs[1],
+                (mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + kd_m * (mpc_ref.v_ref[0] - v_lead_mpc[0])) - a_dist_obs[0],
+                (mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + kd_m * (mpc_ref.v_ref[1] - v_lead_mpc[1])) - a_dist_obs[1],
                 mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_foot_w) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]),
             };
         } else {
@@ -381,7 +460,7 @@ struct V12MpcRef {
             u_nom = {ax_zem, ay_zem, az_cmd};
         }
         // Unified Hoverslam Descent-Speed Floor (physically forbids climb, hover & crawl!)
-        if (h_foot > 3.5) {
+        if (h_foot > 4.0) {
             const double a_min_fl = std::max(0.0, t_min / mass - g_loc);
             const double a_fl = st.asds_active ? std::max(0.55, a_min_fl + 0.35)
                                                : std::max(0.75, a_min_fl + 0.45);
@@ -393,16 +472,19 @@ struct V12MpcRef {
                 u_nom[2] = std::min(u_nom[2], u_z_cap);
             }
         }
+        if (-vz_rel <= 0.55) {
+            u_nom[2] = t_min / mass;
+        }
     }
 
-    // 9. CLF-CBF Safety Filter (smooth terminal tilt taper 16 -> 5.5 deg as h -> 16 m!)
+    // 9. CLF-CBF Safety Filter during Powered Approach (smooth terminal tilt taper 16 -> 5.5 deg as h -> 16 m!)
     Vec3 u_final = u_nom;
     const double max_tilt_deg =
         st.lb_in_vertical_body
             ? 2.4
             : (st.lb_single_engine ? (5.5 + 10.5 * smoothstep((h_foot - 16.0) / 38.0)) : 18.0);
     const double max_tilt_rad = deg2rad(max_tilt_deg);
-    if (!is_abort) {
+    if ((!is_abort) && (!st.lb_in_vertical_body)) {
         CbfFilterInputCpp cbf_in{};
         cbf_in.u_des_enu = u_nom;
         cbf_in.u_nominal_enu = u_nom;
@@ -417,13 +499,16 @@ struct V12MpcRef {
         cbf_in.a_max_m_s2 = t_max / mass;
         cbf_in.max_tilt_rad = max_tilt_rad;
         cbf_in.v_td_target_m_s = v_td_tgt;
-        cbf_in.pad_safe_radius_m = 1.8;
+        cbf_in.pad_safe_radius_m = st.asds_active ? 2.0 : 1.8;
         cbf_in.dt_s = ctx.settings.control_dt_s;
         cbf_in.asds_mode = st.asds_active;
         cbf_in.has_prev_u = st.has_prev_u_land;
         cbf_in.prev_u_enu = st.prev_u_land;
         cbf_in.prev_theta_dot_rad_s = st.prev_theta_dot;
         cbf_in.use_v60_cbf_hardening = true;
+        cbf_in.has_body_attitude = true;
+        cbf_in.body_tilt_xy_rad = {tilt_x, tilt_y};
+        cbf_in.body_tilt_rate_xy_rad_s = {rate_tx, rate_ty};
         cbf_in.use_v100_dop_cbf = true;
         const auto cbf_out = CbfSafetyFilter3DCpp::filter(cbf_in);
         u_final = cbf_out.u_safe_enu;

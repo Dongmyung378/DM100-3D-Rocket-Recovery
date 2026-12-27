@@ -68,8 +68,8 @@ inline void step_boostback_planner_v12(
     auto& st = ctx.st;
     const double az_bb = deg2rad(ctx.gnc_v2.launch_azimuth_deg);
     const Vec2 tgt = st.asds_active
-                         ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + 450.0 * std::sin(az_bb),
-                                ctx.gnc_v2.asds_anchor_xy_m[1] + 450.0 * std::cos(az_bb)}
+                         ? Vec2{ctx.gnc_v2.asds_anchor_xy_m[0] + 870.0 * std::sin(az_bb),
+                                ctx.gnc_v2.asds_anchor_xy_m[1] + 870.0 * std::cos(az_bb)}
                          : Vec2{350.0 * std::sin(az_bb), 350.0 * std::cos(az_bb)};
     constexpr double kLoftCos = 0.984807753012208;
     const double dt_rk = (st.phase == abi::PhaseId::Flip) ? 0.95 : 0.80;
@@ -436,8 +436,9 @@ inline void step_boostback_planner_v12(
         }
         const Vec2 tgt = target_xy_enu(ctx, est.time_s + 55.0);
         const Vec2 err{tgt[0] - st.glide_iip_xy[0], tgt[1] - st.glide_iip_xy[1]};
-        const double max_st_deg = 13.5 * (1.0 - 0.50 * smoothstep((q - 12'000.0) / 14'000.0));
-        Vec2 raw_st{clamp_val(err[0] / 160.0, -max_st_deg, max_st_deg), clamp_val(err[1] / 160.0, -max_st_deg, max_st_deg)};
+        const double max_st_deg = 14.0 * (1.0 - 0.50 * smoothstep((q - 12'000.0) / 14'000.0));
+        const double eb_div = st.asds_active ? 130.0 : 160.0;
+        Vec2 raw_st{clamp_val(err[0] / eb_div, -max_st_deg, max_st_deg), clamp_val(err[1] / eb_div, -max_st_deg, max_st_deg)};
         const double sn = std::hypot(raw_st[0], raw_st[1]);
         if (sn > max_st_deg && sn > 1e-6) raw_st = {raw_st[0] * max_st_deg / sn, raw_st[1] * max_st_deg / sn};
         st.eb_steer_deg = {

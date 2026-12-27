@@ -167,7 +167,8 @@ inline void update_fdir_50hz(
     std::array<double, 7> cmd_per{};
     const bool actively_burning =
         (cmd->throttle_cmd > 0.04) && (fd.latest_throttle_cmd > 0.04) &&
-        (est.engine_throttle > 0.06) && (pkt.main_propellant_kg > 50.0);
+        (est.engine_throttle > 0.06) && (pkt.main_propellant_kg > 140.0) &&
+        (est.main_propellant_kg > 140.0);
     if (actively_burning) {
         const auto mask = cmd->has_engine_mask_7
                               ? cmd->engine_mask_7
