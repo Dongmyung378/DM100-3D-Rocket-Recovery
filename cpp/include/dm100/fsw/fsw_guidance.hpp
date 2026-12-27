@@ -5937,8 +5937,11 @@ private:
                 v110_peg_flat_w = smoothstep((flat_deg * w_peg - 4.0) / 8.0);
                 d_peg_deg = flat_deg - loft_deg;
             } else {
-                const double h_def_a = std::max(0.0, 53'500.0 - v110_h_meco_pred);
-                const double h_exc_a = std::max(0.0, v110_h_meco_pred - 64'500.0);
+                // ASDS naturally flies a flatter/faster MECO (48..56 km); guard only
+                // extreme altitude excursions (< 44 km or > 66 km) under the exact 4-step
+                // gravity-turn predictor so nominal/dispersed ASDS ascents stay undisturbed.
+                const double h_def_a = std::max(0.0, 44'000.0 - v110_h_meco_pred);
+                const double h_exc_a = std::max(0.0, v110_h_meco_pred - 66'000.0);
                 d_peg_deg = std::min(14.0, h_exc_a / 750.0) - std::min(16.0, h_def_a / 650.0);
             }
             pitch_x += deg2rad(d_peg_deg) * w_peg;

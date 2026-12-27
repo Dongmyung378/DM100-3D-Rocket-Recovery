@@ -1654,12 +1654,30 @@ private:
                                                 const double chi2 =
                                                     (y_rad * y_rad) / std::max(s_chk, 1e-9);
                                                 if (chi2 > 16.0) {
-                                                    ++radar_raim_count_;
                                                     allow_upd = false;
                                                     has_radar_foot_height_ = false;
-                                                    if (radar_raim_count_ >= 3) {
-                                                        sensor_fdir_radar_fault = true;
-                                                        sensor_health_mask_ |= abi::kShRadarFault;
+                                                    if (gnc_v2.use_v110_general_gnc) {
+                                                        // v11.0 Two-Tier RAIM: gate EKF at 4-sigma
+                                                        // (chi2 > 16), declare permanent fault only
+                                                        // on sustained 5-sigma + >2.0 m physical
+                                                        // bias (8 ticks = 0.16 s) to eliminate FP.
+                                                        if (chi2 > 25.0 && std::abs(y_rad) > 2.0) {
+                                                            ++radar_raim_count_;
+                                                            if (radar_raim_count_ >= 8) {
+                                                                sensor_fdir_radar_fault = true;
+                                                                sensor_health_mask_ |=
+                                                                    abi::kShRadarFault;
+                                                            }
+                                                        } else {
+                                                            radar_raim_count_ = 0;
+                                                        }
+                                                    } else {
+                                                        ++radar_raim_count_;
+                                                        if (radar_raim_count_ >= 3) {
+                                                            sensor_fdir_radar_fault = true;
+                                                            sensor_health_mask_ |=
+                                                                abi::kShRadarFault;
+                                                        }
                                                     }
                                                 } else {
                                                     radar_raim_count_ = 0;
@@ -1820,12 +1838,28 @@ private:
                                         const double chi2 =
                                             (y_rad * y_rad) / std::max(s_chk, 1e-9);
                                         if (chi2 > 16.0) {
-                                            ++radar_raim_count_;
                                             allow_upd = false;
                                             has_radar_foot_height_ = false;
-                                            if (radar_raim_count_ >= 3) {
-                                                sensor_fdir_radar_fault = true;
-                                                sensor_health_mask_ |= abi::kShRadarFault;
+                                            if (gnc_v2.use_v110_general_gnc) {
+                                                // v11.0 Two-Tier RAIM: gate EKF at 4-sigma
+                                                // (chi2 > 16), declare permanent fault only
+                                                // on sustained 5-sigma + >2.0 m physical
+                                                // bias (8 ticks = 0.16 s) to eliminate FP.
+                                                if (chi2 > 25.0 && std::abs(y_rad) > 2.0) {
+                                                    ++radar_raim_count_;
+                                                    if (radar_raim_count_ >= 8) {
+                                                        sensor_fdir_radar_fault = true;
+                                                        sensor_health_mask_ |= abi::kShRadarFault;
+                                                    }
+                                                } else {
+                                                    radar_raim_count_ = 0;
+                                                }
+                                            } else {
+                                                ++radar_raim_count_;
+                                                if (radar_raim_count_ >= 3) {
+                                                    sensor_fdir_radar_fault = true;
+                                                    sensor_health_mask_ |= abi::kShRadarFault;
+                                                }
                                             }
                                         } else {
                                             radar_raim_count_ = 0;
