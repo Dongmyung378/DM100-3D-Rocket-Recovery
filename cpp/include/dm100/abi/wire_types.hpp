@@ -275,6 +275,8 @@ struct MpcRequestCpp {
     // v10.0 SOTA Phase 3: Unified ASDS/RTLS non-crawl + wind-cone + minimax wave-sync
     bool v100_mode{false};
     std::array<Vec3, 9> probe_deck_omega_enu{};
+    // v11.0 Generalization-First Closed-Loop GNC (opt-in; default false == bit-exact v10.1)
+    bool v110_mode{false};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
@@ -648,6 +650,8 @@ struct GncV2ConfigCpp {
     bool use_v100_sota_gnc{false};
     bool use_v100_mr_gear{false};
     bool use_v100_200hz_sprt_fdir{false};
+    // v11.0 Generalization-First Closed-Loop GNC (default false == 100% bit-identical v8.2 & v10.1)
+    bool use_v110_general_gnc{false};
 };
 
 /// Sensor noise, bias, and delay configuration matching mekf.py:SensorConfig3D.

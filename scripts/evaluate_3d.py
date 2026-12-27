@@ -161,6 +161,10 @@ def _resolve_gnc_v2(preset: str) -> GncV2Config:
         return GncV2Config.dm100r_v100()
     if preset == "dm100r_asds_wet_v100":
         return GncV2Config.dm100r_asds_wet_v100()
+    if preset == "dm100r_v110":
+        return GncV2Config.dm100r_v110()
+    if preset == "dm100r_asds_wet_v110":
+        return GncV2Config.dm100r_asds_wet_v110()
     raise ValueError(f"Unknown gnc v2 preset: {preset!r}")
 
 
@@ -307,10 +311,11 @@ def _run_one(
                     use_ullage_sequencer=True,
                     use_sensor_fdir=True,
                 )
-            elif gnc_preset in ("dm100r_v65", "dm100r_v70", "dm100r_v82", "dm100r_v100"):
-                v70_ff = gnc_preset in ("dm100r_v70", "dm100r_v82", "dm100r_v100")
-                v82_zh = gnc_preset in ("dm100r_v82", "dm100r_v100")
-                v100_gnc = gnc_preset == "dm100r_v100"
+            elif gnc_preset in ("dm100r_v65", "dm100r_v70", "dm100r_v82", "dm100r_v100", "dm100r_v110"):
+                v70_ff = gnc_preset in ("dm100r_v70", "dm100r_v82", "dm100r_v100", "dm100r_v110")
+                v82_zh = gnc_preset in ("dm100r_v82", "dm100r_v100", "dm100r_v110")
+                v100_gnc = gnc_preset in ("dm100r_v100", "dm100r_v110")
+                v110_gnc = gnc_preset == "dm100r_v110"
                 if gnc_v2.use_asds_landing:
                     gnc_v2 = replace(
                         gnc_v2,
@@ -328,6 +333,7 @@ def _run_one(
                         use_v100_sota_gnc=v100_gnc,
                         use_v100_mr_gear=v100_gnc,
                         use_v100_200hz_sprt_fdir=v100_gnc,
+                        use_v110_general_gnc=v110_gnc,
                         cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
                 else:
@@ -349,10 +355,12 @@ def _run_one(
                         use_v100_sota_gnc=v100_gnc,
                         use_v100_mr_gear=v100_gnc,
                         use_v100_200hz_sprt_fdir=v100_gnc,
+                        use_v110_general_gnc=v110_gnc,
                         cbf_enabled=(True if v100_gnc else gnc_v2.cbf_enabled),
                     )
-            elif gnc_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82", "dm100r_asds_wet_v100"):
-                v100_asds_gnc = gnc_preset == "dm100r_asds_wet_v100"
+            elif gnc_preset in ("dm100r_asds_wet_v70", "dm100r_asds_wet_v82", "dm100r_asds_wet_v100", "dm100r_asds_wet_v110"):
+                v100_asds_gnc = gnc_preset in ("dm100r_asds_wet_v100", "dm100r_asds_wet_v110")
+                v110_asds_gnc = gnc_preset == "dm100r_asds_wet_v110"
                 gnc_v2 = replace(
                     gnc_v2,
                     use_block2_margin_hardening=True,
@@ -365,10 +373,11 @@ def _run_one(
                     use_v65_smooth_gnc=True,
                     use_v65_autonomy_fdir=True,
                     use_v70_ground_vortex_ff=True,
-                    use_v82_zerohover_glide=(gnc_preset in ("dm100r_asds_wet_v82", "dm100r_asds_wet_v100")),
+                    use_v82_zerohover_glide=(gnc_preset in ("dm100r_asds_wet_v82", "dm100r_asds_wet_v100", "dm100r_asds_wet_v110")),
                     use_v100_sota_gnc=v100_asds_gnc,
                     use_v100_mr_gear=v100_asds_gnc,
                     use_v100_200hz_sprt_fdir=v100_asds_gnc,
+                    use_v110_general_gnc=v110_asds_gnc,
                     cbf_enabled=(True if v100_asds_gnc else gnc_v2.cbf_enabled),
                 )
             elif gnc_preset == "dm100r_asds_wet_v65":
@@ -744,6 +753,8 @@ def main() -> None:
             "dm100r_asds_wet_v82",
             "dm100r_v100",
             "dm100r_asds_wet_v100",
+            "dm100r_v110",
+            "dm100r_asds_wet_v110",
         ],
         help="GncV2Config preset",
     )

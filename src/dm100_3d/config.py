@@ -1424,6 +1424,8 @@ class GncV2Config:
     use_v100_sota_gnc: bool = False
     use_v100_mr_gear: bool = False
     use_v100_200hz_sprt_fdir: bool = False
+    # v11.0 Generalization-First Closed-Loop GNC (False by default for 100% bit-identical v8.2 & v10.1)
+    use_v110_general_gnc: bool = False
 
     def any_enabled(self) -> bool:
         """Return True if any GNC v2 feature is enabled."""
@@ -1457,6 +1459,7 @@ class GncV2Config:
                 self.use_v100_sota_gnc,
                 self.use_v100_mr_gear,
                 self.use_v100_200hz_sprt_fdir,
+                self.use_v110_general_gnc,
             )
         )
 
@@ -1761,6 +1764,38 @@ class GncV2Config:
         }
         params.update(overrides)
         return cls.dm100r_asds_wet_v82(
+            anchor_xy_m=anchor_xy_m,
+            auto_select=auto_select,
+            deck_mean_z_m=deck_mean_z_m,
+            wave_sync_weight=wave_sync_weight,
+            **params,
+        )
+
+    @classmethod
+    def dm100r_v110(cls, **overrides: object) -> GncV2Config:
+        """v11.0 Generalization-First Closed-Loop RTLS GNC (opt-in strictly isolated from v8.2 & v10.1)."""
+        params: dict[str, object] = {
+            "use_v110_general_gnc": True,
+        }
+        params.update(overrides)
+        return cls.dm100r_v100(**params)
+
+    @classmethod
+    def dm100r_asds_wet_v110(
+        cls,
+        *,
+        anchor_xy_m: tuple[float, float] = DM100R_V60_ASDS_ANCHOR_XY_M,
+        auto_select: bool = False,
+        deck_mean_z_m: float = 4.0,
+        wave_sync_weight: float = 12.0,
+        **overrides: object,
+    ) -> GncV2Config:
+        """v11.0 Generalization-First Closed-Loop Wet-ASDS GNC (opt-in strictly isolated from v8.2 & v10.1)."""
+        params: dict[str, object] = {
+            "use_v110_general_gnc": True,
+        }
+        params.update(overrides)
+        return cls.dm100r_asds_wet_v100(
             anchor_xy_m=anchor_xy_m,
             auto_select=auto_select,
             deck_mean_z_m=deck_mean_z_m,

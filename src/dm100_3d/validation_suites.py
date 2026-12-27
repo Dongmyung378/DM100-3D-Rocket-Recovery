@@ -5291,6 +5291,323 @@ def build_go_fault_compound_80_suite() -> list[Scenario3D]:
     ]
 
 
+def build_v110_ood_320_suite(seed_offset: int | None = None) -> list[Scenario3D]:
+    """320-case True Distribution-Shift Out-of-Distribution (OOD) Generalization Suite (4 x 80).
+
+    Designed strictly to test closed-loop physical generalization under unseen distribution shifts
+    (never tuned against; evaluated head-to-head on v10.1 vs v11.0 with identical 100,000 kg GLOW
+    and untouched 29 Spec criteria):
+      - OOD-1 (80 RTLS): Continuous unseen launch azimuths 35..218 deg (prograde/high-inc/polar/retrograde)
+                         + combined wind/thrust/drag dispersions.
+      - OOD-2 (40 RTLS + 40 ASDS): Shifted non-standard jet-stream shear altitudes (4.5/7.0/14.5/17.0 km)
+                                   + stronger unforecast jet-shear (7..13 m/s) & +/-3.0 m/s forecast bias.
+      - OOD-3 (40 RTLS + 40 ASDS): Simultaneous off-nominal propulsion/aero/turbulence shift
+                                   (thrust 0.945..1.055, drag 0.80..1.20, dry mass +0..1.8%, Dryden 2.2..3.6 m/s).
+      - OOD-4 (40 ASDS + 40 RTLS/ASDS Fault): Off-distribution rough sea (Hs 2.55..3.15 m, Tp 6.2..12.2 s,
+                                              gamma 3.5..4.8) & mid-flight fin-jam / engine-out / GPS blackout.
+    """
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(20261100 + off)
+    seed_shift = off * 10_000
+    base_rtls = PhysicsV2Config.full_v32()
+    base_asds = PhysicsV2Config.dm100r_asds_wet_v60(sea_state=4)
+    gnc_rtls = GncV2Config.dm100r_v65()
+    gnc_asds = GncV2Config.dm100r_asds_wet_v65()
+    cases: list[Scenario3D] = []
+
+    def _sens(sc: float = 1.0) -> SensorConfig3D:
+        return SensorConfig3D(
+            position_noise_m=0.5 * sc,
+            velocity_noise_m_s=0.15 * sc,
+            attitude_noise_deg=0.05 * sc,
+            gyro_noise_deg_s=0.04 * sc,
+            accel_noise_m_s2=0.04 * sc,
+            gyro_bias_deg_s=(0.015, -0.015, 0.012),
+            dropout_rate=0.04 * min(sc, 2.0),
+            observation_delay_steps=1,
+            action_delay_steps=0,
+        )
+
+    def _wind(surf_lo: float, surf_hi: float, aloft_lo: float, aloft_hi: float, err_lim: float) -> Wind3DConfig:
+        vg = float(rng.uniform(surf_lo, surf_hi))
+        va = float(rng.uniform(max(vg + 3.0, aloft_lo), aloft_hi))
+        ag = float(rng.uniform(0.0, 2.0 * pi))
+        aa = float(rng.uniform(0.0, 2.0 * pi))
+        ex = float(rng.uniform(-err_lim, err_lim))
+        ey = float(rng.uniform(-err_lim, err_lim))
+        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
+        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
+        return Wind3DConfig(
+            wind_x_profile=wx_a,
+            wind_y_profile=wy_a,
+            wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
+            forecast_wind_x_profile=wx_f,
+            forecast_wind_y_profile=wy_f,
+        )
+
+    # OOD-1: 80 Multi-Azimuth RTLS (35..218 deg, including retrograde SSO & oblique prograde)
+    az_grid = np.linspace(35.0, 218.0, 80)
+    for i, az_val in enumerate(az_grid):
+        az = float(az_val)
+        wind = _wind(4.0, 14.0, 14.0, 42.0, 2.5)
+        thr_sc = float(rng.uniform(0.955, 1.045))
+        drag_sc = float(rng.uniform(0.85, 1.16))
+        pv2 = replace(
+            base_rtls,
+            launch_azimuth_deg=az,
+            dryden_sigma_m_s=float(rng.uniform(1.5, 3.0)),
+            pad_slope_deg=float(rng.uniform(0.0, 2.0)),
+            pad_slope_azimuth_deg=float(rng.uniform(0.0, 360.0)),
+            pogo_freq_hz=float(rng.uniform(15.0, 21.0)),
+            pogo_coupling_gain=float(rng.uniform(0.018, 0.032)),
+            transonic_cp_shift_m=float(rng.uniform(1.05, 1.55)),
+        )
+        cases.append(
+            Scenario3D(
+                name=f"v110ood-s1-az-{i + 1:03d}",
+                atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                wind=wind,
+                disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc),
+                sensors=_sens(1.2),
+                seed=1_101_000 + i + seed_shift,
+                physics_v2=pv2,
+                gnc_v2=replace(gnc_rtls, launch_azimuth_deg=az),
+                expected_mission_mode="RTLS",
+                suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-1-MultiAzimuth", "az_deg": az},
+            )
+        )
+
+    # OOD-2: 80 Shifted Jet-Stream Shear Altitudes (4.5, 7.0, 14.5, 17.0 km) + unforecast shear (40 RTLS + 40 ASDS)
+    shear_alts = (4_500.0, 7_000.0, 14_500.0, 17_000.0)
+    for i in range(80):
+        is_asds = i >= 40
+        s_alt = shear_alts[i % len(shear_alts)]
+        s_peak = float(rng.uniform(7.0, 13.0))
+        s_az = float(rng.uniform(0.0, 360.0))
+        s_thk = float(rng.uniform(1_400.0, 2_200.0))
+        wind = _wind(5.0, 14.0, 18.0, 44.0, 3.0)
+        if is_asds:
+            hs = float(rng.uniform(1.5, 2.45))
+            tp = float(np.clip(4.9 + 1.9 * hs + rng.normal(0.0, 0.4), 5.8, 10.8))
+            pv2 = replace(
+                base_asds,
+                asds_sea_state=3 if hs < 1.8 else 4,
+                asds_hs_m=hs,
+                asds_tp_s=tp,
+                asds_gamma=float(rng.uniform(2.5, 4.0)),
+                asds_wave_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_barge_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_wave_seed=1_102_000 + i + seed_shift,
+                dryden_sigma_m_s=float(rng.uniform(1.6, 3.0)),
+                jet_shear_peak_m_s=s_peak,
+                jet_shear_azimuth_deg=s_az,
+                jet_shear_alt_m=s_alt,
+                jet_shear_thickness_m=s_thk,
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"v110ood-s2-shear-asds-{i - 39:03d}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=wind,
+                    disturbances=Disturbances3D(thrust_scale=float(rng.uniform(0.97, 1.03))),
+                    sensors=_sens(1.2),
+                    seed=1_102_000 + i + seed_shift,
+                    physics_v2=pv2,
+                    gnc_v2=gnc_asds,
+                    expected_mission_mode="ASDS",
+                    suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-2-ShiftedShear-ASDS", "shear_alt_m": s_alt},
+                )
+            )
+        else:
+            az = 90.0 if (i % 2 == 0) else 180.0
+            pv2 = replace(
+                base_rtls,
+                launch_azimuth_deg=az,
+                dryden_sigma_m_s=float(rng.uniform(1.6, 3.0)),
+                pad_slope_deg=float(rng.uniform(0.0, 2.0)),
+                pad_slope_azimuth_deg=float(rng.uniform(0.0, 360.0)),
+                jet_shear_peak_m_s=s_peak,
+                jet_shear_azimuth_deg=s_az,
+                jet_shear_alt_m=s_alt,
+                jet_shear_thickness_m=s_thk,
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"v110ood-s2-shear-rtls-{i + 1:03d}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=wind,
+                    disturbances=Disturbances3D(thrust_scale=float(rng.uniform(0.97, 1.03))),
+                    sensors=_sens(1.2),
+                    seed=1_102_000 + i + seed_shift,
+                    physics_v2=pv2,
+                    gnc_v2=replace(gnc_rtls, launch_azimuth_deg=az),
+                    expected_mission_mode="RTLS",
+                    suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-2-ShiftedShear-RTLS", "shear_alt_m": s_alt},
+                )
+            )
+
+    # OOD-3: 80 Wide Off-Nominal Prop/Aero/DryMass/Turbulence Shift (40 RTLS + 40 ASDS)
+    for i in range(80):
+        is_asds = i >= 40
+        wind = _wind(5.0, 14.0, 16.0, 38.0, 2.8)
+        thr_sc = float(rng.uniform(0.945, 1.055))
+        drag_sc = float(rng.uniform(0.80, 1.20))
+        mass_sc = float(rng.uniform(1.000, 1.018))
+        dry_s = float(rng.uniform(2.2, 3.6))
+        cp_sh = float(rng.uniform(1.00, 1.65))
+        if is_asds:
+            hs = float(rng.uniform(1.6, 2.50))
+            tp = float(np.clip(5.0 + 1.9 * hs + rng.normal(0.0, 0.5), 5.8, 11.0))
+            pv2 = replace(
+                base_asds,
+                asds_sea_state=4,
+                asds_hs_m=hs,
+                asds_tp_s=tp,
+                asds_gamma=float(rng.uniform(2.5, 4.2)),
+                asds_wave_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_barge_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_wave_seed=1_103_000 + i + seed_shift,
+                dryden_sigma_m_s=dry_s,
+                booster_dry_mass_scale=mass_sc,
+                transonic_cp_shift_m=cp_sh,
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"v110ood-s3-disp-asds-{i - 39:03d}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=wind,
+                    disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc),
+                    sensors=_sens(2.0),
+                    seed=1_103_000 + i + seed_shift,
+                    physics_v2=pv2,
+                    gnc_v2=gnc_asds,
+                    expected_mission_mode="ASDS",
+                    suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-3-PropAeroTurb-ASDS"},
+                )
+            )
+        else:
+            az = 90.0 if (i % 3 != 0) else 180.0
+            pv2 = replace(
+                base_rtls,
+                launch_azimuth_deg=az,
+                dryden_sigma_m_s=dry_s,
+                booster_dry_mass_scale=mass_sc,
+                transonic_cp_shift_m=cp_sh,
+                pad_slope_deg=float(rng.uniform(0.5, 2.2)),
+                pad_slope_azimuth_deg=float(rng.uniform(0.0, 360.0)),
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"v110ood-s3-disp-rtls-{i + 1:03d}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=wind,
+                    disturbances=Disturbances3D(thrust_scale=thr_sc, drag_scale=drag_sc),
+                    sensors=_sens(2.0),
+                    seed=1_103_000 + i + seed_shift,
+                    physics_v2=pv2,
+                    gnc_v2=replace(gnc_rtls, launch_azimuth_deg=az),
+                    expected_mission_mode="RTLS",
+                    suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-3-PropAeroTurb-RTLS"},
+                )
+            )
+
+    # OOD-4: 80 Off-Distribution Rough Sea (Hs 2.55..3.15 m, non-standard Tp) + Compound Faults
+    for i in range(80):
+        wind = _wind(5.0, 14.0, 14.0, 36.0, 2.5)
+        if i < 40:
+            hs = float(rng.uniform(2.55, 3.15))
+            tp = float(rng.uniform(6.2, 12.2))
+            pv2 = replace(
+                base_asds,
+                asds_sea_state=5,
+                asds_hs_m=hs,
+                asds_tp_s=tp,
+                asds_gamma=float(rng.uniform(3.5, 4.8)),
+                asds_wave_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_barge_heading_deg=float(rng.uniform(0.0, 360.0)),
+                asds_dp_drift_amp_m=float(rng.uniform(1.8, 3.0)),
+                asds_wave_seed=1_104_000 + i + seed_shift,
+                dryden_sigma_m_s=float(rng.uniform(1.8, 3.2)),
+                gps_blackout_duration_s=float(rng.uniform(20.0, 35.0)),
+            )
+            cases.append(
+                Scenario3D(
+                    name=f"v110ood-s4-sea5-{i + 1:03d}",
+                    atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                    wind=wind,
+                    disturbances=Disturbances3D(thrust_scale=float(rng.uniform(0.97, 1.03))),
+                    sensors=_sens(1.5),
+                    seed=1_104_000 + i + seed_shift,
+                    physics_v2=pv2,
+                    gnc_v2=gnc_asds,
+                    expected_mission_mode="ASDS",
+                    suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-4-RoughSea5", "hs_m": hs},
+                )
+            )
+        else:
+            j = i - 40
+            is_asds_f = (j % 2 == 1)
+            fj_deg = (1.0 if (j % 4 < 2) else -1.0) * float(rng.uniform(6.5, 8.5))
+            if is_asds_f:
+                hs = float(rng.uniform(1.8, 2.50))
+                tp = float(rng.uniform(6.5, 11.5))
+                kw_f: dict[str, Any] = {
+                    "asds_sea_state": 4,
+                    "asds_hs_m": hs,
+                    "asds_tp_s": tp,
+                    "asds_wave_heading_deg": float(rng.uniform(0.0, 360.0)),
+                    "asds_barge_heading_deg": float(rng.uniform(0.0, 360.0)),
+                    "asds_wave_seed": 1_104_000 + i + seed_shift,
+                    "dryden_sigma_m_s": float(rng.uniform(1.8, 3.0)),
+                    "gps_blackout_duration_s": float(rng.uniform(15.0, 30.0)),
+                }
+                if j % 4 == 1:
+                    kw_f.update(fin_jam_index=j % 4, fin_jam_phase="aero_glide", fin_jam_phase_elapsed_s=float(rng.uniform(4.0, 16.0)), fin_jam_angle_deg=fj_deg)
+                else:
+                    kw_f.update(engine_out_index=1, engine_out_phase="entry_burn", engine_out_phase_elapsed_s=float(rng.uniform(2.0, 4.5)))
+                cases.append(
+                    Scenario3D(
+                        name=f"v110ood-s4-flt-asds-{j + 1:03d}",
+                        atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                        wind=wind,
+                        disturbances=Disturbances3D(thrust_scale=float(rng.uniform(0.96, 1.04)), drag_scale=float(rng.uniform(0.88, 1.12))),
+                        sensors=_sens(1.5),
+                        seed=1_104_000 + i + seed_shift,
+                        physics_v2=replace(base_asds, **kw_f),
+                        gnc_v2=gnc_asds,
+                        expected_mission_mode="ASDS",
+                        suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-4-FaultDisp-ASDS"},
+                    )
+                )
+            else:
+                az = float(rng.uniform(65.0, 200.0))
+                kw_r: dict[str, Any] = {
+                    "launch_azimuth_deg": az,
+                    "dryden_sigma_m_s": float(rng.uniform(1.8, 3.0)),
+                    "pad_slope_deg": float(rng.uniform(0.5, 2.2)),
+                    "gps_blackout_duration_s": float(rng.uniform(15.0, 30.0)),
+                }
+                if j % 4 == 0:
+                    kw_r.update(fin_jam_index=j % 4, fin_jam_phase="aero_glide", fin_jam_phase_elapsed_s=float(rng.uniform(4.0, 16.0)), fin_jam_angle_deg=fj_deg)
+                else:
+                    kw_r.update(engine_out_index=1, engine_out_phase="boostback", engine_out_phase_elapsed_s=float(rng.uniform(1.5, 4.0)))
+                cases.append(
+                    Scenario3D(
+                        name=f"v110ood-s4-flt-rtls-{j + 1:03d}",
+                        atmosphere=Atmosphere3DSettings(latitude_deg=37.0, coriolis_enabled=True),
+                        wind=wind,
+                        disturbances=Disturbances3D(thrust_scale=float(rng.uniform(0.96, 1.04)), drag_scale=float(rng.uniform(0.88, 1.12))),
+                        sensors=_sens(1.5),
+                        seed=1_104_000 + i + seed_shift,
+                        physics_v2=replace(base_rtls, **kw_r),
+                        gnc_v2=replace(gnc_rtls, launch_azimuth_deg=az),
+                        expected_mission_mode="RTLS",
+                        suite_metadata={"suite": "v110-ood-320", "stratum": "OOD-4-FaultDisp-RTLS"},
+                    )
+                )
+    return cases
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -5329,6 +5646,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "go-cert-catch-500",
     "go-fault-hw-probe-rtls",
     "go-fault-hw-probe-asds",
+    "v110-ood-320",
 )
 
 
@@ -5408,6 +5726,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_go_fault_hw_probe_rtls_suite()
     if name == "go-fault-hw-probe-asds":
         return build_go_fault_hw_probe_asds_suite()
+    if name == "v110-ood-320":
+        return build_v110_ood_320_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )
