@@ -26,6 +26,7 @@
 #include "dm100/fsw/fsw_fdir.hpp"
 #include "dm100/fsw/mlp_policy.hpp"
 #include "dm100/fsw/rt_platform.hpp"
+#include "dm100/fsw/v12_clean/v12_clean_guidance.hpp"
 #include "dm100/fsw/wave_predictor.hpp"
 #include "dm100/gnc/gfold_mpc_admm.hpp"
 #include "dm100/gnc/notch_filter.hpp"
@@ -308,6 +309,8 @@ public:
     // One-shot SOCP & Online 2 Hz MPC cache
     bool has_socp_solution{false};
     abi::SocpOneShotResultCpp socp_solution{};
+    // v12.0 Clean-Sheet Modular GNC state (zero effect when use_v120_clean_gnc == false)
+    v12::V12State v12_state_{};
     double socp_plan_start_s{0.0};
 
     bool has_mpc_valid_sol{false};
@@ -648,6 +651,9 @@ public:
         gimbal_model_rad_ = {0.0, 0.0};
         gim_q_head_ = 0;
         gim_q_count_ = 0;
+        if (gv2.use_v120_clean_gnc) {
+            v12::reset_v12_state(v12_state_, gv2, sc);
+        }
     }
 
     void init(
@@ -689,6 +695,28 @@ public:
     }
 
     [[nodiscard]] abi::ActuatorCommand3DCpp step(const abi::TelemetryPacket3DCpp& pkt) {
+        if (gnc_v2.use_v120_clean_gnc) {
+            v12::V12Context ctx{
+                vehicle, force_params, gnc_v2, settings, sensor_config,
+                forecast_atmo, forecast_wind, latitude_deg, coriolis_enabled, planar_coriolis_only,
+                traj_params, allocator, estimator, wave_predictor_, native_mpc_,
+                inner_csi_200hz_, inner_csi_200hz_ready_, last_diag, v12_state_,
+            };
+            const abi::ActuatorCommand3DCpp cmd = v12::step_v12_50hz(ctx, pkt);
+            phase = v12_state_.phase;
+            if (fdir_enabled) {
+                fdir.has_eo_time = v12_state_.fdir.has_eo_time;
+                fdir.engine_out_detected_time_s = v12_state_.fdir.eo_detected_time_s;
+                fdir.has_fj_time = v12_state_.fdir.has_fj_time;
+                fdir.fin_jam_detected_time_s = v12_state_.fdir.fj_detected_time_s;
+                fdir.has_abort_time = v12_state_.fdir.has_abort_time;
+                fdir.abort_triggered_time_s = v12_state_.fdir.abort_triggered_time_s;
+                fdir.engine_failed = v12_state_.fdir.engine_failed;
+                fdir.fin_jammed = v12_state_.fdir.fin_jammed;
+                fdir.mission_mode = v12_state_.fdir.mission_mode;
+            }
+            return cmd;
+        }
         last_diag.last_step_mpc_solved = false;
         last_diag.last_step_mpc_solve_ms = 0.0;
         last_diag.has_mpc_traj = false;
@@ -4385,6 +4413,17 @@ private:
         abi::ActuatorCommand3DCpp& cmd_io,
         const Vec4* fin_resolver_200hz = nullptr
     ) noexcept {
+        if (gnc_v2.use_v120_clean_gnc) {
+            (void)fin_resolver_200hz;
+            v12::V12Context ctx{
+                vehicle, force_params, gnc_v2, settings, sensor_config,
+                forecast_atmo, forecast_wind, latitude_deg, coriolis_enabled, planar_coriolis_only,
+                traj_params, allocator, estimator, wave_predictor_, native_mpc_,
+                inner_csi_200hz_, inner_csi_200hz_ready_, last_diag, v12_state_,
+            };
+            v12::step_inner_attitude_v12_200hz(ctx, omega_imu_raw_rad_s, dt_inner_s, cmd_io);
+            return;
+        }
         if (!gnc_v2.use_3rate_avionics || !inner_state_.valid || inner_state_.on_pad ||
             inner_state_.touchdown_detected || dt_inner_s <= 0.0) {
             return;
