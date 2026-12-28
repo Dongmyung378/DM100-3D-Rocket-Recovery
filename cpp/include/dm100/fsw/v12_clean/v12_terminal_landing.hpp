@@ -262,7 +262,7 @@ struct V12MpcRef {
     const Vec2 v_lead_mpc{est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead, est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead};
 
     // 5. VerticalBrake gate + 5 Hz Native C++20 ADMM MPC Solve
-    const double h_vb_lim = 15.5 - 5.5 * std::max(smoothstep((r_xy_now - (st.asds_active ? 3.8 : 3.2)) / 2.2), smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)) -
+    const double h_vb_lim = 14.0 - 5.0 * std::max(smoothstep((r_xy_now - (st.asds_active ? 3.6 : 3.2)) / 2.2), smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)) -
                             (st.asds_active ? (2.0 * smoothstep((v_xy_now - 4.0) / 1.5)) : 0.0);
     if (st.lb_single_engine && h_vref <= h_vb_lim) st.mpc_terminal_latched = true;
 
@@ -386,9 +386,9 @@ struct V12MpcRef {
             u_nom = {a_xy3[0] - a_dist_obs[0], a_xy3[1] - a_dist_obs[1], clamp_val(a_br3 + g_loc - a_dist_obs[2], t_min / mass, t_max / mass)};
         } else if (mpc_ref.valid) {
             const double z_fw = st.asds_active ? (h_vref + p_tgt[2]) : h_vref;
-            const double kp_m = 0.50 + 1.15 * smoothstep((r_xy_now - 1.5) / 2.0);
-            Vec2 a_xy_mpc{mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + 1.35 * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
-                          mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.35 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
+            const double kp_m = 0.35 + 0.95 * smoothstep((r_xy_now - 1.5) / 2.0);
+            Vec2 a_xy_mpc{mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + 1.30 * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
+                          mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
             if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
                 const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
                 const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;

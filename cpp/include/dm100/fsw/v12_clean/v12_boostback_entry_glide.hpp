@@ -175,10 +175,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    const double flip_roll_deg = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
     aopt.rate_limit_deg_s = 11.5; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 3.6; aopt.accel_guard_deg_s2 = 4.5;
-    aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 68'000.0 && flip_roll_deg < 1.5);
+    aopt.roll_accel_limit_deg_s2 = 2.2; aopt.accel_guard_deg_s2 = 4.5;
+    aopt.roll_rate_damp_only = false;
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
@@ -284,12 +283,11 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
     V12AttitudeOpts aopt{};
     const double q_coast = 0.5 * ctx.forecast_atmo->at(h)[2] * spd * spd;
-    const bool in_vac = (h > 58'000.0) && (q_coast < 100.0) && (vz > -120.0);
     aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 7.5;
     aopt.accel_limit_deg_s2 = (q_coast < 250.0) ? 1.50 : 2.60;
     aopt.roll_accel_limit_deg_s2 = (q_coast < 250.0) ? 1.40 : 3.20;
     aopt.accel_guard_deg_s2 = (q_coast < 250.0) ? 2.05 : 3.50;
-    aopt.roll_rate_damp_only = in_vac;
+    aopt.roll_rate_damp_only = false;
     aopt.rcs_deadband_nm = (q_coast < 100.0) ? 150.0 : 0.0;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};

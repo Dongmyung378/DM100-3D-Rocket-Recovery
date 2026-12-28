@@ -204,8 +204,8 @@ struct V12VbOut {
         vb_dir_xy[1] += d_tilt_raw[1] * w_na + th_da[1];
         // Enforce deck-relative touchdown tilt cap STRICTLY LAST (never pull away from deck normal!)
         const Vec2 rel_d{vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]};
-        const double rc_td = 1.38 + 0.36 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
-        const double rel_cap = deg2rad(rc_td + (4.50 - rc_td) * smoothstep((h - 1.65) / 1.95) +
+        const double rc_td = 1.42 + 0.38 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
+        const double rel_cap = deg2rad(rc_td + (4.50 - rc_td) * smoothstep((h - 1.45) / 1.85) +
                                        1.20 * smoothstep((r_xy - 1.85) / 0.70) * h_tilt_gate +
                                        4.80 * smoothstep((v_xy - 1.50) / 1.00) * smoothstep((h - 1.80) / 1.40));
         const double rn = std::hypot(rel_d[0], rel_d[1]);
@@ -214,13 +214,13 @@ struct V12VbOut {
         const double abn = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (abn > abs_cap && abn > 1e-12) vb_dir_xy = {vb_dir_xy[0] * abs_cap / abn, vb_dir_xy[1] * abs_cap / abn};
     } else {
-        // RTLS strict final-3m upright funnel (<= 1.85 deg near h=0 -> guaranteed unwind before contact!)
-        const double h_r_gate = smoothstep((h - 2.30) / 2.10);
+        // RTLS balanced upright funnel (keeps horizontal capture down to h=1.35m + <=1.95 deg at contact!)
+        const double h_r_gate = smoothstep((h - 1.35) / 1.45);
         const double vb_cap_deg =
-            (1.35 + 0.50 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
-            2.15 * smoothstep((h - 2.00) / 2.20) +
+            (1.42 + 0.52 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
+            2.10 * smoothstep((h - 1.50) / 1.85) +
             (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_r_gate +
-            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 2.40) / 1.60);
+            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 1.90) / 1.50);
         const double vbc_r = deg2rad(vb_cap_deg), vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
     }
@@ -263,15 +263,16 @@ struct V12VbOut {
     const double ax_rcs = 0.90 * ctx.vehicle.eff_rcs_xy_max() / std::max(lever * in.mass, 1.0);
     const double v_gnd = 0.06 + 0.45 * ax_rcs * std::max(t_rem - 0.50, 0.0);
     const double v_dk = 0.06 + 3.4 * smoothstep((h - 1.5) / 2.2);
-    double closing = std::min({0.78 * r_xy, std::sqrt(2.0 * 0.64 * ax_rcs * r_xy), v_gnd, v_dk});
+    double closing = std::min({0.84 * r_xy, std::sqrt(2.0 * 0.68 * ax_rcs * r_xy), v_gnd, v_dk});
     if (r_xy > 1.25 && h > 0.12) {
-        const double v_ndg = std::min(0.82 * r_xy, 0.40 + 1.55 * smoothstep((h - 0.40) / 1.8) * smoothstep((r_xy - 1.45) / 1.35)) *
+        const double v_ndg = std::min(0.88 * r_xy, 0.42 + 1.65 * smoothstep((h - 0.40) / 1.8) * smoothstep((r_xy - 1.45) / 1.35)) *
                              smoothstep((r_xy - 1.25) / 0.40) * smoothstep((h - 0.12) / 0.28);
         closing = std::max(closing, v_ndg);
     }
     Vec2 des_v = (r_xy > 1e-4) ? Vec2{-in.p_rel_xy[0] * (closing / r_xy), -in.p_rel_xy[1] * (closing / r_xy)} : Vec2{0.0, 0.0};
     des_v = {des_v[0] + v_foot_ff[0], des_v[1] + v_foot_ff[1]};
-    const double k_rcs = (st.asds_active ? 4.8 : 4.4) + 2.4 * smoothstep((v_xy - 0.16) / 0.20) * (1.0 - smoothstep((h - 3.4) / 1.5));
+    const double k_rcs = (st.asds_active ? 4.8 : 4.8) + 2.4 * smoothstep((v_xy - 0.16) / 0.20) * (1.0 - smoothstep((h - 3.4) / 1.5)) +
+                         ((!st.asds_active) ? (1.2 * smoothstep((r_xy - 1.40) / 0.80)) : 0.0);
     Vec2 a_xy_rcs{k_rcs * (des_v[0] - v_xy_f[0]), k_rcs * (des_v[1] - v_xy_f[1])};
     const double arn = std::hypot(a_xy_rcs[0], a_xy_rcs[1]);
     const double ar_cap = 3.8 + 1.6 * smoothstep((v_xy - 0.25) / 0.25);
@@ -309,23 +310,23 @@ struct V12VbOut {
         out.target_om_b = m3_tmul_v3(in.r_wb, in.om_d_w);
         out.target_om_b[2] = 0.0;
     }
-    const double w_hi_tl = smoothstep((rel_tl_deg - 3.0) / 1.2) * smoothstep((h - 0.45) / 1.00);
-    const double w_urg = smoothstep((h - 0.75) / 1.35) * std::max(smoothstep((tl_err_deg - 1.6) / 1.4), smoothstep((v_xy - 1.50) / 0.85));
+    const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
+    const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
         0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-        3.20 * smoothstep((rel_tl_deg - 2.10) / 0.55) * smoothstep((h - 0.35) / 0.55) +
+        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.65) * smoothstep((h - 0.58) / 0.65) +
         1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;
     if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
     out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl);
-    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 2.00 * w_urg + 2.20 * smoothstep((rel_tl_deg - 2.25) / 0.90);
-    out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.4;
+    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00);
+    out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.2;
     out.term_kp_w = std::max({
-        smoothstep((rel_tl_deg - 2.15) / 0.60),
-        0.75 * smoothstep((tl_err_deg - 1.5) / 1.1) * smoothstep((h - 0.55) / 0.55),
+        smoothstep((rel_tl_deg - 2.35) / 0.65),
+        0.75 * smoothstep((tl_err_deg - 1.6) / 1.2) * smoothstep((h - 0.70) / 0.60),
         w_hi_tl,
     });
     return out;
