@@ -74,9 +74,10 @@ struct V12State {
     int hold_down_anom_cnt{0}, prev_eo_cnt{0}, prev_fj_cnt{0}, inner_ticks{0};
 
     // Ascent PEG + DOLILU + ALR + FTS
-    bool dolilu_computed{false}, asc_cutoff_latched{false}, asc_past_max_q{false};
+    bool dolilu_computed{false}, asc_cutoff_latched{false}, asc_past_max_q{false}, asc_dir_filt_init{false};
     double dolilu_yaw_bias_rad{0.0}, asc_kick_deg{5.5}, asc_pitch_trim_deg{0.0};
     double asc_meco_reserve_kg{10'600.0}, asc_cutoff_time_s{-1.0}, asc_max_q_seen_pa{0.0};
+    Vec3 asc_dir_filt{0.0, 0.0, 1.0};
 
     // Flip, Boostback, Coast, EntryBurn, AeroGlide
     bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, eb_tailoff{false}, glide_has_prev_iip{false};

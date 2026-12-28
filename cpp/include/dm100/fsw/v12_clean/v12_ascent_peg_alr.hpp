@@ -286,6 +286,7 @@ struct V12MecoPred {
             }
         }
         Vec3 v_flow_eff = v_air_hat_alr;
+        double w_gust_slew = 0.0;
         if (est.has_v110_asc_a_perp && q_pa > 3'500.0 && h >= 500.0 && h <= 22'500.0 && ctx.vehicle.ascent_slender_lift_slope > 0.1) {
             const double w_alr = smoothstep((q_pa - 3'500.0) / 2'500.0) * smoothstep((h - 500.0) / 500.0) *
                                  (1.0 - smoothstep((h - 19'500.0) / 3'000.0));
@@ -315,6 +316,7 @@ struct V12MecoPred {
                     const Vec3 t_c{u_cr[0], u_cr[1], 0.0};
                     v_flow_eff = v_flow_eff + t_p * dx_alr + t_c * dy_alr;
                     v_flow_eff = v_flow_eff * (1.0 / std::max(norm3(v_flow_eff), 1e-9));
+                    w_gust_slew = smoothstep((q_pa - 12'000.0) / 4'000.0) * smoothstep((rad2deg(da_tot) - 0.65) / 1.10);
                 }
             }
         }
@@ -329,9 +331,9 @@ struct V12MecoPred {
             const double fts_hqa_open = (!ctx.st.asds_active)
                                             ? (0.85 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 9'000.0) / 3'500.0)))
                                             : 0.0;
-            alpha_budget_deg = std::min(1.75 + fts_hqa_open, (56.0 + 24.0 * fts_hqa_open) / q_kpa);
+            alpha_budget_deg = std::min(1.50 + fts_hqa_open, (48.0 + 24.0 * fts_hqa_open) / q_kpa);
         } else if (q_pa > 15'000.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
-            alpha_budget_deg = std::min(3.35 - 1.60 * smoothstep((q_pa - 15'000.0) / 4'500.0), 72.0 / q_kpa);
+            alpha_budget_deg = std::min(3.20 - 1.70 * smoothstep((q_pa - 15'000.0) / 4'500.0), 68.0 / q_kpa);
         } else {
             const double u_q = smoothstep((q_pa - 2'500.0) / 12'500.0);
             alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 3.8, 110.0 / q_kpa);
@@ -340,6 +342,7 @@ struct V12MecoPred {
             const double w_ul = smoothstep((q_fts_unlock - q_pa) / 1'800.0) * smoothstep((abs_iip_cr - 4'000.0) / 3'000.0);
             const double fts_open = std::min(34.0, 128.0 / q_kpa) * w_ul;
             alpha_budget_deg = std::max(alpha_budget_deg, fts_open);
+            w_gust_slew = std::max(w_gust_slew, w_ul);
         }
         const double cos_a = clamp_val(v3_dot(dir_raw, v_flow_eff), -1.0, 1.0);
         const double ang_a = std::acos(cos_a), max_a_rad = deg2rad(alpha_budget_deg);
@@ -355,6 +358,21 @@ struct V12MecoPred {
             dir_des = (pn > 1e-9) ? (v_flow_eff * std::cos(max_a_rad) + perp * (std::sin(max_a_rad) / pn)) : v_flow_eff;
         } else {
             dir_des = dir_raw;
+        }
+        // Causal transonic buffet-rejecting command LPF + gust-adaptive slew limiter (zero 5-8 Hz chatter)
+        if (!st.asc_dir_filt_init) { st.asc_dir_filt = dir_des; st.asc_dir_filt_init = true; }
+        else {
+            const double tau_pf = 0.32 - 0.18 * w_gust_slew;
+            const double a_pf = 1.0 - std::exp(-ctx.settings.control_dt_s / tau_pf);
+            const double c_df = clamp_val(v3_dot(st.asc_dir_filt, dir_des), -1.0, 1.0), ang_df = std::acos(c_df);
+            if (ang_df > 1e-6) {
+                const double step_ang = std::min(a_pf * ang_df, deg2rad(5.0 + 12.0 * w_gust_slew) * ctx.settings.control_dt_s);
+                const Vec3 d_perp = dir_des - st.asc_dir_filt * c_df;
+                const double dpn = norm3(d_perp);
+                if (dpn > 1e-9) st.asc_dir_filt = st.asc_dir_filt * std::cos(step_ang) + d_perp * (std::sin(step_ang) / dpn);
+                st.asc_dir_filt = st.asc_dir_filt * (1.0 / std::max(norm3(st.asc_dir_filt), 1e-9));
+            }
+            dir_des = st.asc_dir_filt;
         }
     }
 

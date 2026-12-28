@@ -94,10 +94,9 @@ struct V12VbOut {
         st.vb_wind_trim_xy[0] += a_wt * (raw_wt[0] - st.vb_wind_trim_xy[0]);
         st.vb_wind_trim_xy[1] += a_wt * (raw_wt[1] - st.vb_wind_trim_xy[1]);
     }
-    // Gently ease wind-trim only when dead-center & settled near ground (protects sloped pad without hurting capture)
-    const double w_set = (!st.asds_active) ? ((1.0 - smoothstep((h - 1.1) / 1.4)) * (1.0 - smoothstep((r_xy - 0.55) / 0.45)) * (1.0 - smoothstep((v_xy - 0.16) / 0.14))) : 0.0;
+    // Suppress wind-trim if already moving upwind past pad (prevents upwind overshoot)
     double wt_taper = st.asds_active ? std::max(0.92, smoothstep((h - 12.0) / 10.0))
-                                     : (std::max(0.75 + 0.20 * smoothstep((r_xy - 0.85) / 0.65), smoothstep((h - 6.8) / 8.5)) * (1.0 - 0.40 * w_set));
+                                     : std::max(0.75 + 0.20 * smoothstep((r_xy - 0.85) / 0.65), smoothstep((h - 6.8) / 8.5));
     const double wt_dot_v = st.vb_wind_trim_xy[0] * in.v_rel_xy[0] + st.vb_wind_trim_xy[1] * in.v_rel_xy[1];
     const double p_dot_v = in.p_rel_xy[0] * in.v_rel_xy[0] + in.p_rel_xy[1] * in.v_rel_xy[1];
     if (wt_dot_v > 0.003 && v_xy > 0.30 && (p_dot_v > 0.05 || r_xy < 1.35)) {
@@ -218,7 +217,7 @@ struct V12VbOut {
         // RTLS balanced upright funnel (keeps horizontal capture down to h=1.35m + <=1.95 deg at contact!)
         const double h_r_gate = smoothstep((h - 1.35) / 1.45);
         const double vb_cap_deg =
-            (1.42 + 0.52 * smoothstep((a_wnd_mag - 0.48) / 0.26) - 0.45 * w_set) +
+            (1.42 + 0.52 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
             2.10 * smoothstep((h - 1.50) / 1.85) +
             (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_r_gate +
             4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 1.90) / 1.50);
