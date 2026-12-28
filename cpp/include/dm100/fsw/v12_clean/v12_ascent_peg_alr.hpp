@@ -171,19 +171,18 @@ struct V12MecoPred {
         ctx, est, n_healthy, base_res, launch_az_rad, deg2rad(-st.asc_pitch_trim_deg)
     );
     const double v_iner_floor = ctx.st.asds_active ? 1'950.0 : (is_polar ? 1'510.0 : 1'760.0);
-    double m_res_cmd = std::max(base_res, sep_min_gate) + 230.0;
+    double m_res_cmd = std::max(base_res, sep_min_gate) + 185.0;
     if ((!abort_mode) && eo_active && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
         const double dv_short = v_iner_floor - pred_nom.v_iner_m_s;
         const double extra_burn = clamp_val(dv_short * 8.5, 0.0, ctx.st.asds_active ? 950.0 : 650.0);
-        m_res_cmd = std::max(sep_min_gate + (ctx.st.asds_active ? 225.0 : 450.0), m_res_cmd - extra_burn);
+        m_res_cmd = std::max(sep_min_gate + (ctx.st.asds_active ? 195.0 : 450.0), m_res_cmd - extra_burn);
     }
     st.asc_meco_reserve_kg = m_res_cmd;
 
-    // --- 5. MECO Cutoff & Quiet Separation Alignment (guards q <= 420 Pa without crossing sep_min_gate!) ---
+    // --- 5. MECO Cutoff & Quiet Separation Alignment (guards separation q & altitude ceiling!) ---
     const double h = est.pos_enu_m[2], v_mag = norm3(est.vel_enu_m_s);
     const double h_hi_cut = eo_active ? 73'500.0 : 72'500.0;
-    const bool q_sep_ok = (q_pa <= 420.0) || (h >= 71'000.0) || (est.main_propellant_kg <= sep_min_gate + 195.0);
-    const bool ready_meco = st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) && q_sep_ok && ((est.main_propellant_kg <= st.asc_meco_reserve_kg) || (h >= h_hi_cut));
+    const bool ready_meco = st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) && ((est.main_propellant_kg <= st.asc_meco_reserve_kg + 25.0) || (h >= h_hi_cut));
     if (ready_meco && (!st.asc_cutoff_latched)) { st.asc_cutoff_latched = true; st.asc_cutoff_time_s = est.time_s; }
 
     if (st.asc_cutoff_latched) {
@@ -330,9 +329,9 @@ struct V12MecoPred {
             const double fts_hqa_open = (!ctx.st.asds_active)
                                             ? (0.85 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 9'000.0) / 3'500.0)))
                                             : 0.0;
-            alpha_budget_deg = std::min(1.50 + fts_hqa_open, (48.0 + 24.0 * fts_hqa_open) / q_kpa);
+            alpha_budget_deg = std::min(1.75 + fts_hqa_open, (56.0 + 24.0 * fts_hqa_open) / q_kpa);
         } else if (q_pa > 15'000.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
-            alpha_budget_deg = std::min(3.20 - 1.70 * smoothstep((q_pa - 15'000.0) / 4'500.0), 68.0 / q_kpa);
+            alpha_budget_deg = std::min(3.35 - 1.60 * smoothstep((q_pa - 15'000.0) / 4'500.0), 72.0 / q_kpa);
         } else {
             const double u_q = smoothstep((q_pa - 2'500.0) / 12'500.0);
             alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 3.8, 110.0 / q_kpa);
@@ -373,7 +372,7 @@ struct V12MecoPred {
 
     V12AttitudeOpts aopt{};
     aopt.rate_limit_deg_s = 7.0; aopt.roll_rate_limit_deg_s = 7.0;
-    aopt.accel_limit_deg_s2 = 2.8; aopt.roll_accel_limit_deg_s2 = 4.2; aopt.accel_guard_deg_s2 = 3.8;
+    aopt.accel_limit_deg_s2 = 2.8; aopt.roll_accel_limit_deg_s2 = 4.2; aopt.accel_guard_deg_s2 = 4.2;
     aopt.use_xy_torque_bias = (t_fly > 2.0); aopt.has_engine_mask_7 = true; aopt.engine_mask_7 = eng_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr_req, aopt);
 

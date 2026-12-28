@@ -334,7 +334,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     if (a_xy_n > a_lim_xy && a_xy_n > 1e-12) { alpha_des[0] *= a_lim_xy / a_xy_n; alpha_des[1] *= a_lim_xy / a_xy_n; }
     const double a_tot_n = norm3(alpha_des);
     const double hi_q_pwr = (!est.upper_attached && throttle_total > 0.05 && ba.q_pa >= 1'500.0) ? smoothstep((ba.q_pa - 1'500.0) / 3'500.0) : 0.0;
-    const double vec_cap = deg2rad(std::min(opts.accel_guard_deg_s2, est.upper_attached ? 3.6 : ((opts.has_thrust_tilt && ba.q_pa < 600.0 ? 8.2 : 5.5) - 1.0 * hi_q_pwr)));
+    const double vec_cap = deg2rad(std::min(opts.accel_guard_deg_s2, est.upper_attached ? 4.2 : ((opts.has_thrust_tilt && ba.q_pa < 600.0 ? 8.2 : 5.5) - 1.0 * hi_q_pwr)));
     if (a_tot_n > vec_cap && a_tot_n > 1e-12) alpha_des = alpha_des * (vec_cap / a_tot_n);
     const Vec3 gyro_ff{
         (I_low[2] - I_low[1]) * est.omega_body_rad_s[1] * est.omega_body_rad_s[2],

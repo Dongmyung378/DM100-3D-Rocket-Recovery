@@ -349,14 +349,9 @@ struct V12MpcRef {
             if (!st.lb_single_engine) return deg2rad(lb_eng == 2 ? 6.0 : 16.0);
             const double r_err = std::max({r_xy_now, std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]), 2.2 * v_xy_now});
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
-            const double hi_disp = st.asds_active
-                                       ? (11.5 * smoothstep((r_xy_now - 95.0) / 35.0) * smoothstep((h_vref - 75.0) / 55.0))
-                                       : (5.5 * smoothstep((r_xy_now - 36.0) / 30.0) * smoothstep((h_vref - 36.0) / 35.0) +
-                                          7.0 * smoothstep((r_xy_now - 110.0) / 35.0) * smoothstep((h_vref - 70.0) / 50.0));
-            const double emg_fast = st.asds_active ? (6.5 * smoothstep((v_xy_now - 3.2) / 1.6) * smoothstep((h_vref - 7.0) / 4.5)) : 0.0;
-            const double span = 11.5 + hi_disp;
+            const double span = 11.5 + 7.5 * smoothstep((r_xy_now - 80.0) / 40.0) * smoothstep((h_vref - 65.0) / 50.0);
             const double base = std::max(2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0));
-            return deg2rad(clamp_val(base + wt_hd + emg_fast, 2.0, 28.0));
+            return deg2rad(clamp_val(base + wt_hd, 2.0, 25.0));
         }();
 
         if (st.wave_off_divert) {
