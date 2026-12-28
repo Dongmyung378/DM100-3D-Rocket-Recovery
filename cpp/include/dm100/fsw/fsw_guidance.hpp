@@ -4414,14 +4414,13 @@ private:
         const Vec4* fin_resolver_200hz = nullptr
     ) noexcept {
         if (gnc_v2.use_v120_clean_gnc) {
-            (void)fin_resolver_200hz;
             v12::V12Context ctx{
                 vehicle, force_params, gnc_v2, settings, sensor_config,
                 forecast_atmo, forecast_wind, latitude_deg, coriolis_enabled, planar_coriolis_only,
                 traj_params, allocator, estimator, wave_predictor_, native_mpc_,
                 inner_csi_200hz_, inner_csi_200hz_ready_, last_diag, v12_state_,
             };
-            v12::step_inner_attitude_v12_200hz(ctx, omega_imu_raw_rad_s, dt_inner_s, cmd_io);
+            v12::step_inner_attitude_v12_200hz(ctx, omega_imu_raw_rad_s, dt_inner_s, cmd_io, fin_resolver_200hz);
             return;
         }
         if (!gnc_v2.use_3rate_avionics || !inner_state_.valid || inner_state_.on_pad ||

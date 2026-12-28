@@ -77,11 +77,11 @@ struct V12VbOut {
     }
     v_xy_f = {v_xy_f[0] / static_cast<double>(st.vb_v_hist_cnt), v_xy_f[1] / static_cast<double>(st.vb_v_hist_cnt)};
 
-    // 2. Stationary upwind body-tilt wind trim + lateral accel prediction
+    // 2. Stationary upwind body-tilt wind trim (tapered near ground so RCS+TVC shear carries 15.4 m/s!)
     const Vec2 a_wind_xy{clamp_val(in.a_dist_obs[0], -2.2, 2.2), clamp_val(in.a_dist_obs[1], -2.2, 2.2)};
     const double a_wnd_mag = std::hypot(a_wind_xy[0], a_wind_xy[1]);
     const Vec2 a_pred_xy{a_t_sm * in.tilt_x + a_wind_xy[0], a_t_sm * in.tilt_y + a_wind_xy[1]};
-    const double wt_lim = deg2rad(1.98 + 2.02 * smoothstep((h - 2.0) / 3.2));
+    const double wt_lim = deg2rad((st.asds_active ? 1.85 : 1.50) + 2.45 * smoothstep((h - 1.6) / 3.0));
     const Vec2 raw_wt{
         clamp_val(-a_wind_xy[0] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
         clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
@@ -180,43 +180,49 @@ struct V12VbOut {
     const double vbn = std::hypot(th_vbrk[0], th_vbrk[1]);
     if (vbn > vbrk_lim && vbn > 1e-12) th_vbrk = {th_vbrk[0] * vbrk_lim / vbn, th_vbrk[1] * vbrk_lim / vbn};
 
-    // 4. Assemble `vb_dir_xy` (+ ASDS deck-normal & deck-accel FF + clean terminal tilt cap)
+    // 4. Assemble `vb_dir_xy` (+ ASDS exact deck-relative cap AFTER inertial clamp + RTLS final-meter upright cap!)
     Vec2 vb_dir_xy{
         st.vb_wind_trim_xy[0] * wt_taper + th_mid[0] + th_vbrk[0],
         st.vb_wind_trim_xy[1] * wt_taper + th_mid[1] + th_vbrk[1],
     };
+    const double h_tilt_gate = smoothstep((h - 0.75) / 1.15);
     if (st.asds_active) {
         const Vec2 d_tilt_raw{std::atan2(in.n_d[0], std::max(in.n_d[2], 0.2)), std::atan2(in.n_d[1], std::max(in.n_d[2], 0.2))};
-        double w_na = (1.0 - smoothstep((h - 2.4) / 3.2)) * (1.0 - 0.70 * smoothstep((v_xy - 0.65) / 0.50));
-        if (v_xy > 0.14 && a_wnd_mag > 0.32 && (d_tilt_raw[0] * a_wind_xy[0] + d_tilt_raw[1] * a_wind_xy[1]) > 0.002) {
-            w_na *= 1.0 - 0.90 * smoothstep((v_xy - 0.14) / 0.14) * smoothstep((a_wnd_mag - 0.32) / 0.25);
+        double w_na = (1.0 - smoothstep((h - 2.6) / 3.2)) * (1.0 - 0.55 * smoothstep((v_xy - 0.75) / 0.55) * h_tilt_gate);
+        if (h > 1.2 && v_xy > 0.20 && a_wnd_mag > 0.35 && (d_tilt_raw[0] * a_wind_xy[0] + d_tilt_raw[1] * a_wind_xy[1]) > 0.002) {
+            w_na *= 1.0 - 0.65 * smoothstep((v_xy - 0.20) / 0.16) * smoothstep((a_wnd_mag - 0.35) / 0.25) * smoothstep((h - 1.2) / 1.2);
         }
-        const DeckPredictionCpp p0_d = predict_deck_at(ctx, est.time_s);
-        const DeckPredictionCpp p1_d = predict_deck_at(ctx, est.time_s + 0.30);
+        const DeckPredictionCpp p0_d = predict_deck_at(ctx, est.time_s), p1_d = predict_deck_at(ctx, est.time_s + 0.30);
         const double w_da = std::max(smoothstep((h - 0.50) / 1.20), smoothstep((h - 0.05) / 0.40) * smoothstep((v_xy - 0.16) / 0.14)) *
                             (1.0 - smoothstep((h - 5.5) / 2.5));
-        const double da_lim = deg2rad(1.15 + 0.70 * smoothstep((v_xy - 0.16) / 0.14));
+        const double da_lim = deg2rad(1.10 + 0.65 * smoothstep((v_xy - 0.16) / 0.14));
         const Vec2 th_da{
             clamp_val(0.85 * ((p1_d.vel_enu_m_s[0] - p0_d.vel_enu_m_s[0]) / 0.30) / std::max(a_t_sm, 5.0), -da_lim, da_lim) * w_da,
             clamp_val(0.85 * ((p1_d.vel_enu_m_s[1] - p0_d.vel_enu_m_s[1]) / 0.30) / std::max(a_t_sm, 5.0), -da_lim, da_lim) * w_da,
         };
         vb_dir_xy[0] += d_tilt_raw[0] * w_na + th_da[0];
         vb_dir_xy[1] += d_tilt_raw[1] * w_na + th_da[1];
-        // Deck-relative tilt cap (< 2.1 deg near deck -> generous margin under 3.0 deg Spec v2.1!)
+        // Enforce deck-relative touchdown tilt cap STRICTLY LAST (never pull away from deck normal!)
         const Vec2 rel_d{vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]};
-        const double rc_base = std::max(1.10 + 0.72 * smoothstep((v_xy - 0.16) / 0.22), 1.02 + 1.10 * smoothstep((a_wnd_mag - 0.44) / 0.20));
-        const double rel_cap = deg2rad(rc_base + (4.60 - rc_base) * smoothstep((h - 2.0) / 1.6) +
-                                       5.0 * smoothstep((v_xy - 1.6) / 1.1) * smoothstep((h - 1.8) / 1.4));
+        const double rc_td = 1.48 + 0.42 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
+        const double rel_cap = deg2rad(rc_td + (4.50 - rc_td) * smoothstep((h - 1.35) / 1.85) +
+                                       1.20 * smoothstep((r_xy - 1.85) / 0.70) * h_tilt_gate +
+                                       4.80 * smoothstep((v_xy - 1.50) / 1.00) * smoothstep((h - 1.80) / 1.40));
         const double rn = std::hypot(rel_d[0], rel_d[1]);
         if (rn > rel_cap && rn > 1e-12) vb_dir_xy = {d_tilt_raw[0] + rel_d[0] * rel_cap / rn, d_tilt_raw[1] + rel_d[1] * rel_cap / rn};
+        const double abs_cap = deg2rad(4.60 + 4.50 * smoothstep((h - 2.0) / 2.0));
+        const double abn = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
+        if (abn > abs_cap && abn > 1e-12) vb_dir_xy = {vb_dir_xy[0] * abs_cap / abn, vb_dir_xy[1] * abs_cap / abn};
+    } else {
+        // RTLS strict final-meter upright tilt cap (<= 1.98 deg near h=0 -> RCS+TVC shear carries 15.4 m/s wind!)
+        const double vb_cap_deg =
+            (1.42 + 0.56 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
+            2.10 * smoothstep((h - 1.25) / 1.75) +
+            (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_tilt_gate +
+            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 1.75) / 1.50);
+        const double vbc_r = deg2rad(vb_cap_deg), vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
+        if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
     }
-    const double vb_cap_deg =
-        (st.asds_active ? (1.92 + 0.36 * smoothstep((a_wnd_mag - 0.44) / 0.20)) : (1.38 + 0.65 * smoothstep((a_wnd_mag - 0.45) / 0.30))) +
-        1.90 * smoothstep((h - 1.40) / 1.80) + 1.40 * smoothstep((v_xy - 0.25) / 0.25) +
-        1.60 * smoothstep((r_xy - 1.85) / 0.70) + 4.50 * smoothstep((v_xy - 1.40) / 0.90) * smoothstep((h - 1.80) / 1.50);
-    const double vbc_r = deg2rad(vb_cap_deg);
-    const double vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
-    if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
 
     // 5. Monotonic Zero-Hover Vertical Control + Gale Commit-to-Touchdown + Gentle vh Modulation
     const double h_fl = st.asds_active ? h : std::max(0.0, h - 0.34);
@@ -252,30 +258,31 @@ struct V12VbOut {
     if (vz_dn <= vz_floor) az_net = std::min(0.0, a_min_net);
     const double fz_req = std::max(in.t_min * 0.90, in.mass * (az_net + in.g_loc - in.a_dist_obs[2]));
 
-    // 6. Proportional RCS Lateral Shear (exact `f_center` + `df` within RCS budget)
+    // 6. Proportional RCS Lateral Shear (carries 15.4 m/s crosswind at <2 deg tilt + frees unwind if rel_tl > 2.25!)
     const double ax_rcs = 0.90 * ctx.vehicle.eff_rcs_xy_max() / std::max(lever * in.mass, 1.0);
-    const double v_gnd = 0.06 + 0.42 * ax_rcs * std::max(t_rem - 0.55, 0.0);
-    const double v_dk = 0.06 + 3.2 * smoothstep((h - 1.6) / 2.2);
-    double closing = std::min({0.70 * r_xy, std::sqrt(2.0 * 0.60 * ax_rcs * r_xy), v_gnd, v_dk});
-    if (r_xy > 1.35 && h > 0.12) {
-        const double v_ndg = std::min(0.75 * r_xy, 0.38 + 1.45 * smoothstep((h - 0.45) / 1.8) * smoothstep((r_xy - 1.55) / 1.35)) *
-                             smoothstep((r_xy - 1.35) / 0.40) * smoothstep((h - 0.12) / 0.28);
+    const double v_gnd = 0.06 + 0.45 * ax_rcs * std::max(t_rem - 0.50, 0.0);
+    const double v_dk = 0.06 + 3.4 * smoothstep((h - 1.5) / 2.2);
+    double closing = std::min({0.78 * r_xy, std::sqrt(2.0 * 0.64 * ax_rcs * r_xy), v_gnd, v_dk});
+    if (r_xy > 1.25 && h > 0.12) {
+        const double v_ndg = std::min(0.82 * r_xy, 0.40 + 1.55 * smoothstep((h - 0.40) / 1.8) * smoothstep((r_xy - 1.45) / 1.35)) *
+                             smoothstep((r_xy - 1.25) / 0.40) * smoothstep((h - 0.12) / 0.28);
         closing = std::max(closing, v_ndg);
     }
     Vec2 des_v = (r_xy > 1e-4) ? Vec2{-in.p_rel_xy[0] * (closing / r_xy), -in.p_rel_xy[1] * (closing / r_xy)} : Vec2{0.0, 0.0};
     des_v = {des_v[0] + v_foot_ff[0], des_v[1] + v_foot_ff[1]};
-    const double k_rcs = (st.asds_active ? 4.7 : 3.9) + 2.2 * smoothstep((v_xy - 0.18) / 0.20) * (1.0 - smoothstep((h - 3.2) / 1.5));
+    const double k_rcs = (st.asds_active ? 4.8 : 4.4) + 2.4 * smoothstep((v_xy - 0.16) / 0.20) * (1.0 - smoothstep((h - 3.4) / 1.5));
     Vec2 a_xy_rcs{k_rcs * (des_v[0] - v_xy_f[0]), k_rcs * (des_v[1] - v_xy_f[1])};
     const double arn = std::hypot(a_xy_rcs[0], a_xy_rcs[1]);
-    const double ar_cap = 3.5 + 1.5 * smoothstep((v_xy - 0.25) / 0.25);
+    const double ar_cap = 3.8 + 1.6 * smoothstep((v_xy - 0.25) / 0.25);
     if (arn > ar_cap && arn > 1e-6) a_xy_rcs = {a_xy_rcs[0] * ar_cap / arn, a_xy_rcs[1] * ar_cap / arn};
     const Vec2 f_xy_des{in.mass * (a_xy_rcs[0] - in.a_dist_obs[0]), in.mass * (a_xy_rcs[1] - in.a_dist_obs[1])};
 
     const double tl_err_deg = rad2deg(std::hypot(vb_dir_xy[0] - in.tilt_x, vb_dir_xy[1] - in.tilt_y));
-    const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.40);
-    const double w_v_need = std::max(smoothstep((v_xy - 0.16) / 0.16), smoothstep((r_xy - 1.40) / 0.40));
-    double lat_frac = 0.84 * (1.0 - smoothstep((rel_tl_deg - 3.5) / 1.5));
-    lat_frac *= 1.0 - 0.42 * (1.0 - 0.65 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);
+    const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.35);
+    const double w_v_need = std::max({smoothstep((v_xy - 0.14) / 0.16), smoothstep((r_xy - 1.30) / 0.40), smoothstep((a_wnd_mag - 0.45) / 0.25)});
+    const double w_tl_free = smoothstep((rel_tl_deg - 2.20) / 0.55) * (1.0 - smoothstep((h - 1.30) / 1.00)) * (1.0 - smoothstep((v_xy - 0.55) / 0.30));
+    double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free);
+    lat_frac *= 1.0 - 0.42 * (1.0 - 0.68 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);
     if (h < 1.5) {
         lat_frac *= 1.0 - 0.45 * smoothstep((om_err_deg - 0.24) / 0.16) * (1.0 - smoothstep((h - 0.55) / 0.95)) * (1.0 - w_v_need);
     }

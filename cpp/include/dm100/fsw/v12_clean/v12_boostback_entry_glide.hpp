@@ -175,8 +175,10 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
+    const double flip_roll_deg = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
     aopt.rate_limit_deg_s = 11.5; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 3.6; aopt.accel_guard_deg_s2 = 4.5; aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 66'000.0);
+    aopt.roll_accel_limit_deg_s2 = 3.6; aopt.accel_guard_deg_s2 = 4.5;
+    aopt.roll_rate_damp_only = (est.pos_enu_m[2] > 68'000.0 && flip_roll_deg < 1.5);
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
@@ -197,7 +199,8 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
     const double bb_el = std::max(0.0, est.time_s - st.bb_start_s);
     const double t_rem_bb = st.bb_end_s - est.time_s;
-    if ((!in_ullage) && ((t_rem_bb <= 1e-6) || est.main_propellant_kg <= (st.asds_active ? 5'800.0 : 2'450.0) || bb_el >= (st.asds_active ? 32.0 : 78.0))) {
+    const double bb_prop_fl = st.asds_active ? 5'800.0 : ((count_failed_engines(st.fdir) > 0) ? 3'250.0 : 2'650.0);
+    if ((!in_ullage) && ((t_rem_bb <= 1e-6) || est.main_propellant_kg <= bb_prop_fl || bb_el >= (st.asds_active ? 32.0 : 78.0))) {
         st.phase = abi::PhaseId::Coast;
         abi::ActuatorCommand3DCpp cmd{};
         cmd.phase = abi::PhaseId::Coast; cmd.mission_mode = st.fdir.mission_mode; cmd.fdir_state = current_fdir_state_id(st.fdir);
@@ -228,9 +231,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 6.5; aopt.roll_rate_limit_deg_s = 5.0; aopt.accel_limit_deg_s2 = 1.6;
-    aopt.roll_accel_limit_deg_s2 = 2.0; aopt.accel_guard_deg_s2 = 2.6; aopt.gimbal_soft_limit_rad = deg2rad(4.0);
-    aopt.roll_rate_damp_only = true;
+    aopt.rate_limit_deg_s = 6.5; aopt.roll_rate_limit_deg_s = 4.5; aopt.accel_limit_deg_s2 = 1.6;
+    aopt.roll_accel_limit_deg_s2 = 1.6; aopt.accel_guard_deg_s2 = 2.6; aopt.gimbal_soft_limit_rad = deg2rad(4.0);
+    aopt.roll_rate_damp_only = false;
     aopt.use_xy_torque_bias = (!in_ullage && (est.time_s - st.bb_ullage_end_s) > 1.2);
     aopt.has_engine_mask_7 = !in_ullage; aopt.engine_mask_7 = bb_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_bb, thr, aopt);
@@ -281,7 +284,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
     V12AttitudeOpts aopt{};
     const double q_coast = 0.5 * ctx.forecast_atmo->at(h)[2] * spd * spd;
-    const bool in_vac = (q_coast < 150.0) && (vz > -160.0);
+    const bool in_vac = (h > 58'000.0) && (q_coast < 100.0) && (vz > -120.0);
     aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 7.5;
     aopt.accel_limit_deg_s2 = (q_coast < 250.0) ? 1.50 : 2.60;
     aopt.roll_accel_limit_deg_s2 = (q_coast < 250.0) ? 1.40 : 3.20;
@@ -464,7 +467,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
 
         const double mach = spd / std::sqrt(1.4 * kRAir * std::max(atm[0], 150.0)), dm = (mach - 1.06) / 0.26;
         const double w_trans = std::exp(-(dm * dm)) * smoothstep((q - 6'000.0) / 3'000.0), w_sup = smoothstep((mach - 0.88) / 0.34);
-        const double r_abs = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+        const double r_abs = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
         const double om_xy_deg = rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
         const double r_stab = (1.0 - 0.45 * smoothstep((r_abs - 1.8) / 1.5)) * (1.0 - 0.45 * smoothstep((om_xy_deg - 2.0) / 1.5));
         const double hi_z_cap = 6.0 + ((any_fj ? 15.0 : 18.5) - 6.0) * (1.0 - smoothstep((h - 26'500.0) / 8'000.0));
@@ -514,7 +517,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
 
     V12AttitudeOpts aopt{};
     const double hi_q_gl = any_fj ? 0.0 : smoothstep((q - 6'000.0) / 7'000.0);
-    const double roll_err_gl = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+    const double roll_err_gl = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
     const double roll_rate_gl = std::abs(rad2deg(est.omega_body_rad_s[2]));
     const double om_xy_gl = rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
     double gl_acc_lim = 1.12 - (st.asds_active ? 0.42 : 0.34) * hi_q_gl;

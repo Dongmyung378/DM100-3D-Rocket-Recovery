@@ -44,6 +44,8 @@ struct V12InnerState {
     Vec2 l1_om_pred{0.0, 0.0}, l1_sigma_hat{0.0, 0.0}, l1_u_filt{0.0, 0.0};
     std::array<Vec2, 4> l1_act_fifo{};
     std::size_t l1_fifo_idx{0};
+    bool aero_roll_200hz_active{false}, aero_om_z_init{false};
+    double aero_fin_eff_z{0.0}, aero_om_z_filt{0.0}, aero_acc_z_filt{0.0}, aero_n22_z1{0.0}, aero_n22_z2{0.0}, aero_dt_gap_s{0.0};
 };
 
 struct V12FdirState {

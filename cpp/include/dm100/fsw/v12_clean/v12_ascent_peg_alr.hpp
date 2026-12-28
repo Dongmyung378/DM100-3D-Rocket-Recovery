@@ -18,9 +18,10 @@ struct V12MecoPred {
     double v_iner_m_s{1'800.0};
     double v_rel_m_s{1'500.0};
     double t_rem_s{0.0};
+    double bb_req_kg{4'500.0};
 };
 
-/// 4-step coupled gravity-turn MECO predictor (exact 7-engine or 6-engine Ascent-EO thrust).
+/// 4-step coupled gravity-turn MECO & finite-burn boostback energy predictor (7-eng or 6-eng EO).
 [[nodiscard]] inline V12MecoPred predict_ascent_meco_4step(
     const V12Context& ctx,
     const abi::EstimatedState3DCpp& est,
@@ -32,15 +33,23 @@ struct V12MecoPred {
     double h = std::max(0.0, est.pos_enu_m[2]);
     const double ux = std::sin(launch_az_rad);
     const double uy = std::cos(launch_az_rad);
+    double x_dr = est.pos_enu_m[0] * ux + est.pos_enu_m[1] * uy;
     double v_dr = est.vel_enu_m_s[0] * ux + est.vel_enu_m_s[1] * uy;
     double v_z = est.vel_enu_m_s[2];
     double m_prop = std::max(0.0, est.main_propellant_kg);
     const double m_burn_rem = std::max(0.0, m_prop - m_res_target_kg);
+    const double v_rot = 465.1 * std::cos(deg2rad(ctx.latitude_deg)) * std::sin(launch_az_rad);
+    auto calc_bb = [&](double hm, double xm, double vdm, double vzm) noexcept -> double {
+        const double t_bal = (std::max(vzm, 0.0) + std::sqrt(std::max(0.0, vzm * vzm + 2.0 * kG0 * std::max(hm, 1'000.0)))) / kG0;
+        const double v_ret = clamp_val(xm / std::max(t_bal - 22.0, 45.0), 0.0, 900.0);
+        const double dv_bb = std::max(0.0, vdm + v_ret);
+        const double m_b0 = ctx.vehicle.booster_dry_mass_kg() + std::max(est.rcs_propellant_kg, 0.0) + m_res_target_kg;
+        return m_b0 * (1.0 - std::exp(-dv_bb / (334.0 * kG0)));
+    };
     if (m_burn_rem <= 10.0 || n_healthy <= 0) {
-        const double v_rot = 465.1 * std::cos(deg2rad(ctx.latitude_deg)) * std::sin(launch_az_rad);
         const double v_rel = std::hypot(v_dr, v_z);
         const double v_iner = std::hypot(v_dr + v_rot, v_z);
-        return {h, v_iner, v_rel, 0.0};
+        return {h, v_iner, v_rel, 0.0, calc_bb(h, x_dr, v_dr, v_z)};
     }
 
     const double f_sl_tot = (static_cast<double>(n_healthy) / 7.0) * ctx.vehicle.sea_level_thrust_n;
@@ -55,36 +64,25 @@ struct V12MecoPred {
     for (int k = 0; k < kSteps; ++k) {
         if (m_prop <= m_res_target_kg + 1.0) break;
         const Vec3 atm = ctx.forecast_atmo->at(h);
-        const double p_pa = atm[1];
-        const double rho = atm[2];
-        const double m = m_dry_stack + m_prop;
+        const double p_pa = atm[1], rho = atm[2], m = m_dry_stack + m_prop;
         const double t_avail = static_cast<double>(n_healthy) * single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
         const double thr = clamp_val((4.42 * kG0 * m) / std::max(t_avail, 1.0), 0.36, 1.0);
-        const double thrust = t_avail * thr;
-        const double mdot = mdot_max * thr;
+        const double thrust = t_avail * thr, mdot = mdot_max * thr;
         const double step_dt = std::min(dt, (m_prop - m_res_target_kg) / std::max(mdot, 1.0));
-
         const double v_mag = std::hypot(v_dr, v_z);
-        double fpa = (v_mag > 40.0) ? std::atan2(v_z, std::max(v_dr, 1.0)) : (0.5 * kPi - deg2rad(8.0));
+        const double fpa = (v_mag > 40.0) ? std::atan2(v_z, std::max(v_dr, 1.0)) : (0.5 * kPi - deg2rad(8.0));
         const double pitch = clamp_val(fpa + pitch_bias_rad, deg2rad(8.0), deg2rad(88.0));
-        const double q = 0.5 * rho * v_mag * v_mag;
-        const double drag = q * kPi * ctx.vehicle.body_radius_m * ctx.vehicle.body_radius_m * 0.36;
-        const double g = local_gravity_m_s2(ctx, h);
-        const double a_cent = (v_dr * v_dr) / (kEarthRadiusM + h);
-
+        const double drag = 0.5 * rho * v_mag * v_mag * kPi * ctx.vehicle.body_radius_m * ctx.vehicle.body_radius_m * 0.36;
         const double a_dr = (thrust * std::cos(pitch) - drag * (v_dr / std::max(v_mag, 1.0))) / m;
-        const double a_z = (thrust * std::sin(pitch) - drag * (v_z / std::max(v_mag, 1.0))) / m - g + a_cent;
-
+        const double a_z = (thrust * std::sin(pitch) - drag * (v_z / std::max(v_mag, 1.0))) / m - local_gravity_m_s2(ctx, h) + (v_dr * v_dr) / (kEarthRadiusM + h);
+        x_dr += v_dr * step_dt + 0.5 * a_dr * step_dt * step_dt;
         h += v_z * step_dt + 0.5 * a_z * step_dt * step_dt;
         v_dr += a_dr * step_dt;
         v_z += a_z * step_dt;
         m_prop = std::max(m_res_target_kg, m_prop - mdot * step_dt);
         t_acc += step_dt;
     }
-    const double v_rot = 465.1 * std::cos(deg2rad(ctx.latitude_deg)) * std::sin(launch_az_rad);
-    const double v_rel = std::hypot(v_dr, v_z);
-    const double v_iner = std::hypot(v_dr + v_rot, v_z);
-    return {h, v_iner, v_rel, t_acc};
+    return {h, std::hypot(v_dr + v_rot, v_z), std::hypot(v_dr, v_z), t_acc, calc_bb(h, x_dr, v_dr, v_z)};
 }
 
 /// Phase 1: Hold-Down Check / Pad Abort, DOLILU, IMU-ALR, Dynamic FTS & Coupled PEG Ascent.
@@ -167,27 +165,26 @@ struct V12MecoPred {
                                 : ctx.vehicle.ascent_separation_min_main_propellant_kg);
     double base_res = abort_mode ? 4'200.0
                                  : (eo_active ? std::min(ctx.vehicle.ascent_separation_min_main_propellant_kg,
-                                                         ctx.st.asds_active ? 8'500.0 : 9'950.0)
+                                                         ctx.st.asds_active ? 8'500.0 : 10'350.0)
                                               : ctx.vehicle.ascent_separation_min_main_propellant_kg);
     const V12MecoPred pred_nom = predict_ascent_meco_4step(
         ctx, est, n_healthy, base_res, launch_az_rad, deg2rad(-st.asc_pitch_trim_deg)
     );
-    // S1/S2 Energy Handoff on EO: keep >= 185 kg above separation gate (covers spool tail-off & gauge noise!)
-    const double v_iner_floor = ctx.st.asds_active ? 1'950.0 : (is_polar ? 1'560.0 : 1'790.0);
+    const double v_iner_floor = ctx.st.asds_active ? 1'950.0 : (is_polar ? 1'510.0 : 1'760.0);
     double m_res_cmd = std::max(base_res, sep_min_gate) + 185.0;
     if ((!abort_mode) && eo_active && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
         const double dv_short = v_iner_floor - pred_nom.v_iner_m_s;
-        const double extra_burn = clamp_val(dv_short * 9.5, 0.0, 950.0);
-        m_res_cmd = std::max(sep_min_gate + 195.0, m_res_cmd - extra_burn);
+        const double extra_burn = clamp_val(dv_short * 8.5, 0.0, ctx.st.asds_active ? 950.0 : 650.0);
+        m_res_cmd = std::max(sep_min_gate + (ctx.st.asds_active ? 195.0 : 450.0), m_res_cmd - extra_burn);
     }
     st.asc_meco_reserve_kg = m_res_cmd;
 
-    // --- 5. MECO Cutoff & Quiet Separation Alignment ---
-    const double h = est.pos_enu_m[2];
-    const double v_mag = norm3(est.vel_enu_m_s);
-    const double h_hi_cut = 75'000.0;
+    // --- 5. MECO Cutoff & Quiet Separation Alignment (guards separation q & altitude ceiling!) ---
+    const double h = est.pos_enu_m[2], v_mag = norm3(est.vel_enu_m_s);
+    const double h_hi_cut = eo_active ? 73'500.0 : 72'500.0;
+    const bool q_sep_ok = (q_pa <= 420.0) || (h >= 71'000.0) || (est.main_propellant_kg <= sep_min_gate + 65.0);
     const bool ready_meco =
-        st.asc_past_max_q && (h >= 46'000.0) && (v_mag >= 1'320.0) &&
+        st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) && q_sep_ok &&
         ((est.main_propellant_kg <= st.asc_meco_reserve_kg) || (h >= h_hi_cut));
     if (ready_meco && (!st.asc_cutoff_latched)) {
         st.asc_cutoff_latched = true;
@@ -243,134 +240,154 @@ struct V12MecoPred {
     } else {
         // Inertial gravity-turn angles from vertical in (u_dr, u_cr) frame
         const double vz_pos = std::max(vz, 5.0);
-        const double flow_x = std::atan2(v_dr, vz_pos);
-        const double flow_y = std::atan2(v_cr, vz_pos);
+        const double flow_x = std::atan2(v_dr, vz_pos), flow_y = std::atan2(v_cr, vz_pos);
         const double gt_blend = smoothstep((t_fly - 16.5) / 4.0);
         double pitch_x = (1.0 - gt_blend) * deg2rad(st.asc_kick_deg) + gt_blend * flow_x;
         double pitch_y = (1.0 - gt_blend) * st.dolilu_yaw_bias_rad + gt_blend * flow_y;
 
-        // 6a. Smooth propellant-fraction pitchover + Closed-Loop 4-step PEG MECO Altitude/Energy Regulator
+        // Exact Ballistic IIP Cross-Track Error (matches v32::compute_ascent_iip_cross_track_m)
+        const double disc_iip = std::max(0.0, vz * vz + 2.0 * kG0 * std::max(0.0, h));
+        const double t_iip = (vz + std::sqrt(disc_iip)) / kG0;
+        const double iip_cr_m = (est.pos_enu_m[0] + est.vel_enu_m_s[0] * t_iip) * u_cr[0] +
+                                (est.pos_enu_m[1] + est.vel_enu_m_s[1] * t_iip) * u_cr[1];
+        const double abs_iip_cr = std::abs(iip_cr_m);
+        const double q_hqa_min = ctx.vehicle.safety_high_q_alpha_min_q_pa;
+        const double q_fts_unlock = q_hqa_min - 800.0;
+
+        // 6a. Propellant-Fraction Gravity Turn + Closed-Loop 4-Step PEG + Over-Flat & Boostback-Energy Guard
         const double rem_prop = std::max(0.0, est.main_propellant_kg - sep_min_gate);
         const double tot_burn = std::max(ctx.vehicle.main_propellant_kg - sep_min_gate, 1.0);
         const double frac = clamp_val(1.0 - rem_prop / tot_burn, 0.0, 1.0);
-        const double h_tgt = ctx.st.asds_active ? 68'500.0 : (is_polar ? 60'500.0 : 60'500.0);
-        const double target_gt_deg =
-            ctx.st.asds_active ? 36.2 : (is_polar ? (42.0 + 6.0 * retro_frac) : 36.8);
+        const double h_tgt = ctx.st.asds_active ? 66'500.0 : (eo_active ? 62'500.0 : 60'500.0);
+        double target_gt_deg = ctx.st.asds_active ? 36.2 : (is_polar ? (40.5 + 5.5 * retro_frac) : 36.8);
+        if (eo_active && (!ctx.st.asds_active)) target_gt_deg -= (is_polar ? 9.5 : 5.5);
+        const double bb_cap_kg = eo_active ? 5'800.0 : 6'700.0;
+        const double bb_loft = (!ctx.st.asds_active) ? std::min(22.0, std::max(0.0, pred_nom.bb_req_kg - bb_cap_kg) / 55.0) : 0.0;
         const double h_err_km = (pred_nom.h_meco_m - h_tgt) / 1'000.0;
-        const double hi_z_push = (ctx.st.asds_active ? 8.5 : 22.0) * smoothstep((h - 36'000.0) / 10'000.0) * smoothstep((vz - (ctx.st.asds_active ? 760.0 : 480.0)) / 220.0);
-        const double trim_raw_deg = clamp_val(0.95 * h_err_km + hi_z_push, -14.0, 20.0);
+        const double hi_z_push = (ctx.st.asds_active ? 9.5 : 22.0) * smoothstep((h - 36'000.0) / 10'000.0) *
+                                 smoothstep((vz - (ctx.st.asds_active ? 760.0 : 480.0)) / 220.0);
+        const double trim_raw_deg = clamp_val(0.95 * h_err_km + hi_z_push - bb_loft, -20.0, 20.0);
         st.asc_pitch_trim_deg += 0.14 * (trim_raw_deg - st.asc_pitch_trim_deg);
-        if (h > 4'500.0) {
-            const double w_gt = smoothstep((h - 4'500.0) / 5'500.0);
-            const double px_prog = deg2rad(clamp_val(target_gt_deg * frac + st.asc_pitch_trim_deg * smoothstep((frac - 0.25) / 0.20), 4.0, 62.0));
-            // Smoothly steer downrange pitch toward target gravity-turn + PEG program
+        if (h > 4'200.0) {
+            const double w_gt = smoothstep((h - 4'200.0) / 5'000.0);
+            double px_prog = deg2rad(clamp_val(target_gt_deg * frac + st.asc_pitch_trim_deg * smoothstep((frac - 0.22) / 0.18), 4.0, 62.0));
+            // Closed-loop over-flat climb-angle guard (prevents low-TWR/high-drag separation_gate_missed!)
+            const double px_ceil = ctx.st.asds_active
+                                       ? deg2rad(20.0 + 42.0 * smoothstep((h - 4'000.0) / 30'000.0))
+                                       : deg2rad((is_polar ? 24.0 : 19.0) + (is_polar ? 32.0 : 21.0) * smoothstep((h - 6'000.0) / 34'000.0));
+            if (flow_x > px_ceil) px_prog = std::min(px_prog, px_ceil - 0.65 * (flow_x - px_ceil));
             pitch_x = (1.0 - w_gt) * pitch_x + w_gt * px_prog;
         }
 
-        // 6b. Exact Ballistic IIP Cross-Track FTS Corridor Nulling (FTS <= 25 km; matches v32::compute_ascent_iip_cross_track_m!)
-        const double disc_iip = std::max(0.0, vz * vz + 2.0 * kG0 * std::max(0.0, h));
-        const double t_iip = (vz + std::sqrt(disc_iip)) / kG0;
-        const Vec2 iip_xy{est.pos_enu_m[0] + est.vel_enu_m_s[0] * t_iip, est.pos_enu_m[1] + est.vel_enu_m_s[1] * t_iip};
-        const double iip_cr_m = iip_xy[0] * u_cr[0] + iip_xy[1] * u_cr[1];
-        const double abs_iip_cr = std::abs(iip_cr_m);
+        // 6b. Active Cross-Track IIP-Nulling FTS Controller (actively arrests flow_y + v_cr + iip_cr!)
         if (h > 3'500.0) {
-            const double w_fts_h = smoothstep((h - 3'500.0) / 2'800.0);
-            const double py_corr_deg = clamp_val(-2.40 * (iip_cr_m / 1'000.0) - 0.32 * v_cr, -38.0, 38.0);
-            pitch_y = flow_y + w_fts_h * deg2rad(py_corr_deg);
+            const double w_fts_h = smoothstep((h - 3'500.0) / 2'500.0);
+            const double y_lim = ctx.st.asds_active ? 24.0 : 38.0;
+            const double py_rel = clamp_val(-2.40 * flow_y - deg2rad(iip_cr_m / 420.0 + v_cr / 3.2), -deg2rad(y_lim), deg2rad(y_lim));
+            pitch_y = flow_y + w_fts_h * py_rel;
         }
 
-        // Assemble desired inertial thrust unit vector from (pitch_x, pitch_y)
-        const double th_raw = std::min(std::hypot(pitch_x, pitch_y), deg2rad(74.0));
+        // 6c. Exact Quadratic Slender-Body + Crossflow Zero-Lag IMU-ALR (matches forces_3d.hpp!)
+        const Vec3 v_air_hat_alr = v_air_hat;
         Vec3 dir_raw{0.0, 0.0, 1.0};
-        if (th_raw > 1e-6) {
-            const double st_r = std::sin(th_raw) / std::hypot(pitch_x, pitch_y);
-            dir_raw = {
-                st_r * (pitch_x * u_dr[0] + pitch_y * u_cr[0]),
-                st_r * (pitch_x * u_dr[1] + pitch_y * u_cr[1]),
-                std::cos(th_raw),
-            };
-        }
-
-        // 6c. Zero-Lag IMU Aerodynamic Load Relief (ALR) for q >= 12 kPa (with FTS anti-aggravation)
-        if (est.has_v110_asc_a_perp && q_pa >= 12'000.0) {
-            const double w_alr = smoothstep((q_pa - 12'000.0) / 5'500.0);
-            Vec3 a_perp = est.v110_asc_a_perp_enu_m_s2;
-            const double ap_cr = a_perp[0] * u_cr[0] + a_perp[1] * u_cr[1];
-            if ((-ap_cr) * iip_cr_m > 0.0 && abs_iip_cr > 5'000.0) {
-                const double att = 0.65 * smoothstep((abs_iip_cr - 5'000.0) / 4'000.0);
-                a_perp[0] -= att * ap_cr * u_cr[0];
-                a_perp[1] -= att * ap_cr * u_cr[1];
-            }
-            const double ap_n = norm3(a_perp);
-            if (ap_n > 0.15) {
-                const double k_alr = clamp_val(0.016 * w_alr * ap_n, 0.0, deg2rad(3.0)) / ap_n;
-                dir_raw = dir_raw - a_perp * k_alr;
-                const double dn_a = norm3(dir_raw);
-                if (dn_a > 1e-9) dir_raw = dir_raw * (1.0 / dn_a);
+        {
+            const double th_raw = std::min(std::hypot(pitch_x, pitch_y), deg2rad(74.0));
+            if (th_raw > 1e-6) {
+                const double st_r = std::sin(th_raw) / std::hypot(pitch_x, pitch_y);
+                dir_raw = {st_r * (pitch_x * u_dr[0] + pitch_y * u_cr[0]), st_r * (pitch_x * u_dr[1] + pitch_y * u_cr[1]), std::cos(th_raw)};
             }
         }
+        Vec3 v_flow_eff = v_air_hat_alr;
+        if (est.has_v110_asc_a_perp && q_pa > 3'500.0 && h >= 500.0 && h <= 22'500.0 && ctx.vehicle.ascent_slender_lift_slope > 0.1) {
+            const double w_alr = smoothstep((q_pa - 3'500.0) / 2'500.0) * smoothstep((h - 500.0) / 500.0) *
+                                 (1.0 - smoothstep((h - 19'500.0) / 3'000.0));
+            if (w_alr > 1e-6) {
+                const Mat3 r_wb_a = coords::quat_to_rotmat(est.quat_wxyz);
+                const Vec3 bz_a{r_wb_a[2], r_wb_a[5], r_wb_a[8]}, &ap = est.v110_asc_a_perp_enu_m_s2;
+                const double ap_dr = ap[0] * u_dr[0] + ap[1] * u_dr[1], ap_cr = ap[0] * u_cr[0] + ap[1] * u_cr[1];
+                const double bz_dr = bz_a[0] * u_dr[0] + bz_a[1] * u_dr[1], bz_n = std::max(1e-6, std::hypot(bz_dr, bz_a[2]));
+                const double ap_p = (ap_dr * bz_a[2] - ap[2] * bz_dr) / bz_n, a_mag = std::hypot(ap_p, ap_cr);
+                const double m_alr = (v_air_mag > 1.0) ? (v_air_mag / std::sqrt(1.4 * kRAir * std::max(atm[0], 150.0))) : 0.0;
+                const double dm1 = (m_alr - 1.05) / 0.22, dms = std::max(0.0, m_alr - 1.15);
+                const double corr = 1.0 + 0.35 * std::exp(-(dm1 * dm1)) + (0.12 + 0.14 / std::sqrt(1.0 + dms * dms)) * smoothstep((m_alr - 0.95) / 0.45);
+                const double m_a = std::max(nominal_mass_kg(ctx, est), 10'000.0), r_a = ctx.vehicle.body_radius_m;
+                const double b_lin = std::max(1.5, q_pa * corr * ctx.vehicle.ascent_slender_lift_slope * kPi * r_a * r_a / m_a);
+                const double a_quad = std::max(0.0, q_pa * corr * ctx.vehicle.normal_cd * (2.0 * r_a * ctx.vehicle.body_length_m) / m_a);
+                const double a_eff = std::max(0.0, a_mag - 0.04);
+                const double da_tot = (a_eff > 1e-9) ? ((2.0 * a_eff) / (b_lin + std::sqrt(b_lin * b_lin + 4.0 * a_quad * a_eff))) : 0.0;
+                if (a_mag > 1e-9 && da_tot > 0.0) {
+                    const double da_cl = std::min(deg2rad(5.2), 0.94 * da_tot) * w_alr;
+                    const double dx_alr = -(ap_p / a_mag) * da_cl;
+                    double dy_alr = -(ap_cr / a_mag) * da_cl;
+                    if ((!ctx.st.asds_active) && dy_alr * iip_cr_m > 0.0 && abs_iip_cr > 3'500.0) {
+                        dy_alr *= 1.0 - 0.74 * smoothstep((abs_iip_cr - 3'500.0) / 3'500.0);
+                    }
+                    // Shift effective zero-AoA wind axis by measured aerodynamic incidence
+                    const Vec3 t_p{bz_a[2] * u_dr[0] / bz_n, bz_a[2] * u_dr[1] / bz_n, -bz_dr / bz_n};
+                    const Vec3 t_c{u_cr[0], u_cr[1], 0.0};
+                    v_flow_eff = v_flow_eff + t_p * dx_alr + t_c * dy_alr;
+                    v_flow_eff = v_flow_eff * (1.0 / std::max(norm3(v_flow_eff), 1e-9));
+                }
+            }
+        }
 
-        // 6d. Strict Dynamic q*alpha Structural Envelope Clamp + Low-q FTS Unlock
+        // 6d. Exact Max-Q HQA CBF (q >= 20 kPa) + Immediate Post-Max-Q FTS Unlock (q < 19.2 kPa!)
         const double q_kpa = std::max(q_pa * 1e-3, 0.1);
         double alpha_budget_deg = 36.0;
-        if (q_pa >= 16'000.0) {
-            alpha_budget_deg = std::min(1.65, 52.0 / q_kpa);
-        } else if (q_pa >= 8'500.0) {
-            const double u_mq = smoothstep((q_pa - 8'500.0) / 7'500.0);
-            alpha_budget_deg = std::min((1.0 - u_mq) * 7.8 + u_mq * 1.65, 76.0 / q_kpa);
+        if (q_pa >= q_hqa_min) {
+            const double w_div_cr = ((!ctx.st.asds_active) && (iip_cr_m * v_cr > 0.0))
+                                        ? (smoothstep((h - 6'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 4'500.0) / 3'000.0))
+                                        : 0.0;
+            const double fts_hqa_open = (!ctx.st.asds_active)
+                                            ? (0.95 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 8'500.0) / 3'500.0)))
+                                            : 0.0;
+            alpha_budget_deg = std::min(2.45 + fts_hqa_open, 95.0 / q_kpa);
+        } else if (q_pa > 15'500.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
+            alpha_budget_deg = std::min(4.50 - 2.05 * smoothstep((q_pa - 15'500.0) / 4'500.0), 105.0 / q_kpa);
         } else {
-            const double u_lq = smoothstep((q_pa - 1'500.0) / 7'000.0);
-            alpha_budget_deg = (1.0 - u_lq) * 36.0 + u_lq * 7.8;
+            const double u_q = smoothstep((q_pa - 2'500.0) / 13'000.0);
+            alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 4.5, 118.0 / q_kpa);
         }
-        if (q_pa < 13'000.0 && abs_iip_cr > 6'500.0) {
-            const double fts_open = std::min(22.0, 118.0 / q_kpa) * smoothstep((abs_iip_cr - 6'500.0) / 4'500.0);
+        if (q_pa < q_fts_unlock && h > 8'000.0 && abs_iip_cr > 4'000.0) {
+            const double w_ul = smoothstep((q_fts_unlock - q_pa) / 1'800.0) * smoothstep((abs_iip_cr - 4'000.0) / 3'000.0);
+            const double fts_open = std::min(34.0, 128.0 / q_kpa) * w_ul;
             alpha_budget_deg = std::max(alpha_budget_deg, fts_open);
         }
-        // Lexicographic FTS priority: when |iip_cr| > 15 km at low/mid q, prioritize cross-track restoration!
-        const double cos_a = clamp_val(v3_dot(dir_raw, v_air_hat), -1.0, 1.0);
-        const double ang_a = std::acos(cos_a);
-        const double max_a_rad = deg2rad(alpha_budget_deg);
+        const double cos_a = clamp_val(v3_dot(dir_raw, v_flow_eff), -1.0, 1.0);
+        const double ang_a = std::acos(cos_a), max_a_rad = deg2rad(alpha_budget_deg);
         if (ang_a > max_a_rad && ang_a > 1e-6) {
-            Vec3 perp = dir_raw - v_air_hat * cos_a;
-            if (abs_iip_cr > 15'000.0 && q_pa < 18'000.0) {
+            Vec3 perp = dir_raw - v_flow_eff * cos_a;
+            if ((!ctx.st.asds_active) && abs_iip_cr > 8'000.0 && q_pa < q_hqa_min) {
                 const double p_cr = perp[0] * u_cr[0] + perp[1] * u_cr[1];
                 const Vec3 perp_cr{p_cr * u_cr[0], p_cr * u_cr[1], 0.0};
-                const Vec3 perp_rem = perp - perp_cr;
-                const double w_pri = smoothstep((abs_iip_cr - 15'000.0) / 4'500.0);
-                perp = perp_cr + perp_rem * (1.0 - 0.72 * w_pri);
+                const double w_pri = smoothstep((abs_iip_cr - 8'000.0) / 4'500.0);
+                perp = perp_cr + (perp - perp_cr) * (1.0 - 0.78 * w_pri);
             }
             const double pn = norm3(perp);
-            if (pn > 1e-9) {
-                dir_des = v_air_hat * std::cos(max_a_rad) + perp * (std::sin(max_a_rad) / pn);
-            } else {
-                dir_des = v_air_hat;
-            }
+            dir_des = (pn > 1e-9) ? (v_flow_eff * std::cos(max_a_rad) + perp * (std::sin(max_a_rad) / pn)) : v_flow_eff;
         } else {
             dir_des = dir_raw;
         }
     }
 
-    // --- 7. Throttle Schedule (Max-Q bucket + 4.40 g axial cap + 6-engine full throttle) ---
+    // --- 7. Throttle Schedule (Max-Q bucket + 4.35 g axial cap + 6-engine full throttle) ---
     const double mass = nominal_mass_kg(ctx, est);
     const double f_avail = static_cast<double>(n_healthy) * single_engine_thrust_n(ctx.vehicle, p_pa, 1.0);
     const double max_thr_frac = static_cast<double>(n_healthy) / 7.0;
     const double min_thr_frac = ctx.vehicle.single_engine_min_throttle * max_thr_frac;
     double thr_req = max_thr_frac;
-    // Max-Q structural bucket (keep peak q <= 29 kPa -> generous jetstream q*alpha headroom!)
-    if (q_pa > 21'000.0 && (!eo_active)) {
-        const double q_red = 0.30 * smoothstep((q_pa - 21'000.0) / 8'500.0);
-        thr_req = std::min(thr_req, max_thr_frac * (1.0 - q_red));
+    if (q_pa > 20'500.0 && (!eo_active)) {
+        thr_req = std::min(thr_req, max_thr_frac * (1.0 - 0.30 * smoothstep((q_pa - 20'500.0) / 8'500.0)));
     }
-    // Axial g-load cap (< 4.35 g << 4.50 g limit)
     const double thr_g_cap = (4.35 * kG0 * mass / std::max(f_avail, 1.0)) * max_thr_frac;
     thr_req = clamp_val(std::min(thr_req, thr_g_cap), min_thr_frac, max_thr_frac);
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 6.0;
-    aopt.roll_rate_limit_deg_s = 4.5;
-    aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 2.8;
-    aopt.accel_guard_deg_s2 = 3.5;
+    aopt.rate_limit_deg_s = 7.0;
+    aopt.roll_rate_limit_deg_s = 7.0;
+    aopt.accel_limit_deg_s2 = 2.8;
+    aopt.roll_accel_limit_deg_s2 = 4.2;
+    aopt.accel_guard_deg_s2 = 3.8;
     aopt.use_xy_torque_bias = (t_fly > 2.0);
     aopt.has_engine_mask_7 = true;
     aopt.engine_mask_7 = eng_mask;

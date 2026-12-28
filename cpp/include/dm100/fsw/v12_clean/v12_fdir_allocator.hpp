@@ -43,6 +43,11 @@ inline void fdir_record_command(V12FdirState& fd, const abi::ActuatorCommand3DCp
     }
 }
 
+inline void fdir_update_latest_fin_cmd(V12FdirState& fd, const Vec4& fin_rad) noexcept {
+    if (fd.fifo_count == 0) return;
+    fd.cmd_fifo[(fd.fifo_head + fd.fifo_count - 1) % V12FdirState::kFifoCap].fin_deflection_rad = fin_rad;
+}
+
 [[nodiscard]] inline const abi::ActuatorCommand3DCpp* fdir_delayed_cmd(const V12FdirState& fd) noexcept {
     const int idx = static_cast<int>(fd.fifo_count) - 1 - fd.delay_steps;
     return (fd.fifo_count == 0 || idx < 0) ? nullptr
@@ -503,18 +508,28 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     in.i_diag = I_low; in.kd_vec = kd_vec; in.a_lims = a_lims; in.base_alpha_des_xy = {alpha_des[0], alpha_des[1]};
     in.base_gimbal_rad = aout.gimbal_rad; in.base_rcs_nm = aout.rcs_torque_body_nm; in.base_fin_rad = aout.fin_deflection_rad;
     in.fin_jammed = ctx.st.fdir.fin_jammed; in.fin_jam_angles_rad = ctx.st.fdir.fin_jam_angles_rad; in.fin_roll_jac_nm_per_rad = roll_jac_4;
+    const double eff_z_200 = inp.has_fin_jacobian_3x4 ? (inp.fin_jacobian_3x4[8] - inp.fin_jacobian_3x4[9] - inp.fin_jacobian_3x4[10] + inp.fin_jacobian_3x4[11]) : 0.0;
+    if (opts.allow_fins && (!any_fj) && (!est.upper_attached) && (t_sizing <= 1.0) && (ba.q_pa > 4'000.0) && (est.fin_extension > 0.5) && std::abs(eff_z_200) > 1'000.0) {
+        in.aero_roll_200hz_active = true; in.aero_fin_eff_z = eff_z_200; in.aero_dt_gap_s += 0.005;
+    } else {
+        in.aero_roll_200hz_active = in.aero_om_z_init = false; in.aero_acc_z_filt = in.aero_dt_gap_s = 0.0;
+    }
 
     return {aout.gimbal_rad, aout.rcs_torque_body_nm, aout.fin_deflection_rad, aout.has_engine_throttles_7, aout.engine_throttles_7};
 }
 
-/// Clean 200 Hz inner attitude rate-damping & signed Moore-Penrose fin-jam roll suppression loop.
-inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& omega_imu_raw_rad_s, double dt_inner_s, abi::ActuatorCommand3DCpp& cmd_io) noexcept {
+/// Clean 200 Hz inner attitude rate-damping, runaway-fin exclusion (5 ms reaction) & roll suppression loop.
+inline void step_inner_attitude_v12_200hz(
+    const V12Context& ctx, const Vec3& omega_imu_raw_rad_s, double dt_inner_s,
+    abi::ActuatorCommand3DCpp& cmd_io, const Vec4* fin_resolver_200hz = nullptr
+) noexcept {
     auto& in = ctx.st.inner;
     if (!in.valid || in.on_pad || in.touchdown_detected || dt_inner_s <= 0.0) return;
     ctx.last_diag.inner_loop_ticks = ++ctx.st.inner_ticks;
 
     Vec3 om{omega_imu_raw_rad_s[0] - in.gyro_bias_body_rad_s[0], omega_imu_raw_rad_s[1] - in.gyro_bias_body_rad_s[1], omega_imu_raw_rad_s[2] - in.gyro_bias_body_rad_s[2]};
     if (ctx.inner_csi_ready) om = ctx.inner_csi_200hz.filter_sample_scheduled(om, in.upper_attached ? 1 : 0, in.main_prop_kg);
+    const double om_z_raw = om[2];
 
     const double dom_cap = deg2rad(3.0);
     Vec3 d_tau{0.0, 0.0, 0.0};
@@ -585,6 +600,50 @@ inline void step_inner_attitude_v12_200hz(const V12Context& ctx, const Vec3& ome
         cmd_io.rcs_torque_nm[2] = (std::abs(in.base_rcs_nm[2]) > 1.0 || std::abs(rem_roll) > 250.0)
                                       ? clamp_val(in.base_rcs_nm[2] + rem_roll, -r_z, r_z)
                                       : clamp_val(in.base_rcs_nm[2], -r_z, r_z);
+        // 200 Hz High-Q AeroGlide Roll-Accel Damper + Isolated Runaway-Fin 5 ms Exclusion + FDIR Sync
+        if (in.aero_roll_200hz_active && std::abs(in.aero_fin_eff_z) > 1'000.0) {
+            constexpr double b0 = 0.7914079055, b1 = -1.2258956893, a2 = 0.5828158109;
+            if (!in.aero_om_z_init) {
+                in.aero_n22_z2 = (b0 - a2) * om_z_raw; in.aero_n22_z1 = in.aero_n22_z2;
+                in.aero_om_z_filt = om_z_raw; in.aero_acc_z_filt = in.aero_dt_gap_s = 0.0; in.aero_om_z_init = true;
+            } else {
+                const double dt_az = dt_inner_s + in.aero_dt_gap_s; in.aero_dt_gap_s = 0.0;
+                const double prev_o = in.aero_om_z_filt, om_n22 = b0 * om_z_raw + in.aero_n22_z1;
+                in.aero_n22_z1 = b1 * om_z_raw - b1 * om_n22 + in.aero_n22_z2;
+                in.aero_n22_z2 = b0 * om_z_raw - a2 * om_n22;
+                in.aero_om_z_filt += 0.55 * (om_n22 - in.aero_om_z_filt);
+                in.aero_acc_z_filt += 0.42 * (clamp_val((in.aero_om_z_filt - prev_o) / std::max(dt_az, 1e-4), -deg2rad(16.0), deg2rad(16.0)) - in.aero_acc_z_filt);
+                const double az_f = in.aero_acc_z_filt;
+                constexpr double kSgnR[4] = {1.0, -1.0, -1.0, 1.0};
+                int run_idx = -1;
+                if (fin_resolver_200hz != nullptr) {
+                    double abs_e[4]{};
+                    for (int j = 0; j < 4; ++j) abs_e[j] = std::abs((*fin_resolver_200hz)[j] - in.base_fin_rad[j]);
+                    double worst_r = deg2rad(1.2);
+                    for (int j = 0; j < 4; ++j) {
+                        double max_o = 0.0;
+                        for (int k = 0; k < 4; ++k) { if (k != j) max_o = std::max(max_o, abs_e[k]); }
+                        if (kSgnR[j] * ((*fin_resolver_200hz)[j] - in.base_fin_rad[j]) * az_f > 0.0 && abs_e[j] > worst_r && abs_e[j] > 2.2 * max_o + deg2rad(0.45)) {
+                            worst_r = abs_e[j]; run_idx = j;
+                        }
+                    }
+                }
+                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0);
+                if (std::abs(az_f) > db_az) {
+                    const double exc = (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
+                    const double ac = (run_idx >= 0) ? clamp_val(-1.10 * exc, -deg2rad(11.0), deg2rad(11.0)) : clamp_val(-0.75 * exc, -deg2rad(6.0), deg2rad(6.0));
+                    const double d_cmd = clamp_val(in.i_diag[2] * ac / in.aero_fin_eff_z, -deg2rad(run_idx >= 0 ? 7.5 : 4.5), deg2rad(run_idx >= 0 ? 7.5 : 4.5));
+                    const double d_eff = clamp_val(d_cmd * (run_idx >= 0 ? (4.0 / 3.0) : 1.0), -deg2rad(run_idx >= 0 ? 9.0 : 5.5), deg2rad(run_idx >= 0 ? 9.0 : 5.5));
+                    const double fl = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
+                    Vec4 sync_f{};
+                    for (int j = 0; j < 4; ++j) {
+                        cmd_io.fin_deflection_rad[j] = clamp_val((j == run_idx) ? (*fin_resolver_200hz)[j] : (in.base_fin_rad[j] + kSgnR[j] * d_eff), -fl, fl);
+                        sync_f[j] = (j == run_idx) ? in.base_fin_rad[j] : cmd_io.fin_deflection_rad[j];
+                    }
+                    fdir_update_latest_fin_cmd(ctx.st.fdir, sync_f);
+                }
+            }
+        }
     }
 }
 

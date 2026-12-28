@@ -192,7 +192,13 @@ struct V12MpcRef {
         if (gear_stuck || deck_unsafe) {
             st.wave_off_divert = st.has_wave_off_time = true; st.wave_off_time_s = est.time_s;
             st.lb_in_vertical_body = st.vb_td_committed = false; st.mpc_terminal_latched = true;
-            st.wave_off_target_xy = st.asds_active ? Vec2{p_tgt[0] + 75.0, p_tgt[1] + 45.0} : Vec2{70.0, 0.0};
+            // Aim wave-off DOWNWIND so rocket never fights headwind into fuel depletion!
+            const Vec3 w_wo = forecast_wind_at(ctx, 15.0, est.time_s);
+            const double w_wo_n = std::hypot(w_wo[0], w_wo[1]);
+            const Vec2 dir_wo = (w_wo_n > 1.5) ? Vec2{w_wo[0] / w_wo_n, w_wo[1] / w_wo_n}
+                                               : ((v_xy_now > 1.5) ? Vec2{v_rel_xy[0] / v_xy_now, v_rel_xy[1] / v_xy_now} : Vec2{1.0, 0.0});
+            const double dist_wo = st.asds_active ? 95.0 : 85.0;
+            st.wave_off_target_xy = {p_tgt[0] + dist_wo * dir_wo[0], p_tgt[1] + dist_wo * dir_wo[1]};
             st.fdir.mission_mode = abi::MissionModeId::DownrangeSplashdownAbort;
             if (!st.fdir.has_abort_time) { st.fdir.has_abort_time = true; st.fdir.abort_triggered_time_s = est.time_s; }
         }
@@ -256,7 +262,7 @@ struct V12MpcRef {
     const Vec2 v_lead_mpc{est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead, est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead};
 
     // 5. VerticalBrake gate + 5 Hz Native C++20 ADMM MPC Solve
-    const double h_vb_lim = 14.0 - 5.0 * std::max(smoothstep((r_xy_now - (st.asds_active ? 3.6 : 3.2)) / 2.2), smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)) -
+    const double h_vb_lim = 15.5 - 5.5 * std::max(smoothstep((r_xy_now - (st.asds_active ? 3.8 : 3.2)) / 2.2), smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)) -
                             (st.asds_active ? (2.0 * smoothstep((v_xy_now - 4.0) / 1.5)) : 0.0);
     if (st.lb_single_engine && h_vref <= h_vb_lim) st.mpc_terminal_latched = true;
 
@@ -339,7 +345,7 @@ struct V12MpcRef {
     } else {
         Vec3 u_nom{0.0, 0.0, g_loc};
         const double max_tilt_rad = [&]() noexcept {
-            if (st.wave_off_divert) return deg2rad(18.0);
+            if (st.wave_off_divert) return deg2rad(22.0);
             if (!st.lb_single_engine) return deg2rad(lb_eng == 2 ? 6.0 : 16.0);
             const double r_err = std::max({r_xy_now, std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]), 2.2 * v_xy_now});
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
@@ -350,16 +356,16 @@ struct V12MpcRef {
 
         if (st.wave_off_divert) {
             const Vec2 dp_wo{st.wave_off_target_xy[0] - est.pos_enu_m[0], st.wave_off_target_xy[1] - est.pos_enu_m[1]};
-            const double d_wo = std::hypot(dp_wo[0], dp_wo[1]), v_wo_m = std::min(17.0, 0.55 * d_wo);
+            const double d_wo = std::hypot(dp_wo[0], dp_wo[1]), v_wo_m = std::min(20.0, 0.60 * d_wo);
             const Vec2 v_wo_d = (d_wo > 1e-3) ? Vec2{dp_wo[0] * (v_wo_m / d_wo), dp_wo[1] * (v_wo_m / d_wo)} : Vec2{0.0, 0.0};
-            Vec2 a_wo{0.85 * (v_wo_d[0] - est.vel_enu_m_s[0]), 0.85 * (v_wo_d[1] - est.vel_enu_m_s[1])};
-            const double a_wo_n = std::hypot(a_wo[0], a_wo[1]), a_wo_cap = std::max(t_min / mass, g_loc) * std::sin(deg2rad(18.0));
+            Vec2 a_wo{0.95 * (v_wo_d[0] - est.vel_enu_m_s[0]), 0.95 * (v_wo_d[1] - est.vel_enu_m_s[1])};
+            const double a_wo_n = std::hypot(a_wo[0], a_wo[1]), a_wo_cap = std::max(t_min / mass, g_loc) * std::sin(deg2rad(22.0));
             if (a_wo_n > a_wo_cap && a_wo_n > 1e-6) a_wo = {a_wo[0] * a_wo_cap / a_wo_n, a_wo[1] * a_wo_cap / a_wo_n};
             const double r_clr = st.asds_active ? std::max(std::abs(est.pos_enu_m[0] - p_tgt[0]) - 45.0, std::abs(est.pos_enu_m[1] - p_tgt[1]) - 26.0)
                                                 : (std::hypot(est.pos_enu_m[0], est.pos_enu_m[1]) - 25.0);
-            const double vz_wo = (r_clr < 22.0 && est.main_propellant_kg > 700.0)
-                                     ? ((h_vref < 32.0) ? 3.4 : ((h_vref < 45.0) ? 0.5 : -1.0))
-                                     : -std::max(1.5, std::min(5.0, 0.22 * h_vref));
+            const double vz_wo = (r_clr < 18.0 && est.main_propellant_kg > 950.0)
+                                     ? ((h_vref < 28.0) ? 2.8 : ((h_vref < 40.0) ? 0.3 : -1.2))
+                                     : -std::max(1.8, std::min(5.5, 0.24 * h_vref));
             const double az_wo = clamp_val(1.85 * (vz_wo - est.vel_enu_m_s[2]), -3.0, a_max_1_net);
             u_nom = {a_wo[0] - a_dist_obs[0], a_wo[1] - a_dist_obs[1], clamp_val(g_loc + az_wo - a_dist_obs[2], t_min / mass, t_max / mass)};
         } else if (is_abort) {
@@ -539,7 +545,7 @@ struct V12MpcRef {
     if (meco3 && est.has_radar_foot_height && est.radar_foot_height_m > 0.15) meco3 = false;
     if (meco3) { thr = 0.0; cmd_eng = 0; has_thrust_tilt = false; }
 
-    const double roll_err_lb = std::abs(rad2deg(coords::roll_angle_rad(est.quat_wxyz)));
+    const double roll_err_lb = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
     aopt.roll_rate_limit_deg_s = st.lb_in_vertical_body ? std::min(7.5, aopt.rate_limit_deg_s) : 7.5;
     aopt.roll_accel_limit_deg_s2 = (el_lb < 0.65 && ba.q_pa > 4'000.0) ? 1.5 : (st.asds_active ? (2.4 + 2.0 * smoothstep((roll_err_lb - 1.5) / 1.5)) : 4.5);
     aopt.has_thrust_tilt = has_thrust_tilt; aopt.thrust_tilt_body_xy = thrust_tilt_b; aopt.use_xy_torque_bias = true;
