@@ -171,41 +171,31 @@ struct V12MecoPred {
         ctx, est, n_healthy, base_res, launch_az_rad, deg2rad(-st.asc_pitch_trim_deg)
     );
     const double v_iner_floor = ctx.st.asds_active ? 1'950.0 : (is_polar ? 1'510.0 : 1'760.0);
-    double m_res_cmd = std::max(base_res, sep_min_gate) + 185.0;
+    double m_res_cmd = std::max(base_res, sep_min_gate) + 230.0;
     if ((!abort_mode) && eo_active && pred_nom.v_iner_m_s < v_iner_floor && est.pos_enu_m[2] > 18'000.0) {
         const double dv_short = v_iner_floor - pred_nom.v_iner_m_s;
         const double extra_burn = clamp_val(dv_short * 8.5, 0.0, ctx.st.asds_active ? 950.0 : 650.0);
-        m_res_cmd = std::max(sep_min_gate + (ctx.st.asds_active ? 195.0 : 450.0), m_res_cmd - extra_burn);
+        m_res_cmd = std::max(sep_min_gate + (ctx.st.asds_active ? 225.0 : 450.0), m_res_cmd - extra_burn);
     }
     st.asc_meco_reserve_kg = m_res_cmd;
 
-    // --- 5. MECO Cutoff & Quiet Separation Alignment (guards separation q & altitude ceiling!) ---
+    // --- 5. MECO Cutoff & Quiet Separation Alignment (guards q <= 420 Pa without crossing sep_min_gate!) ---
     const double h = est.pos_enu_m[2], v_mag = norm3(est.vel_enu_m_s);
     const double h_hi_cut = eo_active ? 73'500.0 : 72'500.0;
-    const bool ready_meco =
-        st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) &&
-        ((est.main_propellant_kg <= st.asc_meco_reserve_kg + 25.0) || (h >= h_hi_cut));
-    if (ready_meco && (!st.asc_cutoff_latched)) {
-        st.asc_cutoff_latched = true;
-        st.asc_cutoff_time_s = est.time_s;
-    }
+    const bool q_sep_ok = (q_pa <= 420.0) || (h >= 71'000.0) || (est.main_propellant_kg <= sep_min_gate + 195.0);
+    const bool ready_meco = st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) && q_sep_ok && ((est.main_propellant_kg <= st.asc_meco_reserve_kg) || (h >= h_hi_cut));
+    if (ready_meco && (!st.asc_cutoff_latched)) { st.asc_cutoff_latched = true; st.asc_cutoff_time_s = est.time_s; }
 
     if (st.asc_cutoff_latched) {
         const Vec3 dir_sep = (v_air_mag > 10.0) ? (v_air * (1.0 / v_air_mag)) : Vec3{0.0, 0.0, 1.0};
         V12AttitudeOpts aopt{};
-        aopt.rate_limit_deg_s = 5.0;
-        aopt.accel_limit_deg_s2 = 2.0;
-        aopt.accel_guard_deg_s2 = 3.0;
-        aopt.roll_rate_damp_only = true;
+        aopt.rate_limit_deg_s = 5.0; aopt.roll_rate_limit_deg_s = 5.0;
+        aopt.accel_limit_deg_s2 = 2.0; aopt.roll_accel_limit_deg_s2 = 2.0;
+        aopt.accel_guard_deg_s2 = 3.0; aopt.roll_rate_damp_only = false;
         const auto att = attitude_allocate_v12(ctx, est, dir_sep, 0.0, aopt);
         abi::ActuatorCommand3DCpp cmd{};
-        cmd.throttle_cmd = 0.0;
-        cmd.active_engines = 0;
-        cmd.gimbal_rad = att.gimbal_rad;
-        cmd.rcs_torque_nm = att.rcs_torque_nm;
-        cmd.phase = abi::PhaseId::Ascent;
-        cmd.mission_mode = m_mode;
-        cmd.fdir_state = f_state;
+        cmd.throttle_cmd = 0.0; cmd.active_engines = 0; cmd.gimbal_rad = att.gimbal_rad; cmd.rcs_torque_nm = att.rcs_torque_nm;
+        cmd.phase = abi::PhaseId::Ascent; cmd.mission_mode = m_mode; cmd.fdir_state = f_state;
         return cmd;
     }
 
@@ -382,28 +372,17 @@ struct V12MecoPred {
     thr_req = clamp_val(std::min(thr_req, thr_g_cap), min_thr_frac, max_thr_frac);
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 7.0;
-    aopt.roll_rate_limit_deg_s = 7.0;
-    aopt.accel_limit_deg_s2 = 2.8;
-    aopt.roll_accel_limit_deg_s2 = 4.2;
-    aopt.accel_guard_deg_s2 = 3.8;
-    aopt.use_xy_torque_bias = (t_fly > 2.0);
-    aopt.has_engine_mask_7 = true;
-    aopt.engine_mask_7 = eng_mask;
+    aopt.rate_limit_deg_s = 7.0; aopt.roll_rate_limit_deg_s = 7.0;
+    aopt.accel_limit_deg_s2 = 2.8; aopt.roll_accel_limit_deg_s2 = 4.2; aopt.accel_guard_deg_s2 = 3.8;
+    aopt.use_xy_torque_bias = (t_fly > 2.0); aopt.has_engine_mask_7 = true; aopt.engine_mask_7 = eng_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr_req, aopt);
 
     abi::ActuatorCommand3DCpp cmd{};
-    cmd.throttle_cmd = thr_req;
-    cmd.active_engines = n_healthy;
-    cmd.gimbal_rad = att.gimbal_rad;
-    cmd.rcs_torque_nm = att.rcs_torque_nm;
-    cmd.phase = abi::PhaseId::Ascent;
-    cmd.has_engine_mask_7 = true;
-    cmd.engine_mask_7 = eng_mask;
-    cmd.has_engine_throttles_7 = att.has_engine_throttles_7;
-    cmd.engine_throttles_7 = att.engine_throttles_7;
-    cmd.mission_mode = m_mode;
-    cmd.fdir_state = f_state;
+    cmd.throttle_cmd = thr_req; cmd.active_engines = n_healthy;
+    cmd.gimbal_rad = att.gimbal_rad; cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = abi::PhaseId::Ascent;
+    cmd.has_engine_mask_7 = true; cmd.engine_mask_7 = eng_mask;
+    cmd.has_engine_throttles_7 = att.has_engine_throttles_7; cmd.engine_throttles_7 = att.engine_throttles_7;
+    cmd.mission_mode = m_mode; cmd.fdir_state = f_state;
     return cmd;
 }
 
