@@ -311,7 +311,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const bool any_fj_a = count_jammed_fins(ctx.st.fdir) > 0;
     double roll_a_lim_deg = opts.roll_accel_limit_deg_s2;
     if (any_fj_a && ctx.st.fdir.has_fj_time && ba.q_pa >= 8'000.0 && ((est.time_s - ctx.st.fdir.fj_detected_time_s) <= 2.50 || ba.q_pa >= 15'500.0)) {
-        roll_a_lim_deg = std::min(roll_a_lim_deg, 0.85 + 1.55 * smoothstep((std::abs(rad2deg(e_att[2])) - 1.7) / 1.3));
+        roll_a_lim_deg = std::min(roll_a_lim_deg, 0.95 + 1.65 * smoothstep((std::abs(rad2deg(e_att[2])) - 1.5) / 1.1) + 2.40 * smoothstep((std::abs(rad2deg(e_att[2])) - 2.3) / 0.9));
     }
     const double a_lim_xy = deg2rad(opts.accel_limit_deg_s2), a_lim_z = deg2rad(roll_a_lim_deg);
     const Vec3 kp_vec{kp_xy, kp_xy, kp_z}, kd_vec{kd_xy, kd_xy, kd_z}, r_lims{r_lim_xy, r_lim_xy, r_lim_z};

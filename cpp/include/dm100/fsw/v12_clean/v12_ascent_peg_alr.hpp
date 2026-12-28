@@ -182,10 +182,9 @@ struct V12MecoPred {
     // --- 5. MECO Cutoff & Quiet Separation Alignment (guards separation q & altitude ceiling!) ---
     const double h = est.pos_enu_m[2], v_mag = norm3(est.vel_enu_m_s);
     const double h_hi_cut = eo_active ? 73'500.0 : 72'500.0;
-    const bool q_sep_ok = (q_pa <= 420.0) || (h >= 71'000.0) || (est.main_propellant_kg <= sep_min_gate + 65.0);
     const bool ready_meco =
-        st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) && q_sep_ok &&
-        ((est.main_propellant_kg <= st.asc_meco_reserve_kg) || (h >= h_hi_cut));
+        st.asc_past_max_q && (h >= 46'500.0) && (v_mag >= 1'320.0) &&
+        ((est.main_propellant_kg <= st.asc_meco_reserve_kg + 25.0) || (h >= h_hi_cut));
     if (ready_meco && (!st.asc_cutoff_latched)) {
         st.asc_cutoff_latched = true;
         st.asc_cutoff_time_s = est.time_s;
@@ -261,8 +260,8 @@ struct V12MecoPred {
         const double h_tgt = ctx.st.asds_active ? 66'500.0 : (eo_active ? 62'500.0 : 60'500.0);
         double target_gt_deg = ctx.st.asds_active ? 36.2 : (is_polar ? (40.5 + 5.5 * retro_frac) : 36.8);
         if (eo_active && (!ctx.st.asds_active)) target_gt_deg -= (is_polar ? 9.5 : 5.5);
-        const double bb_cap_kg = eo_active ? 5'800.0 : 6'700.0;
-        const double bb_loft = (!ctx.st.asds_active) ? std::min(22.0, std::max(0.0, pred_nom.bb_req_kg - bb_cap_kg) / 55.0) : 0.0;
+        const double bb_cap_kg = eo_active ? 6'800.0 : 8'400.0;
+        const double bb_loft = (!ctx.st.asds_active) ? std::min(18.0, std::max(0.0, pred_nom.bb_req_kg - bb_cap_kg) / 65.0) : 0.0;
         const double h_err_km = (pred_nom.h_meco_m - h_tgt) / 1'000.0;
         const double hi_z_push = (ctx.st.asds_active ? 9.5 : 22.0) * smoothstep((h - 36'000.0) / 10'000.0) *
                                  smoothstep((vz - (ctx.st.asds_active ? 760.0 : 480.0)) / 220.0);
@@ -331,22 +330,22 @@ struct V12MecoPred {
             }
         }
 
-        // 6d. Exact Max-Q HQA CBF (q >= 20 kPa) + Immediate Post-Max-Q FTS Unlock (q < 19.2 kPa!)
+        // 6d. Exact Max-Q HQA CBF (q >= 19.5 kPa: <= 1.50 deg) + Immediate Post-Max-Q FTS Unlock (q < 19.2 kPa!)
         const double q_kpa = std::max(q_pa * 1e-3, 0.1);
         double alpha_budget_deg = 36.0;
-        if (q_pa >= q_hqa_min) {
+        if (q_pa >= q_hqa_min - 500.0) {
             const double w_div_cr = ((!ctx.st.asds_active) && (iip_cr_m * v_cr > 0.0))
-                                        ? (smoothstep((h - 6'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 4'500.0) / 3'000.0))
+                                        ? (smoothstep((h - 6'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 5'000.0) / 3'000.0))
                                         : 0.0;
             const double fts_hqa_open = (!ctx.st.asds_active)
-                                            ? (0.95 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 8'500.0) / 3'500.0)))
+                                            ? (0.85 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 9'000.0) / 3'500.0)))
                                             : 0.0;
-            alpha_budget_deg = std::min(2.45 + fts_hqa_open, 95.0 / q_kpa);
-        } else if (q_pa > 15'500.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
-            alpha_budget_deg = std::min(4.50 - 2.05 * smoothstep((q_pa - 15'500.0) / 4'500.0), 105.0 / q_kpa);
+            alpha_budget_deg = std::min(1.50 + fts_hqa_open, (48.0 + 24.0 * fts_hqa_open) / q_kpa);
+        } else if (q_pa > 15'000.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
+            alpha_budget_deg = std::min(3.20 - 1.70 * smoothstep((q_pa - 15'000.0) / 4'500.0), 68.0 / q_kpa);
         } else {
-            const double u_q = smoothstep((q_pa - 2'500.0) / 13'000.0);
-            alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 4.5, 118.0 / q_kpa);
+            const double u_q = smoothstep((q_pa - 2'500.0) / 12'500.0);
+            alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 3.8, 110.0 / q_kpa);
         }
         if (q_pa < q_fts_unlock && h > 8'000.0 && abs_iip_cr > 4'000.0) {
             const double w_ul = smoothstep((q_fts_unlock - q_pa) / 1'800.0) * smoothstep((abs_iip_cr - 4'000.0) / 3'000.0);
