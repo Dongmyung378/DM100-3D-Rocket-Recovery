@@ -219,8 +219,20 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         signed_err[i] = meas - 0.5 * (fd.fin_fast_rad[i] + fd.fin_slow_rad[i]);
         if (env_err[i] > deg2rad(0.85)) ++n_exceed;
     }
+    const int n_already_jam = count_jammed_fins(fd);
     for (std::size_t i = 0; i < 4; ++i) {
-        if (fd.fin_jammed[i] || !allow_fj || n_exceed != 1) { fd.fin_mismatch_cnt[i] = 0; continue; }
+        if (fd.fin_jammed[i] || !allow_fj) { fd.fin_mismatch_cnt[i] = fd.fin_frozen_cnt[i] = 0; continue; }
+        // Fix #3a: Once 1 fin is jammed, require strict frozen-fin proof below hinge-sat limit so
+        // hinge-saturated healthy fins NEVER cascade into [T,T,T,T] (root cause of s2-fj tip_over)!
+        if (n_already_jam >= 1) {
+            const double meas_i = pkt.fin_deflection_rad[i], cmd_i = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
+            const bool frozen = (std::abs(meas_i - fd.prev_fin_meas_rad[i]) < deg2rad(0.08)) &&
+                                (std::abs(cmd_i - meas_i) > deg2rad(3.5)) && (std::abs(meas_i) < deg2rad(12.0));
+            fd.fin_frozen_cnt[i] = frozen ? (fd.fin_frozen_cnt[i] + 1) : 0;
+            if (fd.fin_frozen_cnt[i] >= 6) { fd.fin_jammed[i] = true; fd.fin_jam_angles_rad[i] = meas_i; fd.fin_jam_vel_rad_s[i] = 0.0; }
+            continue;
+        }
+        if (n_exceed != 1) { fd.fin_mismatch_cnt[i] = 0; continue; }
         double max_other = 0.0;
         for (std::size_t k = 0; k < 4; ++k) { if (k != i && !fd.fin_jammed[k]) max_other = std::max(max_other, env_err[k]); }
         const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
@@ -488,11 +500,23 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
             eff_rcs_z_lim = std::min(eff_rcs_z_lim, rcs_headroom);
         }
     }
-    if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 &&
-        ctx.st.fdir.has_fj_time && ((est.time_s - ctx.st.fdir.fj_detected_time_s) < 0.65 || ba.q_pa > 10'000.0)) {
-        const double r_cap_fj = (ba.q_pa > 10'000.0) ? 180.0 : 500.0;
-        aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -r_cap_fj, r_cap_fj);
-        eff_rcs_z_lim = std::min(eff_rcs_z_lim, r_cap_fj);
+    // Fix #3b: Soften initial 0.14 s high-q Fin-Jam transient (< 25 deg/s^2) + controlled RCS roll unlock after 0.35 s!
+    if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 && ctx.st.fdir.has_fj_time) {
+        const double el_fj = std::max(0.0, est.time_s - ctx.st.fdir.fj_detected_time_s);
+        if (ba.q_pa > 10'000.0 && el_fj < 0.14) {
+            const double w_tr = 0.72 + 0.28 * smoothstep(el_fj / 0.14);
+            for (std::size_t j = 0; j < 4; ++j) {
+                if (!ctx.st.fdir.fin_jammed[j]) aout.fin_deflection_rad[j] = ctx.st.fin_model_rad[j] + w_tr * (aout.fin_deflection_rad[j] - ctx.st.fin_model_rad[j]);
+            }
+        }
+        if (el_fj < 0.65 || ba.q_pa > 10'000.0) {
+            const double w_unlk = (ba.q_pa > 10'000.0)
+                                      ? (smoothstep((el_fj - 0.35) / 0.25) * std::max(smoothstep((std::abs(rad2deg(e_att[2])) - 3.2) / 2.5), smoothstep((std::abs(rad2deg(est.omega_body_rad_s[2])) - 6.0) / 4.0)))
+                                      : 0.0;
+            const double r_cap_fj = (ba.q_pa > 10'000.0) ? (180.0 + 5'820.0 * w_unlk) : 500.0;
+            aout.rcs_torque_body_nm[2] = clamp_val(aout.rcs_torque_body_nm[2], -r_cap_fj, r_cap_fj);
+            eff_rcs_z_lim = std::min(eff_rcs_z_lim, r_cap_fj);
+        }
     }
     // High-q AeroGlide fin-actuator phase-lead compensation (eliminates lag overshoot!)
     if (opts.allow_fins && (!any_fj) && (!est.upper_attached) && ba.q_pa > 6'000.0 && est.fin_extension > 0.5 && est.engine_throttle < 0.12) {
@@ -508,7 +532,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     in.valid = true; in.upper_attached = est.upper_attached; in.on_pad = est.on_pad; in.touchdown_detected = est.touchdown_detected;
     in.has_thrust_tilt = opts.has_thrust_tilt; in.fins_active = active_fin_model && opts.allow_fins; in.main_prop_kg = est.main_propellant_kg;
     in.lever_arm_m = lever; in.sizing_thrust_n = t_sizing; in.q_pa = ba.q_pa; in.gimbal_soft_limit_rad = opts.gimbal_soft_limit_rad;
-    in.eff_rcs_z_lim = eff_rcs_z_lim; in.any_fj = any_fj;
+    in.eff_rcs_z_lim = eff_rcs_z_lim; in.rcs_deadband_nm = opts.rcs_deadband_nm; in.any_fj = any_fj;
     in.gyro_bias_body_rad_s = est.gyro_bias_body_rad_s; in.last_om_50hz = est.omega_body_rad_s; in.target_om_body = opts.target_omega_body_rad_s;
     in.i_diag = I_low; in.kd_vec = kd_vec; in.a_lims = a_lims; in.base_alpha_des_xy = {alpha_des[0], alpha_des[1]};
     in.base_gimbal_rad = aout.gimbal_rad; in.base_rcs_nm = aout.rcs_torque_body_nm; in.base_fin_rad = aout.fin_deflection_rad;
@@ -577,9 +601,10 @@ inline void step_inner_attitude_v12_200hz(
         }
         cmd_io.gimbal_rad = {new_gy, new_gx};
     } else if ((!in.upper_attached) && (!in.has_thrust_tilt)) {
-        const double r_xy = ctx.vehicle.eff_rcs_xy_max();
+        // Fix #1c: Honor 50 Hz RCS deadband in 200 Hz inner loop (prevents AeroGlide/Coast noise bypass!)
+        const double r_xy = ctx.vehicle.eff_rcs_xy_max(), db_xy = std::max(1'500.0, in.rcs_deadband_nm);
         for (std::size_t ax = 0; ax < 2; ++ax) {
-            cmd_io.rcs_torque_nm[ax] = (std::abs(in.base_rcs_nm[ax]) > 1.0 || std::abs(d_tau[ax]) > 1'500.0)
+            cmd_io.rcs_torque_nm[ax] = (std::abs(in.base_rcs_nm[ax]) > 1.0 || std::abs(d_tau[ax]) > db_xy)
                                            ? clamp_val(in.base_rcs_nm[ax] + d_tau[ax], -r_xy, r_xy)
                                            : in.base_rcs_nm[ax];
         }
@@ -602,7 +627,8 @@ inline void step_inner_attitude_v12_200hz(
             rem_roll -= applied;
         }
         const double r_z = std::min({ctx.vehicle.rcs_roll_torque_limit_nm, 12'000.0, in.eff_rcs_z_lim});
-        cmd_io.rcs_torque_nm[2] = (std::abs(in.base_rcs_nm[2]) > 1.0 || std::abs(rem_roll) > 250.0)
+        const double db_z = std::max(250.0, 0.35 * in.rcs_deadband_nm);
+        cmd_io.rcs_torque_nm[2] = (std::abs(in.base_rcs_nm[2]) > 1.0 || std::abs(rem_roll) > db_z)
                                       ? clamp_val(in.base_rcs_nm[2] + rem_roll, -r_z, r_z)
                                       : clamp_val(in.base_rcs_nm[2], -r_z, r_z);
         // 200 Hz High-Q AeroGlide Roll-Accel Damper + Isolated Runaway-Fin 5 ms Exclusion + FDIR Sync

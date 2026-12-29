@@ -14,40 +14,20 @@
 namespace dm100::fsw::v12 {
 
 struct V12VbIn {
-    double mass{20'000.0};
-    double cg{10.0};
-    double g_loc{9.80665};
-    double h_foot{10.0};
-    double v_td_tgt{0.52};
-    double t_min{150'000.0};
-    double t_max{300'000.0};
-    double tilt_x{0.0};
-    double tilt_y{0.0};
-    double rate_tx{0.0};
-    double rate_ty{0.0};
-    double el_lb{15.0};
-    Vec2 p_rel_xy{0.0, 0.0};
-    Vec2 v_rel_xy{0.0, 0.0};
+    double mass{20'000.0}, cg{10.0}, g_loc{9.80665}, h_foot{10.0}, v_td_tgt{0.52}, t_min{150'000.0}, t_max{300'000.0};
+    double tilt_x{0.0}, tilt_y{0.0}, rate_tx{0.0}, rate_ty{0.0}, el_lb{15.0};
+    Vec2 p_rel_xy{0.0, 0.0}, v_rel_xy{0.0, 0.0};
     double vz_rel{-5.0};
-    Vec3 a_dist_obs{0.0, 0.0, 0.0};
-    Vec3 n_d{0.0, 0.0, 1.0};
-    Vec3 om_d_w{0.0, 0.0, 0.0};
-    Vec3 om_w{0.0, 0.0, 0.0};
+    Vec3 a_dist_obs{0.0, 0.0, 0.0}, n_d{0.0, 0.0, 1.0}, om_d_w{0.0, 0.0, 0.0}, om_w{0.0, 0.0, 0.0};
     Mat3 r_wb{};
 };
 
 struct V12VbOut {
-    Vec3 f_req_w{0.0, 0.0, 200'000.0};
-    Vec3 dir_des{0.0, 0.0, 1.0};
+    Vec3 f_req_w{0.0, 0.0, 200'000.0}, dir_des{0.0, 0.0, 1.0};
     Vec2 thrust_tilt_b{0.0, 0.0};
     Vec3 target_om_b{0.0, 0.0, 0.0};
-    double rate_limit_deg_s{6.0};
-    double fb_rate_limit_deg_s{0.0};
-    double accel_limit_deg_s2{2.6};
-    double accel_guard_deg_s2{4.5};
-    double term_kp_w{0.0};
-    double kp_xy_scale{1.0};
-    double kd_xy_scale{1.0};
+    double rate_limit_deg_s{6.0}, fb_rate_limit_deg_s{0.0}, accel_limit_deg_s2{2.6}, accel_guard_deg_s2{4.5};
+    double term_kp_w{0.0}, kp_xy_scale{1.0}, kd_xy_scale{1.0};
 };
 
 /// Compute complete dual-actuator VerticalBrake thrust, body-tilt target, RCS shear & rate limits.
@@ -214,13 +194,13 @@ struct V12VbOut {
         const double abn = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (abn > abs_cap && abn > 1e-12) vb_dir_xy = {vb_dir_xy[0] * abs_cap / abn, vb_dir_xy[1] * abs_cap / abn};
     } else {
-        // RTLS balanced upright funnel (keeps horizontal capture down to h=1.35m + <=1.95 deg at contact!)
-        const double h_r_gate = smoothstep((h - 1.35) / 1.45);
+        // RTLS crisp upright funnel (Revised Fix #2: starts tightening at h=1.75m -> <=1.90 deg at contact!)
+        const double h_r_gate = smoothstep((h - 1.75) / 1.45);
         const double vb_cap_deg =
-            (1.42 + 0.52 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
-            2.10 * smoothstep((h - 1.50) / 1.85) +
+            (1.38 + 0.50 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
+            2.10 * smoothstep((h - 1.85) / 1.85) +
             (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_r_gate +
-            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 1.90) / 1.50);
+            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 2.10) / 1.50);
         const double vbc_r = deg2rad(vb_cap_deg), vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
     }
@@ -282,7 +262,7 @@ struct V12VbOut {
     const double tl_err_deg = rad2deg(std::hypot(vb_dir_xy[0] - in.tilt_x, vb_dir_xy[1] - in.tilt_y));
     const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.35);
     const double w_v_need = std::max({smoothstep((v_xy - 0.14) / 0.16), smoothstep((r_xy - 1.30) / 0.40), smoothstep((a_wnd_mag - 0.45) / 0.25)});
-    const double w_tl_free = smoothstep((rel_tl_deg - 2.20) / 0.55) * (1.0 - smoothstep((h - 1.30) / 1.00)) * (1.0 - smoothstep((v_xy - 0.55) / 0.30));
+    const double w_tl_free = smoothstep((rel_tl_deg - 1.95) / 0.55) * (1.0 - smoothstep((h - 1.45) / 1.00)) * (1.0 - smoothstep((v_xy - 0.55) / 0.30));
     double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free);
     lat_frac *= 1.0 - 0.42 * (1.0 - 0.68 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);
     if (h < 1.5) {
@@ -338,46 +318,30 @@ struct V12VbOut {
 ) noexcept {
     auto& st = ctx.st;
     st.phase = abi::PhaseId::TouchdownSettle;
-    if (!st.has_td_start) {
-        st.has_td_start = true;
-        st.td_start_s = est.time_s;
-    }
+    if (!st.has_td_start) { st.has_td_start = true; st.td_start_s = est.time_s; }
     const double dt_td = est.time_s - st.td_start_s;
     Vec3 td_rcs{0.0, 0.0, 0.0};
     if (dt_td <= 5.20 && est.rcs_propellant_kg > 0.0) {
         const double fade = 1.0 - smoothstep((dt_td - 5.05) / 0.15);
-        double om_x = est.omega_body_rad_s[0], om_y = est.omega_body_rad_s[1];
-        double err_x = 0.0, err_y = 0.0;
+        double om_x = est.omega_body_rad_s[0], om_y = est.omega_body_rad_s[1], err_x = 0.0, err_y = 0.0;
         const Mat3 r_wb = coords::quat_to_rotmat(est.quat_wxyz);
         if (st.asds_active) {
             const DeckPredictionCpp dk = predict_deck_at(ctx, est.time_s);
             const Vec3 om_dk_b = m3_tmul_v3(r_wb, dk.omega_world_rad_s);
-            om_x -= om_dk_b[0];
-            om_y -= om_dk_b[1];
+            om_x -= om_dk_b[0]; om_y -= om_dk_b[1];
             const Vec4 q_dk = coords::pointing_dir_to_quat_wxyz(dk.normal_enu);
             Vec4 dq = coords::quat_multiply_wxyz(coords::quat_conjugate_wxyz(est.quat_wxyz), q_dk);
             if (dq[0] < 0.0) dq = {-dq[0], -dq[1], -dq[2], -dq[3]};
-            err_x = 2.0 * dq[1];
-            err_y = 2.0 * dq[2];
-        } else {
-            err_x = -r_wb[7];
-            err_y = r_wb[6];
-        }
+            err_x = 2.0 * dq[1]; err_y = 2.0 * dq[2];
+        } else { err_x = -r_wb[7]; err_y = r_wb[6]; }
         const double lim = ctx.vehicle.eff_rcs_xy_max() * fade;
-        td_rcs = {
-            clamp_val((-1'800'000.0 * om_x + 520'000.0 * err_x) * fade, -lim, lim),
-            clamp_val((-1'800'000.0 * om_y + 520'000.0 * err_y) * fade, -lim, lim),
-            0.0,
-        };
+        td_rcs = {clamp_val((-1'800'000.0 * om_x + 520'000.0 * err_x) * fade, -lim, lim),
+                  clamp_val((-1'800'000.0 * om_y + 520'000.0 * err_y) * fade, -lim, lim), 0.0};
     }
 
     abi::ActuatorCommand3DCpp cmd{};
-    cmd.rcs_torque_nm = td_rcs;
-    cmd.deploy_fins = true;
-    cmd.deploy_gear = true;
-    cmd.phase = abi::PhaseId::TouchdownSettle;
-    cmd.mission_mode = st.fdir.mission_mode;
-    cmd.fdir_state = current_fdir_state_id(st.fdir);
+    cmd.rcs_torque_nm = td_rcs; cmd.deploy_fins = cmd.deploy_gear = true;
+    cmd.phase = abi::PhaseId::TouchdownSettle; cmd.mission_mode = st.fdir.mission_mode; cmd.fdir_state = current_fdir_state_id(st.fdir);
     return cmd;
 }
 

@@ -30,7 +30,7 @@ namespace dm100::fsw::v12 {
 struct V12InnerState {
     bool valid{false}, upper_attached{true}, on_pad{true}, touchdown_detected{false}, has_thrust_tilt{false}, fins_active{false};
     double main_prop_kg{0.0}, lever_arm_m{10.0}, sizing_thrust_n{0.0}, q_pa{0.0}, gimbal_soft_limit_rad{0.0};
-    double eff_rcs_z_lim{12'000.0};
+    double eff_rcs_z_lim{12'000.0}, rcs_deadband_nm{0.0};
     bool any_fj{false};
     Vec3 gyro_bias_body_rad_s{0.0, 0.0, 0.0}, last_om_50hz{0.0, 0.0, 0.0}, target_om_body{0.0, 0.0, 0.0};
     Vec3 i_diag{1.0e6, 1.0e6, 2.0e4}, kd_vec{2.5, 2.5, 3.0}, a_lims{deg2rad(6.0), deg2rad(6.0), deg2rad(12.0)};
@@ -62,7 +62,7 @@ struct V12FdirState {
     Vec4 fin_fast_rad{0.0, 0.0, 0.0, 0.0}, fin_slow_rad{0.0, 0.0, 0.0, 0.0}, prev_fin_meas_rad{0.0, 0.0, 0.0, 0.0};
     Vec4 fin_jam_vel_rad_s{0.0, 0.0, 0.0, 0.0};
     double prev_om_z_rad_s{0.0};
-    std::array<int, 4> fin_mismatch_cnt{0, 0, 0, 0};
+    std::array<int, 4> fin_mismatch_cnt{0, 0, 0, 0}, fin_frozen_cnt{0, 0, 0, 0};
     std::array<bool, 4> fin_jammed{false, false, false, false};
     Vec4 fin_jam_angles_rad{0.0, 0.0, 0.0, 0.0};
     abi::MissionModeId mission_mode{abi::MissionModeId::Rtls};

@@ -175,9 +175,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    aopt.rate_limit_deg_s = 11.5; aopt.roll_rate_limit_deg_s = 7.0; aopt.accel_limit_deg_s2 = 2.6;
-    aopt.roll_accel_limit_deg_s2 = 2.2; aopt.accel_guard_deg_s2 = 4.5;
-    aopt.roll_rate_damp_only = false;
+    // Fix #1b: Gentler Flip rate/accel keeping roll_rate_damp_only=false (zero SSO Hopf roll drift!)
+    aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 6.5; aopt.accel_limit_deg_s2 = 1.85;
+    aopt.roll_accel_limit_deg_s2 = 1.80; aopt.accel_guard_deg_s2 = 3.5; aopt.roll_rate_damp_only = false;
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
@@ -283,12 +283,13 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
     V12AttitudeOpts aopt{};
     const double q_coast = 0.5 * ctx.forecast_atmo->at(h)[2] * spd * spd;
-    aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 7.5;
-    aopt.accel_limit_deg_s2 = (q_coast < 250.0) ? 1.50 : 2.60;
-    aopt.roll_accel_limit_deg_s2 = (q_coast < 250.0) ? 1.40 : 3.20;
-    aopt.accel_guard_deg_s2 = (q_coast < 250.0) ? 2.05 : 3.50;
+    // Fix #1b: Vacuum Coast deadband 2,000 N*m + gentle accel while keeping roll_rate_damp_only=false!
+    aopt.rate_limit_deg_s = 7.5; aopt.roll_rate_limit_deg_s = 7.0;
+    aopt.accel_limit_deg_s2 = (q_coast < 250.0) ? 1.25 : 2.60;
+    aopt.roll_accel_limit_deg_s2 = (q_coast < 250.0) ? 1.25 : 3.20;
+    aopt.accel_guard_deg_s2 = (q_coast < 250.0) ? 1.90 : 3.50;
     aopt.roll_rate_damp_only = false;
-    aopt.rcs_deadband_nm = (q_coast < 100.0) ? 150.0 : 0.0;
+    aopt.rcs_deadband_nm = (q_coast < 100.0) ? 2'000.0 : ((q_coast < 250.0) ? 600.0 : 0.0);
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.deploy_fins = deploy_fins; cmd.phase = st.phase;
@@ -530,7 +531,8 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     aopt.accel_limit_deg_s2 = any_fj ? 2.0 : gl_acc_lim;
     aopt.roll_accel_limit_deg_s2 = any_fj ? 9.5 : 5.5;
     aopt.accel_guard_deg_s2 = any_fj ? std::max(gl_acc_guard, 3.2) : gl_acc_guard;
-    aopt.rcs_deadband_nm = any_fj ? 3'500.0 : ((q > 1'000.0) ? (5'000.0 * smoothstep((est.fin_extension - 0.10) / 0.35) * (1.0 - std::max(smoothstep((om_xy_gl - 0.50) / 0.50), smoothstep((roll_rate_gl - 0.20) / 0.25)))) : 0.0);
+    // Fix #1c: Keep 5,000 N*m AeroGlide RCS deadband active across normal glide rates (fins handle <2.2 deg/s!)
+    aopt.rcs_deadband_nm = any_fj ? 3'500.0 : ((q > 1'000.0) ? (5'000.0 * smoothstep((est.fin_extension - 0.10) / 0.35) * (1.0 - std::max(smoothstep((om_xy_gl - 2.2) / 1.5), smoothstep((roll_rate_gl - 1.5) / 1.2)))) : 0.0);
     aopt.allow_fins = true; aopt.use_xy_torque_bias = true;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, 0.0, aopt);
 

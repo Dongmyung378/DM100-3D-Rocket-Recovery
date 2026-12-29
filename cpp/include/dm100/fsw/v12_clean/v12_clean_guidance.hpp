@@ -32,12 +32,13 @@ inline void reset_v12_state(V12State& st, const abi::GncV2ConfigCpp& gv2, const 
     ctx.last_diag.mpc_traj_len = 0;
     st.inner.valid = false;
 
-    // 1. Clean MEKF separation handoff (never teleport to dropped/stale GPS packet)
+    // 1. Clean MEKF separation handoff (never teleport to dropped/stale GPS packet; sync measurement_time_s!)
     if (st.was_upper_attached && (!pkt.upper_attached)) {
+        const double t_sep_m = (pkt.measurement_time_s > 0.0) ? pkt.measurement_time_s : pkt.time_s;
         if (pkt.gps_valid && (!pkt.packet_dropped) && pkt.has_gps_pos && pkt.has_gps_vel) {
-            ctx.estimator.reset_for_separation(pkt.gps_pos_enu_m, pkt.gps_vel_enu_m_s, pkt.time_s);
+            ctx.estimator.reset_for_separation(pkt.gps_pos_enu_m, pkt.gps_vel_enu_m_s, t_sep_m);
         } else {
-            ctx.estimator.reset_for_separation(ctx.estimator.p, ctx.estimator.v, pkt.time_s);
+            ctx.estimator.reset_for_separation(ctx.estimator.p, ctx.estimator.v, t_sep_m);
         }
         st.was_upper_attached = false;
         st.phase = abi::PhaseId::Flip;
@@ -49,18 +50,9 @@ inline void reset_v12_state(V12State& st, const abi::GncV2ConfigCpp& gv2, const 
 
     // 3. Causal ASDS RF Datalink -> 3-Harmonic + Short-Horizon Angular-Rate Wave Predictor
     if (ctx.gnc_v2.use_asds_landing && pkt.deck_datalink_valid && (!pkt.packet_dropped)) {
-        ctx.wave_predictor.observe(
-            pkt.deck_datalink_time_s,
-            pkt.deck_pos_enu_m,
-            pkt.deck_vel_enu_m_s,
-            pkt.deck_quat_wxyz,
-            pkt.deck_omega_world_rad_s
-        );
-        st.has_deck_meas = true;
-        st.last_deck_t_s = pkt.deck_datalink_time_s;
-        st.last_deck_pos = pkt.deck_pos_enu_m;
-        st.last_deck_vel = pkt.deck_vel_enu_m_s;
-        st.last_deck_om_w = pkt.deck_omega_world_rad_s;
+        ctx.wave_predictor.observe(pkt.deck_datalink_time_s, pkt.deck_pos_enu_m, pkt.deck_vel_enu_m_s, pkt.deck_quat_wxyz, pkt.deck_omega_world_rad_s);
+        st.has_deck_meas = true; st.last_deck_t_s = pkt.deck_datalink_time_s;
+        st.last_deck_pos = pkt.deck_pos_enu_m; st.last_deck_vel = pkt.deck_vel_enu_m_s; st.last_deck_om_w = pkt.deck_omega_world_rad_s;
     }
 
     // 4. Causal Engine-Out & `< 0.20 s` Hinge-Saturation-Immune Fin-Jam FDIR
@@ -69,58 +61,37 @@ inline void reset_v12_state(V12State& st, const abi::GncV2ConfigCpp& gv2, const 
     const double q_f = 0.5 * rho_f * v3_dot(v_air_f, v_air_f);
     if (ctx.gnc_v2.use_fdir_v2) {
         update_fdir_50hz(ctx, pkt, est, q_f);
-        const int eo_cnt = count_failed_engines(st.fdir);
+        const int eo_cnt = count_failed_engines(st.fdir), fj_cnt = count_jammed_fins(st.fdir);
         if (eo_cnt > st.prev_eo_cnt) {
             ctx.estimator.reset_torque_bias_on_reconfig(est.upper_attached, false);
-            est.torque_bias_body_nm[0] = 0.0;
-            est.torque_bias_body_nm[1] = 0.0;
-            st.prev_eo_cnt = eo_cnt;
+            est.torque_bias_body_nm[0] = est.torque_bias_body_nm[1] = 0.0; st.prev_eo_cnt = eo_cnt;
         }
-        const int fj_cnt = count_jammed_fins(st.fdir);
         if (fj_cnt > st.prev_fj_cnt) {
             ctx.estimator.reset_torque_bias_on_reconfig(est.upper_attached, true);
-            est.torque_bias_body_nm[2] = 0.0;
-            st.prev_fj_cnt = fj_cnt;
+            est.torque_bias_body_nm[2] = 0.0; st.prev_fj_cnt = fj_cnt;
         }
     }
 
     // 5. Clean 8-Phase Dispatch
     abi::ActuatorCommand3DCpp cmd{};
-    if (est.touchdown_detected) {
-        cmd = step_touchdown_settle_v12(ctx, est);
-    } else if (est.upper_attached) {
-        cmd = step_ascent_v12(ctx, pkt, est);
-    } else if (st.phase == abi::PhaseId::Flip) {
-        cmd = step_flip_v12(ctx, est);
-    } else if (st.phase == abi::PhaseId::Boostback) {
-        cmd = step_boostback_v12(ctx, est);
-    } else if (st.phase == abi::PhaseId::Coast) {
-        cmd = step_coast_v12(ctx, est);
-    } else if (st.phase == abi::PhaseId::EntryBurn) {
-        cmd = step_entry_burn_v12(ctx, est);
-    } else if (st.phase == abi::PhaseId::AeroGlide) {
+    if (est.touchdown_detected) cmd = step_touchdown_settle_v12(ctx, est);
+    else if (est.upper_attached) cmd = step_ascent_v12(ctx, pkt, est);
+    else if (st.phase == abi::PhaseId::Flip) cmd = step_flip_v12(ctx, est);
+    else if (st.phase == abi::PhaseId::Boostback) cmd = step_boostback_v12(ctx, est);
+    else if (st.phase == abi::PhaseId::Coast) cmd = step_coast_v12(ctx, est);
+    else if (st.phase == abi::PhaseId::EntryBurn) cmd = step_entry_burn_v12(ctx, est);
+    else if (st.phase == abi::PhaseId::AeroGlide) {
         const double z_surf = st.asds_active ? predict_deck_at(ctx, est.time_s).pos_enu_m[2] : 0.0;
         const double h_ig = compute_hoverslam_ignition_height_v12(ctx, est);
-        if ((est.pos_enu_m[2] - z_surf) <= h_ig) {
-            cmd = step_landing_burn_v12(ctx, est);
-        } else {
-            cmd = step_aero_glide_v12(ctx, est, h_ig);
-        }
-    } else {
-        cmd = step_landing_burn_v12(ctx, est);
-    }
+        cmd = ((est.pos_enu_m[2] - z_surf) <= h_ig) ? step_landing_burn_v12(ctx, est) : step_aero_glide_v12(ctx, est, h_ig);
+    } else cmd = step_landing_burn_v12(ctx, est);
 
     // 6. Sync Diagnostics & Record Command into Causal Observers
-    ctx.last_diag.phase = cmd.phase;
-    ctx.last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
-    ctx.last_diag.active_engines = cmd.active_engines;
-    ctx.last_diag.inner_loop_ticks = st.inner_ticks;
-    ctx.last_diag.native_mpc_used = (st.mpc_valid_solves > 0);
-    ctx.last_diag.sensor_health_mask = ctx.estimator.sensor_health_mask_;
-    ctx.last_diag.rtls_to_asds_divert = st.rtls_to_asds_divert;
-    ctx.last_diag.wave_off_divert = st.wave_off_divert;
-    ctx.last_diag.has_wave_off_time = st.has_wave_off_time;
-    ctx.last_diag.wave_off_time_s = st.wave_off_time_s;
+    ctx.last_diag.phase = cmd.phase; ctx.last_diag.roll_deg = rad2deg(coords::roll_angle_rad(est.quat_wxyz));
+    ctx.last_diag.active_engines = cmd.active_engines; ctx.last_diag.inner_loop_ticks = st.inner_ticks;
+    ctx.last_diag.native_mpc_used = (st.mpc_valid_solves > 0); ctx.last_diag.sensor_health_mask = ctx.estimator.sensor_health_mask_;
+    ctx.last_diag.rtls_to_asds_divert = st.rtls_to_asds_divert; ctx.last_diag.wave_off_divert = st.wave_off_divert;
+    ctx.last_diag.has_wave_off_time = st.has_wave_off_time; ctx.last_diag.wave_off_time_s = st.wave_off_time_s;
 
     // 7. Advance internal delayed fin & gimbal actuator models (exact plant-lag mirror)
     const std::size_t act_d = static_cast<std::size_t>(std::max(0, ctx.sensor_cfg.action_delay_steps));

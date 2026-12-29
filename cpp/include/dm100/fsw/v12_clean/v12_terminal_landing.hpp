@@ -243,31 +243,28 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Phase-matched Smith-Predictor Attitude-Lag Lead (tau = 2.15 s matched to kp=0.48)
+    // 4. Revised Fix #2: Exact Phase-Matched Smith Predictor (ZERO r<14m cliff; matched to crisp 1-eng kp=0.88!)
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
     const double rate_tx = om_w[1], rate_ty = -om_w[0], el_lb = std::max(0.0, est.time_s - st.lb_start_s);
     const double t_go_kin = 2.0 * std::max(h_vref, 1.0) / std::max(vz_dn + v_td_tgt, 1.0);
-    const double lead_floor = 0.65 + 0.35 * smoothstep((v_xy_now - 3.5) / 4.5);
-    double tau_lead = std::min(2.15 * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.55 * t_go_kin);
-    if (r_xy_now < 14.0) {
-        const double w_near = 1.0 - smoothstep((r_xy_now - 7.5) / 6.5);
-        tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * ((st.asds_active ? 0.85 : 0.80) + 1.30 * smoothstep((h_vref - 15.0) / 18.0)));
-    }
-    const double dt_mid = std::min(0.70, 0.40 * tau_lead), a_t_now = std::max(t_min / mass, t_cur_n / mass);
+    const bool crisp_1e = st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
+    const double tau_lead = crisp_1e ? std::min(1.0 / 0.88, 0.58 * t_go_kin) : std::min(2.15 * clamp_val((h_vref - 20.0) / 60.0, 0.65, 1.0), 0.55 * t_go_kin);
+    const double dt_mid = std::min(0.50, 0.42 * tau_lead), a_t_now = std::max(t_min / mass, t_cur_n / mass);
     const Vec2 a_now_xy{a_t_now * std::sin(clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(20.0), deg2rad(20.0))) + a_dist_obs[0],
                         a_t_now * std::sin(clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(20.0), deg2rad(20.0))) + a_dist_obs[1]};
-    const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.5 * a_now_xy[0] * tau_lead * tau_lead,
-                          est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead + 0.5 * a_now_xy[1] * tau_lead * tau_lead};
+    const double c_acc_lead = crisp_1e ? 0.38 : 0.50;
+    const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + c_acc_lead * a_now_xy[0] * tau_lead * tau_lead,
+                          est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead + c_acc_lead * a_now_xy[1] * tau_lead * tau_lead};
     const Vec2 v_lead_mpc{est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead, est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead};
 
-    // 5. VerticalBrake gate + 5 Hz Native C++20 ADMM MPC Solve
+    // 5. VerticalBrake gate + 5 Hz Native C++20 ADMM MPC Solve (Fix #4: lift 220 cap -> 600!)
     const double h_vb_lim = 14.0 - 5.0 * std::max(smoothstep((r_xy_now - (st.asds_active ? 3.6 : 3.2)) / 2.2), smoothstep((v_xy_now - (st.asds_active ? 3.0 : 2.2)) / 1.8)) -
                             (st.asds_active ? (2.0 * smoothstep((v_xy_now - 4.0) / 1.5)) : 0.0);
     if (st.lb_single_engine && h_vref <= h_vb_lim) st.mpc_terminal_latched = true;
 
     if ((!is_abort) && st.lb_single_engine && (!st.lb_in_vertical_body) && (!st.mpc_terminal_latched) &&
-        h_vref > h_vb_lim && r_xy_now < 650.0 && st.mpc_solves < 220 && est.time_s >= st.mpc_next_solve_s - 1e-6) {
+        h_vref > h_vb_lim && r_xy_now < 650.0 && st.mpc_solves < 600 && est.time_s >= st.mpc_next_solve_s - 1e-6) {
         const Vec3 atm_15 = ctx.forecast_atmo->at(15.0), w_15 = forecast_wind_at(ctx, 15.0, est.time_s);
         const auto ba_st = forces::compute_body_aero_3d_precomp(atm_15, w_15, {0.0, 0.0, -6.0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, cg,
                                                                 ctx.force_params, 1.0, false, {0, 0, 0}, 1.0, 0.0, {0, 0, 0}, est.engine_throttle);
@@ -337,7 +334,9 @@ struct V12MpcRef {
 
     if (st.lb_in_vertical_body && (!is_abort)) {
         const V12VbOut vb = compute_vertical_brake_v12(ctx, est, {mass, cg, g_loc, h_vref, v_td_tgt, t_min_1, t_max_1, tilt_x, tilt_y, rate_tx, rate_ty, el_lb, p_rel_xy, v_rel_xy, vz_rel, a_dist_obs, n_d, om_d_w, om_w, r_wb});
-        f_req_w = vb.f_req_w; dir_des = vb.dir_des; has_thrust_tilt = true; thrust_tilt_b = vb.thrust_tilt_b; target_om_b = vb.target_om_b;
+        // Fix #1d: Pure TVC survival fallback if RCS <= 1.5 kg (prevents 68 deg uncancelled gimbal tip_over!)
+        f_req_w = vb.f_req_w; dir_des = vb.dir_des; has_thrust_tilt = (est.rcs_propellant_kg > 1.5);
+        thrust_tilt_b = vb.thrust_tilt_b; target_om_b = vb.target_om_b;
         aopt.rate_limit_deg_s = vb.rate_limit_deg_s; aopt.fb_rate_limit_deg_s = vb.fb_rate_limit_deg_s;
         aopt.accel_limit_deg_s2 = any_fj_lb ? std::min(vb.accel_limit_deg_s2, 3.2) : vb.accel_limit_deg_s2;
         aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(vb.accel_guard_deg_s2, 4.2) : vb.accel_guard_deg_s2;
@@ -427,15 +426,15 @@ struct V12MpcRef {
                     }
                 }
             }
-            if (h_vref < 46.0 && h_vref > 10.0) {
+            if (h_vref < 68.0 && h_vref > 10.0) {
                 const Vec2 a_u{a_t_now * std::sin(clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[0],
                                a_t_now * std::sin(clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[1]};
-                const double tau_r = st.asds_active ? 1.80 : 1.48, vp_thr = st.asds_active ? 0.30 : 0.16;
+                const double tau_r = st.asds_active ? 1.30 : 1.15, vp_thr = st.asds_active ? 0.25 : 0.16;
                 for (std::size_t j = 0; j < 2; ++j) {
                     if (a_u[j] * v_rel_xy[j] < -0.15) {
-                        const double vp = v_rel_xy[j] + tau_r * a_u[j], pp = p_rel_xy[j] + tau_r * v_rel_xy[j] + 0.5 * tau_r * tau_r * a_u[j];
-                        if (vp * a_u[j] > vp_thr && pp * a_u[j] > -1.5) {
-                            const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 3.5) / 3.0)) * (1.0 - smoothstep((h_vref - 34.0) / 12.0));
+                        const double vp = v_rel_xy[j] + tau_r * a_u[j], pp = p_rel_xy[j] + tau_r * v_rel_xy[j] + 0.38 * tau_r * tau_r * a_u[j];
+                        if (vp * a_u[j] > vp_thr && pp * a_u[j] > -2.5) {
+                            const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 6.0) / 4.0)) * (1.0 - smoothstep((h_vref - 50.0) / 18.0));
                             if (wr > 1e-4) {
                                 if (a_xy_mpc[j] * a_u[j] > 0.0) a_xy_mpc[j] *= (1.0 - wr);
                                 if (wr > 0.25 && a_xy_mpc[j] * a_u[j] > -0.35 * std::abs(vp)) a_xy_mpc[j] = (1.0 - wr) * a_xy_mpc[j] + wr * (-clamp_val(0.75 * vp, -1.2, 1.2));
@@ -449,10 +448,14 @@ struct V12MpcRef {
                      mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_fw) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]) - a_cor[2] - (f_ge_z + f_gv[2]) / mass};
             a_mpc_log = {a_xy_mpc[0], a_xy_mpc[1]};
         } else {
+            // Fix #4: Cap fallback |u_xy| inside tilt cone BEFORE CBF Dykstra (prevents project_soc_cone climb blowup!)
             const double a_br = (vz_dn * vz_dn - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_vref - 1.0, 1.0), 2.0), tgo = clamp_val(t_go_kin, 1.2, 26.0);
-            u_nom = {(-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0],
-                     (-5.5 * p_rel_xy[1] / (tgo * tgo) - 3.8 * v_rel_xy[1] / tgo) - a_dist_obs[1],
-                     clamp_val(g_loc + a_br - a_dist_obs[2], t_min / mass, t_max / mass)};
+            const double uz_fb = clamp_val(g_loc + a_br - a_dist_obs[2], t_min / mass, t_max / mass);
+            Vec2 uxy_fb{(-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0],
+                        (-5.5 * p_rel_xy[1] / (tgo * tgo) - 3.8 * v_rel_xy[1] / tgo) - a_dist_obs[1]};
+            const double uxy_n = std::hypot(uxy_fb[0], uxy_fb[1]), uxy_cap = uz_fb * std::tan(max_tilt_rad);
+            if (uxy_n > uxy_cap && uxy_n > 1e-6) uxy_fb = {uxy_fb[0] * uxy_cap / uxy_n, uxy_fb[1] * uxy_cap / uxy_n};
+            u_nom = {uxy_fb[0], uxy_fb[1], uz_fb};
         }
 
         if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && h_vref > 4.0) {
@@ -510,12 +513,20 @@ struct V12MpcRef {
         if (est.engine_throttle < lit_thr) dir_des = d_ret;
         else if (el_lb < 0.90) { const double bi = smoothstep((el_lb - 0.35) / 0.55); dir_des = d_ret * (1.0 - bi) + dir_des * bi; }
 
+        // Revised Fix #2: Crisp 1-engine attitude loop (`kp=0.88, kd=2.12, acc=4.6, rate=11.5`) below 350 m!
         double acc_l = 0.85 + 1.95 * smoothstep((el_lb - 0.42) / 0.55) * smoothstep((est.engine_throttle - lit_thr) / 0.030) + std::max(1.80 * w_unwind, 2.00 * w_ov_g);
-        if (st.asds_active) acc_l = std::min(acc_l, 2.35 + 2.40 * w_unwind + 0.40 * w_ov_g);
+        if (crisp_1e && el_lb > 1.2) {
+            acc_l = std::max(acc_l, 4.60 + 0.80 * w_unwind);
+            aopt.rate_limit_deg_s = 11.5;
+            aopt.term_kp_w = std::max({0.91, w_unwind, w_ov_g});
+            aopt.kd_xy_scale = 1.10;
+        } else {
+            if (st.asds_active) acc_l = std::min(acc_l, 2.35 + 2.40 * w_unwind + 0.40 * w_ov_g);
+            aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
+            aopt.term_kp_w = std::max(w_unwind, w_ov_g);
+        }
         if (any_fj_lb) acc_l = std::min(acc_l, 3.20);
-        aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
         aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
-        // Exact high-q 3-engine fin handoff (fins stay active while 3-eng throttle < 0.215!) + 1-eng high-alt trim
         const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
         const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
         aopt.allow_fins = (fin_ho || fin_1e || any_fj_lb) && (est.fin_extension >= 0.05);
@@ -524,8 +535,7 @@ struct V12MpcRef {
         st.land_rcs_db_filt = (rcs_db_raw > st.land_rcs_db_filt) ? rcs_db_raw : (st.land_rcs_db_filt + (1.0 - std::exp(-ctx.settings.control_dt_s / 0.14)) * (rcs_db_raw - st.land_rcs_db_filt));
         if (st.land_rcs_db_filt < 25.0) st.land_rcs_db_filt = 0.0;
         aopt.rcs_deadband_nm = st.land_rcs_db_filt;
-        aopt.term_kp_w = std::max(w_unwind, w_ov_g);
-        if ((!is_abort) && (!any_eo_lb)) aopt.gimbal_soft_limit_rad = deg2rad(st.asds_active ? (h_vref < 25.0 ? 4.5 : 5.2) : 7.5);
+        if ((!is_abort) && (!any_eo_lb)) aopt.gimbal_soft_limit_rad = deg2rad(st.asds_active ? (crisp_1e ? 6.5 : 5.2) : 7.5);
     }
 
     double thr = throttle_for_thrust_v12(ctx.vehicle, norm3(f_req_w), p_pa, lb_eng);

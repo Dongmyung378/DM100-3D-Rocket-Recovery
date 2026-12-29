@@ -146,6 +146,7 @@ public:
     std::size_t gps_reacq_count_{0};
     bool has_gps_reacq_start_{false};
     double gps_reacq_start_s_{0.0};
+    bool gps_reacq_slewing_{false};
     bool has_radar_foot_height_{false};
     double radar_foot_height_m_{0.0};
 
@@ -220,6 +221,7 @@ public:
     double v100_eso_cd_scale_{1.0};
     Vec2 v100_eso_wind_xy_{0.0, 0.0};
     double v100_eso_wind_alt_m_{0.0};
+    double eso_cd_warmup_s_{0.0};
     // v11.0 Pillar 2: Zero-lag thrust-immune b_z-orthogonal ascent normal-accel residual
     bool v110_asc_a_perp_valid_{false};
     Vec3 v110_asc_a_perp_enu_{0.0, 0.0, 0.0};
@@ -460,6 +462,10 @@ public:
         has_mom_dob_ = false;
         has_sep_time_ = true;
         sep_time_s_ = time_s;
+        if (gnc_v2.use_v120_clean_gnc && time_s > 0.0) {
+            // Fix #E1: Prevent 34-44 m double-step & 7-9 s GPS chi2 lockout right after separation
+            last_meas_t = time_s;
+        }
     }
 
     [[nodiscard]] abi::EstimatedState3DCpp observe(const abi::TelemetryPacket3DCpp& pkt) noexcept {
@@ -504,7 +510,8 @@ private:
         const Vec4& q_wxyz,
         double throttle,
         bool upper_attached,
-        double time_s
+        double time_s,
+        int active_engines = 7
     ) const noexcept {
         if ((!gnc_v2.use_srp_iip_feedforward) || upper_attached || throttle <= 1e-6) {
             return {1.0, 0.0};
@@ -522,8 +529,13 @@ private:
         double t_nom = 0.0;
         if (throttle > 0.0) {
             if (vehicle.use_v60_core_physics) {
+                const int n_act = (gnc_v2.use_v120_clean_gnc && active_engines > 0)
+                                      ? std::clamp(active_engines, 1, 7)
+                                      : 7;
+                const double th_per =
+                    clamp_val(throttle * (7.0 / static_cast<double>(n_act)), 0.0, 1.2);
                 const auto eo = forces::compute_single_engine_thrust_v60(
-                    clamp_val(throttle, 0.0, 1.2),
+                    th_per,
                     p_pa,
                     vehicle.sea_level_thrust_n,
                     vehicle.nozzle_exit_area_m2,
@@ -531,7 +543,7 @@ private:
                     1.0,
                     1.0
                 );
-                t_nom = 7.0 * eo.thrust_n;
+                t_nom = static_cast<double>(n_act) * eo.thrust_n;
             } else {
                 t_nom = throttle * (vehicle.sea_level_thrust_n +
                                     vehicle.nozzle_exit_area_m2 * (101'325.0 - p_pa));
@@ -570,8 +582,11 @@ private:
         const double mass = nominal_mass(pkt);
         const auto mp = mass_props(mass, pkt.gear_extension, pkt.upper_attached, pkt.rcs_propellant_kg);
         const double thr_cl = clamp_val(pkt.engine_throttle, 0.0, 1.0);
+        // Fix #E2: Pass pkt.active_engines so 1-eng / 3-eng thrust model matches plant (no -11.9/-52.2 kN fake bias!)
+        const int n_eng_nom =
+            (gnc_v2.use_v120_clean_gnc && pkt.active_engines > 0) ? pkt.active_engines : 7;
         const auto [srp_drag_mult, srp_cp_shift] = nominal_srp_terms(
-            p[2], v, q_wxyz, thr_cl, pkt.upper_attached, pkt.measurement_time_s
+            p[2], v, q_wxyz, thr_cl, pkt.upper_attached, pkt.measurement_time_s, n_eng_nom
         );
         const double tr_cp =
             nominal_transonic_cp_shift_m(p[2], v, pkt.upper_attached, pkt.measurement_time_s);
@@ -597,7 +612,8 @@ private:
             {0.0, 0.0, 0.0},
             srp_drag_mult,
             srp_cp_shift + tr_cp,
-            {0.0, 0.0, 0.0}
+            {0.0, 0.0, 0.0},
+            n_eng_nom
         );
         double g_loc = 0.0;
         Vec3 a_cor{};
@@ -846,15 +862,22 @@ private:
                 rcs_avg[ax] *= w_pwm;
             }
         }
-        const auto [srp_drag_mid, srp_cp_mid] =
-            nominal_srp_terms(p_mid[2], v_mid, q_mid, thr_mid, pkt.upper_attached, t_mid);
-        const double tr_cp_mid =
-            nominal_transonic_cp_shift_m(p_mid[2], v_mid, pkt.upper_attached, t_mid);
         const int n_eng_dob =
             (vehicle.use_v60_core_physics && gnc_v2.use_v70_ground_vortex_ff &&
              pkt.active_engines > 0)
                 ? pkt.active_engines
                 : 7;
+        const auto [srp_drag_mid, srp_cp_mid] = nominal_srp_terms(
+            p_mid[2],
+            v_mid,
+            q_mid,
+            thr_mid,
+            pkt.upper_attached,
+            t_mid,
+            gnc_v2.use_v120_clean_gnc ? n_eng_dob : 7
+        );
+        const double tr_cp_mid =
+            nominal_transonic_cp_shift_m(p_mid[2], v_mid, pkt.upper_attached, t_mid);
         const auto ft = forces::compute_forces_and_torques_3d(
             p_mid[2],
             v_mid,
@@ -1381,6 +1404,9 @@ private:
                                 gps_reacq_head_ = 0;
                                 has_gps_reacq_start_ = true;
                                 gps_reacq_start_s_ = pkt.measurement_time_s;
+                                if (gnc_v2.use_v120_clean_gnc) {
+                                    gps_reacq_slewing_ = (norm3(dp_inn) > 4.0);
+                                }
                                 gain_scale = 0.015;
                             } else {
                                 allow_gps = false;
@@ -1396,8 +1422,12 @@ private:
                         if (el_r < 4.0) {
                             const double u_r = std::max(0.0, el_r / 4.0);
                             gain_scale = std::min(1.0, 0.015 + 0.985 * u_r * u_r);
+                            if (gnc_v2.use_v120_clean_gnc && el_r >= 0.6 && norm3(dp_inn) <= 4.0) {
+                                gps_reacq_slewing_ = false;
+                            }
                         } else {
                             has_gps_reacq_start_ = false;
+                            gps_reacq_slewing_ = false;
                         }
                     }
 
@@ -1555,10 +1585,13 @@ private:
                             const double denom = v3_dot(n_deck, d_ray);
                             if (denom < -0.5) {
                                 const double neg_denom = -denom;
-                                has_radar_foot_height_ = true;
-                                radar_foot_height_m_ =
+                                const double rad_fh_cand_asds =
                                     pkt.radar_range_m * std::max(neg_denom, 0.5) -
                                     (0.0 - vehicle.gear_foot_station_m);
+                                if (!gnc_v2.use_v120_clean_gnc) {
+                                    has_radar_foot_height_ = true;
+                                    radar_foot_height_m_ = rad_fh_cand_asds;
+                                }
                                 const Vec3 dp_bd = v3_sub(p_base_est, p_d_est);
                                 const double t_deck = v3_dot(n_deck, dp_bd) / neg_denom;
                                 if (t_deck >= 0.0) {
@@ -1638,11 +1671,15 @@ private:
                                                     plume_hit = true;
                                                     if (gnc_v2.use_v65_autonomy_fdir) {
                                                         ++radar_clamp_consec_;
-                                                        if (radar_clamp_consec_ > 5) {
-                                                            radar_clamp_isolated_ = true;
+                                                        if (radar_clamp_consec_ > 5 ||
+                                                            (gnc_v2.use_v120_clean_gnc &&
+                                                             std::abs(y_rad) > 2.2)) {
+                                                            if (radar_clamp_consec_ > 5) {
+                                                                radar_clamp_isolated_ = true;
+                                                                sensor_health_mask_ |=
+                                                                    abi::kShRadarClampIso;
+                                                            }
                                                             allow_upd = false;
-                                                            sensor_health_mask_ |=
-                                                                abi::kShRadarClampIso;
                                                         }
                                                     }
                                                 } else if (gnc_v2.use_v65_autonomy_fdir) {
@@ -1698,6 +1735,13 @@ private:
                                                 gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
                                             );
                                             radar_fused_this_step = true;
+                                            if (gnc_v2.use_v120_clean_gnc && (!plume_hit) &&
+                                                (!sensor_fdir_radar_fault) &&
+                                                (!radar_clamp_isolated_)) {
+                                                // Fix #E3: Latch ASDS radar foot height ONLY after barge geom + RAIM pass!
+                                                has_radar_foot_height_ = true;
+                                                radar_foot_height_m_ = rad_fh_cand_asds;
+                                            }
                                             // L8.1: Doppler radar range-rate fusion (ASDS)
                                             if (vehicle.use_v60_core_physics && (!plume_hit) &&
                                                 (!pkt.touchdown_detected)) {
@@ -1747,17 +1791,20 @@ private:
                                     }
                                 }
                             }
-                        } else {
+                        } else if (!gnc_v2.use_v120_clean_gnc) {
                             has_radar_foot_height_ = true;
                             radar_foot_height_m_ =
                                 pkt.radar_range_m * std::max(cos_th, 0.5) -
                                 (0.0 - vehicle.gear_foot_station_m);
                         }
                     } else {
-                        has_radar_foot_height_ = true;
-                        radar_foot_height_m_ =
+                        const double rad_fh_cand_rtls =
                             pkt.radar_range_m * std::max(cos_th, 0.5) -
                             (0.0 - vehicle.gear_foot_station_m);
+                        if (!gnc_v2.use_v120_clean_gnc) {
+                            has_radar_foot_height_ = true;
+                            radar_foot_height_m_ = rad_fh_cand_rtls;
+                        }
                         if (d_ray[2] < -0.5) {
                             const double t_hit = std::max(0.0, -p_base_est[2] / d_ray[2]);
                             const double r_hit_est = std::hypot(
@@ -1823,10 +1870,15 @@ private:
                                             plume_hit = true;
                                             if (gnc_v2.use_v65_autonomy_fdir) {
                                                 ++radar_clamp_consec_;
-                                                if (radar_clamp_consec_ > 5) {
-                                                    radar_clamp_isolated_ = true;
+                                                if (radar_clamp_consec_ > 5 ||
+                                                    (gnc_v2.use_v120_clean_gnc &&
+                                                     std::abs(y_rad) > 2.2)) {
+                                                    if (radar_clamp_consec_ > 5) {
+                                                        radar_clamp_isolated_ = true;
+                                                        sensor_health_mask_ |=
+                                                            abi::kShRadarClampIso;
+                                                    }
                                                     allow_upd = false;
-                                                    sensor_health_mask_ |= abi::kShRadarClampIso;
                                                 }
                                             }
                                         } else if (gnc_v2.use_v65_autonomy_fdir) {
@@ -1879,6 +1931,12 @@ private:
                                         gnc_v2.use_v65_smooth_gnc && (!pkt.upper_attached)
                                     );
                                     radar_fused_this_step = true;
+                                    if (gnc_v2.use_v120_clean_gnc && (!plume_hit) &&
+                                        (!sensor_fdir_radar_fault) && (!radar_clamp_isolated_)) {
+                                        // Fix #E3: Latch RTLS radar foot height ONLY after RAIM & pad geom pass!
+                                        has_radar_foot_height_ = true;
+                                        radar_foot_height_m_ = rad_fh_cand_rtls;
+                                    }
                                     // L8.1: Doppler radar range-rate fusion (RTLS)
                                     if (vehicle.use_v60_core_physics && (!plume_hit) &&
                                         (!pkt.touchdown_detected)) {
@@ -2189,7 +2247,22 @@ private:
                             // Effective horizontal observability factor (1 - bz_xy^2) >= 0.35
                             const double hor_obs =
                                 std::max(0.35, 1.0 - (bz[0] * bz[0] + bz[1] * bz[1]));
-                            const double k_eff = k_w_asc * hor_obs;
+                            // Fix #E7a: Exact anisotropic inverse M^{-1} = I + (1/bz_z^2) bz_xy bz_xy^T
+                            // eliminates 1.5-2.0x cross-track wind overestimate for any launch azimuth!
+                            double k_eff = k_w_asc * hor_obs;
+                            Vec2 a_perp_obs = a_perp_xy;
+                            double r_var_obs = 0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
+                            if (gnc_v2.use_v120_clean_gnc) {
+                                const double inv_bzz2 = 1.0 / hor_obs;
+                                const double bz_dot_a = bz[0] * a_perp_xy[0] + bz[1] * a_perp_xy[1];
+                                a_perp_obs = {
+                                    a_perp_xy[0] + inv_bzz2 * bz_dot_a * bz[0],
+                                    a_perp_xy[1] + inv_bzz2 * bz_dot_a * bz[1],
+                                };
+                                k_eff = k_w_asc;
+                                r_var_obs =
+                                    0.12 * 0.12 * inv_bzz2 + (k_eff * 2.2) * (k_eff * 2.2);
+                            }
                             if (k_eff > 0.005) {
                                 const double u_z = clamp_val(p[2] / 1'500.0, 0.0, 14.9999);
                                 const auto i0 = static_cast<std::size_t>(u_z);
@@ -2198,8 +2271,7 @@ private:
                                 const double f0 = 1.0 - f1;
                                 const double h_i0 = k_eff * f0;
                                 const double h_i1 = k_eff * f1;
-                                const double r_var =
-                                    0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
+                                const double r_var = r_var_obs;
                                 double ph[16]{};
                                 for (std::size_t kr_i = 0; kr_i < 16; ++kr_i) {
                                     ph[kr_i] = v100_wind_p_[kr_i * 16 + i0] * h_i0 +
@@ -2215,9 +2287,9 @@ private:
                                         h_i0 * v100_wind_knots_[i0][1] +
                                         h_i1 * v100_wind_knots_[i1][1];
                                     const double inn_e =
-                                        clamp_val(a_perp_xy[0] - pred_e, -2.5, 2.5);
+                                        clamp_val(a_perp_obs[0] - pred_e, -2.5, 2.5);
                                     const double inn_n =
-                                        clamp_val(a_perp_xy[1] - pred_n, -2.5, 2.5);
+                                        clamp_val(a_perp_obs[1] - pred_n, -2.5, 2.5);
                                     for (std::size_t kr_i = 0; kr_i < 16; ++kr_i) {
                                         const double kr = ph[kr_i] * inv_s;
                                         v100_wind_knots_[kr_i][0] = clamp_val(
@@ -2245,7 +2317,9 @@ private:
                         }
                         // C. Causal 3D Descent ESO (Phase 2): Drag/density scale & alpha-orthogonal wind residual
                         if ((!pkt.upper_attached) && pkt.engine_throttle < 0.02 && q_e > 1'400.0 &&
-                            v[2] < -35.0 && p[2] < 32'000.0) {
+                            v[2] < -35.0 && p[2] < 32'000.0 &&
+                            ((!gnc_v2.use_v120_clean_gnc) ||
+                             ((!in_gps_blackout_) && (!gps_reacq_slewing_)))) {
                             const double g_loc_eso =
                                 gnc_v2.use_wgs84_gravity
                                     ? earth::wgs84_normal_gravity(latitude_deg, p[2])
@@ -2265,20 +2339,23 @@ private:
                             const Vec3 om_corr_eso = v3_sub(om_meas, b_g);
                             const double om_xy_deg_eso =
                                 rad2deg(std::hypot(om_corr_eso[0], om_corr_eso[1]));
+                            const double trans_notch = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.70;
                             const double w_eso_rel =
-                                (1.0 - 0.70 * std::exp(-(dm_eso * dm_eso))) *
+                                (1.0 - trans_notch * std::exp(-(dm_eso * dm_eso))) *
                                 (1.0 - smoothstep((om_xy_deg_eso - 4.0) / 4.0));
                             if (w_eso_rel > 0.05) {
                                 if (a_aero_nom[2] > 2.5) {
                                     const double cd_meas =
                                         clamp_val(1.0 + a_res_eso[2] / a_aero_nom[2], 0.72, 1.32);
+                                    const double tau_cd = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.85;
                                     const double a_cd_eso =
-                                        (1.0 - std::exp(-dt / 0.85)) * w_eso_rel;
+                                        (1.0 - std::exp(-dt / tau_cd)) * w_eso_rel;
                                     v100_eso_cd_scale_ = clamp_val(
                                         v100_eso_cd_scale_ + a_cd_eso * (cd_meas - v100_eso_cd_scale_),
                                         0.72,
                                         1.32
                                     );
+                                    eso_cd_warmup_s_ += dt * w_eso_rel;
                                 }
                                 // Orthogonalize lateral residual against drag/density scale error
                                 // (valid even at 14-15 deg AeroGlide AoA since a_w_nom includes lift!)
@@ -2304,11 +2381,16 @@ private:
                                      s_fin_lat);
                                 const double j_w =
                                     (q_e * eff_area_w) / std::max(m_eso * std::max(spd_e, 45.0), 1.0);
-                                if (j_w > 0.015) {
+                                const double w_cd_ready =
+                                    gnc_v2.use_v120_clean_gnc
+                                        ? smoothstep((eso_cd_warmup_s_ - 0.35) / 0.50)
+                                        : 1.0;
+                                if (j_w > 0.015 && w_cd_ready > 0.02) {
                                     const double dw_mx = clamp_val(aw_x / j_w, -22.0, 22.0);
                                     const double dw_my = clamp_val(aw_y / j_w, -22.0, 22.0);
+                                    const double tau_w = gnc_v2.use_v120_clean_gnc ? 0.35 : 0.65;
                                     const double a_w_eso =
-                                        (1.0 - std::exp(-dt / 0.65)) * w_eso_rel;
+                                        (1.0 - std::exp(-dt / tau_w)) * w_eso_rel * w_cd_ready;
                                     v100_eso_wind_xy_[0] = clamp_val(
                                         v100_eso_wind_xy_[0] +
                                             a_w_eso * (dw_mx - v100_eso_wind_xy_[0]),
@@ -2403,7 +2485,7 @@ private:
         out.touchdown_detected = pkt.touchdown_detected;
         out.active_engines = pkt.active_engines;
         out.restarts_used = pkt.restarts_used;
-        out.gps_blackout = in_gps_blackout_;
+        out.gps_blackout = in_gps_blackout_ || (gnc_v2.use_v120_clean_gnc && gps_reacq_slewing_);
         out.has_radar_foot_height = has_radar_foot_height_;
         out.radar_foot_height_m = radar_foot_height_m_;
         out.thrust_scale_est =
