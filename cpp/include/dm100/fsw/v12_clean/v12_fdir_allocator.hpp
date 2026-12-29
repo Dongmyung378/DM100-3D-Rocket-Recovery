@@ -500,15 +500,9 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
             eff_rcs_z_lim = std::min(eff_rcs_z_lim, rcs_headroom);
         }
     }
-    // Fix #3b: Soften initial 0.14 s high-q Fin-Jam transient (< 25 deg/s^2) + controlled RCS roll unlock after 0.35 s!
+    // Fix #3b: Immediate 100% counter-fin cancellation (no uncancelled jam transient!) + controlled RCS roll unlock after 0.35 s!
     if (any_fj && (!est.upper_attached) && opts.allow_fins && est.fin_extension > 0.5 && ba.q_pa > 3'500.0 && ctx.st.fdir.has_fj_time) {
         const double el_fj = std::max(0.0, est.time_s - ctx.st.fdir.fj_detected_time_s);
-        if (ba.q_pa > 10'000.0 && el_fj < 0.14) {
-            const double w_tr = 0.72 + 0.28 * smoothstep(el_fj / 0.14);
-            for (std::size_t j = 0; j < 4; ++j) {
-                if (!ctx.st.fdir.fin_jammed[j]) aout.fin_deflection_rad[j] = ctx.st.fin_model_rad[j] + w_tr * (aout.fin_deflection_rad[j] - ctx.st.fin_model_rad[j]);
-            }
-        }
         if (el_fj < 0.65 || ba.q_pa > 10'000.0) {
             const double w_unlk = (ba.q_pa > 10'000.0)
                                       ? (smoothstep((el_fj - 0.35) / 0.25) * std::max(smoothstep((std::abs(rad2deg(e_att[2])) - 3.2) / 2.5), smoothstep((std::abs(rad2deg(est.omega_body_rad_s[2])) - 6.0) / 4.0)))
@@ -627,7 +621,8 @@ inline void step_inner_attitude_v12_200hz(
             rem_roll -= applied;
         }
         const double r_z = std::min({ctx.vehicle.rcs_roll_torque_limit_nm, 12'000.0, in.eff_rcs_z_lim});
-        const double db_z = std::max(250.0, 0.35 * in.rcs_deadband_nm);
+        // Inertia-scaled roll deadband matching fsw_allocator (I_zz / I_xx ~ 0.032 -> ~250 N*m, never 1,750 N*m!)
+        const double db_z = std::max(250.0, in.rcs_deadband_nm * std::min(1.0, in.i_diag[2] / std::max(in.i_diag[0], 1.0)));
         cmd_io.rcs_torque_nm[2] = (std::abs(in.base_rcs_nm[2]) > 1.0 || std::abs(rem_roll) > db_z)
                                       ? clamp_val(in.base_rcs_nm[2] + rem_roll, -r_z, r_z)
                                       : clamp_val(in.base_rcs_nm[2], -r_z, r_z);

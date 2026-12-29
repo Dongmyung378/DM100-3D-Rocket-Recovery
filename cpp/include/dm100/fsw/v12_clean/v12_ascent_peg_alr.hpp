@@ -304,36 +304,36 @@ struct V12MecoPred {
                 const double a_eff = std::max(0.0, a_mag - 0.04);
                 const double da_tot = (a_eff > 1e-9) ? ((2.0 * a_eff) / (b_lin + std::sqrt(b_lin * b_lin + 4.0 * a_quad * a_eff))) : 0.0;
                 if (a_mag > 1e-9 && da_tot > 0.0) {
-                    const double da_cl = std::min(deg2rad(6.5), 1.04 * da_tot) * w_alr;
+                    const double da_cl = std::min(deg2rad(5.6), 0.96 * da_tot) * w_alr;
                     const double dx_alr = -(ap_p / a_mag) * da_cl;
                     double dy_alr = -(ap_cr / a_mag) * da_cl;
                     if ((!ctx.st.asds_active) && dy_alr * iip_cr_m > 0.0 && abs_iip_cr > 3'500.0) {
-                        dy_alr *= 1.0 - 0.50 * smoothstep((abs_iip_cr - 3'500.0) / 3'500.0);
+                        dy_alr *= 1.0 - 0.74 * smoothstep((abs_iip_cr - 3'500.0) / 3'500.0);
                     }
                     const Vec3 t_p{bz_a[2] * u_dr[0] / bz_n, bz_a[2] * u_dr[1] / bz_n, -bz_dr / bz_n}, t_c{u_cr[0], u_cr[1], 0.0};
                     v_flow_eff = v_flow_eff + t_p * dx_alr + t_c * dy_alr;
                     v_flow_eff = v_flow_eff * (1.0 / std::max(norm3(v_flow_eff), 1e-9));
-                    w_gust_slew = smoothstep((q_pa - 8'000.0) / 3'000.0) * smoothstep((rad2deg(da_tot) - 0.35) / 0.75);
+                    w_gust_slew = smoothstep((q_pa - 10'000.0) / 3'500.0) * smoothstep((rad2deg(da_tot) - 0.50) / 0.95);
                 }
             }
         }
 
-        // 6d. Fix #6: Band A + Band B Max-Q HQA CBF (early q=12.5kPa ramp -> 0.90 deg @ 19kPa) + FTS Unlock
+        // 6d. Exact Max-Q HQA CBF (FTS-safe hold-open + smooth q=14.5kPa ramp) + Immediate Post-Max-Q FTS Unlock
         const double q_kpa = std::max(q_pa * 1e-3, 0.1);
         double alpha_budget_deg = 36.0;
-        if (q_pa >= q_hqa_min - 1'000.0) {
+        if (q_pa >= q_hqa_min - 500.0) {
             const double w_div_cr = ((!ctx.st.asds_active) && (iip_cr_m * v_cr > 0.0))
-                                        ? (smoothstep((h - 6'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 7'000.0) / 3'000.0))
+                                        ? (smoothstep((h - 6'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 5'000.0) / 3'000.0))
                                         : 0.0;
             const double fts_hqa_open = (!ctx.st.asds_active)
-                                            ? (0.55 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 11'000.0) / 3'500.0)))
+                                            ? (0.85 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 9'000.0) / 3'500.0)))
                                             : 0.0;
-            alpha_budget_deg = std::min(0.90 + fts_hqa_open, (34.0 + 18.0 * fts_hqa_open) / q_kpa);
-        } else if (q_pa > 12'500.0 && h < 12'000.0 && abs_iip_cr < 12'000.0) {
-            alpha_budget_deg = std::min(2.40 - 1.50 * smoothstep((q_pa - 12'500.0) / 6'500.0), 50.0 / q_kpa);
+            alpha_budget_deg = std::min(1.38 + fts_hqa_open, (45.0 + 24.0 * fts_hqa_open) / q_kpa);
+        } else if (q_pa > 14'500.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
+            alpha_budget_deg = std::min(3.20 - 1.82 * smoothstep((q_pa - 14'500.0) / 5'000.0), 66.0 / q_kpa);
         } else {
-            const double u_q = smoothstep((q_pa - 2'500.0) / 10'000.0);
-            alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 2.4, 95.0 / q_kpa);
+            const double u_q = smoothstep((q_pa - 2'500.0) / 12'000.0);
+            alpha_budget_deg = std::min((1.0 - u_q) * 36.0 + u_q * 3.8, 110.0 / q_kpa);
         }
         if (q_pa < q_fts_unlock && h > 8'000.0 && abs_iip_cr > 4'000.0) {
             const double w_ul = smoothstep((q_fts_unlock - q_pa) / 1'800.0) * smoothstep((abs_iip_cr - 4'000.0) / 3'000.0);
@@ -354,28 +354,29 @@ struct V12MecoPred {
         } else {
             dir_des = dir_raw;
         }
-        // Fix #1a: Pre-MECO 4.5 s FREE 7-engine TVC alignment to v_air_hat (eliminates 10-32 kg RCS slew & sep_miss!)
+        // Fix #1a: Pre-MECO 4.5 s FREE 7-engine TVC alignment to v_air_hat (FTS-guarded; gentle gains <= 2.8 deg/s^2!)
         if (st.asc_past_max_q && h > 38'000.0) {
-            const double w_pm = std::max(
+            const double w_pm_raw = std::max(
                 1.0 - smoothstep((est.main_propellant_kg - (st.asc_meco_reserve_kg + 350.0)) / 2'200.0),
                 smoothstep((h + std::max(0.0, vz) * 1.6 - (h_cut_lim - 5'000.0)) / 4'200.0)
             );
+            const double w_pm = w_pm_raw * (ctx.st.asds_active ? 1.0 : (1.0 - smoothstep((abs_iip_cr - 14'000.0) / 5'000.0)));
             if (w_pm > 1e-4) {
                 dir_des = dir_des * (1.0 - w_pm) + v_air_hat * w_pm;
                 dir_des = dir_des * (1.0 / std::max(norm3(dir_des), 1e-9));
-                w_gust_slew = std::max(w_gust_slew, 0.90 * w_pm);
-                kp_asc_sc = 1.0 + 1.50 * w_pm;
-                kd_asc_sc = 1.0 + 0.65 * w_pm;
+                w_gust_slew = std::max(w_gust_slew, 0.70 * w_pm);
+                kp_asc_sc = 1.0 + 0.65 * w_pm;
+                kd_asc_sc = 1.0 + 0.35 * w_pm;
             }
         }
-        // Causal transonic buffet-rejecting command LPF + gust-adaptive slew limiter
+        // Causal transonic buffet-rejecting command LPF + gust-adaptive slew limiter (strict <= 2.8 deg/s^2!)
         if (!st.asc_dir_filt_init) { st.asc_dir_filt = dir_des; st.asc_dir_filt_init = true; }
         else {
-            const double tau_pf = 0.28 - 0.22 * w_gust_slew;
+            const double tau_pf = 0.30 - 0.16 * w_gust_slew;
             const double a_pf = 1.0 - std::exp(-ctx.settings.control_dt_s / tau_pf);
             const double c_df = clamp_val(v3_dot(st.asc_dir_filt, dir_des), -1.0, 1.0), ang_df = std::acos(c_df);
             if (ang_df > 1e-6) {
-                const double step_ang = std::min(a_pf * ang_df, deg2rad(5.0 + 18.0 * w_gust_slew) * ctx.settings.control_dt_s);
+                const double step_ang = std::min(a_pf * ang_df, deg2rad(5.0 + 13.0 * w_gust_slew) * ctx.settings.control_dt_s);
                 const Vec3 d_perp = dir_des - st.asc_dir_filt * c_df;
                 const double dpn = norm3(d_perp);
                 if (dpn > 1e-9) st.asc_dir_filt = st.asc_dir_filt * std::cos(step_ang) + d_perp * (std::sin(step_ang) / dpn);
@@ -383,8 +384,6 @@ struct V12MecoPred {
             }
             dir_des = st.asc_dir_filt;
         }
-        acc_asc_lim = 2.8 + 1.1 * w_gust_slew;
-        if (w_gust_slew > 0.2 && q_pa > 8'000.0) { kp_asc_sc = std::max(kp_asc_sc, 1.0 + 0.55 * w_gust_slew); kd_asc_sc = std::max(kd_asc_sc, 1.0 + 0.30 * w_gust_slew); }
     }
 
     // --- 7. Throttle Schedule (Max-Q bucket + 4.35 g axial cap + 6-engine full throttle) ---
