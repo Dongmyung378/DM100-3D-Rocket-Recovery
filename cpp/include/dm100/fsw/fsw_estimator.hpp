@@ -631,10 +631,47 @@ private:
         if (pkt.on_pad && pkt.upper_attached && ft.force_world_n[2] < mass * g_loc) {
             return {0.0, 0.0, 0.0};
         }
+        Vec3 f_w_nom = ft.force_world_n;
+        if (gnc_v2.use_v120_clean_gnc && (!pkt.upper_attached) && (!pkt.on_pad) &&
+            (!pkt.touchdown_detected) && n_eng_nom == 1 && ft.thrust_n > 1.0) {
+            // Fix #E2b: Match plant nominal ground-effect & ground-vortex so a_dist_world_
+            // does NOT double-count f_ge_z / f_gv with v12_terminal_landing feedforward!
+            const double z_surf =
+                gnc_v2.use_asds_landing
+                    ? (has_deck_state_ ? last_deck_p_[2] : gnc_v2.asds_deck_mean_z_m)
+                    : 0.0;
+            const Mat3 r_wb_n = coords::quat_to_rotmat(q_wxyz);
+            const double h_noz_n =
+                (p[2] + (vehicle.nozzle_station_m - mp.cg_station_m) * r_wb_n[8]) - z_surf;
+            if (h_noz_n < 15.0 && h_noz_n > -2.0) {
+                const double w_ge = 1.0 - smoothstep((h_noz_n - 12.0) / 3.0);
+                f_w_nom[2] +=
+                    w_ge * ft.thrust_n * gnc_v2.ground_effect_nominal_coeff *
+                    std::exp(-std::max(0.0, h_noz_n) / (2.4 * 1.56));
+                if (gnc_v2.use_v70_ground_vortex_ff && h_noz_n > -1.0) {
+                    const Vec3 w_gv = forecast_wind->at(p[2], pkt.measurement_time_s);
+                    const Vec3 va_gv{v[0] - w_gv[0], v[1] - w_gv[1], v[2] - w_gv[2]};
+                    const double h_gv = std::max(0.25, h_noz_n);
+                    const double vc_gv = std::hypot(va_gv[0], va_gv[1]);
+                    const double inten_gv =
+                        (1.0 - smoothstep((h_gv - 10.0) / 5.0)) * std::exp(-h_gv / 4.8) *
+                        (0.20 + 0.80 * clamp_val(vc_gv / 18.0, 0.0, 1.0));
+                    if (inten_gv > 1e-6) {
+                        const double f_lat = std::min(0.024 * ft.thrust_n, 4'800.0) * inten_gv;
+                        const double ux = (vc_gv > 0.25) ? (-va_gv[0] / vc_gv) : 0.0;
+                        const double uy = (vc_gv > 0.25) ? (-va_gv[1] / vc_gv) : 0.0;
+                        f_w_nom[0] += 0.85 * f_lat * ux;
+                        f_w_nom[1] += 0.85 * f_lat * uy;
+                        f_w_nom[2] -= 0.85 * std::min(0.012 * ft.thrust_n, 2'400.0) * inten_gv *
+                                      smoothstep((h_gv - 1.5) / 2.5);
+                    }
+                }
+            }
+        }
         return {
-            ft.force_world_n[0] / mass + a_cor[0],
-            ft.force_world_n[1] / mass + a_cor[1],
-            ft.force_world_n[2] / mass + a_cor[2] - g_loc,
+            f_w_nom[0] / mass + a_cor[0],
+            f_w_nom[1] / mass + a_cor[1],
+            f_w_nom[2] / mass + a_cor[2] - g_loc,
         };
     }
 
@@ -2247,9 +2284,22 @@ private:
                             // Effective horizontal observability factor (1 - bz_xy^2) >= 0.35
                             const double hor_obs =
                                 std::max(0.35, 1.0 - (bz[0] * bz[0] + bz[1] * bz[1]));
-                            const double k_eff = k_w_asc * hor_obs;
-                            const Vec2 a_perp_obs = a_perp_xy;
-                            const double r_var_obs = 0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
+                            // Fix #E7a: Exact anisotropic inverse M^{-1} = I + (1/bz_z^2) bz_xy bz_xy^T
+                            // eliminates 1.5-2.0x cross-track wind overestimate for any launch azimuth!
+                            double k_eff = k_w_asc * hor_obs;
+                            Vec2 a_perp_obs = a_perp_xy;
+                            double r_var_obs = 0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
+                            if (gnc_v2.use_v120_clean_gnc) {
+                                const double inv_bzz2 = 1.0 / hor_obs;
+                                const double bz_dot_a = bz[0] * a_perp_xy[0] + bz[1] * a_perp_xy[1];
+                                a_perp_obs = {
+                                    a_perp_xy[0] + inv_bzz2 * bz_dot_a * bz[0],
+                                    a_perp_xy[1] + inv_bzz2 * bz_dot_a * bz[1],
+                                };
+                                k_eff = k_w_asc;
+                                r_var_obs =
+                                    0.12 * 0.12 * inv_bzz2 + (k_eff * 2.2) * (k_eff * 2.2);
+                            }
                             if (k_eff > 0.005) {
                                 const double u_z = clamp_val(p[2] / 1'500.0, 0.0, 14.9999);
                                 const auto i0 = static_cast<std::size_t>(u_z);
@@ -2326,15 +2376,17 @@ private:
                             const Vec3 om_corr_eso = v3_sub(om_meas, b_g);
                             const double om_xy_deg_eso =
                                 rad2deg(std::hypot(om_corr_eso[0], om_corr_eso[1]));
+                            const double trans_notch = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.70;
                             const double w_eso_rel =
-                                (1.0 - 0.70 * std::exp(-(dm_eso * dm_eso))) *
+                                (1.0 - trans_notch * std::exp(-(dm_eso * dm_eso))) *
                                 (1.0 - smoothstep((om_xy_deg_eso - 4.0) / 4.0));
                             if (w_eso_rel > 0.05) {
                                 if (a_aero_nom[2] > 2.5) {
                                     const double cd_meas =
                                         clamp_val(1.0 + a_res_eso[2] / a_aero_nom[2], 0.72, 1.32);
+                                    const double tau_cd = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.85;
                                     const double a_cd_eso =
-                                        (1.0 - std::exp(-dt / 0.85)) * w_eso_rel;
+                                        (1.0 - std::exp(-dt / tau_cd)) * w_eso_rel;
                                     v100_eso_cd_scale_ = clamp_val(
                                         v100_eso_cd_scale_ + a_cd_eso * (cd_meas - v100_eso_cd_scale_),
                                         0.72,
@@ -2373,8 +2425,9 @@ private:
                                 if (j_w > 0.015 && w_cd_ready > 0.02) {
                                     const double dw_mx = clamp_val(aw_x / j_w, -22.0, 22.0);
                                     const double dw_my = clamp_val(aw_y / j_w, -22.0, 22.0);
+                                    const double tau_w = gnc_v2.use_v120_clean_gnc ? 0.35 : 0.65;
                                     const double a_w_eso =
-                                        (1.0 - std::exp(-dt / 0.65)) * w_eso_rel * w_cd_ready;
+                                        (1.0 - std::exp(-dt / tau_w)) * w_eso_rel * w_cd_ready;
                                     v100_eso_wind_xy_[0] = clamp_val(
                                         v100_eso_wind_xy_[0] +
                                             a_w_eso * (dw_mx - v100_eso_wind_xy_[0]),
@@ -2469,7 +2522,8 @@ private:
         out.touchdown_detected = pkt.touchdown_detected;
         out.active_engines = pkt.active_engines;
         out.restarts_used = pkt.restarts_used;
-        out.gps_blackout = in_gps_blackout_ || (gnc_v2.use_v120_clean_gnc && gps_reacq_slewing_);
+        // Fix #E4: Keep gps_reacq_slewing_ internal to Descent ESO gate only; do NOT clamp AeroGlide AoA!
+        out.gps_blackout = in_gps_blackout_;
         out.has_radar_foot_height = has_radar_foot_height_;
         out.radar_foot_height_m = radar_foot_height_m_;
         out.thrust_scale_est =

@@ -262,7 +262,9 @@ struct V12VbOut {
     const double tl_err_deg = rad2deg(std::hypot(vb_dir_xy[0] - in.tilt_x, vb_dir_xy[1] - in.tilt_y));
     const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.35);
     const double w_v_need = std::max({smoothstep((v_xy - 0.14) / 0.16), smoothstep((r_xy - 1.30) / 0.40), smoothstep((a_wnd_mag - 0.45) / 0.25)});
-    const double w_tl_free = smoothstep((rel_tl_deg - 1.95) / 0.55) * (1.0 - smoothstep((h - 1.45) / 1.00)) * (1.0 - smoothstep((v_xy - 0.55) / 0.30));
+    const double w_tl_free = smoothstep((rel_tl_deg - (st.asds_active ? 2.20 : 2.00)) / 0.55) *
+                             (1.0 - smoothstep((h - (st.asds_active ? 1.30 : 1.40)) / 1.00)) *
+                             (1.0 - smoothstep((v_xy - 0.55) / 0.30));
     double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free);
     lat_frac *= 1.0 - 0.42 * (1.0 - 0.68 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);
     if (h < 1.5) {
