@@ -250,9 +250,9 @@ struct V12MpcRef {
     const double rate_tx = om_w[1], rate_ty = -om_w[0], el_lb = std::max(0.0, est.time_s - st.lb_start_s);
     const double t_go_kin = 2.0 * std::max(h_vref, 1.0) / std::max(vz_dn + v_td_tgt, 1.0);
     const bool crisp_1e = st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
-    const double lead_floor = 0.72 + 0.28 * std::max(smoothstep((v_xy_now - 2.5) / 3.5), smoothstep((tilt_deg_sp - 4.0) / 5.0));
-    const double tau_nom = crisp_1e ? (2.08 + 0.26 * smoothstep((tilt_deg_sp - 6.5) / 7.0)) : 2.15;
-    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.58 * t_go_kin);
+    const double lead_floor = 0.68 + 0.32 * smoothstep((v_xy_now - 3.0) / 4.0);
+    const double tau_nom = crisp_1e ? (2.02 + 0.28 * smoothstep((tilt_deg_sp - 7.0) / 7.0)) : 2.15;
+    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.56 * t_go_kin);
     if (r_xy_now < 10.0 && tilt_deg_sp < 7.0) {
         const double w_near = (1.0 - smoothstep((r_xy_now - 5.0) / 5.0)) * (1.0 - smoothstep((tilt_deg_sp - 3.5) / 3.5));
         const double tau_near = (st.asds_active ? 1.28 : 1.22) + 0.85 * smoothstep((h_vref - 16.0) / 18.0);
