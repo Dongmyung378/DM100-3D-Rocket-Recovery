@@ -296,7 +296,7 @@ struct V12VbOut {
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
         0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.65) * smoothstep((h - 0.58) / 0.65) +
+        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.65) * smoothstep((h - 0.38) / 0.65) +
         1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;

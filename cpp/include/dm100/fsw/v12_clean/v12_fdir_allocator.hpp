@@ -654,10 +654,10 @@ inline void step_inner_attitude_v12_200hz(
                         }
                     }
                 }
-                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0);
+                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(8.5);
                 if (std::abs(az_f) > db_az) {
                     const double exc = (az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az);
-                    const double ac = (run_idx >= 0) ? clamp_val(-1.10 * exc, -deg2rad(11.0), deg2rad(11.0)) : clamp_val(-0.75 * exc, -deg2rad(6.0), deg2rad(6.0));
+                    const double ac = (run_idx >= 0) ? clamp_val(-1.10 * exc, -deg2rad(11.0), deg2rad(11.0)) : clamp_val(-0.85 * exc, -deg2rad(8.0), deg2rad(8.0));
                     const double d_cmd = clamp_val(in.i_diag[2] * ac / in.aero_fin_eff_z, -deg2rad(run_idx >= 0 ? 7.5 : 4.5), deg2rad(run_idx >= 0 ? 7.5 : 4.5));
                     const double d_eff = clamp_val(d_cmd * (run_idx >= 0 ? (4.0 / 3.0) : 1.0), -deg2rad(run_idx >= 0 ? 9.0 : 5.5), deg2rad(run_idx >= 0 ? 9.0 : 5.5));
                     const double fl = deg2rad(ctx.vehicle.fin_deflection_limit_deg);
