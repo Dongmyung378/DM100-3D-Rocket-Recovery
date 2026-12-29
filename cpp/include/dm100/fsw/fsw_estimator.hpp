@@ -2247,22 +2247,9 @@ private:
                             // Effective horizontal observability factor (1 - bz_xy^2) >= 0.35
                             const double hor_obs =
                                 std::max(0.35, 1.0 - (bz[0] * bz[0] + bz[1] * bz[1]));
-                            // Fix #E7a: Exact anisotropic inverse M^{-1} = I + (1/bz_z^2) bz_xy bz_xy^T
-                            // eliminates 1.5-2.0x cross-track wind overestimate for any launch azimuth!
-                            double k_eff = k_w_asc * hor_obs;
-                            Vec2 a_perp_obs = a_perp_xy;
-                            double r_var_obs = 0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
-                            if (gnc_v2.use_v120_clean_gnc) {
-                                const double inv_bzz2 = 1.0 / hor_obs;
-                                const double bz_dot_a = bz[0] * a_perp_xy[0] + bz[1] * a_perp_xy[1];
-                                a_perp_obs = {
-                                    a_perp_xy[0] + inv_bzz2 * bz_dot_a * bz[0],
-                                    a_perp_xy[1] + inv_bzz2 * bz_dot_a * bz[1],
-                                };
-                                k_eff = k_w_asc;
-                                r_var_obs =
-                                    0.12 * 0.12 * inv_bzz2 + (k_eff * 2.2) * (k_eff * 2.2);
-                            }
+                            const double k_eff = k_w_asc * hor_obs;
+                            const Vec2 a_perp_obs = a_perp_xy;
+                            const double r_var_obs = 0.12 * 0.12 + (k_eff * 2.2) * (k_eff * 2.2);
                             if (k_eff > 0.005) {
                                 const double u_z = clamp_val(p[2] / 1'500.0, 0.0, 14.9999);
                                 const auto i0 = static_cast<std::size_t>(u_z);
@@ -2339,17 +2326,15 @@ private:
                             const Vec3 om_corr_eso = v3_sub(om_meas, b_g);
                             const double om_xy_deg_eso =
                                 rad2deg(std::hypot(om_corr_eso[0], om_corr_eso[1]));
-                            const double trans_notch = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.70;
                             const double w_eso_rel =
-                                (1.0 - trans_notch * std::exp(-(dm_eso * dm_eso))) *
+                                (1.0 - 0.70 * std::exp(-(dm_eso * dm_eso))) *
                                 (1.0 - smoothstep((om_xy_deg_eso - 4.0) / 4.0));
                             if (w_eso_rel > 0.05) {
                                 if (a_aero_nom[2] > 2.5) {
                                     const double cd_meas =
                                         clamp_val(1.0 + a_res_eso[2] / a_aero_nom[2], 0.72, 1.32);
-                                    const double tau_cd = gnc_v2.use_v120_clean_gnc ? 0.45 : 0.85;
                                     const double a_cd_eso =
-                                        (1.0 - std::exp(-dt / tau_cd)) * w_eso_rel;
+                                        (1.0 - std::exp(-dt / 0.85)) * w_eso_rel;
                                     v100_eso_cd_scale_ = clamp_val(
                                         v100_eso_cd_scale_ + a_cd_eso * (cd_meas - v100_eso_cd_scale_),
                                         0.72,
@@ -2388,9 +2373,8 @@ private:
                                 if (j_w > 0.015 && w_cd_ready > 0.02) {
                                     const double dw_mx = clamp_val(aw_x / j_w, -22.0, 22.0);
                                     const double dw_my = clamp_val(aw_y / j_w, -22.0, 22.0);
-                                    const double tau_w = gnc_v2.use_v120_clean_gnc ? 0.35 : 0.65;
                                     const double a_w_eso =
-                                        (1.0 - std::exp(-dt / tau_w)) * w_eso_rel * w_cd_ready;
+                                        (1.0 - std::exp(-dt / 0.65)) * w_eso_rel * w_cd_ready;
                                     v100_eso_wind_xy_[0] = clamp_val(
                                         v100_eso_wind_xy_[0] +
                                             a_w_eso * (dw_mx - v100_eso_wind_xy_[0]),
