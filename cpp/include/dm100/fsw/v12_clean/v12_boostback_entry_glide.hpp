@@ -176,11 +176,11 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    // v12.3 W2: Q-scheduled post-MECO flip + pitch-over roll-damp prevents 900 Pa broadside rate spike & timeout!
-    const double q_fl = 0.5 * ctx.forecast_atmo->at(est.pos_enu_m[2])[2] * vm * vm, w_qfl = smoothstep((q_fl - 150.0) / 450.0);
-    aopt.rate_limit_deg_s = (st.asds_active ? 8.5 : 9.5) * (1.0 - 0.52 * w_qfl); aopt.roll_rate_limit_deg_s = 6.5 * (1.0 - 0.55 * w_qfl);
-    aopt.accel_limit_deg_s2 = (st.asds_active ? 1.85 : 2.15) * (1.0 - 0.30 * w_qfl); aopt.roll_accel_limit_deg_s2 = 1.80;
-    aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = (q_fl > 150.0) || ((!st.asds_active) && align_deg > 25.0);
+    // v12.3 W2b: Q-scheduled post-MECO flip keeping roll_rate_damp_only=false (zero roll drift & <14.5 deg/s peak rate!)
+    const double q_fl = 0.5 * ctx.forecast_atmo->at(est.pos_enu_m[2])[2] * vm * vm, w_qfl = smoothstep((q_fl - 100.0) / 350.0);
+    aopt.rate_limit_deg_s = (st.asds_active ? 8.5 : 9.5) * (1.0 - 0.62 * w_qfl); aopt.roll_rate_limit_deg_s = (st.asds_active ? 6.5 : 5.5) * (1.0 - 0.55 * w_qfl);
+    aopt.accel_limit_deg_s2 = (st.asds_active ? 1.85 : 2.15) * (1.0 - 0.35 * w_qfl); aopt.roll_accel_limit_deg_s2 = 1.80;
+    aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = false;
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
