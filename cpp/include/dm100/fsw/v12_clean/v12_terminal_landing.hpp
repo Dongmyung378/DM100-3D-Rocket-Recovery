@@ -77,9 +77,8 @@ namespace dm100::fsw::v12 {
 }
 
 struct V12MpcRef {
-    bool valid{false}, has_body_accel{false};
+    bool valid{false};
     Vec3 p_ref{0.0, 0.0, 0.0}, v_ref{0.0, 0.0, 0.0}, a_ref{0.0, 0.0, 0.0};
-    Vec2 a_body_ref{0.0, 0.0};
 };
 
 [[nodiscard]] inline V12MpcRef eval_single_mpc_v12(const abi::MpcSolutionCpp& sol, double t_s) noexcept {
@@ -94,12 +93,10 @@ struct V12MpcRef {
     const Vec3 &p0 = sol.pos_enu_m[ks], &p1 = sol.pos_enu_m[ks + 1];
     const Vec3 &v0 = sol.vel_enu_m_s[ks], &v1 = sol.vel_enu_m_s[ks + 1];
     const Vec3 &a0 = sol.accel_enu_m_s2[ks], &a1 = sol.accel_enu_m_s2[ks + 1];
-    const Vec2 &b0 = sol.a_body_xy_m_s2[ks], &b1 = sol.a_body_xy_m_s2[ks + 1];
-    return {true, sol.has_body_accel,
+    return {true,
             {h00 * p0[0] + h10 * dt * v0[0] + h01 * p1[0] + h11 * dt * v1[0], h00 * p0[1] + h10 * dt * v0[1] + h01 * p1[1] + h11 * dt * v1[1], h00 * p0[2] + h10 * dt * v0[2] + h01 * p1[2] + h11 * dt * v1[2]},
             {v0[0] + tau * (v1[0] - v0[0]), v0[1] + tau * (v1[1] - v0[1]), v0[2] + tau * (v1[2] - v0[2])},
-            {a0[0] + tau * (a1[0] - a0[0]), a0[1] + tau * (a1[1] - a0[1]), a0[2] + tau * (a1[2] - a0[2])},
-            {b0[0] + tau * (b1[0] - b0[0]), b0[1] + tau * (b1[1] - b0[1])}};
+            {a0[0] + tau * (a1[0] - a0[0]), a0[1] + tau * (a1[1] - a0[1]), a0[2] + tau * (a1[2] - a0[2])}};
 }
 
 [[nodiscard]] inline V12MpcRef eval_mpc_ref_v12(const V12State& st, double t_s) noexcept {
@@ -112,11 +109,10 @@ struct V12MpcRef {
             const V12MpcRef prev = eval_single_mpc_v12(st.mpc_prev_sol, t_s);
             if (prev.valid) {
                 const double w = smoothstep(el_b / 0.15), ow = 1.0 - w;
-                return {true, cur.has_body_accel && prev.has_body_accel,
+                return {true,
                         {ow * prev.p_ref[0] + w * cur.p_ref[0], ow * prev.p_ref[1] + w * cur.p_ref[1], ow * prev.p_ref[2] + w * cur.p_ref[2]},
                         {ow * prev.v_ref[0] + w * cur.v_ref[0], ow * prev.v_ref[1] + w * cur.v_ref[1], ow * prev.v_ref[2] + w * cur.v_ref[2]},
-                        {ow * prev.a_ref[0] + w * cur.a_ref[0], ow * prev.a_ref[1] + w * cur.a_ref[1], ow * prev.a_ref[2] + w * cur.a_ref[2]},
-                        {ow * prev.a_body_ref[0] + w * cur.a_body_ref[0], ow * prev.a_body_ref[1] + w * cur.a_body_ref[1]}};
+                        {ow * prev.a_ref[0] + w * cur.a_ref[0], ow * prev.a_ref[1] + w * cur.a_ref[1], ow * prev.a_ref[2] + w * cur.a_ref[2]}};
             }
         }
     }
@@ -246,8 +242,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4-rc1: W4c champion (light vhi-slew + kN-3 + funnel + fj-fins + tf-budget)
-    const bool use_att_mpc = false;
+    // 4. Phase-Matched Smith-Predictor Lead (v12.4-rc2: bit-exact v12.3 MPC + v12_clean upgrades)
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
@@ -263,8 +258,6 @@ struct V12MpcRef {
         tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * tau_near);
     }
     const double dt_mid = std::min(0.68, 0.40 * tau_lead), a_t_now = std::max(t_min / mass, t_cur_n / mass);
-    const Vec2 a_body_now{a_t_now * std::sin(tilt_x), a_t_now * std::sin(tilt_y)};
-    const Vec2 adot_body_now{a_t_now * std::cos(tilt_x) * rate_tx, a_t_now * std::cos(tilt_y) * rate_ty};
     const Vec2 a_now_xy{a_t_now * std::sin(clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(24.0), deg2rad(24.0))) + a_dist_obs[0],
                         a_t_now * std::sin(clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(24.0), deg2rad(24.0))) + a_dist_obs[1]};
     const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.50 * a_now_xy[0] * tau_lead * tau_lead,
@@ -287,12 +280,8 @@ struct V12MpcRef {
         }
         abi::MpcRequestCpp req{};
         req.time_s = est.time_s;
-        req.use_v124_att_mpc = use_att_mpc;
-        req.use_v124_rtls_slew = !st.asds_active;
-        req.pos0_enu_m = {use_att_mpc ? est.pos_enu_m[0] : p_lead_mpc[0], use_att_mpc ? est.pos_enu_m[1] : p_lead_mpc[1], st.asds_active ? (std::max(0.5, h_vref) + p_tgt[2]) : std::max(0.5, h_vref)};
-        req.vel0_enu_m_s = {use_att_mpc ? est.vel_enu_m_s[0] : v_lead_mpc[0], use_att_mpc ? est.vel_enu_m_s[1] : v_lead_mpc[1], std::min(est.vel_enu_m_s[2], -0.5)};
-        req.a_body_now_xy_m_s2 = a_body_now; req.adot_body_now_xy_m_s3 = adot_body_now;
-        req.att_omega_n_rad_s = 1.22; req.att_zeta = 0.85;
+        req.pos0_enu_m = {p_lead_mpc[0], p_lead_mpc[1], st.asds_active ? (std::max(0.5, h_vref) + p_tgt[2]) : std::max(0.5, h_vref)};
+        req.vel0_enu_m_s = {v_lead_mpc[0], v_lead_mpc[1], std::min(est.vel_enu_m_s[2], -0.5)};
         req.mass0_kg = mass; req.dry_mass_kg = ctx.vehicle.booster_dry_mass_kg();
         req.t_min_n = t_min_1; req.t_max_n = t_max_1; req.isp_eff_s = ctx.vehicle.sea_level_isp_s;
         req.gravity_m_s2 = g_loc; req.v_touchdown_m_s = v_td_tgt; req.ground_effect_coeff = 0.06; req.z_target_m = 0.0;
@@ -404,50 +393,36 @@ struct V12MpcRef {
             u_nom = {a_xy3[0] - a_dist_obs[0], a_xy3[1] - a_dist_obs[1], clamp_val(a_br3 + g_loc - a_dist_obs[2], t_min / mass, t_max / mass)};
         } else if (mpc_ref.valid) {
             const double z_fw = st.asds_active ? (h_vref + p_tgt[2]) : h_vref;
-            Vec2 a_xy_mpc{0.0, 0.0};
-            if (use_att_mpc && mpc_ref.has_body_accel) {
-                Vec2 fb_xy{0.28 * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + 0.72 * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0]) + 0.30 * (mpc_ref.a_body_ref[0] - a_body_now[0]),
-                           0.28 * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + 0.72 * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1]) + 0.30 * (mpc_ref.a_body_ref[1] - a_body_now[1])};
-                const double fbn = std::hypot(fb_xy[0], fb_xy[1]);
-                if (fbn > 2.0 && fbn > 1e-6) { fb_xy[0] *= 2.0 / fbn; fb_xy[1] *= 2.0 / fbn; }
-                a_xy_mpc = {mpc_ref.a_ref[0] + fb_xy[0], mpc_ref.a_ref[1] + fb_xy[1]};
-            } else {
-                const double kp_m = 0.35 + 0.95 * smoothstep((r_xy_now - 1.5) / 2.0);
-                Vec2 fb_sp{kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + 1.30 * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
-                           kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
-                if (!st.asds_active) {
-                    const double fbn_sp = std::hypot(fb_sp[0], fb_sp[1]);
-                    if (fbn_sp > 3.2 && fbn_sp > 1e-6) { fb_sp[0] *= 3.2 / fbn_sp; fb_sp[1] *= 3.2 / fbn_sp; }
+            const double kp_m = 0.35 + 0.95 * smoothstep((r_xy_now - 1.5) / 2.0);
+            Vec2 a_xy_mpc{mpc_ref.a_ref[0] + kp_m * (mpc_ref.p_ref[0] - p_lead_mpc[0]) + 1.30 * (mpc_ref.v_ref[0] - v_lead_mpc[0]),
+                          mpc_ref.a_ref[1] + kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
+            if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
+                const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
+                const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
+                const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
+                const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
+                const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
+                const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
+                const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) * (1.0 - smoothstep((r_xy_now - 8.5) / 5.0)) * smoothstep((v_ef - 0.65) / 0.35);
+                if (dv > 0.0 && w_o > 1e-4) {
+                    const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
+                    if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
                 }
-                a_xy_mpc = {mpc_ref.a_ref[0] + fb_sp[0], mpc_ref.a_ref[1] + fb_sp[1]};
-                if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
-                    const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
-                    const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
-                    const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
-                    const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
-                    const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
-                    const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
-                    const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) * (1.0 - smoothstep((r_xy_now - 8.5) / 5.0)) * smoothstep((v_ef - 0.65) / 0.35);
-                    if (dv > 0.0 && w_o > 1e-4) {
-                        const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
-                        if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
-                    }
-                }
-                if (h_vref < 56.0 && h_vref > 10.0) {
-                    const Vec2 a_u{a_t_now * std::sin(clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[0],
-                                   a_t_now * std::sin(clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[1]};
-                    const double tau_r = st.asds_active ? 1.45 : 1.35, vp_thr = st.asds_active ? 0.28 : 0.18;
-                    for (std::size_t j = 0; j < 2; ++j) {
-                        if (a_u[j] * v_rel_xy[j] < -0.15) {
-                            const double vp = v_rel_xy[j] + tau_r * a_u[j], pp = p_rel_xy[j] + tau_r * v_rel_xy[j] + 0.45 * tau_r * tau_r * a_u[j];
-                            if (vp * a_u[j] > vp_thr && pp * a_u[j] > -1.8) {
-                                const double wr_p = st.asds_active ? (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 4.0) / 2.5)) : (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 10.0) / 5.0));
-                                const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * wr_p * (1.0 - smoothstep((h_vref - 38.0) / 18.0));
-                                if (wr > 1e-4) {
-                                    if (a_xy_mpc[j] * a_u[j] > 0.0) a_xy_mpc[j] *= (1.0 - wr);
-                                    if (wr > 0.25 && a_xy_mpc[j] * a_u[j] > -0.35 * std::abs(vp)) a_xy_mpc[j] = (1.0 - wr) * a_xy_mpc[j] + wr * (-clamp_val(0.75 * vp, -1.2, 1.2));
-                                    w_unwind = std::max(w_unwind, wr);
-                                }
+            }
+            if (h_vref < 56.0 && h_vref > 10.0) {
+                const Vec2 a_u{a_t_now * std::sin(clamp_val(tilt_x + 0.35 * rate_tx, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[0],
+                               a_t_now * std::sin(clamp_val(tilt_y + 0.35 * rate_ty, -deg2rad(18.0), deg2rad(18.0))) + a_dist_obs[1]};
+                const double tau_r = st.asds_active ? 1.45 : 1.35, vp_thr = st.asds_active ? 0.28 : 0.18;
+                for (std::size_t j = 0; j < 2; ++j) {
+                    if (a_u[j] * v_rel_xy[j] < -0.15) {
+                        const double vp = v_rel_xy[j] + tau_r * a_u[j], pp = p_rel_xy[j] + tau_r * v_rel_xy[j] + 0.45 * tau_r * tau_r * a_u[j];
+                        if (vp * a_u[j] > vp_thr && pp * a_u[j] > -1.8) {
+                            const double wr_p = st.asds_active ? (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 4.0) / 2.5)) : (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 10.0) / 5.0));
+                            const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * wr_p * (1.0 - smoothstep((h_vref - 38.0) / 18.0));
+                            if (wr > 1e-4) {
+                                if (a_xy_mpc[j] * a_u[j] > 0.0) a_xy_mpc[j] *= (1.0 - wr);
+                                if (wr > 0.25 && a_xy_mpc[j] * a_u[j] > -0.35 * std::abs(vp)) a_xy_mpc[j] = (1.0 - wr) * a_xy_mpc[j] + wr * (-clamp_val(0.75 * vp, -1.2, 1.2));
+                                w_unwind = std::max(w_unwind, wr);
                             }
                         }
                     }
@@ -481,7 +456,7 @@ struct V12MpcRef {
         if (uxy_pre_n > uxy_pre_cap && uxy_pre_n > 1e-6) { u_nom[0] *= uxy_pre_cap / uxy_pre_n; u_nom[1] *= uxy_pre_cap / uxy_pre_n; }
         Vec3 u_final = u_nom;
         if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert)) {
-            const double tau_cbf = use_att_mpc ? (0.40 * smoothstep((h_vref - 14.0) / 8.0)) : (0.65 * tau_lead * smoothstep((h_vref - 14.0) / 6.0));
+            const double tau_cbf = 0.65 * tau_lead * smoothstep((h_vref - 14.0) / 6.0);
             CbfFilterInputCpp ci{};
             ci.u_des_enu = ci.u_nominal_enu = u_nom; ci.h_rel_m = h_vref; ci.vz_rel_m_s = vz_rel; ci.a_aero_enu = a_dist_obs; ci.deck_normal_enu = n_d;
             ci.p_rel_xy = {p_rel_xy[0] + v_rel_xy[0] * tau_cbf + 0.45 * a_now_xy[0] * tau_cbf * tau_cbf, p_rel_xy[1] + v_rel_xy[1] * tau_cbf + 0.45 * a_now_xy[1] * tau_cbf * tau_cbf};

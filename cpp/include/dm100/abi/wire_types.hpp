@@ -280,13 +280,6 @@ struct MpcRequestCpp {
     std::array<Vec3, 9> probe_deck_omega_enu{};
     // v11.0 Generalization-First Closed-Loop GNC (opt-in; default false == bit-exact v10.1)
     bool v110_mode{false};
-    // v12.4 4-State Attitude-Aware FOH ADMM MPC & RTLS Slew (opt-in; default false == bit-exact legacy/v12.3)
-    bool use_v124_att_mpc{false};
-    bool use_v124_rtls_slew{false};
-    Vec2 a_body_now_xy_m_s2{0.0, 0.0};
-    Vec2 adot_body_now_xy_m_s3{0.0, 0.0};
-    double att_omega_n_rad_s{1.05};
-    double att_zeta{0.82};
 };
 
 /// Online GFOLD MPC solve result returned into FSW (max N=16 nodes).
@@ -300,11 +293,9 @@ struct MpcSolutionCpp {
     double dt_s{0.0};
     int n_steps{0};  // number of control intervals (pos/vel have n_steps + 1)
     bool is_foh{false};  // v6.5.0 L9.1: true => accel_enu_m_s2 stores n_steps+1 FOH nodes
-    bool has_body_accel{false};  // v12.4: true => a_body_xy_m_s2 stores predicted body lateral accel
     std::array<Vec3, 17> pos_enu_m{};
     std::array<Vec3, 17> vel_enu_m_s{};
     std::array<Vec3, 16> accel_enu_m_s2{};
-    std::array<Vec2, 17> a_body_xy_m_s2{};
     int total_solves{0};
     int total_valid_solves{0};
     int total_converged_solves{0};
