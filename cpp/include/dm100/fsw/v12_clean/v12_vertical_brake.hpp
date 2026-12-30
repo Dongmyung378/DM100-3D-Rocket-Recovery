@@ -194,13 +194,13 @@ struct V12VbOut {
         const double abn = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (abn > abs_cap && abn > 1e-12) vb_dir_xy = {vb_dir_xy[0] * abs_cap / abn, vb_dir_xy[1] * abs_cap / abn};
     } else {
-        // RTLS crisp upright funnel (Revised Fix #2: starts tightening at h=1.75m -> <=1.90 deg at contact!)
-        const double h_r_gate = smoothstep((h - 1.75) / 1.45);
+        // v12.4 RTLS crisp upright funnel: starts tightening at h=2.15m -> smooth unwind before h=1m
+        const double h_r_gate = smoothstep((h - 2.15) / 1.55);
         const double vb_cap_deg =
-            (1.38 + 0.50 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
-            2.10 * smoothstep((h - 1.85) / 1.85) +
+            (1.36 + 0.50 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
+            2.10 * smoothstep((h - 2.25) / 1.90) +
             (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_r_gate +
-            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 2.10) / 1.50);
+            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 2.45) / 1.55);
         const double vbc_r = deg2rad(vb_cap_deg), vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
     }
@@ -295,10 +295,11 @@ struct V12VbOut {
     const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
+    const double h_unw_gate = st.asds_active ? smoothstep((h - 0.58) / 0.65) : smoothstep((h - 0.22) / 0.48);
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
         0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.65) * smoothstep((h - 0.58) / 0.65) +
+        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate +
         1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;

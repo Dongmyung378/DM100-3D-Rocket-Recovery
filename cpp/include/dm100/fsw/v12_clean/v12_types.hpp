@@ -46,6 +46,7 @@ struct V12InnerState {
     std::size_t l1_fifo_idx{0};
     bool aero_roll_200hz_active{false}, aero_om_z_init{false};
     double aero_fin_eff_z{0.0}, aero_om_z_filt{0.0}, aero_acc_z_filt{0.0}, aero_n22_z1{0.0}, aero_n22_z2{0.0}, aero_dt_gap_s{0.0};
+    double roll_err_50hz_rad{0.0};
 };
 
 struct V12FdirState {

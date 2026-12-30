@@ -44,7 +44,7 @@ struct V12MecoPred {
         const double v_ret = clamp_val(xm / std::max(t_bal - 22.0, 45.0), 0.0, 900.0);
         const double dv_bb = std::max(0.0, vdm + v_ret);
         const double m_b0 = ctx.vehicle.booster_dry_mass_kg() + std::max(est.rcs_propellant_kg, 0.0) + m_res_target_kg;
-        return m_b0 * (1.0 - std::exp(-dv_bb / (334.0 * kG0)));
+        return 1.07 * m_b0 * (1.0 - std::exp(-dv_bb / (334.0 * kG0)));
     };
     if (m_burn_rem <= 10.0 || n_healthy <= 0) {
         const double v_rel = std::hypot(v_dr, v_z);
@@ -245,9 +245,9 @@ struct V12MecoPred {
         const double tot_burn = std::max(ctx.vehicle.main_propellant_kg - sep_min_gate, 1.0);
         const double frac = clamp_val(1.0 - rem_prop / tot_burn, 0.0, 1.0);
         const double h_tgt = ctx.st.asds_active ? 66'500.0 : (eo_active ? 62'500.0 : 60'500.0);
-        double target_gt_deg = ctx.st.asds_active ? 36.2 : (is_polar ? (40.5 + 5.5 * retro_frac) : 36.8);
+        double target_gt_deg = ctx.st.asds_active ? 36.2 : (is_polar ? (40.5 + 3.0 * retro_frac) : 36.8);
         if (eo_active && (!ctx.st.asds_active)) target_gt_deg -= (is_polar ? 9.5 : 5.5);
-        const double bb_cap_kg = eo_active ? 6'800.0 : 8'400.0;
+        const double bb_cap_kg = eo_active ? 6'800.0 : 7'400.0;
         const double bb_loft = (!ctx.st.asds_active) ? std::min(18.0, std::max(0.0, pred_nom.bb_req_kg - bb_cap_kg) / 65.0) : 0.0;
         const double h_err_km = (pred_nom.h_meco_m - h_tgt) / 1'000.0;
         const double hi_z_push = (ctx.st.asds_active ? 9.5 : 22.0) * smoothstep((h - 36'000.0) / 10'000.0) *
@@ -286,9 +286,9 @@ struct V12MecoPred {
         }
         Vec3 v_flow_eff = v_air_hat_alr;
         double w_gust_slew = 0.0;
-        if (est.has_v110_asc_a_perp && q_pa > 3'500.0 && h >= 500.0 && h <= 22'500.0 && ctx.vehicle.ascent_slender_lift_slope > 0.1) {
+        if (est.has_v110_asc_a_perp && q_pa > 3'500.0 && h >= 500.0 && h <= 26'500.0 && ctx.vehicle.ascent_slender_lift_slope > 0.1) {
             const double w_alr = smoothstep((q_pa - 3'500.0) / 2'500.0) * smoothstep((h - 500.0) / 500.0) *
-                                 (1.0 - smoothstep((h - 19'500.0) / 3'000.0));
+                                 (1.0 - smoothstep((h - 23'500.0) / 3'000.0));
             if (w_alr > 1e-6) {
                 const Mat3 r_wb_a = coords::quat_to_rotmat(est.quat_wxyz);
                 const Vec3 bz_a{r_wb_a[2], r_wb_a[5], r_wb_a[8]}, &ap = est.v110_asc_a_perp_enu_m_s2;
@@ -328,7 +328,7 @@ struct V12MecoPred {
             const double fts_hqa_open = (!ctx.st.asds_active)
                                             ? (0.85 * std::max(w_div_cr, smoothstep((h - 9'500.0) / 2'500.0) * smoothstep((abs_iip_cr - 9'000.0) / 3'500.0)))
                                             : 0.0;
-            alpha_budget_deg = std::min(1.38 + fts_hqa_open, (45.0 + 24.0 * fts_hqa_open) / q_kpa);
+            alpha_budget_deg = std::min(1.22 + fts_hqa_open, (42.0 + 25.0 * fts_hqa_open) / q_kpa);
         } else if (q_pa > 14'500.0 && h < 11'500.0 && abs_iip_cr < 12'000.0) {
             alpha_budget_deg = std::min(3.20 - 1.82 * smoothstep((q_pa - 14'500.0) / 5'000.0), 66.0 / q_kpa);
         } else {

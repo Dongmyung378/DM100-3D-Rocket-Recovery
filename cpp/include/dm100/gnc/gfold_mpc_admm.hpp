@@ -298,6 +298,7 @@ public:
                         ? (cand.fuel_burned_kg + wave_pen + 8.0 * dtf_kin * dtf_kin +
                            160.0 * cand.term_pos_err_m +
                            40.0 * cand.term_pos_err_m * cand.term_pos_err_m +
+                           (req.use_v124_att_mpc ? (15.0 * cand.term_tilt_err_m_s2) : 0.0) +
                            (cand.converged ? 0.0 : 120.0))
                         : (cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
                            25.0 * cand.term_pos_err_m * cand.term_pos_err_m);
@@ -538,9 +539,11 @@ public:
             out.n_steps = kN;
             out.total_valid_solves = total_valid_solves;
             out.total_converged_solves = total_converged_solves;
+            out.has_body_accel = req.use_v124_att_mpc;
             for (std::size_t k = 0; k < kMs; ++k) {
                 out.pos_enu_m[k] = best.pos[k];
                 out.vel_enu_m_s[k] = best.vel[k];
+                if (req.use_v124_att_mpc) out.a_body_xy_m_s2[k] = best.a_body[k];
                 if (use_v90_wind_cone) {
                     const double s_nd = static_cast<double>(k) / static_cast<double>(kN);
                     const double w_nd = std::exp(-3.0 * s_nd);
@@ -597,12 +600,70 @@ private:
         double dt_s{0.0};
         double fuel_burned_kg{1e9};
         double term_pos_err_m{1e9};
+        double term_tilt_err_m_s2{0.0};
         std::array<Vec3, kMs> pos{};
         std::array<Vec3, kMs> vel{};
         std::array<Vec3, kMs> u{};
+        std::array<Vec2, kMs> a_body{};
         std::array<std::array<double, kMs>, 3> lam_u{};
         double rho_u{22.0};
     };
+
+    struct Att4Step {
+        std::array<std::array<double, 4>, 4> phi{};
+        std::array<double, 4> b0{};
+        std::array<double, 4> b1{};
+        std::array<double, 4> bd{};
+    };
+
+    /// Exact 8-substep RK4 FOH discretization of 4-state horizontal attitude-lag dynamics:
+    /// p' = v, v' = a + d, a' = adot, adot' = wn^2*(u(tau) - a) - 2*zeta*wn*adot.
+    [[nodiscard]] static Att4Step build_att4_step(double dt, double wn, double zeta) noexcept {
+        Att4Step st{};
+        const double wn2 = wn * wn;
+        const double c2zw = 2.0 * zeta * wn;
+        constexpr int kSub = 8;
+        const double h = dt / static_cast<double>(kSub);
+        auto rk4_run = [&](std::array<double, 4> s, double u0, double u1) noexcept {
+            auto deriv = [&](const std::array<double, 4>& x, double u_val) noexcept {
+                return std::array<double, 4>{
+                    x[1], x[2], x[3], wn2 * (u_val - x[2]) - c2zw * x[3],
+                };
+            };
+            for (int m = 0; m < kSub; ++m) {
+                const double f0 = static_cast<double>(m) / static_cast<double>(kSub);
+                const double fm = (static_cast<double>(m) + 0.5) / static_cast<double>(kSub);
+                const double f1 = static_cast<double>(m + 1) / static_cast<double>(kSub);
+                const double ua = u0 + f0 * (u1 - u0);
+                const double um = u0 + fm * (u1 - u0);
+                const double ub = u0 + f1 * (u1 - u0);
+                const auto k1 = deriv(s, ua);
+                std::array<double, 4> s2{};
+                for (std::size_t q = 0; q < 4; ++q) s2[q] = s[q] + 0.5 * h * k1[q];
+                const auto k2 = deriv(s2, um);
+                std::array<double, 4> s3{};
+                for (std::size_t q = 0; q < 4; ++q) s3[q] = s[q] + 0.5 * h * k2[q];
+                const auto k3 = deriv(s3, um);
+                std::array<double, 4> s4{};
+                for (std::size_t q = 0; q < 4; ++q) s4[q] = s[q] + h * k3[q];
+                const auto k4 = deriv(s4, ub);
+                for (std::size_t q = 0; q < 4; ++q) {
+                    s[q] += (h / 6.0) * (k1[q] + 2.0 * k2[q] + 2.0 * k3[q] + k4[q]);
+                }
+            }
+            return s;
+        };
+        for (std::size_t c = 0; c < 4; ++c) {
+            std::array<double, 4> e0{0.0, 0.0, 0.0, 0.0};
+            e0[c] = 1.0;
+            const auto col = rk4_run(e0, 0.0, 0.0);
+            for (std::size_t r = 0; r < 4; ++r) st.phi[r][c] = col[r];
+        }
+        st.b0 = rk4_run({0.0, 0.0, 0.0, 0.0}, 1.0, 0.0);
+        st.b1 = rk4_run({0.0, 0.0, 0.0, 0.0}, 0.0, 1.0);
+        st.bd = {0.5 * dt * dt, dt, 0.0, 0.0};
+        return st;
+    }
 
     using MatM = std::array<std::array<double, kMs>, kMs>;
     using VecM = std::array<double, kMs>;
@@ -749,14 +810,27 @@ private:
         const Vec3 z_up{0.0, 0.0, 1.0};
 
         // 1. Build exact FOH lower-triangular kinematics matrices M_v, M_p (13x13) and free response
+        //    v12.4: When req.use_v124_att_mpc, horizontal axes use exact 4-state attitude-lag
+        //    (p, v, a_body, adot_body) matrices Mp_xy/Mv_xy/Ma_xy/Madot_xy while Z keeps 2-state FOH.
+        const bool use_att_mpc = cfg.use_v82_mode && req.use_v124_att_mpc;
         MatM Mv{};
         MatM Mp{};
+        MatM Mp_xy{};
+        MatM Mv_xy{};
+        MatM Ma_xy{};
+        MatM Madot_xy{};
         for (std::size_t i = 0; i < kMs; ++i) {
             Mv[i].fill(0.0);
             Mp[i].fill(0.0);
+            Mp_xy[i].fill(0.0);
+            Mv_xy[i].fill(0.0);
+            Ma_xy[i].fill(0.0);
+            Madot_xy[i].fill(0.0);
         }
         std::array<VecM, 3> v_free{};
         std::array<VecM, 3> p_free{};
+        std::array<VecM, 2> a_free{};
+        std::array<VecM, 2> adot_free{};
         for (std::size_t ax = 0; ax < 3; ++ax) {
             v_free[ax][0] = v0[ax];
             p_free[ax][0] = p0_rel[ax];
@@ -785,6 +859,51 @@ private:
                 Mp[kp][j] = mp_val;
             }
         }
+        Att4Step att_step{};
+        if (use_att_mpc) {
+            const double wn = clamp_val(req.att_omega_n_rad_s, 0.45, 2.50);
+            const double zeta = clamp_val(req.att_zeta, 0.50, 1.30);
+            att_step = build_att4_step(dt, wn, zeta);
+            for (std::size_t ax = 0; ax < 2; ++ax) {
+                p_free[ax][0] = p0_rel[ax];
+                v_free[ax][0] = v0[ax];
+                a_free[ax][0] = req.a_body_now_xy_m_s2[ax];
+                adot_free[ax][0] = req.adot_body_now_xy_m_s3[ax];
+            }
+            for (int k = 0; k < kN; ++k) {
+                const auto ks = static_cast<std::size_t>(k);
+                const auto kp = ks + 1u;
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    const double sk[4]{p_free[ax][ks], v_free[ax][ks], a_free[ax][ks], adot_free[ax][ks]};
+                    double sn[4]{};
+                    for (std::size_t r = 0; r < 4; ++r) {
+                        sn[r] = att_step.bd[r] * a_ext[ks][ax];
+                        for (std::size_t c = 0; c < 4; ++c) sn[r] += att_step.phi[r][c] * sk[c];
+                    }
+                    p_free[ax][kp] = sn[0];
+                    v_free[ax][kp] = sn[1];
+                    a_free[ax][kp] = sn[2];
+                    adot_free[ax][kp] = sn[3];
+                }
+                for (std::size_t j = 0; j <= kp; ++j) {
+                    const double ck[4]{Mp_xy[ks][j], Mv_xy[ks][j], Ma_xy[ks][j], Madot_xy[ks][j]};
+                    double cn[4]{};
+                    for (std::size_t r = 0; r < 4; ++r) {
+                        double val = 0.0;
+                        for (std::size_t c = 0; c < 4; ++c) val += att_step.phi[r][c] * ck[c];
+                        if (j == ks) val += att_step.b0[r];
+                        if (j == kp) val += att_step.b1[r];
+                        cn[r] = val;
+                    }
+                    Mp_xy[kp][j] = cn[0];
+                    Mv_xy[kp][j] = cn[1];
+                    Ma_xy[kp][j] = cn[2];
+                    Madot_xy[kp][j] = cn[3];
+                }
+            }
+        }
+        const MatM& Mp_h = use_att_mpc ? Mp_xy : Mp;
+        const MatM& Mv_h = use_att_mpc ? Mv_xy : Mv;
 
         // 2. Build progressive altitude-tapered tilt schedule theta_lim[0..N]
         const double r_xy_0 = std::hypot(p0_rel[0], p0_rel[1]);
@@ -1055,30 +1174,66 @@ private:
         );
 
         VecM theta_lim_rad{};
-        for (int k = 0; k < kM; ++k) {
-            double th_deg = 0.0;
-            if (k >= k_vert) {
-                if (cfg.use_v82_mode && th_kv_v82 > final_tilt_eff + 1e-6) {
-                    if (k < kN - 2) {
-                        th_deg = th_kv_v82;
-                    } else if (k == kN - 2) {
-                        th_deg = 0.5 * (th_kv_v82 + final_tilt_eff);
+        if (use_att_mpc) {
+            const double final_tilt_att = clamp_val(
+                rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0))) + 1.6, 2.2, 6.2
+            );
+            const double top_tilt_att = std::max(top_tilt_eff, final_tilt_att + 2.0);
+            const double mid_tilt_att = clamp_val(
+                final_tilt_att + 2.8 +
+                    4.5 * smoothstep((r_xy_0 - 6.0) / 14.0) * smoothstep((alt_rel - 16.0) / 18.0),
+                final_tilt_att,
+                top_tilt_att
+            );
+            const double th_start_kv =
+                (k_vert == 0)
+                    ? std::min(13.0, final_tilt_att + 6.0 * smoothstep((alt_rel - 10.0) / 16.0))
+                    : mid_tilt_att;
+            const int k_span = std::max(1, kN - 1 - k_vert);
+            for (int k = 0; k < kM; ++k) {
+                double th_deg = final_tilt_att;
+                if (k >= k_vert) {
+                    const double ft = clamp_val(
+                        static_cast<double>(k - k_vert) / static_cast<double>(k_span), 0.0, 1.0
+                    );
+                    th_deg = th_start_kv * (1.0 - ft) + final_tilt_att * ft;
+                } else {
+                    th_deg = mid_tilt_att +
+                             (top_tilt_att - mid_tilt_att) *
+                                 std::pow(
+                                     static_cast<double>(k_vert - k) /
+                                         static_cast<double>(std::max(k_vert, 1)),
+                                     0.75
+                                 );
+                }
+                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
+            }
+        } else {
+            for (int k = 0; k < kM; ++k) {
+                double th_deg = 0.0;
+                if (k >= k_vert) {
+                    if (cfg.use_v82_mode && th_kv_v82 > final_tilt_eff + 1e-6) {
+                        if (k < kN - 2) {
+                            th_deg = th_kv_v82;
+                        } else if (k == kN - 2) {
+                            th_deg = 0.5 * (th_kv_v82 + final_tilt_eff);
+                        } else {
+                            th_deg = final_tilt_eff;
+                        }
                     } else {
-                        th_deg = final_tilt_eff;
+                        th_deg = (k < kN) ? emg_kv_deg : final_tilt_eff;
                     }
                 } else {
-                    th_deg = (k < kN) ? emg_kv_deg : final_tilt_eff;
+                    th_deg = mid_tilt_eff +
+                             (top_tilt_eff - mid_tilt_eff) *
+                                 std::pow(
+                                     static_cast<double>(k_vert - k) /
+                                         static_cast<double>(std::max(k_vert, 1)),
+                                     0.75
+                                 );
                 }
-            } else {
-                th_deg = mid_tilt_eff +
-                         (top_tilt_eff - mid_tilt_eff) *
-                             std::pow(
-                                 static_cast<double>(k_vert - k) /
-                                     static_cast<double>(std::max(k_vert, 1)),
-                                 0.75
-                             );
+                theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
             }
-            theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
         }
 
         // 3. Assemble fixed 13x13 SPD Hessians H_xy and H_z and factorize ONCE!
@@ -1115,7 +1270,9 @@ private:
             (cfg.use_v82_mode && req.moving_deck)
                 ? (4.5 - 3.0 * smoothstep((r_xy_0 / std::max(alt_rel, 25.0) - 0.30) / 0.22))
                 : 4.5;
-        const double w_du_xy = w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew;
+        const double w_du_xy =
+            use_att_mpc ? (1.15 + 1.45 * smoothstep((alt_rel - 45.0) / 40.0))
+                        : (w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew);
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
@@ -1174,21 +1331,44 @@ private:
         const double w_v_early_node =
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
         const double w_cp_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
+            use_att_mpc
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 6'500.0 / (tf2 * tf2))
+                : ((w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0);
         const double w_cv_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0;
+            use_att_mpc
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 220.0 / tf2)
+                : ((w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0);
+        const int k_up_att = std::max(1, std::min(k_vert, kN - 4));
+        std::array<Vec2, kMs> a_trim_att{};
+        if (use_att_mpc) {
+            for (int kc = 0; kc <= kN; ++kc) {
+                const auto ka = static_cast<std::size_t>(std::min(kc, kN - 1));
+                const double k_tr = (kc == kN) ? 0.42 : 0.62;
+                const double cap_tr = (kc == kN) ? 0.45 : 0.75;
+                Vec2 tr{-k_tr * a_ext[ka][0], -k_tr * a_ext[ka][1]};
+                const double tr_n = std::hypot(tr[0], tr[1]);
+                if (tr_n > cap_tr && tr_n > 1e-9) {
+                    tr[0] *= cap_tr / tr_n;
+                    tr[1] *= cap_tr / tr_n;
+                }
+                a_trim_att[static_cast<std::size_t>(kc)] = tr;
+            }
+        }
 
         MatM H_xy{};
         MatM H_z{};
         for (std::size_t i = 0; i < kMs; ++i) {
             for (std::size_t j = 0; j < kMs; ++j) {
                 // Glide-slope M_p^T M_p over k=1..N-1
-                double mp_prod = 0.0;
+                double mp_prod_xy = 0.0;
+                double mp_prod_z = 0.0;
                 for (int k = 1; k < kN; ++k) {
                     const auto ks = static_cast<std::size_t>(k);
-                    mp_prod += Mp[ks][i] * Mp[ks][j];
+                    mp_prod_xy += Mp_h[ks][i] * Mp_h[ks][j];
+                    mp_prod_z += Mp[ks][i] * Mp[ks][j];
                 }
-                const double gs_term = rho_p * mp_prod;
+                const double gs_term_xy = rho_p * mp_prod_xy;
+                const double gs_term_z = rho_p * mp_prod_z;
                 double corr_term = 0.0;
                 if (w_cp_base > 0.0 || w_cv_base > 0.0) {
                     for (int kc = 1; kc < kN; ++kc) {
@@ -1196,9 +1376,28 @@ private:
                         const double fk = static_cast<double>(kc) / static_cast<double>(kN);
                         const double wp_k = w_cp_base * (fk * fk * fk);
                         const double wv_k =
-                            w_cv_base * (0.44 * w_v_early_node + (1.0 - 0.44 * w_v_early_node) * fk * fk);
-                        corr_term += wp_k * Mp[kcs][i] * Mp[kcs][j] +
-                                     wv_k * Mv[kcs][i] * Mv[kcs][j];
+                            use_att_mpc
+                                ? (w_cv_base * fk * fk)
+                                : (w_cv_base * (0.44 * w_v_early_node +
+                                                (1.0 - 0.44 * w_v_early_node) * fk * fk));
+                        corr_term += wp_k * Mp_h[kcs][i] * Mp_h[kcs][j] +
+                                     wv_k * Mv_h[kcs][i] * Mv_h[kcs][j];
+                    }
+                }
+                double att_term = 0.0;
+                if (use_att_mpc) {
+                    const double up_den = static_cast<double>(std::max(1, kN - k_up_att + 1));
+                    for (int kc = 1; kc <= kN; ++kc) {
+                        const auto kcs = static_cast<std::size_t>(kc);
+                        double wa_k = 0.0;
+                        double wadot_k = 0.70;
+                        if (kc >= k_up_att) {
+                            const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
+                            wa_k = 3.2 * sk * sk;
+                            wadot_k += 4.0 * sk;
+                        }
+                        if (wa_k > 0.0) att_term += wa_k * Ma_xy[kcs][i] * Ma_xy[kcs][j];
+                        att_term += wadot_k * Madot_xy[kcs][i] * Madot_xy[kcs][j];
                     }
                 }
                 // Slew D^T D term (smooth physical tilt-rate slew on H_xy, crisp vertical H_z)
@@ -1224,9 +1423,9 @@ private:
                 const double term_xy =
                     cfg.use_v82_mode
                         ? 0.0
-                        : (wp_xy * Mp[kN][i] * Mp[kN][j] + wv_xy * Mv[kN][i] * Mv[kN][j]);
-                H_xy[i][j] = diag_xy + slew_term_xy + gs_term + term_xy + corr_term;
-                H_z[i][j] = diag_z + slew_term_z + gs_term;
+                        : (wp_xy * Mp_h[kN][i] * Mp_h[kN][j] + wv_xy * Mv_h[kN][i] * Mv_h[kN][j]);
+                H_xy[i][j] = diag_xy + slew_term_xy + gs_term_xy + term_xy + corr_term + att_term;
+                H_z[i][j] = diag_z + slew_term_z + gs_term_z;
             }
         }
 
@@ -1261,9 +1460,9 @@ private:
         const double bz1 = vz_targ_abs - v_free[2][kN];
 
         // v8.2: Exact Woodbury 2x2 Schur complement for X and Y alignment at VB handoff node k_xy
-        // on off-center/fast approaches (keeps centered flights untouched!)
+        // on off-center/fast approaches (v12.4 4-state MPC keeps k_xy = kN for 0 discontinuities!)
         int k_xy_int = kN;
-        if (cfg.use_v82_mode && (!relaxed)) {
+        if (cfg.use_v82_mode && (!relaxed) && (!use_att_mpc)) {
             if (!req.moving_deck) {
                 if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
                     k_xy_int = kN - 4;
@@ -1283,8 +1482,8 @@ private:
             }
         }
         const std::size_t k_xy = static_cast<std::size_t>(k_xy_int);
-        const VecM& axy0 = Mp[k_xy];
-        const VecM& axy1 = Mv[k_xy];
+        const VecM& axy0 = Mp_h[k_xy];
+        const VecM& axy1 = Mv_h[k_xy];
         VecM yxy0{}, yxy1{};
         double sxy_i00 = 0.0, sxy_i01 = 0.0, sxy_i11 = 0.0;
         double bxy0[2]{0.0, 0.0};
@@ -1292,8 +1491,9 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, axy0, yxy0);
             cholesky_solve(L_xy, axy1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
-            const double reg_v = relaxed ? 0.012 : 0.0020;
+            const double w_lo_tf = use_att_mpc ? (1.0 - smoothstep((tf - 2.5) / 3.0)) : 0.0;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0) + 0.040 * w_lo_tf;
+            const double reg_v = (relaxed ? 0.012 : (use_att_mpc ? 0.0025 : 0.0020)) + 0.025 * w_lo_tf;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += axy0[i] * yxy0[i];
@@ -1321,22 +1521,48 @@ private:
                 const double ep = 0.0 - p_free[ax][kN];
                 const double ev = v_targ[ax] - v_free[ax][kN];
                 for (std::size_t i = 0; i < kMs; ++i) {
-                    lin_xy_base[ax][i] = wp_xy * Mp[kN][i] * ep + wv_xy * Mv[kN][i] * ev;
+                    lin_xy_base[ax][i] = wp_xy * Mp_h[kN][i] * ep + wv_xy * Mv_h[kN][i] * ev;
                 }
             }
-        } else if (w_cp_base > 0.0 || w_cv_base > 0.0) {
-            for (std::size_t ax = 0; ax < 2; ++ax) {
-                for (int kc = 1; kc < kN; ++kc) {
-                    const auto kcs = static_cast<std::size_t>(kc);
-                    const double fk = static_cast<double>(kc) / static_cast<double>(kN);
-                    const double wp_k = w_cp_base * (fk * fk * fk);
-                    const double wv_k =
-                        w_cv_base * (0.44 * w_v_early_node + (1.0 - 0.44 * w_v_early_node) * fk * fk);
-                    const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
-                    const double ec = p_targ_kc - p_free[ax][kcs];
-                    const double evc = v_targ[ax] - v_free[ax][kcs];
-                    for (std::size_t i = 0; i < kMs; ++i) {
-                        lin_xy_base[ax][i] += wp_k * Mp[kcs][i] * ec + wv_k * Mv[kcs][i] * evc;
+        } else {
+            if (w_cp_base > 0.0 || w_cv_base > 0.0) {
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    for (int kc = 1; kc < kN; ++kc) {
+                        const auto kcs = static_cast<std::size_t>(kc);
+                        const double fk = static_cast<double>(kc) / static_cast<double>(kN);
+                        const double wp_k = w_cp_base * (fk * fk * fk);
+                        const double wv_k =
+                            use_att_mpc
+                                ? (w_cv_base * fk * fk)
+                                : (w_cv_base * (0.44 * w_v_early_node +
+                                                (1.0 - 0.44 * w_v_early_node) * fk * fk));
+                        const double p_targ_kc = -v_targ[ax] * static_cast<double>(kN - kc) * dt;
+                        const double ec = p_targ_kc - p_free[ax][kcs];
+                        const double evc = v_targ[ax] - v_free[ax][kcs];
+                        for (std::size_t i = 0; i < kMs; ++i) {
+                            lin_xy_base[ax][i] += wp_k * Mp_h[kcs][i] * ec + wv_k * Mv_h[kcs][i] * evc;
+                        }
+                    }
+                }
+            }
+            if (use_att_mpc) {
+                const double up_den = static_cast<double>(std::max(1, kN - k_up_att + 1));
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    for (int kc = 1; kc <= kN; ++kc) {
+                        const auto kcs = static_cast<std::size_t>(kc);
+                        double wa_k = 0.0;
+                        double wadot_k = 0.70;
+                        if (kc >= k_up_att) {
+                            const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
+                            wa_k = 3.2 * sk * sk;
+                            wadot_k += 4.0 * sk;
+                        }
+                        const double ea = a_trim_att[kcs][ax] - a_free[ax][kcs];
+                        const double ead = -adot_free[ax][kcs];
+                        for (std::size_t i = 0; i < kMs; ++i) {
+                            if (wa_k > 0.0) lin_xy_base[ax][i] += wa_k * Ma_xy[kcs][i] * ea;
+                            lin_xy_base[ax][i] += wadot_k * Madot_xy[kcs][i] * ead;
+                        }
                     }
                 }
             }
@@ -1443,8 +1669,9 @@ private:
         for (int k = 1; k < kN; ++k) {
             const auto ks = static_cast<std::size_t>(k);
             for (std::size_t ax = 0; ax < 3; ++ax) {
+                const MatM& Mp_ax = (ax < 2u) ? Mp_h : Mp;
                 double pk = p_free[ax][ks];
-                for (std::size_t j = 0; j <= ks; ++j) pk += Mp[ks][j] * u[ax][j];
+                for (std::size_t j = 0; j <= ks; ++j) pk += Mp_ax[ks][j] * u[ax][j];
                 s_p[ax][ks] = pk;
             }
         }
@@ -1483,7 +1710,7 @@ private:
                         double gs_r = 0.0;
                         for (int k = 1; k < kN; ++k) {
                             const auto ks = static_cast<std::size_t>(k);
-                            gs_r += Mp[ks][i] * (s_p[ax][ks] - lam_p[ax][ks] - p_free[ax][ks]);
+                            gs_r += Mp_h[ks][i] * (s_p[ax][ks] - lam_p[ax][ks] - p_free[ax][ks]);
                         }
                         rhs[i] = val + rho_p * gs_r;
                     }
@@ -1569,8 +1796,9 @@ private:
                     const auto ks = static_cast<std::size_t>(k);
                     Vec3 pk{};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
+                        const MatM& Mp_ax = (ax < 2u) ? Mp_h : Mp;
                         double val = p_free[ax][ks];
-                        for (std::size_t j = 0; j <= ks; ++j) val += Mp[ks][j] * u[ax][j];
+                        for (std::size_t j = 0; j <= ks; ++j) val += Mp_ax[ks][j] * u[ax][j];
                         pk[ax] = val;
                     }
                     const double pkh0 = alpha_or * pk[0] + (1.0 - alpha_or) * s_p[0][ks];
@@ -1622,6 +1850,11 @@ private:
         res.pos[0] = req.pos0_enu_m;
         res.vel[0] = v0;
         res.u[0] = {w[0][0], w[1][0], w[2][0]};
+        res.a_body[0] = req.a_body_now_xy_m_s2;
+        double st_xy[2][4]{
+            {req.pos0_enu_m[0], v0[0], req.a_body_now_xy_m_s2[0], req.adot_body_now_xy_m_s3[0]},
+            {req.pos0_enu_m[1], v0[1], req.a_body_now_xy_m_s2[1], req.adot_body_now_xy_m_s3[1]},
+        };
         for (int k = 0; k < kN; ++k) {
             const auto ks = static_cast<std::size_t>(k);
             const auto kp = ks + 1u;
@@ -1631,13 +1864,38 @@ private:
                 a_ext[ks][1],
                 a_ext[ks][2] - req.gravity_m_s2,
             };
-            for (std::size_t ax = 0; ax < 3; ++ax) {
-                res.vel[kp][ax] =
-                    res.vel[ks][ax] + 0.5 * dt * (res.u[ks][ax] + res.u[kp][ax]) + dt * dk[ax];
-                res.pos[kp][ax] = res.pos[ks][ax] + dt * res.vel[ks][ax] +
-                                  (dt2 / 3.0) * res.u[ks][ax] + (dt2 / 6.0) * res.u[kp][ax] +
-                                  0.5 * dt2 * dk[ax];
+            if (use_att_mpc) {
+                for (std::size_t ax = 0; ax < 2; ++ax) {
+                    double sn[4]{};
+                    for (std::size_t r = 0; r < 4; ++r) {
+                        sn[r] = att_step.b0[r] * res.u[ks][ax] + att_step.b1[r] * res.u[kp][ax] +
+                                att_step.bd[r] * dk[ax];
+                        for (std::size_t c = 0; c < 4; ++c) sn[r] += att_step.phi[r][c] * st_xy[ax][c];
+                    }
+                    for (std::size_t r = 0; r < 4; ++r) st_xy[ax][r] = sn[r];
+                    res.pos[kp][ax] = sn[0];
+                    res.vel[kp][ax] = sn[1];
+                    res.a_body[kp][ax] = sn[2];
+                }
+                res.vel[kp][2] =
+                    res.vel[ks][2] + 0.5 * dt * (res.u[ks][2] + res.u[kp][2]) + dt * dk[2];
+                res.pos[kp][2] = res.pos[ks][2] + dt * res.vel[ks][2] +
+                                 (dt2 / 3.0) * res.u[ks][2] + (dt2 / 6.0) * res.u[kp][2] +
+                                 0.5 * dt2 * dk[2];
+            } else {
+                for (std::size_t ax = 0; ax < 3; ++ax) {
+                    res.vel[kp][ax] =
+                        res.vel[ks][ax] + 0.5 * dt * (res.u[ks][ax] + res.u[kp][ax]) + dt * dk[ax];
+                    res.pos[kp][ax] = res.pos[ks][ax] + dt * res.vel[ks][ax] +
+                                      (dt2 / 3.0) * res.u[ks][ax] + (dt2 / 6.0) * res.u[kp][ax] +
+                                      0.5 * dt2 * dk[ax];
+                }
             }
+        }
+        if (use_att_mpc) {
+            res.term_tilt_err_m_s2 = std::hypot(
+                res.a_body[kN][0] - a_trim_att[kN][0], res.a_body[kN][1] - a_trim_att[kN][1]
+            );
         }
 
         const double z_err = std::abs(res.pos[kN][2] - z_targ_abs);
