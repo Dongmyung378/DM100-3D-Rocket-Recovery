@@ -160,8 +160,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     const double align_deg = rad2deg(std::acos(clamp_val(v3_dot({r_wb[2], r_wb[5], r_wb[8]}, dir_tgt), -1.0, 1.0)));
     const double flip_el = est.time_s - st.flip_start_s;
     const double align_lim = st.asds_active ? 2.5 : 9.0, om_lim = st.asds_active ? 1.5 : 4.5;
+    const double om_chk = st.asds_active ? rad2deg(norm3(est.omega_body_rad_s)) : rad2deg(std::hypot(est.omega_body_rad_s[0], est.omega_body_rad_s[1]));
     if (do_bb) {
-        if ((flip_el >= 4.0 && align_deg <= align_lim && rad2deg(norm3(est.omega_body_rad_s)) <= om_lim) || flip_el >= (st.asds_active ? 22.0 : 26.5)) {
+        if ((flip_el >= 4.0 && align_deg <= align_lim && om_chk <= om_lim) || flip_el >= (st.asds_active ? 22.0 : 26.5)) {
             step_boostback_planner_v12(ctx, est, bb_eng, true);
             if (st.bb_end_s <= est.time_s + (st.asds_active ? 0.15 : 0.10)) {
                 st.phase = abi::PhaseId::Coast;
@@ -175,10 +176,11 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    // Fix #1b: Gentler Flip rate/accel keeping roll_rate_damp_only=false (zero SSO Hopf roll drift!)
-    aopt.rate_limit_deg_s = st.asds_active ? 8.5 : 10.0; aopt.roll_rate_limit_deg_s = 6.5;
-    aopt.accel_limit_deg_s2 = st.asds_active ? 1.85 : 2.15;
-    aopt.roll_accel_limit_deg_s2 = 1.80; aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = false;
+    // v12.3 W2: Q-scheduled post-MECO flip + pitch-over roll-damp prevents 900 Pa broadside rate spike & timeout!
+    const double q_fl = 0.5 * ctx.forecast_atmo->at(est.pos_enu_m[2])[2] * vm * vm, w_qfl = smoothstep((q_fl - 150.0) / 450.0);
+    aopt.rate_limit_deg_s = (st.asds_active ? 8.5 : 9.5) * (1.0 - 0.52 * w_qfl); aopt.roll_rate_limit_deg_s = 6.5 * (1.0 - 0.55 * w_qfl);
+    aopt.accel_limit_deg_s2 = (st.asds_active ? 1.85 : 2.15) * (1.0 - 0.30 * w_qfl); aopt.roll_accel_limit_deg_s2 = 1.80;
+    aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = (q_fl > 150.0) || ((!st.asds_active) && align_deg > 25.0);
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
