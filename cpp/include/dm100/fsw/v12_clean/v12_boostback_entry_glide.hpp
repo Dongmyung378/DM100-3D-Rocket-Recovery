@@ -176,8 +176,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     }
 
     V12AttitudeOpts aopt{};
-    // v12.3 W2b: Q-scheduled post-MECO flip keeping roll_rate_damp_only=false (zero roll drift & <14.5 deg/s peak rate!)
-    const double q_fl = 0.5 * ctx.forecast_atmo->at(est.pos_enu_m[2])[2] * vm * vm, w_qfl = smoothstep((q_fl - 100.0) / 350.0);
+    // v12.3 W3b: RTLS-only Q-scheduled post-MECO flip (zero roll drift, <14.5 deg/s rate, ASDS Flip unchanged!)
+    const double q_fl = 0.5 * ctx.forecast_atmo->at(est.pos_enu_m[2])[2] * vm * vm;
+    const double w_qfl = (!st.asds_active) ? smoothstep((q_fl - 100.0) / 350.0) : 0.0;
     aopt.rate_limit_deg_s = (st.asds_active ? 8.5 : 9.5) * (1.0 - 0.62 * w_qfl); aopt.roll_rate_limit_deg_s = (st.asds_active ? 6.5 : 5.5) * (1.0 - 0.55 * w_qfl);
     aopt.accel_limit_deg_s2 = (st.asds_active ? 1.85 : 2.15) * (1.0 - 0.35 * w_qfl); aopt.roll_accel_limit_deg_s2 = 1.80;
     aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = false;

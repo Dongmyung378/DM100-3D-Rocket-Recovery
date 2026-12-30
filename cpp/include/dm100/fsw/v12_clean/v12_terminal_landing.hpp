@@ -243,15 +243,15 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Phase-Matched Smith Predictor (v12.3 W3: unified crisp_1e 2.02..2.44 s + tilt-gated near-pad taper)
+    // 4. Phase-Matched Smith Predictor (v12.3 W3b: ASDS crisp_1e 2.02..2.30 s; RTLS v12.1 2.15..2.55 s + tilt-gated tau_near)
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
     const double rate_tx = om_w[1], rate_ty = -om_w[0], el_lb = std::max(0.0, est.time_s - st.lb_start_s);
     const double t_go_kin = 2.0 * std::max(h_vref, 1.0) / std::max(vz_dn + v_td_tgt, 1.0);
-    const bool crisp_1e = st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
+    const bool crisp_1e = st.asds_active && st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
     const double lead_floor = 0.68 + 0.32 * smoothstep((v_xy_now - 3.0) / 4.0);
-    const double tau_nom = crisp_1e ? (2.02 + 0.42 * smoothstep((tilt_deg_sp - 7.0) / 11.0)) : 2.15;
+    const double tau_nom = crisp_1e ? (2.02 + 0.28 * smoothstep((tilt_deg_sp - 7.0) / 7.0)) : (2.15 + 0.40 * smoothstep((tilt_deg_sp - 14.0) / 8.0));
     double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.56 * t_go_kin);
     if (r_xy_now < 10.0 && tilt_deg_sp < 7.0) {
         const double w_near = (1.0 - smoothstep((r_xy_now - 5.0) / 5.0)) * (1.0 - smoothstep((tilt_deg_sp - 3.5) / 3.5));
