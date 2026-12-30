@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W4d: pure v12.3 RTLS MPC + Wave 2/4 guards & tilt funnel
+    // 4. Body-Attitude State + v12.4 W4c_v2: light RTLS slew + fb<=3.2 + gentle tilt funnel
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -288,7 +288,7 @@ struct V12MpcRef {
         abi::MpcRequestCpp req{};
         req.time_s = est.time_s;
         req.use_v124_att_mpc = use_att_mpc;
-        req.use_v124_rtls_slew = false;
+        req.use_v124_rtls_slew = !st.asds_active;
         req.pos0_enu_m = {use_att_mpc ? est.pos_enu_m[0] : p_lead_mpc[0], use_att_mpc ? est.pos_enu_m[1] : p_lead_mpc[1], st.asds_active ? (std::max(0.5, h_vref) + p_tgt[2]) : std::max(0.5, h_vref)};
         req.vel0_enu_m_s = {use_att_mpc ? est.vel_enu_m_s[0] : v_lead_mpc[0], use_att_mpc ? est.vel_enu_m_s[1] : v_lead_mpc[1], std::min(est.vel_enu_m_s[2], -0.5)};
         req.a_body_now_xy_m_s2 = a_body_now; req.adot_body_now_xy_m_s3 = adot_body_now;
@@ -414,7 +414,7 @@ struct V12MpcRef {
                            kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
                 if (!st.asds_active) {
                     const double fbn_sp = std::hypot(fb_sp[0], fb_sp[1]);
-                    if (fbn_sp > 3.6 && fbn_sp > 1e-6) { fb_sp[0] *= 3.6 / fbn_sp; fb_sp[1] *= 3.6 / fbn_sp; }
+                    if (fbn_sp > 3.2 && fbn_sp > 1e-6) { fb_sp[0] *= 3.2 / fbn_sp; fb_sp[1] *= 3.2 / fbn_sp; }
                 }
                 a_xy_mpc = {mpc_ref.a_ref[0] + fb_sp[0], mpc_ref.a_ref[1] + fb_sp[1]};
                 if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
