@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W5a: kN-2 + zero slew + ext w_ov_g + fj-fins + tf-budget
+    // 4. Body-Attitude State + v12.4 W5b: kN-2 + ultra-light slew (0.25/0.65) + ext w_ov_g + fj-fins
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
