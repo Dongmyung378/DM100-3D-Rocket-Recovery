@@ -1176,22 +1176,18 @@ private:
         VecM theta_lim_rad{};
         if (use_att_mpc) {
             const double final_tilt_att = clamp_val(
-                rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0))) + 1.8, 2.2, 9.5
+                rad2deg(std::atan2(a_wind_stat_f, std::max(req.gravity_m_s2, 1.0))) + 1.6, 2.2, 9.8
             );
-            const double top_cap_low_r =
-                final_tilt_att + 7.5 +
-                9.5 * smoothstep((r_xy_0 - 15.0) / 25.0) * smoothstep((alt_rel - 40.0) / 50.0);
-            const double top_tilt_att =
-                std::max(std::min(top_tilt_eff, top_cap_low_r), final_tilt_att + 2.5);
+            const double top_tilt_att = std::max(top_tilt_eff, final_tilt_att + 2.0);
             const double mid_tilt_att = clamp_val(
-                final_tilt_att + 3.0 +
+                final_tilt_att + 2.8 +
                     4.5 * smoothstep((r_xy_0 - 6.0) / 14.0) * smoothstep((alt_rel - 16.0) / 18.0),
                 final_tilt_att,
                 top_tilt_att
             );
             const double th_start_kv =
                 (k_vert == 0)
-                    ? std::min(13.5, final_tilt_att + 5.5 * smoothstep((alt_rel - 10.0) / 16.0))
+                    ? std::min(13.5, final_tilt_att + 6.0 * smoothstep((alt_rel - 10.0) / 16.0))
                     : mid_tilt_att;
             const int k_span = std::max(1, kN - 1 - k_vert);
             for (int k = 0; k < kM; ++k) {
@@ -1275,11 +1271,11 @@ private:
                 ? (4.5 - 3.0 * smoothstep((r_xy_0 / std::max(alt_rel, 25.0) - 0.30) / 0.22))
                 : 4.5;
         const double w_du_xy =
-            use_att_mpc ? (0.95 + 1.15 * smoothstep((alt_rel - 45.0) / 40.0))
+            use_att_mpc ? (1.15 + 1.45 * smoothstep((alt_rel - 45.0) / 40.0))
                         : (w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew);
-        const double w_du_z_eff = use_att_mpc ? 1.25 : w_du_eff;
-        const double w_lat_eff = cfg.use_v82_mode ? (use_att_mpc ? 0.22 : 0.30) : cfg.w_lat_u;
-        const double w_z_eff = cfg.use_v82_mode ? (use_att_mpc ? 0.55 : 0.14) : cfg.w_z_quad;
+        const double w_du_z_eff = w_du_eff;
+        const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
+        const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
         const double w_fuel_eff = cfg.use_v82_mode ? 0.02 : cfg.w_fuel_lin;
         const double tf2 = std::max(tf * tf, 1.0);
         const double rho_p = 4.0 / (tf2 * tf2);
@@ -1337,11 +1333,11 @@ private:
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
         const double w_cp_base =
             use_att_mpc
-                ? (smoothstep((alt_rel - 12.0) / 20.0) * 12'500.0 / (tf2 * tf2))
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 6'500.0 / (tf2 * tf2))
                 : ((w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0);
         const double w_cv_base =
             use_att_mpc
-                ? (smoothstep((alt_rel - 12.0) / 20.0) * 240.0 / tf2)
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 220.0 / tf2)
                 : ((w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0);
         const int k_up_att = std::max(1, std::min(k_vert, kN - 4));
         std::array<Vec2, kMs> a_trim_att{};
@@ -1349,7 +1345,7 @@ private:
             for (int kc = 0; kc <= kN; ++kc) {
                 const auto ka = static_cast<std::size_t>(std::min(kc, kN - 1));
                 const double k_tr = (kc == kN) ? 0.85 : 1.00;
-                const double cap_tr = (kc == kN) ? 1.45 : 1.90;
+                const double cap_tr = (kc == kN) ? 1.50 : 2.00;
                 Vec2 tr{-k_tr * a_ext[ka][0], -k_tr * a_ext[ka][1]};
                 const double tr_n = std::hypot(tr[0], tr[1]);
                 if (tr_n > cap_tr && tr_n > 1e-9) {
@@ -1394,15 +1390,15 @@ private:
                     const double up_den = static_cast<double>(std::max(1, kN - k_up_att + 1));
                     for (int kc = 1; kc <= kN; ++kc) {
                         const auto kcs = static_cast<std::size_t>(kc);
-                        double wa_k = 0.18;
-                        double wadot_k = 0.85;
+                        double wa_k = 0.0;
+                        double wadot_k = 0.70;
                         if (kc >= k_up_att) {
                             const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
-                            wa_k += 2.2 * sk * sk;
-                            wadot_k += 3.4 * sk;
+                            wa_k = 3.2 * sk * sk;
+                            wadot_k += 4.0 * sk;
                         }
-                        att_term += wa_k * Ma_xy[kcs][i] * Ma_xy[kcs][j] +
-                                    wadot_k * Madot_xy[kcs][i] * Madot_xy[kcs][j];
+                        if (wa_k > 0.0) att_term += wa_k * Ma_xy[kcs][i] * Ma_xy[kcs][j];
+                        att_term += wadot_k * Madot_xy[kcs][i] * Madot_xy[kcs][j];
                     }
                 }
                 // Slew D^T D term (smooth physical tilt-rate slew on H_xy, crisp vertical H_z)
@@ -1496,13 +1492,9 @@ private:
         if (cfg.use_v82_mode) {
             cholesky_solve(L_xy, axy0, yxy0);
             cholesky_solve(L_xy, axy1, yxy1);
-            const double w_lo_tf = use_att_mpc ? (1.0 - smoothstep((tf - 2.5) / 2.5)) : 0.0;
-            const double reg_p =
-                use_att_mpc ? (tf2 / (relaxed ? 450.0 : 2'200.0) + 0.004 * w_lo_tf)
-                            : (tf2 / (relaxed ? 350.0 : 950.0));
-            const double reg_v =
-                use_att_mpc ? ((relaxed ? 0.012 : 0.0015) + 0.004 * w_lo_tf)
-                            : (relaxed ? 0.012 : 0.0020);
+            const double w_lo_tf = use_att_mpc ? (1.0 - smoothstep((tf - 2.5) / 3.0)) : 0.0;
+            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0) + 0.012 * w_lo_tf;
+            const double reg_v = (relaxed ? 0.012 : (use_att_mpc ? 0.0025 : 0.0020)) + 0.010 * w_lo_tf;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += axy0[i] * yxy0[i];
@@ -1559,18 +1551,18 @@ private:
                 for (std::size_t ax = 0; ax < 2; ++ax) {
                     for (int kc = 1; kc <= kN; ++kc) {
                         const auto kcs = static_cast<std::size_t>(kc);
-                        double wa_k = 0.18;
-                        double wadot_k = 0.85;
+                        double wa_k = 0.0;
+                        double wadot_k = 0.70;
                         if (kc >= k_up_att) {
                             const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
-                            wa_k += 2.2 * sk * sk;
-                            wadot_k += 3.4 * sk;
+                            wa_k = 3.2 * sk * sk;
+                            wadot_k += 4.0 * sk;
                         }
                         const double ea = a_trim_att[kcs][ax] - a_free[ax][kcs];
                         const double ead = -adot_free[ax][kcs];
                         for (std::size_t i = 0; i < kMs; ++i) {
-                            lin_xy_base[ax][i] +=
-                                wa_k * Ma_xy[kcs][i] * ea + wadot_k * Madot_xy[kcs][i] * ead;
+                            if (wa_k > 0.0) lin_xy_base[ax][i] += wa_k * Ma_xy[kcs][i] * ea;
+                            lin_xy_base[ax][i] += wadot_k * Madot_xy[kcs][i] * ead;
                         }
                     }
                 }

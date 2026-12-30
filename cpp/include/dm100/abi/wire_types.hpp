@@ -280,8 +280,9 @@ struct MpcRequestCpp {
     std::array<Vec3, 9> probe_deck_omega_enu{};
     // v11.0 Generalization-First Closed-Loop GNC (opt-in; default false == bit-exact v10.1)
     bool v110_mode{false};
-    // v12.4 4-State Attitude-Aware FOH ADMM MPC (opt-in; default false == bit-exact legacy/v12.3)
+    // v12.4 4-State Attitude-Aware FOH ADMM MPC & RTLS Slew (opt-in; default false == bit-exact legacy/v12.3)
     bool use_v124_att_mpc{false};
+    bool use_v124_rtls_slew{false};
     Vec2 a_body_now_xy_m_s2{0.0, 0.0};
     Vec2 adot_body_now_xy_m_s3{0.0, 0.0};
     double att_omega_n_rad_s{1.05};
