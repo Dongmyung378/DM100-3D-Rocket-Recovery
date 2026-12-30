@@ -345,6 +345,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double a_xy_n = std::hypot(alpha_des[0], alpha_des[1]);
     if (a_xy_n > a_lim_xy && a_xy_n > 1e-12) { alpha_des[0] *= a_lim_xy / a_xy_n; alpha_des[1] *= a_lim_xy / a_xy_n; }
     const double a_tot_n = norm3(alpha_des);
+    const bool any_eo = count_failed_engines(ctx.st.fdir) > 0, any_fj = count_jammed_fins(ctx.st.fdir) > 0;
     const double hi_q_pwr = (!est.upper_attached && throttle_total > 0.05 && ba.q_pa >= 1'500.0) ? smoothstep((ba.q_pa - 1'500.0) / 3'500.0) : 0.0;
     const double vec_cap = deg2rad(std::min(opts.accel_guard_deg_s2, est.upper_attached ? 4.2 : ((opts.has_thrust_tilt && ba.q_pa < 600.0 ? 8.2 : 5.5) - 1.0 * hi_q_pwr)));
     if (a_tot_n > vec_cap && a_tot_n > 1e-12) {
@@ -361,7 +362,6 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     };
 
     Vec3 btau_b = ba.tau_body_nm;
-    const bool any_eo = count_failed_engines(ctx.st.fdir) > 0, any_fj = count_jammed_fins(ctx.st.fdir) > 0;
     if (opts.has_engine_mask_7 && est.engine_throttle >= 1e-3) {
         const double t_asym = (throttle_total > 1e-3) ? (0.5 * (cur_t + fut_t)) : cur_t;
         int n_live = 0;
