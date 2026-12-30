@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W5b: kN-2 + ultra-light slew (0.25/0.65) + ext w_ov_g + fj-fins
+    // 4. Body-Attitude State + v12.4 W5c: W5b + tighter RTLS tilt funnel (2.8+9.5+wt_hd)
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -366,7 +366,9 @@ struct V12MpcRef {
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
             const double span = 11.5 + 7.5 * smoothstep((r_xy_now - 80.0) / 40.0) * smoothstep((h_vref - 65.0) / 50.0);
             const double base = std::max(2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0));
-            return deg2rad(clamp_val(base + wt_hd, 2.0, 25.0));
+            const double raw_deg = base + wt_hd;
+            const double cap_deg = (!st.asds_active && h_vref < 34.0) ? std::min(raw_deg, 2.8 + 9.5 * smoothstep((h_vref - 8.5) / 18.0) + wt_hd) : raw_deg;
+            return deg2rad(clamp_val(cap_deg, 2.0, 25.0));
         }();
 
         if (st.wave_off_divert) {
