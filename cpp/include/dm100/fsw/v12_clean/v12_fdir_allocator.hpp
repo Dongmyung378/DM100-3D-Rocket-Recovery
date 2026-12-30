@@ -217,7 +217,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         const double hi = std::max(fd.fin_fast_rad[i], fd.fin_slow_rad[i]) + deg2rad(0.18);
         env_err[i] = (meas < lo) ? (lo - meas) : ((meas > hi) ? (meas - hi) : 0.0);
         signed_err[i] = meas - 0.5 * (fd.fin_fast_rad[i] + fd.fin_slow_rad[i]);
-        if (env_err[i] > deg2rad(0.72)) ++n_exceed;
+        if (env_err[i] > deg2rad(0.85)) ++n_exceed;
     }
     const int n_already_jam = count_jammed_fins(fd);
     for (std::size_t i = 0; i < 4; ++i) {
@@ -236,7 +236,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         double max_other = 0.0;
         for (std::size_t k = 0; k < 4; ++k) { if (k != i && !fd.fin_jammed[k]) max_other = std::max(max_other, env_err[k]); }
         const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
-        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 4.8) && (env_err[i] > deg2rad(0.72));
+        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.85));
         const bool strong_iso = isolated && (env_err[i] > deg2rad(1.25));
         if (roll_corrob || (strong_iso && (++fd.fin_mismatch_cnt[i] >= 2))) {
             fd.fin_jammed[i] = true;
