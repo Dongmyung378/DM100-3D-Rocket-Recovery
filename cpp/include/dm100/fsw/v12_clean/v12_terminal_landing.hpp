@@ -246,8 +246,8 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 4-State Attitude-Aware MPC flag (W1a: RTLS 4-state, ASDS proven v12.3)
-    const bool use_att_mpc = !st.asds_active;
+    // 4. Body-Attitude State + v12.4 4-State Attitude-Aware MPC flag (W1b: Unified RTLS + ASDS 4-state MPC)
+    const bool use_att_mpc = true;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
