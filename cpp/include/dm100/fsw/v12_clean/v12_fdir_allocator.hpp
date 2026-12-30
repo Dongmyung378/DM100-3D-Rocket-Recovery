@@ -656,8 +656,8 @@ inline void step_inner_attitude_v12_200hz(
                         }
                     }
                 }
-                const double w_rdiv = (run_idx < 0 && az_f * in.roll_err_50hz_rad < 0.0) ? smoothstep((std::abs(rad2deg(in.roll_err_50hz_rad)) - 0.8) / 0.8) : 0.0;
-                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0 - 8.0 * w_rdiv);
+                const double w_rdiv = (run_idx < 0 && az_f * in.roll_err_50hz_rad < 0.0) ? smoothstep((std::abs(rad2deg(in.roll_err_50hz_rad)) - 1.5) / 1.0) : 0.0;
+                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0 - 6.5 * w_rdiv);
                 if (run_idx >= 0 || std::abs(az_f) > db_az) {
                     const double exc = (std::abs(az_f) > db_az) ? ((az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az)) : 0.0;
                     double d_eff = 0.0;

@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W4a_v2: vhi-slew + kN-3 + ext-unwind (no tilt funnel)
+    // 4. Body-Attitude State + v12.4 W5a: kN-2 + zero slew + ext w_ov_g + fj-fins + tf-budget
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -300,7 +300,7 @@ struct V12MpcRef {
         req.moving_deck = st.asds_active; req.v90_mode = req.v100_mode = req.v110_mode = true;
         req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 8.5 || r_xy_now > 110.0 || std::hypot(a_dist_obs[0], a_dist_obs[1]) > 0.45);
         req.a_wind_stat_xy_m_s2 = {(ba_st.f_world_n[0] + fa_st_f[0]) / mass + st.land_bxy_smooth[0], (ba_st.f_world_n[1] + fa_st_f[1]) / mass + st.land_bxy_smooth[1]};
-        if ((!st.asds_active) && el_lb > 14.0) req.rtls_tf_budget_s = std::max(1.8, std::max(1.12 * t_go_kin, 29.0 - el_lb));
+        if ((!st.asds_active) && el_lb > 14.0) req.rtls_tf_budget_s = std::max(1.8, std::max(0.95 * t_go_kin, 27.8 - el_lb));
         if (st.asds_active) {
             const double sync_sc = smoothstep((h_vref - 25.0) / 60.0) * (1.0 - 0.20 * smoothstep((h_vref - 350.0) / 100.0));
             const double w_far = std::max({smoothstep((r_xy_now - 90.0) / 40.0), smoothstep((r_xy_now / std::max(h_vref, 30.0) - 0.28) / 0.18),
@@ -412,17 +412,19 @@ struct V12MpcRef {
                            kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
                 if (!st.asds_active) {
                     const double fbn_sp = std::hypot(fb_sp[0], fb_sp[1]);
-                    if (fbn_sp > 2.8 && fbn_sp > 1e-6) { fb_sp[0] *= 2.8 / fbn_sp; fb_sp[1] *= 2.8 / fbn_sp; }
+                    if (fbn_sp > 3.0 && fbn_sp > 1e-6) { fb_sp[0] *= 3.0 / fbn_sp; fb_sp[1] *= 3.0 / fbn_sp; }
                 }
                 a_xy_mpc = {mpc_ref.a_ref[0] + fb_sp[0], mpc_ref.a_ref[1] + fb_sp[1]};
-                if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
+                if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < (st.asds_active ? 14.0 : 22.0)) {
                     const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
                     const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
                     const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
                     const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
                     const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
                     const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
-                    const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) * (1.0 - smoothstep((r_xy_now - 8.5) / 5.0)) * smoothstep((v_ef - 0.65) / 0.35);
+                    const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) *
+                                       (1.0 - smoothstep((r_xy_now - (st.asds_active ? 8.5 : 15.0)) / (st.asds_active ? 5.0 : 6.0))) *
+                                       smoothstep((v_ef - 0.65) / 0.35);
                     if (dv > 0.0 && w_o > 1e-4) {
                         const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
                         if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
@@ -537,11 +539,11 @@ struct V12MpcRef {
             aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
             aopt.term_kp_w = std::max(w_unwind, w_ov_g);
         }
-        if (any_fj_lb) acc_l = std::min(acc_l, 3.20);
+        if (any_fj_lb) { acc_l = std::min(acc_l, 3.20); aopt.roll_accel_limit_deg_s2 = 4.2; aopt.roll_rate_limit_deg_s = 7.5; }
         aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
         const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
         const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
-        aopt.allow_fins = (fin_ho || fin_1e || (any_fj_lb && (!st.lb_single_engine) && ba.q_pa > 2'500.0)) && (est.fin_extension >= 0.05);
+        aopt.allow_fins = (fin_ho || fin_1e || (any_fj_lb && ba.q_pa > 350.0 && h_vref > 35.0)) && (est.fin_extension >= 0.05);
         aopt.force_passive_fins = st.lb_single_engine && (h_vref < 35.0);
         const double rcs_db_raw = ((!st.asds_active) && (ba.q_pa > 3'500.0) && (fin_ho || el_lb < 0.65) && (el_lb < 0.85)) ? 25'000.0 : (fin_ho ? 5'000.0 : 0.0);
         st.land_rcs_db_filt = (rcs_db_raw > st.land_rcs_db_filt) ? rcs_db_raw : (st.land_rcs_db_filt + (1.0 - std::exp(-ctx.settings.control_dt_s / 0.14)) * (rcs_db_raw - st.land_rcs_db_filt));
