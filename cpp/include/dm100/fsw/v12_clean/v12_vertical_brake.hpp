@@ -295,11 +295,12 @@ struct V12VbOut {
     const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.26 + 5.74 * smoothstep((h - 0.72) / 3.10));
-    const double h_unw_gate = st.asds_active ? smoothstep((h - 0.58) / 0.65) : smoothstep((h - 0.22) / 0.48);
+    const double h_unw_gate = st.asds_active ? smoothstep((h - 0.58) / 0.65) : smoothstep((h - 0.36) / 0.50);
+    const double unw_gain = st.asds_active ? 2.40 : (1.25 + 1.15 * smoothstep((h - 0.55) / 0.55));
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
         0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-        2.40 * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate +
+        unw_gain * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate +
         1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;

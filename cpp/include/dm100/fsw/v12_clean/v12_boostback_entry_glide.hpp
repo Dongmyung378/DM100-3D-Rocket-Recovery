@@ -449,7 +449,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
             Vec3 w_gnd = forecast_wind_at(ctx, 150.0, est.time_s), w_mid = forecast_wind_at(ctx, 2'000.0, est.time_s);
             const Vec2 dw_g = gnc::eval_v100_wind_resid_xy(150.0, tp_wl), dw_m = gnc::eval_v100_wind_resid_xy(2'000.0, tp_wl);
             w_gnd[0] += dw_g[0]; w_gnd[1] += dw_g[1]; w_mid[0] += dw_m[0]; w_mid[1] += dw_m[1];
-            const double k_wl = st.asds_active ? -2.2 : -1.2, lim_wl = st.asds_active ? 50.0 : 28.0;
+            const double k_wl = st.asds_active ? -3.6 : -1.2, lim_wl = st.asds_active ? 85.0 : 28.0;
             for (std::size_t ax = 0; ax < 2; ++ax) {
                 if (w_gnd[ax] * w_mid[ax] > 0.0 || std::abs(w_gnd[ax]) >= 3.0) {
                     const double w_low = (w_gnd[ax] * w_mid[ax] <= 0.0) ? (0.85 * w_gnd[ax]) : (0.70 * w_gnd[ax] + 0.30 * w_mid[ax]);
