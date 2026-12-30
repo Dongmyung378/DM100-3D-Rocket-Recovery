@@ -1293,7 +1293,7 @@ private:
         const double w_du_xy =
             use_att_mpc ? (1.35 + 1.50 * smoothstep((alt_rel - 45.0) / 40.0))
                         : (w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew +
-                           0.25 * w_mid_slew_rtls + 0.65 * w_big_slew_rtls);
+                           0.20 * w_mid_slew_rtls + 0.50 * w_big_slew_rtls);
         const double w_du_z_eff = w_du_eff;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
@@ -1487,7 +1487,9 @@ private:
         if (cfg.use_v82_mode && (!relaxed) && (!use_att_mpc)) {
             if (!req.moving_deck) {
                 if (req.use_v124_rtls_slew) {
-                    if (alt_rel >= 15.0 && (r_xy_0 > 2.4 || v_xy_0 > 1.9)) {
+                    if (alt_rel >= 16.0 && r_xy_0 > 4.5 && v_xy_0 < 4.5) {
+                        k_xy_int = kN - 3;
+                    } else if (alt_rel >= 15.0 && (r_xy_0 > 2.4 || v_xy_0 > 1.9)) {
                         k_xy_int = kN - 2;
                     }
                 } else if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
