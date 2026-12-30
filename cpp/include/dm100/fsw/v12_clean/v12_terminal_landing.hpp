@@ -399,7 +399,8 @@ struct V12MpcRef {
             if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
                 const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
                 const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
-                const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
+                const double w_hi_ti = (!st.asds_active) ? (smoothstep((tilt_now_deg - 6.8) / 3.8) * (1.0 - smoothstep((r_xy_now - 4.35) / 0.85))) : 0.0;
+                const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80) + 1.05 * w_hi_ti * smoothstep((a_in - 0.35) / 0.35);
                 const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
                 const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
                 const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
@@ -407,6 +408,30 @@ struct V12MpcRef {
                 if (dv > 0.0 && w_o > 1e-4) {
                     const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
                     if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
+                }
+            }
+            if ((!st.asds_active) && h_vref > 55.0 && r_xy_now > 25.0) {
+                const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
+                const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
+                if (v_in > 4.5) {
+                    const double w_vm = smoothstep((v_in - 4.5) / 2.5) * smoothstep((h_vref - 55.0) / 25.0) * smoothstep((r_xy_now - 25.0) / 15.0);
+                    if (h_vref > 80.0 && r_xy_now > 30.0) {
+                        const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, ceil_m = 1.95 * (1.0 - smoothstep((v_in - 6.0) / 4.5));
+                        if (ac > ceil_m) { const double da = w_vm * (ceil_m - ac); a_xy_mpc[0] += da * ux; a_xy_mpc[1] += da * uy; }
+                    }
+                    if (a_in > 0.15) {
+                        const double tau_rm = 1.55 + 0.08 * std::max(0.0, tilt_now_deg - 8.0);
+                        const double r_rm = std::max(0.0, r_xy_now - tau_rm * v_in - 0.45 * tau_rm * tau_rm * a_in);
+                        const double dv_m = (v_in + tau_rm * a_in) - std::sqrt(2.0 * 1.25 * r_rm);
+                        if (dv_m > 0.0) {
+                            const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap_m = clamp_val(-1.10 * dv_m, -3.8, 0.0);
+                            if (ac > cap_m) {
+                                const double wm = w_vm * smoothstep((a_in - 0.15) / 0.50);
+                                a_xy_mpc[0] += wm * (cap_m - ac) * ux; a_xy_mpc[1] += wm * (cap_m - ac) * uy;
+                                w_ov_g = std::max(w_ov_g, wm * smoothstep(dv_m / 1.0));
+                            }
+                        }
+                    }
                 }
             }
             if (h_vref < 56.0 && h_vref > 10.0) {
