@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W5d: hybrid kN-3(slow-far)/kN-2 + 0.20/0.50 slew + funnel + fixes
+    // 4. Body-Attitude State + v12.4-rc1: W4c champion (light vhi-slew + kN-3 + funnel + fj-fins + tf-budget)
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -300,7 +300,10 @@ struct V12MpcRef {
         req.moving_deck = st.asds_active; req.v90_mode = req.v100_mode = req.v110_mode = true;
         req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 8.5 || r_xy_now > 110.0 || std::hypot(a_dist_obs[0], a_dist_obs[1]) > 0.45);
         req.a_wind_stat_xy_m_s2 = {(ba_st.f_world_n[0] + fa_st_f[0]) / mass + st.land_bxy_smooth[0], (ba_st.f_world_n[1] + fa_st_f[1]) / mass + st.land_bxy_smooth[1]};
-        if ((!st.asds_active) && el_lb > 14.0) req.rtls_tf_budget_s = std::max(1.8, std::max(0.95 * t_go_kin, 27.8 - el_lb));
+        if ((!st.asds_active) && el_lb > 14.0) {
+            req.rtls_tf_budget_s = (el_lb > 21.0) ? std::max(1.8, std::max(1.04 * t_go_kin, 28.4 - el_lb))
+                                                  : std::max(1.8, std::max(1.12 * t_go_kin, 29.0 - el_lb));
+        }
         if (st.asds_active) {
             const double sync_sc = smoothstep((h_vref - 25.0) / 60.0) * (1.0 - 0.20 * smoothstep((h_vref - 350.0) / 100.0));
             const double w_far = std::max({smoothstep((r_xy_now - 90.0) / 40.0), smoothstep((r_xy_now / std::max(h_vref, 30.0) - 0.28) / 0.18),
@@ -367,7 +370,7 @@ struct V12MpcRef {
             const double span = 11.5 + 7.5 * smoothstep((r_xy_now - 80.0) / 40.0) * smoothstep((h_vref - 65.0) / 50.0);
             const double base = std::max(2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0));
             const double raw_deg = base + wt_hd;
-            const double cap_deg = (!st.asds_active && h_vref < 34.0) ? std::min(raw_deg, 3.4 + 10.5 * smoothstep((h_vref - 8.5) / 18.0) + wt_hd) : raw_deg;
+            const double cap_deg = (!st.asds_active && h_vref < 36.0) ? std::min(raw_deg, 3.5 + 11.5 * smoothstep((h_vref - 8.5) / 18.0) + wt_hd) : raw_deg;
             return deg2rad(clamp_val(cap_deg, 2.0, 25.0));
         }();
 
@@ -414,19 +417,17 @@ struct V12MpcRef {
                            kp_m * (mpc_ref.p_ref[1] - p_lead_mpc[1]) + 1.30 * (mpc_ref.v_ref[1] - v_lead_mpc[1])};
                 if (!st.asds_active) {
                     const double fbn_sp = std::hypot(fb_sp[0], fb_sp[1]);
-                    if (fbn_sp > 3.0 && fbn_sp > 1e-6) { fb_sp[0] *= 3.0 / fbn_sp; fb_sp[1] *= 3.0 / fbn_sp; }
+                    if (fbn_sp > 3.2 && fbn_sp > 1e-6) { fb_sp[0] *= 3.2 / fbn_sp; fb_sp[1] *= 3.2 / fbn_sp; }
                 }
                 a_xy_mpc = {mpc_ref.a_ref[0] + fb_sp[0], mpc_ref.a_ref[1] + fb_sp[1]};
-                if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < (st.asds_active ? 14.0 : 22.0)) {
+                if (h_vref < 48.0 && r_xy_now > 0.45 && r_xy_now < 14.0) {
                     const double ux = -p_rel_xy[0] / r_xy_now, uy = -p_rel_xy[1] / r_xy_now;
                     const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
                     const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80);
                     const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
                     const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
                     const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
-                    const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) *
-                                       (1.0 - smoothstep((r_xy_now - (st.asds_active ? 8.5 : 15.0)) / (st.asds_active ? 5.0 : 6.0))) *
-                                       smoothstep((v_ef - 0.65) / 0.35);
+                    const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) * (1.0 - smoothstep((r_xy_now - 8.5) / 5.0)) * smoothstep((v_ef - 0.65) / 0.35);
                     if (dv > 0.0 && w_o > 1e-4) {
                         const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
                         if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
