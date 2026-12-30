@@ -449,7 +449,8 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
             Vec3 w_gnd = forecast_wind_at(ctx, 150.0, est.time_s), w_mid = forecast_wind_at(ctx, 2'000.0, est.time_s);
             const Vec2 dw_g = gnc::eval_v100_wind_resid_xy(150.0, tp_wl), dw_m = gnc::eval_v100_wind_resid_xy(2'000.0, tp_wl);
             w_gnd[0] += dw_g[0]; w_gnd[1] += dw_g[1]; w_mid[0] += dw_m[0]; w_mid[1] += dw_m[1];
-            const double k_wl = st.asds_active ? -3.6 : -1.2, lim_wl = st.asds_active ? 85.0 : 28.0;
+            const double w_hi = smoothstep((std::hypot(w_gnd[0], w_gnd[1]) - 8.5) / 4.5);
+            const double k_wl = st.asds_active ? -3.6 : (-1.2 - 1.4 * w_hi), lim_wl = st.asds_active ? 85.0 : (28.0 + 30.0 * w_hi);
             for (std::size_t ax = 0; ax < 2; ++ax) {
                 if (w_gnd[ax] * w_mid[ax] > 0.0 || std::abs(w_gnd[ax]) >= 3.0) {
                     const double w_low = (w_gnd[ax] * w_mid[ax] <= 0.0) ? (0.85 * w_gnd[ax]) : (0.70 * w_gnd[ax] + 0.30 * w_mid[ax]);
@@ -477,7 +478,8 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
         const double iip_err = std::hypot(st.glide_iip_xy[0] - tgt[0], st.glide_iip_xy[1] - tgt[1]);
         const double alpha_low = st.asds_active ? (7.5 + 7.0 * std::max(smoothstep((h - 2'200.0) / 1'400.0), smoothstep((iip_err - 140.0) / 160.0))) : 15.0;
         const double alpha_env = ((1.0 - w_sup) * 14.5 + w_sup * (st.asds_active ? 4.8 : 6.4)) * (1.0 - 0.88 * w_trans) * r_stab;
-        double max_a = std::min({hi_z_cap, alpha_env, (st.asds_active ? 104.0 : 108.0) / std::max(q * 1e-3, 1.0), alpha_low, 15.0}) * smoothstep((h - (h_ignite_m + 150.0)) / 360.0);
+        const double a_taper = st.asds_active ? smoothstep((h - (h_ignite_m + 280.0)) / 420.0) : smoothstep((h - (h_ignite_m + 150.0)) / 360.0);
+        double max_a = std::min({hi_z_cap, alpha_env, (st.asds_active ? 104.0 : 108.0) / std::max(q * 1e-3, 1.0), alpha_low, 15.0}) * a_taper;
         if (est.gps_blackout) max_a = std::min(max_a, 4.2 - 1.8 * smoothstep((q - 5'000.0) / 5'000.0));
 
         const double ramp = smoothstep((est.time_s - st.glide_start_s) / 1.80);
