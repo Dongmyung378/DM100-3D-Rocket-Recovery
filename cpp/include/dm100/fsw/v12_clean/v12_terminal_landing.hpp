@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 4-State Attitude-Aware MPC flag (W3a: W1a + wind-trim fix)
+    // 4. Body-Attitude State + v12.4 4-State Attitude-Aware MPC flag (W3b: W3a + sharper pad pull)
     const bool use_att_mpc = !st.asds_active;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -400,8 +400,8 @@ struct V12MpcRef {
             const double z_fw = st.asds_active ? (h_vref + p_tgt[2]) : h_vref;
             Vec2 a_xy_mpc{0.0, 0.0};
             if (use_att_mpc && mpc_ref.has_body_accel) {
-                Vec2 fb_xy{0.28 * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + 0.72 * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0]) + 0.35 * (mpc_ref.a_body_ref[0] - a_body_now[0]),
-                           0.28 * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + 0.72 * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1]) + 0.35 * (mpc_ref.a_body_ref[1] - a_body_now[1])};
+                Vec2 fb_xy{0.32 * (mpc_ref.p_ref[0] - est.pos_enu_m[0]) + 0.78 * (mpc_ref.v_ref[0] - est.vel_enu_m_s[0]) + 0.32 * (mpc_ref.a_body_ref[0] - a_body_now[0]),
+                           0.32 * (mpc_ref.p_ref[1] - est.pos_enu_m[1]) + 0.78 * (mpc_ref.v_ref[1] - est.vel_enu_m_s[1]) + 0.32 * (mpc_ref.a_body_ref[1] - a_body_now[1])};
                 const double fbn = std::hypot(fb_xy[0], fb_xy[1]);
                 if (fbn > 2.0 && fbn > 1e-6) { fb_xy[0] *= 2.0 / fbn; fb_xy[1] *= 2.0 / fbn; }
                 a_xy_mpc = {mpc_ref.a_ref[0] + fb_xy[0], mpc_ref.a_ref[1] + fb_xy[1]};
