@@ -61,7 +61,7 @@ struct V12VbOut {
     const Vec2 a_wind_xy{clamp_val(in.a_dist_obs[0], -2.2, 2.2), clamp_val(in.a_dist_obs[1], -2.2, 2.2)};
     const double a_wnd_mag = std::hypot(a_wind_xy[0], a_wind_xy[1]);
     const Vec2 a_pred_xy{a_t_sm * in.tilt_x + a_wind_xy[0], a_t_sm * in.tilt_y + a_wind_xy[1]};
-    const double wt_lim = deg2rad((st.asds_active ? 1.85 : 1.50) + 2.45 * smoothstep((h - 1.6) / 3.0));
+    const double wt_lim = deg2rad((st.asds_active ? 1.48 : 1.50) + (st.asds_active ? (2.55 * smoothstep((h - 2.4) / 3.4)) : (2.45 * smoothstep((h - 1.6) / 3.0))));
     const Vec2 raw_wt{
         clamp_val(-a_wind_xy[0] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
         clamp_val(-a_wind_xy[1] / std::max(a_t_sm, 5.0), -wt_lim, wt_lim),
@@ -184,8 +184,8 @@ struct V12VbOut {
         vb_dir_xy[1] += d_tilt_raw[1] * w_na + th_da[1];
         // Enforce deck-relative touchdown tilt cap STRICTLY LAST (never pull away from deck normal!)
         const Vec2 rel_d{vb_dir_xy[0] - d_tilt_raw[0], vb_dir_xy[1] - d_tilt_raw[1]};
-        const double rc_td = 1.42 + 0.38 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
-        const double rel_cap = deg2rad(rc_td + (4.50 - rc_td) * smoothstep((h - 1.45) / 1.85) +
+        const double rc_td = 1.30 + 0.36 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
+        const double rel_cap = deg2rad(rc_td + (4.40 - rc_td) * smoothstep((h - 2.15) / 2.65) +
                                        1.20 * smoothstep((r_xy - 1.85) / 0.70) * h_tilt_gate +
                                        4.80 * smoothstep((v_xy - 1.50) / 1.00) * smoothstep((h - 1.80) / 1.40));
         const double rn = std::hypot(rel_d[0], rel_d[1]);
@@ -262,8 +262,8 @@ struct V12VbOut {
     const double tl_err_deg = rad2deg(std::hypot(vb_dir_xy[0] - in.tilt_x, vb_dir_xy[1] - in.tilt_y));
     const double vb_ramp = smoothstep((est.time_s - st.lb_vb_start_s) / 0.35);
     const double w_v_need = std::max({smoothstep((v_xy - 0.14) / 0.16), smoothstep((r_xy - 1.30) / 0.40), smoothstep((a_wnd_mag - 0.45) / 0.25)});
-    const double w_tl_free = smoothstep((rel_tl_deg - (st.asds_active ? 2.20 : 2.00)) / 0.55) *
-                             (1.0 - smoothstep((h - (st.asds_active ? 1.30 : 1.40)) / 1.00)) *
+    const double w_tl_free = smoothstep((rel_tl_deg - (st.asds_active ? 2.05 : 2.00)) / 0.55) *
+                             (1.0 - smoothstep((h - (st.asds_active ? 1.65 : 1.40)) / 1.00)) *
                              (1.0 - smoothstep((v_xy - 0.55) / 0.30));
     double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free);
     lat_frac *= 1.0 - 0.42 * (1.0 - 0.68 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);

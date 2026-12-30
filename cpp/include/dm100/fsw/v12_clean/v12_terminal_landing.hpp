@@ -243,7 +243,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Wave 2 Phase-Matched Smith Predictor (exact tau_eff = 1/kp + 1/kd + tau_act + tau_mpc + slew, zero r<14m cliff!)
+    // 4. Phase-Matched Smith Predictor (v12.3: matched to crisp_1e group delay ~1.76 s, smooth near-pad taper)
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
@@ -251,18 +251,18 @@ struct V12MpcRef {
     const double t_go_kin = 2.0 * std::max(h_vref, 1.0) / std::max(vz_dn + v_td_tgt, 1.0);
     const bool crisp_1e = st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
     const double lead_floor = 0.68 + 0.32 * smoothstep((v_xy_now - 3.0) / 4.0);
-    const double tau_nom = crisp_1e ? (2.02 + 0.28 * smoothstep((tilt_deg_sp - 7.0) / 7.0)) : 2.15;
-    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.56 * t_go_kin);
-    if (r_xy_now < 10.0 && tilt_deg_sp < 7.0) {
-        const double w_near = (1.0 - smoothstep((r_xy_now - 5.0) / 5.0)) * (1.0 - smoothstep((tilt_deg_sp - 3.5) / 3.5));
-        const double tau_near = (st.asds_active ? 1.28 : 1.22) + 0.85 * smoothstep((h_vref - 16.0) / 18.0);
+    const double tau_nom = crisp_1e ? (1.76 + 0.22 * smoothstep((tilt_deg_sp - 9.0) / 8.0)) : 2.15;
+    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.54 * t_go_kin);
+    if (r_xy_now < 14.0) {
+        const double w_near = (1.0 - smoothstep((r_xy_now - 6.5) / 7.5)) * (1.0 - 0.55 * smoothstep((tilt_deg_sp - 8.0) / 8.0));
+        const double tau_near = (st.asds_active ? 1.05 : 0.98) + 0.95 * smoothstep((h_vref - 15.0) / 18.0);
         tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * tau_near);
     }
     const double dt_mid = std::min(0.65, 0.40 * tau_lead), a_t_now = std::max(t_min / mass, t_cur_n / mass);
     const Vec2 a_now_xy{a_t_now * std::sin(clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(20.0), deg2rad(20.0))) + a_dist_obs[0],
                         a_t_now * std::sin(clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(20.0), deg2rad(20.0))) + a_dist_obs[1]};
-    const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.50 * a_now_xy[0] * tau_lead * tau_lead,
-                          est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead + 0.50 * a_now_xy[1] * tau_lead * tau_lead};
+    const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.45 * a_now_xy[0] * tau_lead * tau_lead,
+                          est.pos_enu_m[1] + est.vel_enu_m_s[1] * tau_lead + 0.45 * a_now_xy[1] * tau_lead * tau_lead};
     const Vec2 v_lead_mpc{est.vel_enu_m_s[0] + a_now_xy[0] * tau_lead, est.vel_enu_m_s[1] + a_now_xy[1] * tau_lead};
 
     // 5. VerticalBrake gate + 5 Hz Native C++20 ADMM MPC Solve (Fix #4: lift 220 cap -> 600!)
@@ -455,14 +455,10 @@ struct V12MpcRef {
                      mpc_ref.a_ref[2] + 0.45 * (mpc_ref.p_ref[2] - z_fw) + 1.35 * (mpc_ref.v_ref[2] - est.vel_enu_m_s[2]) - a_cor[2] - (f_ge_z + f_gv[2]) / mass};
             a_mpc_log = {a_xy_mpc[0], a_xy_mpc[1]};
         } else {
-            // Fix #4: Cap fallback |u_xy| inside tilt cone BEFORE CBF Dykstra (prevents project_soc_cone climb blowup!)
             const double a_br = (vz_dn * vz_dn - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_vref - 1.0, 1.0), 2.0), tgo = clamp_val(t_go_kin, 1.2, 26.0);
-            const double uz_fb = clamp_val(g_loc + a_br - a_dist_obs[2], t_min / mass, t_max / mass);
-            Vec2 uxy_fb{(-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0],
-                        (-5.5 * p_rel_xy[1] / (tgo * tgo) - 3.8 * v_rel_xy[1] / tgo) - a_dist_obs[1]};
-            const double uxy_n = std::hypot(uxy_fb[0], uxy_fb[1]), uxy_cap = uz_fb * std::tan(max_tilt_rad);
-            if (uxy_n > uxy_cap && uxy_n > 1e-6) uxy_fb = {uxy_fb[0] * uxy_cap / uxy_n, uxy_fb[1] * uxy_cap / uxy_n};
-            u_nom = {uxy_fb[0], uxy_fb[1], uz_fb};
+            u_nom = {(-5.5 * p_rel_xy[0] / (tgo * tgo) - 3.8 * v_rel_xy[0] / tgo) - a_dist_obs[0],
+                     (-5.5 * p_rel_xy[1] / (tgo * tgo) - 3.8 * v_rel_xy[1] / tgo) - a_dist_obs[1],
+                     clamp_val(g_loc + a_br - a_dist_obs[2], t_min / mass, t_max / mass)};
         }
 
         if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && h_vref > 4.0) {
@@ -471,16 +467,28 @@ struct V12MpcRef {
             if (vz_dn < vz_fl) u_nom[2] = std::min(u_nom[2], std::max(t_min / mass, g_loc - a_dist_obs[2] - 2.4 * (vz_fl - vz_dn)));
         }
         if (st.lb_single_engine && (!st.wave_off_divert) && vz_dn <= 0.55) u_nom[2] = t_min / mass;
+        // v12.3 Fix 1A: Unconditionally bound u_nom inside physical thrust & tilt cone BEFORE CBF Dykstra
+        // (eliminates tan_th -> 0.55 expansion & project_soc_cone full-throttle climb blowup across MPC/fallback!)
+        u_nom[2] = clamp_val(u_nom[2], t_min / mass, t_max / mass);
+        const double uxy_pre_n = std::hypot(u_nom[0], u_nom[1]), uxy_pre_cap = u_nom[2] * std::tan(max_tilt_rad);
+        if (uxy_pre_n > uxy_pre_cap && uxy_pre_n > 1e-6) { u_nom[0] *= uxy_pre_cap / uxy_pre_n; u_nom[1] *= uxy_pre_cap / uxy_pre_n; }
 
         Vec3 u_final = u_nom;
         if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert)) {
+            // v12.3 Fix 1B: Tilt-predicted lateral state for C1 above 14 m + non-stalling reference slew bound
+            const double tau_cbf = 0.65 * tau_lead * smoothstep((h_vref - 14.0) / 6.0);
             CbfFilterInputCpp ci{};
-            ci.u_des_enu = ci.u_nominal_enu = u_nom; ci.p_rel_xy = p_rel_xy; ci.h_rel_m = h_vref;
-            ci.v_rel_xy = v_rel_xy; ci.vz_rel_m_s = vz_rel; ci.a_aero_enu = a_dist_obs; ci.deck_normal_enu = n_d;
+            ci.u_des_enu = ci.u_nominal_enu = u_nom;
+            ci.p_rel_xy = {p_rel_xy[0] + v_rel_xy[0] * tau_cbf + 0.45 * a_now_xy[0] * tau_cbf * tau_cbf,
+                           p_rel_xy[1] + v_rel_xy[1] * tau_cbf + 0.45 * a_now_xy[1] * tau_cbf * tau_cbf};
+            ci.h_rel_m = h_vref;
+            ci.v_rel_xy = {v_rel_xy[0] + a_now_xy[0] * tau_cbf, v_rel_xy[1] + a_now_xy[1] * tau_cbf};
+            ci.vz_rel_m_s = vz_rel; ci.a_aero_enu = a_dist_obs; ci.deck_normal_enu = n_d;
             ci.gravity_m_s2 = g_loc; ci.a_min_m_s2 = (t_min_1 * 0.90) / mass; ci.a_max_m_s2 = t_max_1 / mass;
             ci.max_tilt_rad = max_tilt_rad; ci.v_td_target_m_s = v_td_tgt; ci.pad_safe_radius_m = st.asds_active ? 2.0 : 1.8;
             ci.dt_s = ctx.settings.control_dt_s; ci.asds_mode = st.asds_active; ci.has_prev_u = st.has_prev_u_land;
             ci.prev_u_enu = st.prev_u_land; ci.prev_theta_dot_rad_s = st.prev_theta_dot;
+            ci.max_tilt_rate_rad_s = deg2rad(28.0); ci.max_tilt_accel_rad_s2 = deg2rad(20.0);
             ci.use_v60_cbf_hardening = ci.has_body_attitude = ci.use_v100_dop_cbf = true;
             ci.body_tilt_xy_rad = {tilt_x, tilt_y}; ci.body_tilt_rate_xy_rad_s = {rate_tx, rate_ty};
             const auto co = CbfSafetyFilter3DCpp::filter(ci);
@@ -536,7 +544,7 @@ struct V12MpcRef {
         aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
         const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
         const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
-        aopt.allow_fins = (fin_ho || fin_1e || any_fj_lb) && (est.fin_extension >= 0.05);
+        aopt.allow_fins = (fin_ho || fin_1e || (any_fj_lb && (!st.lb_single_engine) && ba.q_pa > 2'500.0)) && (est.fin_extension >= 0.05);
         aopt.force_passive_fins = st.lb_single_engine && (h_vref < 35.0);
         const double rcs_db_raw = ((!st.asds_active) && (ba.q_pa > 3'500.0) && (fin_ho || el_lb < 0.65) && (el_lb < 0.85)) ? 25'000.0 : (fin_ho ? 5'000.0 : 0.0);
         st.land_rcs_db_filt = (rcs_db_raw > st.land_rcs_db_filt) ? rcs_db_raw : (st.land_rcs_db_filt + (1.0 - std::exp(-ctx.settings.control_dt_s / 0.14)) * (rcs_db_raw - st.land_rcs_db_filt));

@@ -161,7 +161,7 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     const double flip_el = est.time_s - st.flip_start_s;
     const double align_lim = st.asds_active ? 2.5 : 9.0, om_lim = st.asds_active ? 1.5 : 4.5;
     if (do_bb) {
-        if ((flip_el >= 4.0 && align_deg <= align_lim && rad2deg(norm3(est.omega_body_rad_s)) <= om_lim) || flip_el >= 22.0) {
+        if ((flip_el >= 4.0 && align_deg <= align_lim && rad2deg(norm3(est.omega_body_rad_s)) <= om_lim) || flip_el >= (st.asds_active ? 22.0 : 26.5)) {
             step_boostback_planner_v12(ctx, est, bb_eng, true);
             if (st.bb_end_s <= est.time_s + (st.asds_active ? 0.15 : 0.10)) {
                 st.phase = abi::PhaseId::Coast;
@@ -176,8 +176,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
 
     V12AttitudeOpts aopt{};
     // Fix #1b: Gentler Flip rate/accel keeping roll_rate_damp_only=false (zero SSO Hopf roll drift!)
-    aopt.rate_limit_deg_s = 8.5; aopt.roll_rate_limit_deg_s = 6.5; aopt.accel_limit_deg_s2 = 1.85;
-    aopt.roll_accel_limit_deg_s2 = 1.80; aopt.accel_guard_deg_s2 = 3.5; aopt.roll_rate_damp_only = false;
+    aopt.rate_limit_deg_s = st.asds_active ? 8.5 : 10.0; aopt.roll_rate_limit_deg_s = 6.5;
+    aopt.accel_limit_deg_s2 = st.asds_active ? 1.85 : 2.15;
+    aopt.roll_accel_limit_deg_s2 = 1.80; aopt.accel_guard_deg_s2 = st.asds_active ? 3.5 : 3.9; aopt.roll_rate_damp_only = false;
     const auto att = attitude_allocate_v12(ctx, est, dir_tgt, 0.0, aopt);
     abi::ActuatorCommand3DCpp cmd{};
     cmd.rcs_torque_nm = att.rcs_torque_nm; cmd.phase = st.phase;
