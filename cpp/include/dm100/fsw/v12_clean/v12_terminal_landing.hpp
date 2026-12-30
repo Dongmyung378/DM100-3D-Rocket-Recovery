@@ -246,7 +246,7 @@ struct V12MpcRef {
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
-    // 4. Body-Attitude State + v12.4 W3d: ASDS-grade slew-hardened Smith-Predictor RTLS MPC
+    // 4. Body-Attitude State + v12.4 W4a: vhi-gated RTLS slew + kN-3 + extended unwind
     const bool use_att_mpc = false;
     const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
     const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
@@ -436,7 +436,8 @@ struct V12MpcRef {
                         if (a_u[j] * v_rel_xy[j] < -0.15) {
                             const double vp = v_rel_xy[j] + tau_r * a_u[j], pp = p_rel_xy[j] + tau_r * v_rel_xy[j] + 0.45 * tau_r * tau_r * a_u[j];
                             if (vp * a_u[j] > vp_thr && pp * a_u[j] > -1.8) {
-                                const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 4.0) / 2.5)) * (1.0 - smoothstep((h_vref - 38.0) / 18.0));
+                                const double wr_p = st.asds_active ? (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 4.0) / 2.5)) : (1.0 - smoothstep((std::abs(p_rel_xy[j]) - 10.0) / 5.0));
+                                const double wr = smoothstep((std::abs(vp) - vp_thr) / 0.55) * wr_p * (1.0 - smoothstep((h_vref - 38.0) / 18.0));
                                 if (wr > 1e-4) {
                                     if (a_xy_mpc[j] * a_u[j] > 0.0) a_xy_mpc[j] *= (1.0 - wr);
                                     if (wr > 0.25 && a_xy_mpc[j] * a_u[j] > -0.35 * std::abs(vp)) a_xy_mpc[j] = (1.0 - wr) * a_xy_mpc[j] + wr * (-clamp_val(0.75 * vp, -1.2, 1.2));

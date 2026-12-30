@@ -1274,21 +1274,26 @@ private:
             (cfg.use_v82_mode && (!req.moving_deck) && req.use_v124_rtls_slew)
                 ? (smoothstep((v_xy_0 - 4.2) / 2.8) * (1.0 - smoothstep((alt_rel - 95.0) / 30.0)))
                 : 0.0;
+        const double w_vhi_rtls_sl =
+            (cfg.use_v82_mode && (!req.moving_deck) && req.use_v124_rtls_slew)
+                ? smoothstep((v_xy_0 - 6.0) / 3.5)
+                : 0.0;
         const double w_mid_slew_rtls =
             (cfg.use_v82_mode && (!req.moving_deck) && req.use_v124_rtls_slew)
                 ? (smoothstep((alt_rel - 24.0) / 18.0) *
                    (1.0 - smoothstep((alt_rel - 75.0) / 30.0)) *
-                   (1.0 - 0.60 * w_fast_rtls_sl) * (1.0 - 0.85 * w_v_early))
+                   (1.0 - 0.65 * w_fast_rtls_sl) * (1.0 - 0.85 * w_v_early))
                 : 0.0;
         const double w_big_slew_rtls =
             (cfg.use_v82_mode && (!req.moving_deck) && req.use_v124_rtls_slew)
                 ? (smoothstep((r_xy_0 - 30.0) / 30.0) * smoothstep((alt_rel - 30.0) / 35.0) *
-                   (1.0 - 0.70 * w_fast_rtls_sl) * (1.0 - 0.90 * w_v_early))
+                   (1.0 - 0.70 * w_fast_rtls_sl) * (1.0 - 0.90 * w_vhi_rtls_sl) *
+                   (1.0 - 0.90 * w_v_early))
                 : 0.0;
         const double w_du_xy =
             use_att_mpc ? (1.35 + 1.50 * smoothstep((alt_rel - 45.0) / 40.0))
                         : (w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew +
-                           0.85 * w_mid_slew_rtls + 2.2 * w_big_slew_rtls);
+                           0.75 * w_mid_slew_rtls + 2.0 * w_big_slew_rtls);
         const double w_du_z_eff = w_du_eff;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
         const double w_z_eff = cfg.use_v82_mode ? 0.14 : cfg.w_z_quad;
@@ -1482,8 +1487,8 @@ private:
         if (cfg.use_v82_mode && (!relaxed) && (!use_att_mpc)) {
             if (!req.moving_deck) {
                 if (req.use_v124_rtls_slew) {
-                    if (alt_rel >= 15.0 && (r_xy_0 > 2.4 || v_xy_0 > 1.9)) {
-                        k_xy_int = kN - 2;
+                    if (alt_rel >= 16.0 && (r_xy_0 > 2.4 || v_xy_0 > 1.9)) {
+                        k_xy_int = kN - 3;
                     }
                 } else if (alt_rel >= 22.0 && r_xy_0 < 48.0 && v_xy_0 > 2.5) {
                     k_xy_int = kN - 4;

@@ -348,7 +348,8 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double hi_q_pwr = (!est.upper_attached && throttle_total > 0.05 && ba.q_pa >= 1'500.0) ? smoothstep((ba.q_pa - 1'500.0) / 3'500.0) : 0.0;
     const double vec_cap = deg2rad(std::min(opts.accel_guard_deg_s2, est.upper_attached ? 4.2 : ((opts.has_thrust_tilt && ba.q_pa < 600.0 ? 8.2 : 5.5) - 1.0 * hi_q_pwr)));
     if (a_tot_n > vec_cap && a_tot_n > 1e-12) {
-        if (est.upper_attached && std::abs(alpha_des[2]) < 0.85 * vec_cap) {
+        const bool prio_roll = est.upper_attached || (any_fj && std::abs(e_att[2]) > deg2rad(1.5));
+        if (prio_roll && std::abs(alpha_des[2]) < 0.85 * vec_cap) {
             const double xy_bud = std::sqrt(std::max(0.0, vec_cap * vec_cap - alpha_des[2] * alpha_des[2]));
             if (a_xy_n > 1e-12) { alpha_des[0] *= xy_bud / a_xy_n; alpha_des[1] *= xy_bud / a_xy_n; }
         } else { alpha_des = alpha_des * (vec_cap / a_tot_n); }
@@ -655,8 +656,8 @@ inline void step_inner_attitude_v12_200hz(
                         }
                     }
                 }
-                const double w_rdiv = (run_idx < 0 && az_f * in.roll_err_50hz_rad < 0.0) ? smoothstep((std::abs(rad2deg(in.roll_err_50hz_rad)) - 1.5) / 1.0) : 0.0;
-                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0 - 6.5 * w_rdiv);
+                const double w_rdiv = (run_idx < 0 && az_f * in.roll_err_50hz_rad < 0.0) ? smoothstep((std::abs(rad2deg(in.roll_err_50hz_rad)) - 0.8) / 0.8) : 0.0;
+                const double db_az = (run_idx >= 0) ? deg2rad(2.0) : deg2rad(11.0 - 8.0 * w_rdiv);
                 if (run_idx >= 0 || std::abs(az_f) > db_az) {
                     const double exc = (std::abs(az_f) > db_az) ? ((az_f > 0.0 ? 1.0 : -1.0) * (std::abs(az_f) - db_az)) : 0.0;
                     double d_eff = 0.0;
