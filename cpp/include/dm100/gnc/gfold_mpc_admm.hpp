@@ -1271,7 +1271,7 @@ private:
                 ? (4.5 - 3.0 * smoothstep((r_xy_0 / std::max(alt_rel, 25.0) - 0.30) / 0.22))
                 : 4.5;
         const double w_du_xy =
-            use_att_mpc ? (1.15 + 1.45 * smoothstep((alt_rel - 45.0) / 40.0))
+            use_att_mpc ? (1.35 + 1.50 * smoothstep((alt_rel - 45.0) / 40.0))
                         : (w_du_eff + 1.1 * w_mid_slew + w_big_slew_k * w_big_slew);
         const double w_du_z_eff = w_du_eff;
         const double w_lat_eff = cfg.use_v82_mode ? 0.30 : cfg.w_lat_u;
@@ -1333,19 +1333,19 @@ private:
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
         const double w_cp_base =
             use_att_mpc
-                ? (smoothstep((alt_rel - 14.0) / 22.0) * 8'500.0 / (tf2 * tf2))
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 7'500.0 / (tf2 * tf2))
                 : ((w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0);
         const double w_cv_base =
             use_att_mpc
-                ? (smoothstep((alt_rel - 14.0) / 22.0) * 240.0 / tf2)
+                ? (smoothstep((alt_rel - 14.0) / 22.0) * 230.0 / tf2)
                 : ((w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0);
-        const int k_up_att = std::max(1, std::min(k_vert, kN - 4));
+        const int k_up_att = std::max(1, std::min(k_vert, kN - 3));
         std::array<Vec2, kMs> a_trim_att{};
         if (use_att_mpc) {
             for (int kc = 0; kc <= kN; ++kc) {
                 const auto ka = static_cast<std::size_t>(std::min(kc, kN - 1));
-                const double k_tr = (kc == kN) ? 0.85 : 1.00;
-                const double cap_tr = (kc == kN) ? 1.50 : 2.00;
+                const double k_tr = (kc == kN) ? 0.90 : 1.00;
+                const double cap_tr = (kc == kN) ? 1.65 : 2.00;
                 Vec2 tr{-k_tr * a_ext[ka][0], -k_tr * a_ext[ka][1]};
                 const double tr_n = std::hypot(tr[0], tr[1]);
                 if (tr_n > cap_tr && tr_n > 1e-9) {
@@ -1391,11 +1391,11 @@ private:
                     for (int kc = 1; kc <= kN; ++kc) {
                         const auto kcs = static_cast<std::size_t>(kc);
                         double wa_k = 0.0;
-                        double wadot_k = 0.65;
+                        double wadot_k = 0.80;
                         if (kc >= k_up_att) {
                             const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
-                            wa_k = 2.4 * sk * sk;
-                            wadot_k += 3.6 * sk;
+                            wa_k = 3.6 * sk * sk;
+                            wadot_k += 4.5 * sk;
                         }
                         if (wa_k > 0.0) att_term += wa_k * Ma_xy[kcs][i] * Ma_xy[kcs][j];
                         att_term += wadot_k * Madot_xy[kcs][i] * Madot_xy[kcs][j];
@@ -1494,9 +1494,9 @@ private:
             cholesky_solve(L_xy, axy1, yxy1);
             const double w_lo_tf = use_att_mpc ? (1.0 - smoothstep((tf - 2.5) / 3.0)) : 0.0;
             const double reg_p =
-                use_att_mpc ? (tf2 / (relaxed ? 350.0 : 1'250.0) + 0.008 * w_lo_tf)
+                use_att_mpc ? (tf2 / (relaxed ? 350.0 : 1'050.0) + 0.010 * w_lo_tf)
                             : (tf2 / (relaxed ? 350.0 : 950.0));
-            const double reg_v = (relaxed ? 0.012 : 0.0020) + 0.006 * w_lo_tf;
+            const double reg_v = (relaxed ? 0.012 : 0.0022) + 0.008 * w_lo_tf;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += axy0[i] * yxy0[i];
@@ -1554,11 +1554,11 @@ private:
                     for (int kc = 1; kc <= kN; ++kc) {
                         const auto kcs = static_cast<std::size_t>(kc);
                         double wa_k = 0.0;
-                        double wadot_k = 0.65;
+                        double wadot_k = 0.80;
                         if (kc >= k_up_att) {
                             const double sk = static_cast<double>(kc - k_up_att + 1) / up_den;
-                            wa_k = 2.4 * sk * sk;
-                            wadot_k += 3.6 * sk;
+                            wa_k = 3.6 * sk * sk;
+                            wadot_k += 4.5 * sk;
                         }
                         const double ea = a_trim_att[kcs][ax] - a_free[ax][kcs];
                         const double ead = -adot_free[ax][kcs];
