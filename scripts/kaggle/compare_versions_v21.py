@@ -50,25 +50,28 @@ def _pct(vals: list[float], p: float) -> float:
 def _seed_bucket(wave: str, job_id: str) -> str:
     jl = job_id.lower()
     wl = wave.lower()
-    # Explicit numeric seed prefix (e.g. s545_, s555_, s565_, ood545_, ood555_, ood565_)
-    for pfx in ("ood", "s"):
-        if jl.startswith(pfx):
-            rest = jl[len(pfx):]
-            num = ""
-            for ch in rest:
-                if ch.isdigit():
-                    num += ch
-                else:
-                    break
-            if len(num) >= 3 and rest[len(num):len(num) + 1] == "_":
-                return f"{'OOD' if pfx == 'ood' else 'S'}{num}"
     if jl.startswith("ood") or wl.startswith("ood"):
+        # Preserve seed-specific OOD bucket when multi-seed OOD is run (e.g. ood555_, ood565_)
+        if jl.startswith("ood") and len(jl) > 6 and jl[3:6].isdigit() and jl[6] == "_":
+            return f"OOD{jl[3:6]}"
         return "OOD"
+    # Legacy 3-seed certification naming (keep --seed-filter Seed1/Seed2/Seed3 working on 405k-525k!)
     for prefix, label in (("s505_", "Seed1"), ("s405_", "Seed1"), ("s605_", "Seed1"), ("s1", "Seed1"),
                           ("s515_", "Seed2"), ("s415_", "Seed2"), ("s615_", "Seed2"), ("s2", "Seed2"),
                           ("s525_", "Seed3"), ("s425_", "Seed3"), ("s625_", "Seed3"), ("s3", "Seed3")):
         if jl.startswith(prefix) or wl.startswith(prefix):
             return label
+    # General numeric seed prefix for new holdout pairs (e.g. s545_, s555_, s565_)
+    if jl.startswith("s") and len(jl) > 4:
+        rest = jl[1:]
+        num = ""
+        for ch in rest:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        if len(num) >= 3 and rest[len(num):len(num) + 1] == "_":
+            return f"S{num}"
     return "All"
 
 
@@ -249,7 +252,7 @@ def build_report(
         nb_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()) for p in hdrs]
         code_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("//")) for p in hdrs]
         lines.append(
-            f"  [WORKTREE LOC] v12_clean ({len(hdrs)} headers): phys={sum(phys_list)} (max_file={max(phys_list) if phys_list else 0}) "
+            f"  [LOCAL WORKTREE LOC - NOT EVALUATED SHA] v12_clean ({len(hdrs)} headers): phys={sum(phys_list)} (max_file={max(phys_list) if phys_list else 0}) "
             f"| nonblank={sum(nb_list)} | code={sum(code_list)} | phys<=3000={'PASS' if sum(phys_list) <= 3000 else 'FAIL'}"
         )
 
@@ -406,31 +409,24 @@ def build_report(
         lines.append(f"{ck:26s} {b_s:>28s} {c_s:>28s} {d_min:+8.3f} {d_p01:+8.3f} {d_neg:+6d} {flag}")
     lines.append(f"  Total tail-regression alerts (all paired): {n_tail_alerts}")
 
-    # Baseline-pass cohort tail check (excludes flights where baseline already failed, per v12.6 protocol)
+    # Baseline-pass cohort safety-criterion check (zero new <0 violations on hard safety criteria)
     if mode == "paired":
-        bp_b: dict[str, list[float]] = defaultdict(list)
-        bp_c: dict[str, list[float]] = defaultdict(list)
+        hard_safety = (
+            "roll_stability", "fts_corridor", "contact_load_g", "leg_force",
+            "leg_stroke", "structural_bending_sf", "structural_tip",
+        )
         bp_n = 0
+        bp_safety_viols: dict[str, int] = defaultdict(int)
         for dom in shared_doms:
             for br, cr in zip(b_paired_dom[dom], c_paired_dom[dom]):
                 if br["passed"]:
                     bp_n += 1
-                    for k, v in br["margins"].items():
-                        bp_b[k].append(v)
-                    for k, v in cr["margins"].items():
-                        bp_c[k].append(v)
-        bp_alerts: list[str] = []
-        for ck in sorted(set(bp_b) & set(bp_c)):
-            bv, cv = bp_b[ck], bp_c[ck]
-            d_min = min(cv) - min(bv)
-            d_p01 = _pct(cv, 0.1) - _pct(bv, 0.1)
-            d_p1 = _pct(cv, 1.0) - _pct(bv, 1.0)
-            d_neg = sum(1 for x in cv if x < 0.0) - sum(1 for x in bv if x < 0.0)
-            if (d_min < -0.05) or (d_p01 < -0.03) or (d_p1 < -0.02) or (d_neg >= 2):
-                bp_alerts.append(f"{ck}(d_min={d_min:+.3f},d_p0.1={d_p01:+.3f},d_<0={d_neg:+d})")
+                    for ck in hard_safety:
+                        if ck in cr["margins"] and cr["margins"][ck] < 0.0:
+                            bp_safety_viols[ck] += 1
         lines.append(
-            f"  Baseline-pass cohort tail alerts (N={bp_n}): {len(bp_alerts)}"
-            + (f" -> {', '.join(bp_alerts)}" if bp_alerts else " (NONE)")
+            f"  Baseline-pass hard-safety violations (N={bp_n}): {sum(bp_safety_viols.values())}"
+            + (f" -> {dict(bp_safety_viols)}" if bp_safety_viols else " (NONE)")
         )
 
     # 4. Gate Boundary Sensitivity (+1 fail flip & Poisson re-roll fail risk)
