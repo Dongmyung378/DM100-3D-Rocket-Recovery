@@ -1,0 +1,73 @@
+{
+  "protocol_id": "dm100r_v126_fault_diag_and_holdout_v1",
+  "committed_before_diagnostic": true,
+  "baseline_tag": "v12.5-final",
+  "baseline_sha": "2dc9e59b7dfad0c0464e397df4d4bb0ea6a7fb66",
+  "scoring_policy": {
+    "official_auditor": "scripts/kaggle/compare_versions_v21.py",
+    "pass_field": "spec_v21_metrics.spec_v21_passed",
+    "cat_field": "spec_v21_metrics.catastrophic",
+    "legacy_fields_forbidden": ["requirements_passed", "catastrophic_failure"],
+    "cross_verification_required_before_reporting": true
+  },
+  "step3_diagnostic_probe": {
+    "seed_offset": 545000,
+    "lb_trace_enable": true,
+    "versions_compared": ["v12.3-cert-freeze (1f3df704)", "v12.5-final (2dc9e59b)"],
+    "target_cases": {
+      "v125_fault_rtls_failures_5": [
+        "gocfv21rtls-s2-fj-051",
+        "gocfv21rtls-s2-fj-115",
+        "gocfv21rtls-s3-sens-001",
+        "gocfv21rtls-s4-jet-006",
+        "gocfv21rtls-s5-disp-073"
+      ],
+      "v125_fault_asds_failures_5": [
+        "gocfv21asds-s2-fj-045",
+        "gocfv21asds-s2-fj-054",
+        "gocfv21asds-s3-sens-101",
+        "gocfv21asds-s5-disp-057",
+        "gocfv21asds-s5-disp-128"
+      ],
+      "v125_remaining_ood_regressions_5": [
+        "v120ood-s1-az-069",
+        "v120ood-s1-az-078",
+        "v120ood-s3-disp-rtls-002",
+        "v120ood-s3-disp-rtls-021",
+        "v120ood-s3-disp-rtls-031"
+      ],
+      "v125_normal_rtls_failures_2": [
+        "gocertv21-rtls-r18-c099",
+        "gocertv21-rtls-r24-c057"
+      ]
+    },
+    "go_nogo_rule": {
+      "structural_threshold_count": 5,
+      "structural_denominator_count": 10,
+      "definition": "GO to isolated candidate development ONLY IF at least 5 of the 10 v12.5 545k fault failures (Fault RTLS 5 + Fault ASDS 5) share the SAME flight phase and the SAME root physical/control failure mechanism verified directly in the 50 Hz trace (OR a single shared RTLS/ASDS handoff mechanism accounts for >= 5/10). Otherwise STOP cleanly at v12.5-final and consider Env v2.2."
+    }
+  },
+  "step4_holdout_verification_if_go": {
+    "fixed_holdout_seeds_run_together_upfront": [555000, 565000],
+    "optional_stopping_forbidden": true,
+    "planned_fault_pairs_total": 3000,
+    "planned_strata_per_seed": {
+      "Fault_RTLS": 750,
+      "Fault_ASDS": 750,
+      "Normal_RTLS_spotcheck": 1000,
+      "Normal_ASDS_spotcheck": 250,
+      "Ascent_EO": 60,
+      "OOD": 320
+    },
+    "gate1_corners_required": 620,
+    "max_candidates_before_stop": 3,
+    "pass_criteria_all_required": [
+      "Paired exact McNemar p < 0.05 with net fail reduction on targeted fault stratum (Fault_RTLS or Fault_RTLS+Fault_ASDS combined across 555k+565k)",
+      "Cat(cand) <= Cat(v12.5-final) across all paired 555k+565k flights (target Cat == 0)",
+      "Net regressions <= 0 (no net worsening) on non-targeted strata combined (Normal RTLS, Normal ASDS, Ascent-EO, OOD)",
+      "Gate 1 Fixed Corners == 620/620 (Cat == 0) under official spec_v21_metrics",
+      "No criterion degrades all-paired p0.1% by > 0.03, p1% by > 0.02, or <0 count by >= +2 (excluding single-case min shifts where baseline Cat=True became Cat=False); AND zero new safety-criterion (<0) violations in baseline-pass cohort on roll_stability, fts_corridor, contact_load_g, leg_force, leg_stroke, structural_bending_sf, structural_tip",
+      "Hygiene PASS: single_sha=True, cpp_warns=0, n_errors=0, FP(S/F/E)=0/0/0, FWO=0, v12_clean physical LOC <= 3000, 50Hz max_p99 < 2.0 ms, 200Hz max_p99 < 0.50 ms"
+    ]
+  }
+}
