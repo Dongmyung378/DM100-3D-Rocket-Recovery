@@ -134,10 +134,10 @@ struct V12MecoPred {
 
     if (!st.dolilu_computed) {
         st.dolilu_computed = true;
-        // Gentle surface crosswind DOLILU lead only (large aloft crosswind kick causes FTS drift!)
-        const Vec3 w1 = forecast_wind_at(ctx, 1'000.0, 15.0);
-        const double w1_cr = w1[0] * u_cr[0] + w1[1] * u_cr[1];
-        const double kick_y_deg = clamp_val(0.035 * w1_cr, -1.2, 1.2);
+        const Vec3 w1 = forecast_wind_at(ctx, 1'000.0, 15.0), wj = forecast_wind_at(ctx, 10'500.0, 60.0);
+        const double w1_cr = w1[0] * u_cr[0] + w1[1] * u_cr[1], wj_cr = wj[0] * u_cr[0] + wj[1] * u_cr[1];
+        const double wj_ex = std::max(0.0, std::abs(wj_cr) - 48.0) * (wj_cr >= 0.0 ? 1.0 : -1.0);
+        const double kick_y_deg = clamp_val(0.035 * w1_cr + (ctx.st.asds_active ? 0.0 : (0.052 * wj_ex)), -1.5, 1.5);
         st.dolilu_yaw_bias_rad = deg2rad(kick_y_deg);
         st.asc_kick_deg = ctx.st.asds_active ? 5.10 : (is_polar ? (6.20 + 1.20 * retro_frac) : 5.55);
         st.asc_meco_reserve_kg = ctx.vehicle.ascent_separation_min_main_propellant_kg + 185.0;

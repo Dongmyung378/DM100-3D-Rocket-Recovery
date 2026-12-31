@@ -345,8 +345,8 @@ struct V12MpcRef {
         f_req_w = vb.f_req_w; dir_des = vb.dir_des; has_thrust_tilt = (est.rcs_propellant_kg > 1.5);
         thrust_tilt_b = vb.thrust_tilt_b; target_om_b = vb.target_om_b;
         aopt.rate_limit_deg_s = vb.rate_limit_deg_s; aopt.fb_rate_limit_deg_s = vb.fb_rate_limit_deg_s;
-        aopt.accel_limit_deg_s2 = any_fj_lb ? std::min(vb.accel_limit_deg_s2, 3.2) : vb.accel_limit_deg_s2;
-        aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(vb.accel_guard_deg_s2, 4.2) : vb.accel_guard_deg_s2;
+        aopt.accel_limit_deg_s2 = (any_fj_lb && ba.q_pa > 800.0) ? std::min(vb.accel_limit_deg_s2, 3.2) : vb.accel_limit_deg_s2;
+        aopt.accel_guard_deg_s2 = (any_fj_lb && ba.q_pa > 800.0) ? std::min(vb.accel_guard_deg_s2, 4.2) : vb.accel_guard_deg_s2;
         aopt.term_kp_w = vb.term_kp_w; aopt.kp_xy_scale = vb.kp_xy_scale; aopt.kd_xy_scale = vb.kd_xy_scale; aopt.force_passive_fins = true;
     } else {
         Vec3 u_nom{0.0, 0.0, g_loc};
@@ -540,8 +540,8 @@ struct V12MpcRef {
             aopt.rate_limit_deg_s = (st.asds_active && st.lb_single_engine) ? (4.8 + 4.2 * smoothstep((h_vref - 95.0) / 55.0) + 1.8 * w_ov_g) : 9.0;
             aopt.term_kp_w = std::max(w_unwind, w_ov_g);
         }
-        if (any_fj_lb) acc_l = std::min(acc_l, 3.20);
-        aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = any_fj_lb ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
+        if (any_fj_lb && (ba.q_pa > 800.0 || (!st.lb_single_engine))) acc_l = std::min(acc_l, 3.20);
+        aopt.accel_limit_deg_s2 = acc_l; aopt.accel_guard_deg_s2 = (any_fj_lb && (ba.q_pa > 800.0 || (!st.lb_single_engine))) ? std::min(acc_l + 0.8, 4.2) : (acc_l + 0.8);
         const bool fin_ho = (!st.lb_single_engine) && (el_lb < 8.0) && ((est.engine_throttle < 0.215) || (el_lb < 0.65));
         const bool fin_1e = st.lb_single_engine && (h_vref > 1'200.0);
         aopt.allow_fins = (fin_ho || fin_1e || (any_fj_lb && (!st.lb_single_engine) && ba.q_pa > 2'500.0)) && (est.fin_extension >= 0.05);

@@ -298,7 +298,7 @@ public:
                         ? (cand.fuel_burned_kg + wave_pen + 8.0 * dtf_kin * dtf_kin +
                            160.0 * cand.term_pos_err_m +
                            40.0 * cand.term_pos_err_m * cand.term_pos_err_m +
-                           (cand.converged ? 0.0 : 120.0))
+                           (cand.converged ? 0.0 : 25'000.0))
                         : (cand.fuel_burned_kg + wave_pen + 80.0 * cand.term_pos_err_m +
                            25.0 * cand.term_pos_err_m * cand.term_pos_err_m);
                 if ((!best.feasible) || score < best_score) {
@@ -444,6 +444,38 @@ public:
                     true
                 );
             }
+            if (cfg.use_v82_mode && best.feasible && (!best.converged)) {
+                const auto pidx0 = static_cast<std::size_t>(ranked[0].idx);
+                try_tf(
+                    ranked[0].tf,
+                    req.probe_deck_pos_enu[pidx0],
+                    req.probe_deck_vel_enu[pidx0],
+                    req.probe_deck_normal_enu[pidx0],
+                    ranked[0].wave_pen,
+                    true
+                );
+                if (!best.converged) {
+                    try_tf(
+                        t_nom_v82,
+                        req.probe_deck_pos_enu[pidx0],
+                        req.probe_deck_vel_enu[pidx0],
+                        req.probe_deck_normal_enu[pidx0],
+                        ranked[0].wave_pen,
+                        true
+                    );
+                }
+                if (!best.converged) {
+                    const auto pidx_hi = static_cast<std::size_t>(np - 1);
+                    try_tf(
+                        tf_hi,
+                        req.probe_deck_pos_enu[pidx_hi],
+                        req.probe_deck_vel_enu[pidx_hi],
+                        req.probe_deck_normal_enu[pidx_hi],
+                        ranked[0].wave_pen,
+                        true
+                    );
+                }
+            }
         } else {
             const Vec3 p_zero{0.0, 0.0, 0.0};
             const Vec3 v_zero{0.0, 0.0, 0.0};
@@ -512,6 +544,11 @@ public:
                     try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0, true);
                 }
             }
+            if (cfg.use_v82_mode && best.feasible && (!best.converged)) {
+                try_tf(best.flight_time_s, p_zero, v_zero, n_up, 0.0, true);
+                if (!best.converged) try_tf(t_nom_v82, p_zero, v_zero, n_up, 0.0, true);
+                if (!best.converged) try_tf(tf_hi, p_zero, v_zero, n_up, 0.0, true);
+            }
         }
 
         const double solve_ms = fsw::rt::elapsed_ms(t0_ns, fsw::rt::monotonic_ns());
@@ -556,9 +593,13 @@ public:
             has_last_valid = true;
             last_valid = out;
             if (cfg.use_v82_mode) {
-                has_last_lam_u = true;
-                last_lam_u = best.lam_u;
-                last_rho_u = best.rho_u;
+                if (best.converged) {
+                    has_last_lam_u = true;
+                    last_lam_u = best.lam_u;
+                    last_rho_u = best.rho_u;
+                } else {
+                    has_last_lam_u = false;
+                }
             }
         } else {
             out.total_valid_solves = total_valid_solves;
@@ -1078,6 +1119,9 @@ private:
                                  0.75
                              );
             }
+            if (cfg.use_v82_mode && relaxed && k < kN - 1) {
+                th_deg = std::min(25.0, th_deg + 4.5);
+            }
             theta_lim_rad[static_cast<std::size_t>(k)] = deg2rad(th_deg);
         }
 
@@ -1173,10 +1217,13 @@ private:
                        : (150.0 + 420.0 * w_fast_rtls + 420.0 * w_v_early));
         const double w_v_early_node =
             use_v90_wind_cone_f ? std::max(0.65 * w_v_early, w_v_early_extreme) : w_v_early;
+        const bool use_xy_schur = cfg.use_v82_mode && (!relaxed);
+        const double wp_xy_eff = (cfg.use_v82_mode && relaxed) ? (45.0 / tf2) : wp_xy;
+        const double wv_xy_eff = (cfg.use_v82_mode && relaxed) ? 18.0 : wv_xy;
         const double w_cp_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
+            (w_corr_env > 1e-6 && (!relaxed)) ? (w_corr_env * cp_corr_gain / (tf2 * tf2)) : 0.0;
         const double w_cv_base =
-            (w_corr_env > 1e-6) ? (w_corr_env * cv_corr_gain / tf2) : 0.0;
+            (w_corr_env > 1e-6 && (!relaxed)) ? (w_corr_env * cv_corr_gain / tf2) : 0.0;
 
         MatM H_xy{};
         MatM H_z{};
@@ -1222,9 +1269,9 @@ private:
                 const double diag_z = (i == j) ? (w_z_eff + rho_u + fl_w) : 0.0;
                 // v8.2: H_xy omits soft terminal penalty (exact Woodbury/Schur below -> cond ~ 15)
                 const double term_xy =
-                    cfg.use_v82_mode
+                    use_xy_schur
                         ? 0.0
-                        : (wp_xy * Mp[kN][i] * Mp[kN][j] + wv_xy * Mv[kN][i] * Mv[kN][j]);
+                        : (wp_xy_eff * Mp[kN][i] * Mp[kN][j] + wv_xy_eff * Mv[kN][i] * Mv[kN][j]);
                 H_xy[i][j] = diag_xy + slew_term_xy + gs_term + term_xy + corr_term;
                 H_z[i][j] = diag_z + slew_term_z + gs_term;
             }
@@ -1243,9 +1290,9 @@ private:
         VecM yz0{}, yz1{};
         cholesky_solve(L_z, az0, yz0);
         cholesky_solve(L_z, az1, yz1);
-        double s00 = cfg.use_v82_mode ? (relaxed ? 2e-2 : 2e-4) : 0.0;
+        double s00 = cfg.use_v82_mode ? (relaxed ? 0.12 : 2e-4) : 0.0;
         double s01 = 0.0;
-        double s11 = cfg.use_v82_mode ? (relaxed ? 2e-2 : 4e-4) : 0.0;
+        double s11 = cfg.use_v82_mode ? (relaxed ? 0.12 : 4e-4) : 0.0;
         for (std::size_t i = 0; i < kMs; ++i) {
             s00 += az0[i] * yz0[i];
             s01 += az0[i] * yz1[i];
@@ -1289,11 +1336,11 @@ private:
         double sxy_i00 = 0.0, sxy_i01 = 0.0, sxy_i11 = 0.0;
         double bxy0[2]{0.0, 0.0};
         double bxy1[2]{0.0, 0.0};
-        if (cfg.use_v82_mode) {
+        if (use_xy_schur) {
             cholesky_solve(L_xy, axy0, yxy0);
             cholesky_solve(L_xy, axy1, yxy1);
-            const double reg_p = tf2 / (relaxed ? 350.0 : 950.0);
-            const double reg_v = relaxed ? 0.012 : 0.0020;
+            const double reg_p = tf2 / 950.0;
+            const double reg_v = 0.0020;
             double sx00 = reg_p, sx01 = 0.0, sx11 = reg_v;
             for (std::size_t i = 0; i < kMs; ++i) {
                 sx00 += axy0[i] * yxy0[i];
@@ -1316,12 +1363,12 @@ private:
 
         // Precompute static RHS contributions from terminal XY targets & linear fuel cost
         VecM lin_xy_base[2]{};
-        if (!cfg.use_v82_mode) {
+        if (!use_xy_schur) {
             for (std::size_t ax = 0; ax < 2; ++ax) {
                 const double ep = 0.0 - p_free[ax][kN];
                 const double ev = v_targ[ax] - v_free[ax][kN];
                 for (std::size_t i = 0; i < kMs; ++i) {
-                    lin_xy_base[ax][i] = wp_xy * Mp[kN][i] * ep + wv_xy * Mv[kN][i] * ev;
+                    lin_xy_base[ax][i] = wp_xy_eff * Mp[kN][i] * ep + wv_xy_eff * Mv[kN][i] * ev;
                 }
             }
         } else if (w_cp_base > 0.0 || w_cv_base > 0.0) {
@@ -1380,13 +1427,13 @@ private:
             req.v100_mode && has_last_valid &&
             (dt_el_ws > 0.65 || std::abs(tf - (last_valid.flight_time_s - dt_el_ws)) > 1.25);
         const double lam_rho_sc =
-            (cfg.use_v82_mode && has_last_lam_u && (!stale_ws_v100) && rho_u > 1e-9)
+            (cfg.use_v82_mode && has_last_lam_u && (!stale_ws_v100) && (!relaxed) && rho_u > 1e-9)
                 ? (last_rho_u / rho_u)
                 : 0.0;
         for (std::size_t k = 0; k < kMs; ++k) {
             Vec3 u_init{0.0, 0.0, a_nom_z};
             Vec3 lam_init{0.0, 0.0, 0.0};
-            if (has_last_valid && last_valid.flight_time_s > 0.5 && last_valid.dt_s > 1e-4) {
+            if ((!relaxed) && has_last_valid && last_valid.flight_time_s > 0.5 && last_valid.dt_s > 1e-4) {
                 const double t_ws = clamp_val(
                     dt_el_ws + static_cast<double>(k) * dt, 0.0, last_valid.flight_time_s - 1e-6
                 );
@@ -1469,7 +1516,7 @@ private:
                                    : std::max(cfg.admm_iters_pass1, 95))
                     : ((pass == 0) ? cfg.admm_iters_pass0 : cfg.admm_iters_pass1);
             const int min_it_exit = cfg.use_v82_mode ? 5 : 12;
-            const double alpha_or = cfg.use_v82_mode ? 1.60 : 1.0;
+            const double alpha_or = (cfg.use_v82_mode && (!relaxed)) ? 1.60 : 1.0;
             const double tol_res = cfg.use_v82_mode ? 2.5e-2 : 1.5e-2;
             bool pass_conv = false;
             for (int it = 0; it < max_it_pass; ++it) {
@@ -1487,7 +1534,7 @@ private:
                         }
                         rhs[i] = val + rho_p * gs_r;
                     }
-                    if (cfg.use_v82_mode) {
+                    if (use_xy_schur) {
                         VecM u_unc{};
                         cholesky_solve(L_xy, rhs, u_unc);
                         double r0 = -bxy0[ax];

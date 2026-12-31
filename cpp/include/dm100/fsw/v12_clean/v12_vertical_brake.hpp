@@ -265,11 +265,11 @@ struct V12VbOut {
     const double w_tl_free = smoothstep((rel_tl_deg - (st.asds_active ? 2.05 : 2.00)) / 0.55) *
                              (1.0 - smoothstep((h - (st.asds_active ? 1.65 : 1.40)) / 1.00)) *
                              (1.0 - smoothstep((v_xy - 0.55) / 0.30));
-    double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free);
+    double lat_frac = (0.82 + 0.08 * w_v_need) * (1.0 - smoothstep((rel_tl_deg - 3.4) / 1.4)) * (1.0 - 0.55 * w_tl_free) *
+                      (st.asds_active ? 1.0 : (1.0 - 0.45 * smoothstep((tl_err_deg - 2.3) / 1.5) * (1.0 - smoothstep((h - 0.80) / 1.10)))) *
+                      (st.asds_active ? 1.0 : (1.0 - 0.50 * smoothstep((rel_tl_deg - 2.65) / 0.50) * (1.0 - smoothstep((h - 0.50) / 0.60))));
     lat_frac *= 1.0 - 0.42 * (1.0 - 0.68 * w_v_need) * smoothstep((tl_err_deg - 1.15) / 0.90) * smoothstep((h - 0.45) / 0.65);
-    if (h < 1.5) {
-        lat_frac *= 1.0 - 0.45 * smoothstep((om_err_deg - 0.24) / 0.16) * (1.0 - smoothstep((h - 0.55) / 0.95)) * (1.0 - w_v_need);
-    }
+    if (h < 1.5) lat_frac *= 1.0 - 0.45 * smoothstep((om_err_deg - 0.24) / 0.16) * (1.0 - smoothstep((h - 0.55) / 0.95)) * (1.0 - w_v_need);
     const double f_lat_max = lat_frac * vb_ramp * ctx.vehicle.eff_rcs_xy_max() / lever;
     const Vec2 f_center{fz_req * std::sin(in.tilt_x), fz_req * std::sin(in.tilt_y)};
     Vec2 df{f_xy_des[0] - f_center[0], f_xy_des[1] - f_center[1]};
@@ -294,22 +294,23 @@ struct V12VbOut {
     }
     const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
-    const double h_clr = st.asds_active ? h : std::max(0.0, h - 5.3 * std::sin(deg2rad(rel_tl_deg)));
+    const double h_clr = std::max(0.0, h - 5.3 * std::sin(deg2rad(rel_tl_deg)));
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.20 + 5.80 * smoothstep((h_clr - 0.65) / 3.10));
-    const double h_unw_gate = st.asds_active ? smoothstep((h - 0.58) / 0.65) : smoothstep((h_clr - 0.34) / 0.52);
+    const double h_unw_gate = smoothstep((h_clr - (st.asds_active ? 0.42 : 0.34)) / (st.asds_active ? 0.58 : 0.52));
     const double unw_gain = st.asds_active ? 2.40 : (1.20 + 1.20 * smoothstep((h_clr - 0.50) / 0.55));
+    const double unw_floor = st.asds_active ? 0.0 : (0.24 * smoothstep((rel_tl_deg - 2.75) / 0.35) * (1.0 - h_unw_gate));
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
-        0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
+        std::max(0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50), unw_floor) +
         unw_gain * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate +
-        1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
+        1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep(((st.asds_active ? h_clr : h) - 0.45) / 0.55) +
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;
     if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
-    const double rtls_cr_kd = st.asds_active ? 0.0 : (0.45 * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl));
-    const double rtls_cr_acc = st.asds_active ? 0.0 : (1.20 * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55)));
-    out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + rtls_cr_kd;
-    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + rtls_cr_acc;
+    const double cr_kd = (st.asds_active ? 0.29 : 0.45) * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl);
+    const double cr_acc = (st.asds_active ? 0.85 : 1.20) * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55));
+    out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + cr_kd;
+    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + cr_acc;
     out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.2;
     out.term_kp_w = std::max({
         smoothstep((rel_tl_deg - 2.35) / 0.65),
