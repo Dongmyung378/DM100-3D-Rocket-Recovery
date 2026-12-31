@@ -725,9 +725,9 @@ class MuJoCoRocketBody:
         fm.geom_contype[self.sloped_pad_gid] = 1
         fm.geom_conaffinity[self.sloped_pad_gid] = 7
         r_xy = hypot(float(pos_xy_m[0]), float(pos_xy_m[1]))
-        # Disable flat z=0 plane inside pad pit so downhill sloped surface is unobstructed;
-        # outside r > pad_radius + 1.5 m, outer terrain/ocean stays strictly at z = 0.0 m.
-        if r_xy < self.pad_radius_m + 1.5:
+        # Disable flat z=0 plane only when ALL 4 landing legs (~5.3 m radius) lie strictly
+        # inside the finite sloped pad disc so outer feet never fall into an unphysical void.
+        if r_xy < max(0.0, self.pad_radius_m - 6.0):
             fm.geom_contype[self.ground_gid] = 8
             fm.geom_conaffinity[self.ground_gid] = 0
         else:

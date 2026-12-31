@@ -376,7 +376,9 @@ public:
         fm->geom_contype[sloped_pad_gid] = 1;
         fm->geom_conaffinity[sloped_pad_gid] = 7;
         const double r_xy = std::hypot(px, py);
-        if (r_xy < pad_radius_m + 1.5) {
+        // Only disable flat z=0 ground plane when ALL 4 landing legs (half-span ~5.3 m)
+        // are strictly inside the finite sloped_pad_geom disc (prevents void under outer legs).
+        if (r_xy < std::max(0.0, pad_radius_m - 6.0)) {
             fm->geom_contype[ground_gid] = 8;
             fm->geom_conaffinity[ground_gid] = 0;
         } else {
