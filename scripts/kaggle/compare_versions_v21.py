@@ -50,6 +50,18 @@ def _pct(vals: list[float], p: float) -> float:
 def _seed_bucket(wave: str, job_id: str) -> str:
     jl = job_id.lower()
     wl = wave.lower()
+    # Explicit numeric seed prefix (e.g. s545_, s555_, s565_, ood545_, ood555_, ood565_)
+    for pfx in ("ood", "s"):
+        if jl.startswith(pfx):
+            rest = jl[len(pfx):]
+            num = ""
+            for ch in rest:
+                if ch.isdigit():
+                    num += ch
+                else:
+                    break
+            if len(num) >= 3 and rest[len(num):len(num) + 1] == "_":
+                return f"{'OOD' if pfx == 'ood' else 'S'}{num}"
     if jl.startswith("ood") or wl.startswith("ood"):
         return "OOD"
     for prefix, label in (("s505_", "Seed1"), ("s405_", "Seed1"), ("s605_", "Seed1"), ("s1", "Seed1"),
@@ -128,6 +140,7 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
                     m90 = ev["spec_v21_passed"] and all(v >= 0.10 for v in margins.values())
                     diag = rec.get("v90_flight_diag") or {}
                     vbt = diag.get("vb_handoff_tilt_deg")
+                    tm = rec.get("fsw_timing_metrics") or {}
                     rows.append(
                         {
                             "seed": sb,
@@ -138,6 +151,9 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
                             "passed": bool(ev["spec_v21_passed"]),
                             "m90": bool(m90),
                             "cat": bool(ev["catastrophic"]),
+                            "sensor_fp": bool(ev.get("sensor_fp", False)),
+                            "fin_jam_fp": bool(ev.get("fin_jam_fp", False)),
+                            "eo_fp": bool(ev.get("eo_fp", False)),
                             "any_fp": bool(ev["any_fdir_fp"]),
                             "fwo": bool(ev["false_wave_off"]),
                             "fc": list(rec.get("failed_criteria") or []) + list(ev["extra_failures"] or []),
@@ -148,9 +164,19 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
                             "cr": rec.get("contact_rate_deg_s"),
                             "roll": rec.get("peak_roll_deg"),
                             "vbt": float(vbt) if _is_fin(vbt) else None,
+                            "step_mean_ms": float(tm["step_mean_ms"]) if _is_fin(tm.get("step_mean_ms")) else None,
+                            "step_p99_ms": float(tm["step_p99_ms"]) if _is_fin(tm.get("step_p99_ms")) else None,
+                            "step_max_ms": float(tm["step_max_ms"]) if _is_fin(tm.get("step_max_ms")) else None,
+                            "inner_mean_ms": float(tm["inner_mean_ms"]) if _is_fin(tm.get("inner_mean_ms")) else None,
+                            "inner_p99_ms": float(tm["inner_p99_ms"]) if _is_fin(tm.get("inner_p99_ms")) else None,
                         }
                     )
 
+    step_means = [r["step_mean_ms"] for r in rows if r["step_mean_ms"] is not None]
+    step_p99s = [r["step_p99_ms"] for r in rows if r["step_p99_ms"] is not None]
+    step_maxs = [r["step_max_ms"] for r in rows if r["step_max_ms"] is not None]
+    inner_means = [r["inner_mean_ms"] for r in rows if r["inner_mean_ms"] is not None]
+    inner_p99s = [r["inner_p99_ms"] for r in rows if r["inner_p99_ms"] is not None]
     meta = {
         "workers": workers,
         "shas": sorted(shas),
@@ -159,6 +185,16 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
         "cpp_warns": warns,
         "n_errors": errs,
         "n_flights": len(rows),
+        "fp_s": sum(1 for r in rows if r["sensor_fp"]),
+        "fp_f": sum(1 for r in rows if r["fin_jam_fp"]),
+        "fp_e": sum(1 for r in rows if r["eo_fp"]),
+        "fwo": sum(1 for r in rows if r["fwo"]),
+        "step_mean_ms": (sum(step_means) / len(step_means)) if step_means else None,
+        "step_max_p99_ms": max(step_p99s) if step_p99s else None,
+        "step_p99_gt2": sum(1 for x in step_p99s if x > 2.0),
+        "step_worst_ms": max(step_maxs) if step_maxs else None,
+        "inner_mean_ms": (sum(inner_means) / len(inner_means)) if inner_means else None,
+        "inner_max_p99_ms": max(inner_p99s) if inner_p99s else None,
     }
     return meta, rows
 
@@ -186,15 +222,53 @@ def build_report(
     lines.append(f"DM100-R SPEC v2.1 AUTOMATED FALSIFICATION AUDIT ({mode.upper()}): {base_name} vs {cand_name}")
     lines.append("=" * 124)
 
-    # 1. Provenance & Hygiene
+    # 1. Provenance, Hygiene, Timing & Workspace LOC
     for lbl, m in ((base_name, base_meta), (cand_name, cand_meta)):
-        hyg = m["single_sha"] and m["cpp_full"] and m["cpp_warns"] == 0 and m["n_errors"] == 0 and m["n_flights"] > 0
+        hyg = (
+            m["single_sha"] and m["cpp_full"] and m["cpp_warns"] == 0 and m["n_errors"] == 0
+            and m["n_flights"] > 0 and m["fp_s"] == 0 and m["fp_f"] == 0 and m["fp_e"] == 0 and m["fwo"] == 0
+        )
+        t_str = ""
+        if m.get("step_mean_ms") is not None:
+            t_str = (
+                f" | 50Hz={m['step_mean_ms']:.4f}ms(p99max={m['step_max_p99_ms']:.3f}ms,>2ms={m['step_p99_gt2']},worst={m['step_worst_ms']:.1f}ms)"
+                f" 200Hz={m['inner_mean_ms']:.5f}ms(p99max={m['inner_max_p99_ms']:.4f}ms)"
+            )
         lines.append(
             f"  [{lbl:12s}] N={m['n_flights']:6d} | workers={m['workers']:2d} | single_sha={m['single_sha']} "
-            f"| shas={[s[:8] for s in m['shas']]} | warns={m['cpp_warns']} | errs={m['n_errors']} | HYGIENE={'PASS' if hyg else 'FAIL'}"
+            f"| shas={[s[:8] for s in m['shas']]} | warns={m['cpp_warns']} | errs={m['n_errors']} "
+            f"| FP={m['fp_s']}/{m['fp_f']}/{m['fp_e']} FWO={m['fwo']} | HYGIENE={'PASS' if hyg else 'FAIL'}{t_str}"
         )
         if not m["single_sha"]:
             lines.append(f"    [PROVENANCE-ALERT] Multiple SHAs detected in {lbl}: {m['shas']}")
+
+    v12_dir = REPO_ROOT / "cpp" / "include" / "dm100" / "fsw" / "v12_clean"
+    if v12_dir.exists():
+        hdrs = sorted(v12_dir.glob("*.hpp"))
+        phys_list = [len(p.read_text(encoding="utf-8").splitlines()) for p in hdrs]
+        nb_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()) for p in hdrs]
+        code_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("//")) for p in hdrs]
+        lines.append(
+            f"  [WORKTREE LOC] v12_clean ({len(hdrs)} headers): phys={sum(phys_list)} (max_file={max(phys_list) if phys_list else 0}) "
+            f"| nonblank={sum(nb_list)} | code={sum(code_list)} | phys<=3000={'PASS' if sum(phys_list) <= 3000 else 'FAIL'}"
+        )
+
+    # Gate 1 Fixed Corners official spec_v21_metrics summary (when present in candidate)
+    cor_by_dom: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in cand_rows:
+        if r["domain"].startswith("6_Corner"):
+            cor_by_dom[r["domain"]].append(r)
+    if cor_by_dom:
+        tot_cn = sum(len(v) for v in cor_by_dom.values())
+        tot_cp = sum(sum(1 for r in v if r["passed"]) for v in cor_by_dom.values())
+        tot_cc = sum(sum(1 for r in v if r["cat"]) for v in cor_by_dom.values())
+        lines.append(f"\n=== 0. GATE 1 FIXED CORNERS ({cand_name}, OFFICIAL spec_v21_metrics) ===")
+        for dom in sorted(cor_by_dom):
+            rs = cor_by_dom[dom]
+            p_c = sum(1 for r in rs if r["passed"])
+            c_c = sum(1 for r in rs if r["cat"])
+            lines.append(f"  {dom:28s}: {p_c:3d}/{len(rs):3d} ({100.0*p_c/len(rs):6.2f}%) | Cat={c_c}")
+        lines.append(f"  {'GATE_1_TOTAL':28s}: {tot_cp:3d}/{tot_cn:3d} ({100.0*tot_cp/tot_cn:6.2f}%) | Cat={tot_cc} -> {'PASS' if (tot_cp == tot_cn and tot_cc == 0) else 'FAIL'}")
 
     # 2. Stratum comparison
     b_by_dom: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -330,7 +404,34 @@ def build_report(
         b_s = f"{b_min:6.3f}/{b_p01:6.3f}/{b_p1:6.3f}/{b_neg:3d}"
         c_s = f"{c_min:6.3f}/{c_p01:6.3f}/{c_p1:6.3f}/{c_neg:3d}"
         lines.append(f"{ck:26s} {b_s:>28s} {c_s:>28s} {d_min:+8.3f} {d_p01:+8.3f} {d_neg:+6d} {flag}")
-    lines.append(f"  Total tail-regression alerts: {n_tail_alerts}")
+    lines.append(f"  Total tail-regression alerts (all paired): {n_tail_alerts}")
+
+    # Baseline-pass cohort tail check (excludes flights where baseline already failed, per v12.6 protocol)
+    if mode == "paired":
+        bp_b: dict[str, list[float]] = defaultdict(list)
+        bp_c: dict[str, list[float]] = defaultdict(list)
+        bp_n = 0
+        for dom in shared_doms:
+            for br, cr in zip(b_paired_dom[dom], c_paired_dom[dom]):
+                if br["passed"]:
+                    bp_n += 1
+                    for k, v in br["margins"].items():
+                        bp_b[k].append(v)
+                    for k, v in cr["margins"].items():
+                        bp_c[k].append(v)
+        bp_alerts: list[str] = []
+        for ck in sorted(set(bp_b) & set(bp_c)):
+            bv, cv = bp_b[ck], bp_c[ck]
+            d_min = min(cv) - min(bv)
+            d_p01 = _pct(cv, 0.1) - _pct(bv, 0.1)
+            d_p1 = _pct(cv, 1.0) - _pct(bv, 1.0)
+            d_neg = sum(1 for x in cv if x < 0.0) - sum(1 for x in bv if x < 0.0)
+            if (d_min < -0.05) or (d_p01 < -0.03) or (d_p1 < -0.02) or (d_neg >= 2):
+                bp_alerts.append(f"{ck}(d_min={d_min:+.3f},d_p0.1={d_p01:+.3f},d_<0={d_neg:+d})")
+        lines.append(
+            f"  Baseline-pass cohort tail alerts (N={bp_n}): {len(bp_alerts)}"
+            + (f" -> {', '.join(bp_alerts)}" if bp_alerts else " (NONE)")
+        )
 
     # 4. Gate Boundary Sensitivity (+1 fail flip & Poisson re-roll fail risk)
     lines.append(f"\n=== 3. GATE BOUNDARY SENSITIVITY ({cand_name}) ===")

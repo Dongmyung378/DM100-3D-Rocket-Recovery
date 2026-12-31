@@ -9,9 +9,7 @@
 #include <cstddef>
 
 #include "dm100/fsw/v12_clean/v12_types.hpp"
-
 namespace dm100::fsw::v12 {
-
 struct V12AttitudeOpts {
     double rate_limit_deg_s{10.0}, fb_rate_limit_deg_s{0.0}, roll_rate_limit_deg_s{8.0};
     double accel_limit_deg_s2{4.0}, roll_accel_limit_deg_s2{6.0}, accel_guard_deg_s2{5.0};
@@ -23,7 +21,6 @@ struct V12AttitudeOpts {
     double gimbal_soft_limit_rad{0.0}, term_kp_w{0.0}, kp_xy_scale{1.0}, kd_xy_scale{1.0};
     double vb_gimbal_max_step_deg{1.0}, rcs_deadband_nm{0.0};
 };
-
 struct V12AttitudeOut {
     Vec2 gimbal_rad{0.0, 0.0};
     Vec3 rcs_torque_nm{0.0, 0.0, 0.0};
@@ -31,7 +28,6 @@ struct V12AttitudeOut {
     bool has_engine_throttles_7{false};
     std::array<double, 7> engine_throttles_7{};
 };
-
 inline void fdir_record_command(V12FdirState& fd, const abi::ActuatorCommand3DCpp& cmd) noexcept {
     fd.latest_throttle_cmd = cmd.throttle_cmd;
     if (fd.fifo_count < V12FdirState::kFifoCap) {
@@ -42,30 +38,25 @@ inline void fdir_record_command(V12FdirState& fd, const abi::ActuatorCommand3DCp
         fd.fifo_head = (fd.fifo_head + 1) % V12FdirState::kFifoCap;
     }
 }
-
 inline void fdir_update_latest_fin_cmd(V12FdirState& fd, const Vec4& fin_rad) noexcept {
     if (fd.fifo_count == 0) return;
     fd.cmd_fifo[(fd.fifo_head + fd.fifo_count - 1) % V12FdirState::kFifoCap].fin_deflection_rad = fin_rad;
 }
-
 [[nodiscard]] inline const abi::ActuatorCommand3DCpp* fdir_delayed_cmd(const V12FdirState& fd) noexcept {
     const int idx = static_cast<int>(fd.fifo_count) - 1 - fd.delay_steps;
     return (fd.fifo_count == 0 || idx < 0) ? nullptr
                                            : &fd.cmd_fifo[(fd.fifo_head + static_cast<std::size_t>(idx)) % V12FdirState::kFifoCap];
 }
-
 [[nodiscard]] inline int count_failed_engines(const V12FdirState& fd) noexcept {
     int c = 0;
     for (bool b : fd.engine_failed) { if (b) ++c; }
     return c;
 }
-
 [[nodiscard]] inline int count_jammed_fins(const V12FdirState& fd) noexcept {
     int c = 0;
     for (bool b : fd.fin_jammed) { if (b) ++c; }
     return c;
 }
-
 [[nodiscard]] inline abi::FdirStateId current_fdir_state_id(const V12FdirState& fd) noexcept {
     const bool eo = count_failed_engines(fd) > 0, fj = count_jammed_fins(fd) > 0;
     if (eo && fj) return abi::FdirStateId::MultiFault;
@@ -73,7 +64,6 @@ inline void fdir_update_latest_fin_cmd(V12FdirState& fd, const Vec4& fin_rad) no
     if (eo) return (fd.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) ? abi::FdirStateId::EngineOutAbort : abi::FdirStateId::EngineOutRtls;
     return abi::FdirStateId::Nominal;
 }
-
 inline void evaluate_ascent_eo_mode(const V12Context& ctx, const abi::TelemetryPacket3DCpp& pkt, const abi::EstimatedState3DCpp& est) noexcept {
     auto& fd = ctx.st.fdir;
     if (!pkt.upper_attached) return;
@@ -91,7 +81,6 @@ inline void evaluate_ascent_eo_mode(const V12Context& ctx, const abi::TelemetryP
     const double m_burn = nominal_mass_kg(ctx, est) * (1.0 - std::exp(-dv_rem / std::max(isp_eff * kG0, 100.0)));
     if ((pkt.main_propellant_kg - m_burn) < (ctx.st.asds_active ? 6'200.0 : 8'400.0)) latch_abort();
 }
-
 /// 50 Hz Causal Engine-Out & Hinge-Saturation-Immune Fin-Jam FDIR update (0 EO_FP / 0 FinJamFP).
 inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3DCpp& pkt, const abi::EstimatedState3DCpp& est, double q_pa) noexcept {
     auto& fd = ctx.st.fdir;
@@ -106,7 +95,6 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     if (dt <= 1e-6 || pkt.touchdown_detected) return;
     const auto* cmd = fdir_delayed_cmd(fd);
     if (cmd == nullptr) { fd.prev_fin_meas_rad = pkt.fin_deflection_rad; return; }
-
     // 1. Engine-Out FDIR (7-engine median Pc + nozzle-lever torque corroboration)
     std::array<bool, 7> act{};
     std::array<double, 7> cmd_per{};
