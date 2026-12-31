@@ -499,6 +499,24 @@ struct FaultSettingsCpp {
     double fin_jam_phase_elapsed_s{0.0};
     bool has_fin_jam_angle{false};
     double fin_jam_angle_deg{0.0};
+
+    // Env v2.2 propulsion throttle-valve lag dispersion, sluggish valve onset & stuck throttle fault
+    double throttle_valve_tau_scale{1.0};
+    bool has_tv_fault_time{false};
+    double tv_fault_time_s{0.0};
+    bool has_tv_fault_phase{false};
+    abi::PhaseId tv_fault_phase{abi::PhaseId::LandingBurn};
+    double tv_fault_phase_elapsed_s{0.0};
+    double tv_fault_tau_scale{1.0};
+
+    int throttle_stuck_index{-1};  // < 0 means None
+    bool has_ts_time{false};
+    double ts_time_s{0.0};
+    bool has_ts_phase{false};
+    abi::PhaseId ts_phase{abi::PhaseId::LandingBurn};
+    double ts_phase_elapsed_s{0.0};
+    bool has_ts_value{false};
+    double ts_value{0.0};
 };
 
 struct ClusterStepOutCpp {
@@ -540,11 +558,18 @@ public:
     double engine_out_triggered_time_s{0.0};
     bool has_fj_triggered{false};
     double fin_jam_triggered_time_s{0.0};
+    bool has_tv_fault_triggered{false};
+    double tv_fault_triggered_time_s{0.0};
+    bool has_ts_triggered{false};
+    double ts_triggered_time_s{0.0};
+    std::array<bool, 7> throttle_stuck_{};
+    std::array<double, 7> throttle_stuck_val_{};
 
     // v8.2 T1.6: Cached exp(-dt/tau) constants (0-ULP bit-exact)
     double cl_cached_dt_{-1.0};
     double cl_cached_tau_nom_{-1.0};
     double cl_cached_tau_fail_{-1.0};
+    double cl_cached_tau_scale_{-1.0};
     double cl_alpha_nom_{0.0};
     double cl_alpha_fail_{0.0};
     double cl_alpha_up_{0.0};
@@ -659,6 +684,20 @@ public:
             engine_out_triggered_time_s = time_s;
         }
 
+        if (!has_tv_fault_triggered && s.tv_fault_tau_scale > 1.0 + 1e-9 &&
+            should_trigger(
+                time_s,
+                phase,
+                s.has_tv_fault_time,
+                s.tv_fault_time_s,
+                s.has_tv_fault_phase,
+                s.tv_fault_phase,
+                s.tv_fault_phase_elapsed_s
+            )) {
+            has_tv_fault_triggered = true;
+            tv_fault_triggered_time_s = time_s;
+        }
+
         std::array<bool, 7> mask{};
         std::array<double, 7> cmd_per{};
         if (touchdown_detected || main_prop_kg <= 0.0 || req_total_throttle <= 1e-6) {
@@ -682,16 +721,54 @@ public:
             }
         }
 
+        if (s.throttle_stuck_index >= 0 && s.throttle_stuck_index < 7 &&
+            !throttle_stuck_[static_cast<std::size_t>(s.throttle_stuck_index)] &&
+            should_trigger(
+                time_s,
+                phase,
+                s.has_ts_time,
+                s.ts_time_s,
+                s.has_ts_phase,
+                s.ts_phase,
+                s.ts_phase_elapsed_s
+            )) {
+            const auto ts_i = static_cast<std::size_t>(s.throttle_stuck_index);
+            if (mask[ts_i] || s.has_ts_value) {
+                throttle_stuck_[ts_i] = true;
+                has_ts_triggered = true;
+                ts_triggered_time_s = time_s;
+                const double raw_latch = (engine_throttles[ts_i] > 0.20) ? engine_throttles[ts_i] : cmd_per[ts_i];
+                throttle_stuck_val_[ts_i] = s.has_ts_value
+                                                ? clamp_val(s.ts_value, 0.25, 1.0)
+                                                : clamp_val(raw_latch, 0.35, 1.0);
+            }
+        }
+        for (std::size_t i = 0; i < 7; ++i) {
+            if (throttle_stuck_[i] && mask[i] && !engine_failed[i]) {
+                cmd_per[i] = throttle_stuck_val_[i];
+            }
+        }
+
         const double tau_nom = std::max(engine_tau_s, 1e-3);
         const double tau_fail = std::max(s.engine_out_spindown_tau_s, 0.05);
-        if (dt_s != cl_cached_dt_ || tau_nom != cl_cached_tau_nom_ || tau_fail != cl_cached_tau_fail_) {
+        const double active_tau_scale = clamp_val(
+            s.throttle_valve_tau_scale * (has_tv_fault_triggered ? std::max(1.0, s.tv_fault_tau_scale) : 1.0),
+            0.5,
+            10.0
+        );
+        if (dt_s != cl_cached_dt_ || tau_nom != cl_cached_tau_nom_ ||
+            tau_fail != cl_cached_tau_fail_ || active_tau_scale != cl_cached_tau_scale_) {
             cl_cached_dt_ = dt_s;
             cl_cached_tau_nom_ = tau_nom;
             cl_cached_tau_fail_ = tau_fail;
-            cl_alpha_nom_ = 1.0 - std::exp(-dt_s / tau_nom);
+            cl_cached_tau_scale_ = active_tau_scale;
+            const double tau_nom_eff = (active_tau_scale == 1.0) ? tau_nom : std::max(tau_nom * active_tau_scale, 1e-3);
+            const double tau_up_eff = (active_tau_scale == 1.0) ? std::max(tau_nom, 0.045) : (std::max(tau_nom, 0.045) * active_tau_scale);
+            const double tau_dn_eff = (active_tau_scale == 1.0) ? std::max(tau_nom * 1.65, 0.075) : (std::max(tau_nom * 1.65, 0.075) * active_tau_scale);
+            cl_alpha_nom_ = 1.0 - std::exp(-dt_s / tau_nom_eff);
             cl_alpha_fail_ = 1.0 - std::exp(-dt_s / tau_fail);
-            cl_alpha_up_ = 1.0 - std::exp(-dt_s / std::max(tau_nom, 0.045));
-            cl_alpha_dn_ = 1.0 - std::exp(-dt_s / std::max(tau_nom * 1.65, 0.075));
+            cl_alpha_up_ = 1.0 - std::exp(-dt_s / tau_up_eff);
+            cl_alpha_dn_ = 1.0 - std::exp(-dt_s / tau_dn_eff);
             cl_alpha_ch_ = 1.0 - std::exp(-dt_s / 0.025);
             cl_decay_tail_ = std::exp(-dt_s / 0.15);
         }

@@ -92,6 +92,17 @@ class FaultSettings3D:
     fin_jam_phase: str | None = None
     fin_jam_phase_elapsed_s: float = 0.0
     fin_jam_angle_deg: float | None = None
+    # Env v2.2 propulsion throttle-valve lag dispersion, sluggish valve onset & stuck throttle fault
+    throttle_valve_tau_scale: float = 1.0
+    throttle_valve_fault_time_s: float | None = None
+    throttle_valve_fault_phase: str | None = None
+    throttle_valve_fault_phase_elapsed_s: float = 0.0
+    throttle_valve_fault_tau_scale: float = 1.0
+    throttle_stuck_index: int | None = None
+    throttle_stuck_time_s: float | None = None
+    throttle_stuck_phase: str | None = None
+    throttle_stuck_phase_elapsed_s: float = 0.0
+    throttle_stuck_value: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +159,10 @@ class EngineClusterFaultModel3D:
         self._phase_entry_time: dict[str, float] = {}
         self.engine_out_triggered_time_s: float | None = None
         self.fin_jam_triggered_time_s: float | None = None
+        self.throttle_valve_fault_triggered_time_s: float | None = None
+        self.throttle_stuck_triggered_time_s: float | None = None
+        self._throttle_stuck = [False] * 7
+        self._throttle_stuck_val = [0.0] * 7
 
     @property
     def first_fault_time_s(self) -> float | None:
@@ -217,6 +232,19 @@ class EngineClusterFaultModel3D:
             self.engine_failed[s.engine_out_index] = True
             self.engine_out_triggered_time_s = time_s
 
+        if (
+            self.throttle_valve_fault_triggered_time_s is None
+            and s.throttle_valve_fault_tau_scale > 1.0 + 1e-9
+            and self._should_trigger(
+                time_s=time_s,
+                phase=phase,
+                trig_time_s=s.throttle_valve_fault_time_s,
+                trig_phase=s.throttle_valve_fault_phase,
+                trig_phase_elapsed_s=s.throttle_valve_fault_phase_elapsed_s,
+            )
+        ):
+            self.throttle_valve_fault_triggered_time_s = time_s
+
         # 2. Resolve per-engine commanded normalized throttle in [0, 1]
         if touchdown_detected or main_prop_kg <= 0.0 or req_total_throttle <= 1e-6:
             mask = (False,) * 7
@@ -239,13 +267,54 @@ class EngineClusterFaultModel3D:
             else:
                 cmd_per = [0.0] * 7
 
+        if (
+            s.throttle_stuck_index is not None
+            and 0 <= s.throttle_stuck_index < 7
+            and not self._throttle_stuck[s.throttle_stuck_index]
+            and self._should_trigger(
+                time_s=time_s,
+                phase=phase,
+                trig_time_s=s.throttle_stuck_time_s,
+                trig_phase=s.throttle_stuck_phase,
+                trig_phase_elapsed_s=s.throttle_stuck_phase_elapsed_s,
+            )
+        ):
+            ts_i = s.throttle_stuck_index
+            if mask[ts_i] or s.throttle_stuck_value is not None:
+                self._throttle_stuck[ts_i] = True
+                self.throttle_stuck_triggered_time_s = time_s
+                raw_latch = float(self.engine_throttles[ts_i]) if self.engine_throttles[ts_i] > 0.20 else cmd_per[ts_i]
+                self._throttle_stuck_val[ts_i] = (
+                    max(0.25, min(1.0, float(s.throttle_stuck_value)))
+                    if s.throttle_stuck_value is not None
+                    else max(0.35, min(1.0, raw_latch))
+                )
+        for i in range(7):
+            if self._throttle_stuck[i] and mask[i] and not self.engine_failed[i]:
+                cmd_per[i] = self._throttle_stuck_val[i]
+
         # 3. Integrate each engine's throttle with individual delay and EO turbopump spindown
         tau_nom = max(float(engine_tau_s), 1e-3)
         tau_fail = max(float(s.engine_out_spindown_tau_s), 0.05)
-        alpha_nom = 1.0 - exp(-dt_s / tau_nom)
+        active_tau_scale = max(
+            0.5,
+            min(
+                10.0,
+                float(s.throttle_valve_tau_scale)
+                * (
+                    max(1.0, float(s.throttle_valve_fault_tau_scale))
+                    if self.throttle_valve_fault_triggered_time_s is not None
+                    else 1.0
+                ),
+            ),
+        )
+        tau_nom_eff = tau_nom if active_tau_scale == 1.0 else max(tau_nom * active_tau_scale, 1e-3)
+        tau_up_eff = max(tau_nom, 0.045) if active_tau_scale == 1.0 else max(tau_nom, 0.045) * active_tau_scale
+        tau_dn_eff = max(tau_nom * 1.65, 0.075) if active_tau_scale == 1.0 else max(tau_nom * 1.65, 0.075) * active_tau_scale
+        alpha_nom = 1.0 - exp(-dt_s / tau_nom_eff)
         alpha_fail = 1.0 - exp(-dt_s / tau_fail)
-        alpha_up = 1.0 - exp(-dt_s / max(tau_nom, 0.045))
-        alpha_dn = 1.0 - exp(-dt_s / max(tau_nom * 1.65, 0.075))
+        alpha_up = 1.0 - exp(-dt_s / tau_up_eff)
+        alpha_dn = 1.0 - exp(-dt_s / tau_dn_eff)
         alpha_ch = 1.0 - exp(-dt_s / 0.025)
         decay_tail = exp(-dt_s / 0.15)
         min_ign = min(s.engine_ign_delay_s_7)

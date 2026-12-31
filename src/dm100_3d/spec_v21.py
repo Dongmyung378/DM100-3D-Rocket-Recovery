@@ -138,7 +138,14 @@ def evaluate_spec_v21_case(rec: dict[str, Any]) -> dict[str, Any]:
     fj_det = fdir_m.get("fin_jam_detected_time_s") is not None
     eo_det = fdir_m.get("engine_out_detected_time_s") is not None
     fin_jam_fp = fj_det and (not fj_inj)
-    eo_fp = eo_det and (not eo_inj)
+    ts_idx = inj_truth.get("throttle_stuck_index")
+    if eo_det and (not eo_inj) and isinstance(ts_idx, int) and 0 <= ts_idx < 7:
+        # On an injected single-engine throttle-hang fault, isolating ONLY the stuck engine is valid FDIR;
+        # flagging any healthy engine remains a strict EO false positive.
+        ef7 = tuple(bool(x) for x in (fdir_m.get("engine_failed_7") or ()))
+        eo_fp = (len(ef7) != 7) or any(ef7[i] for i in range(7) if i != ts_idx)
+    else:
+        eo_fp = eo_det and (not eo_inj)
     any_fdir_fp = sensor_fp or fin_jam_fp or eo_fp
 
     # --- N2: Zero False Wave-Off on nominal / non-oracle recoverable flights ---

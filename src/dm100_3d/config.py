@@ -928,6 +928,17 @@ class PhysicsV2Config:
     fin_jam_phase: str | None = None
     fin_jam_phase_elapsed_s: float = 0.0
     fin_jam_angle_deg: float | None = None
+    # Env v2.2 propulsion throttle-valve lag dispersion, sluggish valve onset & stuck throttle fault
+    throttle_valve_tau_scale: float = 1.0
+    throttle_valve_fault_time_s: float | None = None
+    throttle_valve_fault_phase: str | None = None
+    throttle_valve_fault_phase_elapsed_s: float = 0.0
+    throttle_valve_fault_tau_scale: float = 1.0
+    throttle_stuck_index: int | None = None
+    throttle_stuck_time_s: float | None = None
+    throttle_stuck_phase: str | None = None
+    throttle_stuck_phase_elapsed_s: float = 0.0
+    throttle_stuck_value: float | None = None
     # v2.3.0 Autonomous Spaceport Drone Ship (ASDS) 6DOF ocean wave landing
     asds_enabled: bool = False
     asds_sea_state: int = 3

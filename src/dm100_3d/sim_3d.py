@@ -311,6 +311,16 @@ class MuJoCoPlant3D:
                     fin_jam_phase=pv2.fin_jam_phase,
                     fin_jam_phase_elapsed_s=pv2.fin_jam_phase_elapsed_s,
                     fin_jam_angle_deg=pv2.fin_jam_angle_deg,
+                    throttle_valve_tau_scale=pv2.throttle_valve_tau_scale,
+                    throttle_valve_fault_time_s=pv2.throttle_valve_fault_time_s,
+                    throttle_valve_fault_phase=pv2.throttle_valve_fault_phase,
+                    throttle_valve_fault_phase_elapsed_s=pv2.throttle_valve_fault_phase_elapsed_s,
+                    throttle_valve_fault_tau_scale=pv2.throttle_valve_fault_tau_scale,
+                    throttle_stuck_index=pv2.throttle_stuck_index,
+                    throttle_stuck_time_s=pv2.throttle_stuck_time_s,
+                    throttle_stuck_phase=pv2.throttle_stuck_phase,
+                    throttle_stuck_phase_elapsed_s=pv2.throttle_stuck_phase_elapsed_s,
+                    throttle_stuck_value=pv2.throttle_stuck_value,
                 ),
             )
             if pv2.faults_v2
@@ -4468,6 +4478,16 @@ class MuJoCoPlant3D:
                         if self.fault_model is not None
                         else None
                     ),
+                    "throttle_valve_fault_triggered_time_s": (
+                        self.fault_model.throttle_valve_fault_triggered_time_s
+                        if self.fault_model is not None
+                        else None
+                    ),
+                    "throttle_stuck_triggered_time_s": (
+                        self.fault_model.throttle_stuck_triggered_time_s
+                        if self.fault_model is not None
+                        else None
+                    ),
                 }
                 if self.physics_v2.any_enabled()
                 else None
@@ -4677,6 +4697,8 @@ def run_flight_3d(
             summary["fault_injection_truth"] = {
                 "engine_out_injected": pv2.engine_out_index is not None,
                 "fin_jam_injected": pv2.fin_jam_index is not None,
+                "throttle_valve_fault_injected": (pv2.throttle_valve_fault_tau_scale > 1.0 + 1e-9),
+                "throttle_stuck_index": pv2.throttle_stuck_index,
                 "radar_fault_injected": (pv2.sensor_fault_radar_stuck_time_s is not None)
                 or (
                     pv2.sensor_fault_radar_bias_time_s is not None

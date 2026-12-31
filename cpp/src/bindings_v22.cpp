@@ -1210,6 +1210,33 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
             fsc.has_fin_jam_angle = true;
             fsc.fin_jam_angle_deg = nb::cast<double>(fms.attr("fin_jam_angle_deg"));
         }
+        fsc.throttle_valve_tau_scale = nb::cast<double>(fms.attr("throttle_valve_tau_scale"));
+        if (!fms.attr("throttle_valve_fault_time_s").is_none()) {
+            fsc.has_tv_fault_time = true;
+            fsc.tv_fault_time_s = nb::cast<double>(fms.attr("throttle_valve_fault_time_s"));
+        }
+        if (!fms.attr("throttle_valve_fault_phase").is_none()) {
+            fsc.has_tv_fault_phase = true;
+            fsc.tv_fault_phase = str_to_phase(nb::cast<std::string>(fms.attr("throttle_valve_fault_phase")));
+        }
+        fsc.tv_fault_phase_elapsed_s = nb::cast<double>(fms.attr("throttle_valve_fault_phase_elapsed_s"));
+        fsc.tv_fault_tau_scale = nb::cast<double>(fms.attr("throttle_valve_fault_tau_scale"));
+        if (!fms.attr("throttle_stuck_index").is_none()) {
+            fsc.throttle_stuck_index = nb::cast<int>(fms.attr("throttle_stuck_index"));
+        }
+        if (!fms.attr("throttle_stuck_time_s").is_none()) {
+            fsc.has_ts_time = true;
+            fsc.ts_time_s = nb::cast<double>(fms.attr("throttle_stuck_time_s"));
+        }
+        if (!fms.attr("throttle_stuck_phase").is_none()) {
+            fsc.has_ts_phase = true;
+            fsc.ts_phase = str_to_phase(nb::cast<std::string>(fms.attr("throttle_stuck_phase")));
+        }
+        fsc.ts_phase_elapsed_s = nb::cast<double>(fms.attr("throttle_stuck_phase_elapsed_s"));
+        if (!fms.attr("throttle_stuck_value").is_none()) {
+            fsc.has_ts_value = true;
+            fsc.ts_value = nb::cast<double>(fms.attr("throttle_stuck_value"));
+        }
         const auto az7 = read_vec_v22<7>(fm_obj.attr("_eng_pulse_az"));
         runner.fault_model.init(veh, fsc, az7);
     }
@@ -1463,6 +1490,8 @@ void run_episode_cpp_impl(nb::object plant_obj, nb::object ctrl_obj, bool strict
     if (!fm_obj.is_none()) {
         if (r.has_eo_triggered) fm_obj.attr("engine_out_triggered_time_s") = r.engine_out_triggered_time_s;
         if (r.has_fj_triggered) fm_obj.attr("fin_jam_triggered_time_s") = r.fin_jam_triggered_time_s;
+        if (r.has_tv_fault_triggered) fm_obj.attr("throttle_valve_fault_triggered_time_s") = r.tv_fault_triggered_time_s;
+        if (r.has_ts_triggered) fm_obj.attr("throttle_stuck_triggered_time_s") = r.ts_triggered_time_s;
     }
 
     if (r.separation_record.occurred) {

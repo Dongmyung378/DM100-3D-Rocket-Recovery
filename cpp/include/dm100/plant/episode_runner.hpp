@@ -425,6 +425,10 @@ struct EpisodeResultCpp {
     double engine_out_triggered_time_s{0.0};
     bool has_fj_triggered{false};
     double fin_jam_triggered_time_s{0.0};
+    bool has_tv_fault_triggered{false};
+    double tv_fault_triggered_time_s{0.0};
+    bool has_ts_triggered{false};
+    double ts_triggered_time_s{0.0};
     double asds_touchdown_deck_tilt_deg{0.0};
     double asds_touchdown_heave_m{0.0};
     double asds_touchdown_heave_vel_m_s{0.0};
@@ -1002,6 +1006,10 @@ public:
             res.engine_out_triggered_time_s = fault_model.engine_out_triggered_time_s;
             res.has_fj_triggered = fault_model.has_fj_triggered;
             res.fin_jam_triggered_time_s = fault_model.fin_jam_triggered_time_s;
+            res.has_tv_fault_triggered = fault_model.has_tv_fault_triggered;
+            res.tv_fault_triggered_time_s = fault_model.tv_fault_triggered_time_s;
+            res.has_ts_triggered = fault_model.has_ts_triggered;
+            res.ts_triggered_time_s = fault_model.ts_triggered_time_s;
         }
         res.fsw_diag = ctrl->last_diag;
         res.fsw_diag.fsw_step_calls = rt_fsw_step_calls_;
