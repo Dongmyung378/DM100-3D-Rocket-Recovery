@@ -6450,8 +6450,63 @@ def _asds_anchor_for_az(az_deg: float) -> tuple[float, float]:
     return (315_000.0 * s_az + 4_800.0 * c_az, 315_000.0 * c_az - 4_800.0 * s_az)
 
 
+def _make_v22_gram_wind(
+    sx: float,
+    sy: float,
+    jx: float,
+    jy: float,
+    ex: float,
+    ey: float,
+    wz: float = 0.0,
+    gust_amp: float = 0.0,
+    gust_az: float = 0.0,
+    gust_start: float = 100.0,
+    gust_dur: float = 90.0,
+    gust_alt: float = 10_000.0,
+) -> Wind3DConfig:
+    """Meteorologically authentic GRAM-style tropopause jet profile (surface 0..50 m -> peak 10.5 km -> 0 at 30 km)."""
+    ex_c = float(np.clip(ex, -3.5, 3.5))
+    ey_c = float(np.clip(ey, -3.5, 3.5))
+    wx_a = (
+        (0.0, sx),
+        (50.0, sx),
+        (2_000.0, 0.85 * sx + 0.20 * jx),
+        (7_000.0, 0.30 * sx + 0.68 * jx),
+        (10_500.0, jx),
+        (15_000.0, 0.35 * jx),
+        (22_000.0, 0.10 * jx),
+        (30_000.0, 0.0),
+        (100_000.0, 0.0),
+    )
+    wy_a = (
+        (0.0, sy),
+        (50.0, sy),
+        (2_000.0, 0.85 * sy + 0.20 * jy),
+        (7_000.0, 0.30 * sy + 0.68 * jy),
+        (10_500.0, jy),
+        (15_000.0, 0.35 * jy),
+        (22_000.0, 0.10 * jy),
+        (30_000.0, 0.0),
+        (100_000.0, 0.0),
+    )
+    wx_f = tuple((alt, val - ex_c) if alt <= 22_000.0 else (alt, val) for alt, val in wx_a)
+    wy_f = tuple((alt, val - ey_c) if alt <= 22_000.0 else (alt, val) for alt, val in wy_a)
+    return Wind3DConfig(
+        wind_x_profile=wx_a,
+        wind_y_profile=wy_a,
+        wind_z_profile=((0.0, wz), (100_000.0, wz)),
+        forecast_wind_x_profile=wx_f,
+        forecast_wind_y_profile=wy_f,
+        gust_amplitude_m_s=gust_amp,
+        gust_azimuth_rad=gust_az,
+        gust_start_s=gust_start,
+        gust_duration_s=gust_dur,
+        gust_altitude_center_m=gust_alt,
+    )
+
+
 def build_go_cert_v22_rtls_4000_suite(seed_offset: int | None = None) -> list[Scenario3D]:
-    """Env v2.2 4,000-case RTLS cert suite: realistic Cape 42..138 / VSFB 189..196, aloft<=72 m/s, valve lag."""
+    """Env v2.2 4,000-case RTLS cert suite: realistic Cape 42..138 / VSFB 189..196, GRAM jet<=72 m/s, valve lag."""
     off = _resolve_cert_seed_offset(seed_offset)
     rng = np.random.default_rng(np.random.SeedSequence([20261211, int(off)]))
     base_cases = build_mc_v65_rtls_suite(
@@ -6467,44 +6522,57 @@ def build_go_cert_v22_rtls_4000_suite(seed_offset: int | None = None) -> list[Sc
         is_vsfb = raw_az >= 150.0
         site_lat = 34.7 if is_vsfb else 28.5
         launch_az = float(rng.uniform(189.0, 196.0)) if is_vsfb else float(rng.uniform(42.0, 138.0))
-        tgt = float(rng.uniform(10.0, 15.4))
+        is_hw = (idx % 7 == 0)
         is_wjet = (idx % 11 == 0)
-        sc_go = _enforce_go_wind(
-            sc,
-            lift_highwind=(idx % 7 == 0),
-            target_surf_m_s=tgt,
-            max_surf_m_s=15.4,
-            max_aloft_m_s=72.0,
-            max_unforecast_err_m_s=3.5,
-            max_jet_shear_m_s=8.0,
-            max_dryden_m_s=3.0,
+
+        wx0, wy0 = sc.wind.wind_x_profile, sc.wind.wind_y_profile
+        fwx0, fwy0 = sc.wind.forecast_wind_x_profile, sc.wind.forecast_wind_y_profile
+        sx0, sy0 = float(wx0[0][1]), float(wy0[0][1])
+        sw0 = float(np.hypot(sx0, sy0))
+        az_g = float(np.arctan2(sy0, sx0)) if sw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        sw = float(np.clip(float(rng.uniform(10.0, 15.4)) if is_hw else sw0, 0.2, 15.4))
+        jx0, jy0 = float(wx0[-1][1]), float(wy0[-1][1])
+        aw0 = float(np.hypot(jx0, jy0))
+        az_j = float(np.arctan2(jy0, jx0)) if aw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        aw = float(rng.uniform(45.0, 70.0)) if is_wjet else float(np.clip(max(aw0, float(rng.uniform(max(sw + 3.0, 12.0), 46.0))), sw, 72.0))
+        ex0 = float(wx0[0][1] - fwx0[0][1]) if fwx0 else float(rng.normal(0.0, 1.0))
+        ey0 = float(wy0[0][1] - fwy0[0][1]) if fwy0 else float(rng.normal(0.0, 1.0))
+        wz0 = float(sc.wind.wind_z_profile[0][1]) if sc.wind.wind_z_profile else 0.0
+        wind_use = _make_v22_gram_wind(
+            sw * cos(az_g),
+            sw * sin(az_g),
+            aw * cos(az_j),
+            aw * sin(az_j),
+            ex0,
+            ey0,
+            wz=wz0,
+            gust_amp=float(sc.wind.gust_amplitude_m_s),
+            gust_az=float(sc.wind.gust_azimuth_rad),
+            gust_start=float(sc.wind.gust_start_s),
+            gust_dur=float(sc.wind.gust_duration_s),
+            gust_alt=float(sc.wind.gust_altitude_center_m),
         )
-        wind_use = sc_go.wind
-        pv2 = sc_go.physics_v2
+        pv2 = sc.physics_v2
         if pv2 is not None:
             dry_raw = float(pv2.dryden_sigma_m_s or 1.0)
             dry_full = float(np.clip(1.0 + (dry_raw - 1.0) * (2.0 / 1.5), 1.0, 3.0))
+            sh_cl = float(np.clip(float(pv2.jet_shear_peak_m_s or 0.0), -8.0, 8.0))
             tv_sc = float(rng.uniform(0.85, 1.35))
             p_upd: dict[str, Any] = {
                 "launch_azimuth_deg": launch_az,
                 "dryden_sigma_m_s": dry_full,
+                "jet_shear_peak_m_s": float(rng.uniform(4.0, 8.0)) if is_wjet else sh_cl,
                 "throttle_valve_tau_scale": tv_sc,
             }
             if is_wjet:
-                wx0 = wind_use.wind_x_profile
-                wy0 = wind_use.wind_y_profile
-                sw0 = float(np.hypot(wx0[0][1], wy0[0][1])) if wx0 and wy0 else 8.0
-                surf_v = float(np.clip(max(sw0, float(rng.uniform(6.0, 15.4))), 4.0, 15.4))
-                wind_use, unfc_sh, sh_az = _make_go_winterjet_wind(rng, surf_v, float(rng.uniform(45.0, 70.0)))
                 p_upd.update(
-                    jet_shear_peak_m_s=unfc_sh,
-                    jet_shear_azimuth_deg=sh_az,
+                    jet_shear_azimuth_deg=float((np.degrees(az_j) + 45.0) % 360.0),
                     jet_shear_alt_m=10_500.0,
                     jet_shear_thickness_m=1_800.0,
                 )
             pv2 = replace(pv2, **p_upd)
-        gv2 = replace(sc_go.gnc_v2, launch_azimuth_deg=launch_az) if sc_go.gnc_v2 is not None else None
-        meta = dict(sc_go.suite_metadata or {})
+        gv2 = replace(sc.gnc_v2, launch_azimuth_deg=launch_az) if sc.gnc_v2 is not None else None
+        meta = dict(sc.suite_metadata or {})
         meta.update(
             {
                 "suite": "go-cert-v22-rtls-4000",
@@ -6512,15 +6580,15 @@ def build_go_cert_v22_rtls_4000_suite(seed_offset: int | None = None) -> list[Sc
                 "spec_v21": True,
                 "launch_site": "Vandenberg" if is_vsfb else "Cape",
                 "launch_azimuth_deg": launch_az,
-                "high_wind_stress_band": bool(idx % 7 == 0),
+                "high_wind_stress_band": bool(is_hw),
                 "winter_jet_aloft_band": bool(is_wjet),
                 "seed_offset": off,
             }
         )
         out.append(
             replace(
-                sc_go,
-                atmosphere=replace(sc_go.atmosphere, latitude_deg=site_lat),
+                sc,
+                atmosphere=replace(sc.atmosphere, latitude_deg=site_lat),
                 wind=wind_use,
                 seed=_safe_v22_int32_seed(1, off, idx),
                 physics_v2=pv2,
@@ -6532,7 +6600,7 @@ def build_go_cert_v22_rtls_4000_suite(seed_offset: int | None = None) -> list[Sc
 
 
 def build_go_cert_v22_asds_wet_4000_suite(seed_offset: int | None = None) -> list[Scenario3D]:
-    """Env v2.2 4,000-case Wet ASDS cert suite: Cape 42..138 + rotated barge, aloft<=72 m/s, valve lag."""
+    """Env v2.2 4,000-case Wet ASDS cert suite: Cape 42..138 + rotated barge, GRAM jet<=72 m/s, valve lag."""
     off = _resolve_cert_seed_offset(seed_offset)
     rng = np.random.default_rng(np.random.SeedSequence([20261212, int(off)]))
     base_cases = build_mc_v65_asds_wet_suite(
@@ -6547,74 +6615,55 @@ def build_go_cert_v22_asds_wet_4000_suite(seed_offset: int | None = None) -> lis
     for idx, sc in enumerate(base_cases):
         launch_az = float(rng.uniform(42.0, 138.0))
         anchor_xy = _asds_anchor_for_az(launch_az)
-        tgt = float(rng.uniform(10.0, 14.0))
+        is_hw = (idx % 7 == 0)
         is_wjet = (idx % 11 == 0)
-        sc_go = _enforce_go_wind(
-            sc,
-            lift_highwind=(idx % 7 == 0),
-            target_surf_m_s=tgt,
-            max_surf_m_s=14.0,
-            max_aloft_m_s=72.0,
-            max_unforecast_err_m_s=3.5,
-            max_jet_shear_m_s=8.0,
-            max_dryden_m_s=3.0,
-            max_hs_m=2.50,
-        )
-        wind_use = sc_go.wind
-        pv2 = sc_go.physics_v2
+
+        wx0, wy0 = sc.wind.wind_x_profile, sc.wind.wind_y_profile
+        fwx0, fwy0 = sc.wind.forecast_wind_x_profile, sc.wind.forecast_wind_y_profile
+        sx0, sy0 = float(wx0[0][1]), float(wy0[0][1])
+        sw0 = float(np.hypot(sx0, sy0))
+        az_g = float(np.arctan2(sy0, sx0)) if sw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        sw = float(np.clip(float(rng.uniform(10.0, 14.0)) if is_hw else sw0, 0.5, 14.0))
+        jx0, jy0 = float(wx0[-1][1]), float(wy0[-1][1])
+        aw0 = float(np.hypot(jx0, jy0))
+        az_j = float(np.arctan2(jy0, jx0)) if aw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        aw = float(rng.uniform(45.0, 70.0)) if is_wjet else float(rng.uniform(max(sw + 4.0, 14.0), 48.0))
+        ex0 = float(wx0[0][1] - fwx0[0][1]) if fwx0 else float(rng.normal(0.0, 1.0))
+        ey0 = float(wy0[0][1] - fwy0[0][1]) if fwy0 else float(rng.normal(0.0, 1.0))
+        wind_use = _make_v22_gram_wind(sw * cos(az_g), sw * sin(az_g), aw * cos(az_j), aw * sin(az_j), ex0, ey0)
+
+        pv2 = sc.physics_v2
         if pv2 is not None:
             dp_scaled = float(np.clip(0.8 + (float(pv2.asds_dp_drift_amp_m) - 0.8) * (1.7 / 1.4), 0.8, 2.5))
             w_seed = _safe_v22_int32_seed(2, off, idx)
             tv_sc = float(rng.uniform(0.85, 1.35))
+            hs_new = min(float(pv2.asds_hs_m or 0.0), 2.50)
+            dry_new = min(float(pv2.dryden_sigma_m_s or 0.0), 3.0)
+            sh_cl = float(np.clip(float(pv2.jet_shear_peak_m_s or 0.0), -8.0, 8.0))
             p_upd: dict[str, Any] = {
                 "launch_azimuth_deg": launch_az,
                 "asds_anchor_xy_m": anchor_xy,
+                "asds_hs_m": hs_new,
+                "asds_sea_state": min(int(pv2.asds_sea_state or 3), 4),
                 "asds_dp_drift_amp_m": dp_scaled,
                 "asds_wave_seed": w_seed,
+                "dryden_sigma_m_s": dry_new,
+                "jet_shear_peak_m_s": float(rng.uniform(4.0, 8.0)) if is_wjet else sh_cl,
                 "throttle_valve_tau_scale": tv_sc,
             }
             if is_wjet:
-                wx0 = wind_use.wind_x_profile
-                wy0 = wind_use.wind_y_profile
-                sw0 = float(np.hypot(wx0[0][1], wy0[0][1])) if wx0 and wy0 else 7.0
-                surf_v = float(np.clip(max(sw0, float(rng.uniform(6.0, 14.0))), 4.0, 14.0))
-                wind_use, unfc_sh, sh_az = _make_go_winterjet_wind(rng, surf_v, float(rng.uniform(45.0, 70.0)))
                 p_upd.update(
-                    jet_shear_peak_m_s=unfc_sh,
-                    jet_shear_azimuth_deg=sh_az,
+                    jet_shear_azimuth_deg=float((np.degrees(az_j) + 45.0) % 360.0),
                     jet_shear_alt_m=10_500.0,
                     jet_shear_thickness_m=1_800.0,
                 )
-            else:
-                # Smoothly lift legacy 22 m/s ASDS aloft ceiling to realistic 14..48 m/s seasonal band
-                wx0 = wind_use.wind_x_profile
-                wy0 = wind_use.wind_y_profile
-                sw0 = float(np.hypot(wx0[0][1], wy0[0][1])) if wx0 and wy0 else 5.0
-                aw0 = max((float(np.hypot(x, y)) for (_, x), (_, y) in zip(wx0[1:], wy0[1:])), default=0.0)
-                va_tgt = float(rng.uniform(max(sw0 + 4.0, 14.0), 48.0))
-                if aw0 > 1.0 and va_tgt > aw0:
-                    fac = va_tgt / aw0
-                    n_wx = (wx0[0],) + tuple((a, float(v) * fac) for a, v in wx0[1:])
-                    n_wy = (wy0[0],) + tuple((a, float(v) * fac) for a, v in wy0[1:])
-                    fwx0 = wind_use.forecast_wind_x_profile
-                    fwy0 = wind_use.forecast_wind_y_profile
-                    n_fwx = (fwx0[0],) + tuple((a, float(v) * fac) for a, v in fwx0[1:]) if fwx0 else fwx0
-                    n_fwy = (fwy0[0],) + tuple((a, float(v) * fac) for a, v in fwy0[1:]) if fwy0 else fwy0
-                    n_fwx, n_fwy = _bound_forecast_wind_error(n_wx, n_wy, n_fwx, n_fwy, 3.5)
-                    wind_use = replace(
-                        wind_use,
-                        wind_x_profile=n_wx,
-                        wind_y_profile=n_wy,
-                        forecast_wind_x_profile=n_fwx,
-                        forecast_wind_y_profile=n_fwy,
-                    )
             pv2 = replace(pv2, **p_upd)
         gv2 = (
-            replace(sc_go.gnc_v2, launch_azimuth_deg=launch_az, asds_anchor_xy_m=anchor_xy)
-            if sc_go.gnc_v2 is not None
+            replace(sc.gnc_v2, launch_azimuth_deg=launch_az, asds_anchor_xy_m=anchor_xy)
+            if sc.gnc_v2 is not None
             else None
         )
-        meta = dict(sc_go.suite_metadata or {})
+        meta = dict(sc.suite_metadata or {})
         meta.update(
             {
                 "suite": "go-cert-v22-asds-wet-4000",
@@ -6622,15 +6671,15 @@ def build_go_cert_v22_asds_wet_4000_suite(seed_offset: int | None = None) -> lis
                 "spec_v21": True,
                 "launch_site": "Cape",
                 "launch_azimuth_deg": launch_az,
-                "high_wind_stress_band": bool(idx % 7 == 0),
+                "high_wind_stress_band": bool(is_hw),
                 "winter_jet_aloft_band": bool(is_wjet),
                 "seed_offset": off,
             }
         )
         out.append(
             replace(
-                sc_go,
-                atmosphere=replace(sc_go.atmosphere, latitude_deg=28.5),
+                sc,
+                atmosphere=replace(sc.atmosphere, latitude_deg=28.5),
                 wind=wind_use,
                 seed=_safe_v22_int32_seed(2, off, idx),
                 physics_v2=pv2,
@@ -6656,15 +6705,7 @@ def build_go_cert_v22_fault_rtls_900_suite(seed_offset: int | None = None) -> li
         aa = float(rng.uniform(0.0, 2.0 * pi))
         ex = float(rng.uniform(-2.0, 2.0))
         ey = float(rng.uniform(-2.0, 2.0))
-        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
-        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
-        wind = Wind3DConfig(
-            wind_x_profile=wx_a,
-            wind_y_profile=wy_a,
-            wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
-            forecast_wind_x_profile=wx_f,
-            forecast_wind_y_profile=wy_f,
-        )
+        wind = _make_v22_gram_wind(vg * cos(ag), vg * sin(ag), va * cos(aa), va * sin(aa), ex, ey)
         sens = SensorConfig3D(
             position_noise_m=0.5 * sens_sc,
             velocity_noise_m_s=0.15 * sens_sc,
@@ -6790,15 +6831,7 @@ def build_go_cert_v22_fault_asds_900_suite(seed_offset: int | None = None) -> li
         aa = float(rng.uniform(0.0, 2.0 * pi))
         ex = float(rng.uniform(-2.0, 2.0))
         ey = float(rng.uniform(-2.0, 2.0))
-        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
-        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
-        wind = Wind3DConfig(
-            wind_x_profile=wx_a,
-            wind_y_profile=wy_a,
-            wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)),
-            forecast_wind_x_profile=wx_f,
-            forecast_wind_y_profile=wy_f,
-        )
+        wind = _make_v22_gram_wind(vg * cos(ag), vg * sin(ag), va * cos(aa), va * sin(aa), ex, ey)
         sens = SensorConfig3D(
             position_noise_m=0.5 * sens_sc,
             velocity_noise_m_s=0.15 * sens_sc,
@@ -6926,9 +6959,7 @@ def build_v22_ascent_eo_60_suite(seed_offset: int | None = None) -> list[Scenari
         aa = float(rng.uniform(0.0, 2.0 * pi))
         ex = float(rng.uniform(-2.0, 2.0))
         ey = float(rng.uniform(-2.0, 2.0))
-        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
-        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
-        return Wind3DConfig(wind_x_profile=wx_a, wind_y_profile=wy_a, wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)), forecast_wind_x_profile=wx_f, forecast_wind_y_profile=wy_f)
+        return _make_v22_gram_wind(vg * cos(ag), vg * sin(ag), va * cos(aa), va * sin(aa), ex, ey)
 
     t_grid_rtls = np.linspace(45.0, 102.0, 30)
     for i in range(30):
@@ -6974,9 +7005,7 @@ def build_v22_ood_blind_360_suite(seed_offset: int | None = None) -> list[Scenar
         aa = float(rng.uniform(0.0, 2.0 * pi))
         ex = float(rng.uniform(-err_lim, err_lim))
         ey = float(rng.uniform(-err_lim, err_lim))
-        wx_a, wx_f = _prof_unclipped(vg * cos(ag), va * cos(aa), ex)
-        wy_a, wy_f = _prof_unclipped(vg * sin(ag), va * sin(aa), ey)
-        return Wind3DConfig(wind_x_profile=wx_a, wind_y_profile=wy_a, wind_z_profile=((0.0, 0.0), (100_000.0, 0.0)), forecast_wind_x_profile=wx_f, forecast_wind_y_profile=wy_f)
+        return _make_v22_gram_wind(vg * cos(ag), vg * sin(ag), va * cos(aa), va * sin(aa), ex, ey)
 
     idx = 0
     # OOD-1: 80 Extreme Multi-Azimuth RTLS (35..220 deg) + surf up to 17.0 m/s + aloft up to 75 m/s
