@@ -192,6 +192,9 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
         "fp_f": sum(1 for r in rows if r["fin_jam_fp"]),
         "fp_e": sum(1 for r in rows if r["eo_fp"]),
         "fwo": sum(1 for r in rows if r["fwo"]),
+        "cat": sum(1 for r in rows if r["cat"]),
+        "non_landed": sum(1 for r in rows if r["outcome"] != "landed"),
+        "cat_cases": [(r["domain"], r["scenario"], r["outcome"]) for r in rows if r["cat"]],
         "step_mean_ms": (sum(step_means) / len(step_means)) if step_means else None,
         "step_max_p99_ms": max(step_p99s) if step_p99s else None,
         "step_p99_gt2": sum(1 for x in step_p99s if x > 2.0),
@@ -229,7 +232,7 @@ def build_report(
     for lbl, m in ((base_name, base_meta), (cand_name, cand_meta)):
         hyg = (
             m["single_sha"] and m["cpp_full"] and m["cpp_warns"] == 0 and m["n_errors"] == 0
-            and m["n_flights"] > 0 and m["fp_s"] == 0 and m["fp_f"] == 0 and m["fp_e"] == 0 and m["fwo"] == 0
+            and m["n_flights"] > 0 and m["cat"] == 0 and m["fp_s"] == 0 and m["fp_f"] == 0 and m["fp_e"] == 0 and m["fwo"] == 0
         )
         t_str = ""
         if m.get("step_mean_ms") is not None:
@@ -240,10 +243,12 @@ def build_report(
         lines.append(
             f"  [{lbl:12s}] N={m['n_flights']:6d} | workers={m['workers']:2d} | single_sha={m['single_sha']} "
             f"| shas={[s[:8] for s in m['shas']]} | warns={m['cpp_warns']} | errs={m['n_errors']} "
-            f"| FP={m['fp_s']}/{m['fp_f']}/{m['fp_e']} FWO={m['fwo']} | HYGIENE={'PASS' if hyg else 'FAIL'}{t_str}"
+            f"| Cat={m['cat']} NonLand={m['non_landed']} FP={m['fp_s']}/{m['fp_f']}/{m['fp_e']} FWO={m['fwo']} | HYGIENE={'PASS' if hyg else 'FAIL'}{t_str}"
         )
         if not m["single_sha"]:
             lines.append(f"    [PROVENANCE-ALERT] Multiple SHAs detected in {lbl}: {m['shas']}")
+        if m["cat"] > 0:
+            lines.append(f"    [CATASTROPHIC-ALERT] {lbl} has Cat={m['cat']}: {m['cat_cases'][:15]}")
 
     v12_dir = REPO_ROOT / "cpp" / "include" / "dm100" / "fsw" / "v12_clean"
     if v12_dir.exists():
@@ -436,6 +441,10 @@ def build_report(
         ("Gate 3B Normal ASDS", "2_ASDS_CertV21_4000", 0.9990),
         ("Gate 4A Fault RTLS", "3_Fault_RTLS_V21_750", 0.9950),
         ("Gate 4B Fault ASDS", "4_Fault_ASDS_V21_750", 0.9950),
+        ("V22 Normal RTLS", "1_RTLS_CertV22_4000", 0.9950),
+        ("V22 Normal ASDS", "2_ASDS_CertV22_4000", 0.9950),
+        ("V22 Fault RTLS", "3_Fault_RTLS_V22_900", 0.9850),
+        ("V22 Fault ASDS", "4_Fault_ASDS_V22_900", 0.9850),
     ]
     for gname, dom, req_lcb in gate_specs:
         rs = c_by_dom.get(dom, [])
@@ -464,7 +473,10 @@ def build_report(
 
     # 5. Upstream Phase-Lag vs Downstream Recovery Diagnostic
     lines.append("\n=== 4. UPSTREAM PHASE-LAG (vb_handoff_tilt >= 7 deg) vs DOWNSTREAM RECOVERY ===")
-    for dom in ("1_RTLS_CertV21_4000", "2_ASDS_CertV21_4000", "3_Fault_RTLS_V21_750", "4_Fault_ASDS_V21_750"):
+    for dom in (
+        "1_RTLS_CertV21_4000", "2_ASDS_CertV21_4000", "3_Fault_RTLS_V21_750", "4_Fault_ASDS_V21_750",
+        "1_RTLS_CertV22_4000", "2_ASDS_CertV22_4000", "3_Fault_RTLS_V22_900", "4_Fault_ASDS_V22_900", "6_OODV22_Blind_360",
+    ):
         if dom not in shared_doms:
             continue
         parts = []
