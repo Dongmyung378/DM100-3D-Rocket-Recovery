@@ -1,0 +1,64 @@
+{
+  "schema": "dm100r_preregistered_holdout_protocol_v2",
+  "created_utc": "2026-12-31T18:20:00Z",
+  "environment": "Env v2.2 (NASA GRAM uncapped 70/78 m/s tropopause jet, Cape 42..138 & VSFB 189..196 deg azimuths, rotated ASDS barge, propulsion throttle-valve lag/stuck-throttle physics) + MuJoCo sloped-pad outer-leg void fix (r_xy < pad_radius_m - 6.0)",
+  "scoring_tool": "scripts/kaggle/compare_versions_v21.py --mode paired (Spec v2.1 spec_v21_metrics with explicit Cat=0 HYGIENE enforcement @ 490a01f)",
+  "apples_to_apples_same_plant": true,
+  "baseline_fsw_tag": "env-v22-base-plantfix",
+  "baseline_fsw_sha": "7ad49571f463c2b99977b171252f5693c27313e0",
+  "baseline_fsw_origin": "65cec0a0314688f9347881323450b3e69d972ebe FSW + identical 9d825d58 MuJoCo plant fix",
+  "candidate_fsw_sha": "4c3d2cf1fba8a1e8a2134e87399437c20af2d12d",
+  "v12_clean_physical_loc": 2999,
+  "v12_clean_max_file_loc": 670,
+  "seen_dev_and_diagnostic_seeds": [
+    605000,
+    615000,
+    625000
+  ],
+  "dev605k_paired_summary": {
+    "n_total": 4220,
+    "base_pass": 4167,
+    "cand_pass": 4185,
+    "fixed": 19,
+    "regr": 1,
+    "net": 18,
+    "mcnemar_p": 4e-05,
+    "inspec_pass": "3844/3860 (99.59%, 12 Fixed, 0 Regr)",
+    "catastrophic": 0,
+    "non_landed_inspec": 0,
+    "fp": "0/0/0",
+    "fwo": 0
+  },
+  "unseen_holdout_seeds": [
+    635000,
+    645000
+  ],
+  "no_optional_stopping": true,
+  "flights_per_seed_per_fsw": 4220,
+  "total_unseen_paired_flights_per_fsw": 8440,
+  "strata_per_seed": {
+    "1_RTLS_CertV22_4000": 1000,
+    "2_ASDS_CertV22_4000": 1000,
+    "3_Fault_RTLS_V22_900": 900,
+    "4_Fault_ASDS_V22_900": 900,
+    "5_AscentEO_V22_60": 60,
+    "6_OODV22_Blind_360": 360
+  },
+  "non_regression_checks": [
+    "Gate 1 full 620 corner-case suite on final_fsw_sha (expect 620/620, Cat=0, FP=0/0/0)",
+    "Env v2.1 legacy cert backward-compatibility sample (1,160 flights) on final_fsw_sha (expect non-regressing, Cat=0, FP=0/0/0)"
+  ],
+  "preregistered_pass_criteria": {
+    "catastrophic_max": 0,
+    "fdir_fp_max": "0/0/0",
+    "false_wave_off_max": 0,
+    "baseline_pass_hard_safety_violations_max": 0,
+    "compiler_warnings_max": 0,
+    "runtime_errors_max": 0,
+    "combined_unseen_8440_net_min": 1,
+    "combined_unseen_8440_mcnemar_p_max": 0.05,
+    "combined_unseen_inspec_7720_non_regressing": true,
+    "v12_clean_physical_loc_max": 3000,
+    "v12_clean_max_file_loc_max": 680
+  }
+}
