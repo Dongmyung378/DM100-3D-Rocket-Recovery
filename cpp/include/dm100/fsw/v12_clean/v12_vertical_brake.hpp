@@ -200,7 +200,7 @@ struct V12VbOut {
             (1.36 + 0.50 * smoothstep((a_wnd_mag - 0.48) / 0.26)) +
             2.10 * smoothstep((h - 2.25) / 1.90) +
             (1.50 * smoothstep((v_xy - 0.25) / 0.25) + 1.85 * smoothstep((r_xy - 1.75) / 0.70)) * h_r_gate +
-            4.50 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 2.45) / 1.55);
+            3.60 * smoothstep((v_xy - 1.35) / 0.90) * smoothstep((h - 3.60) / 1.80);
         const double vbc_r = deg2rad(vb_cap_deg), vbd_n = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (vbd_n > vbc_r && vbd_n > 1e-12) vb_dir_xy = {vb_dir_xy[0] * vbc_r / vbd_n, vb_dir_xy[1] * vbc_r / vbd_n};
     }
@@ -215,6 +215,7 @@ struct V12VbOut {
 
     const Vec3 zb_now{in.r_wb[2], in.r_wb[5], in.r_wb[8]};
     const double rel_tl_deg = rad2deg(std::acos(clamp_val(v3_dot(zb_now, in.n_d), -1.0, 1.0)));
+    const double w_surv = smoothstep((rel_tl_deg - 4.4) / 1.6) * (1.0 - smoothstep((h - 1.2) / 1.0));
     const double om_err_deg = rad2deg(std::hypot(in.om_w[0] - in.om_d_w[0], in.om_w[1] - in.om_d_w[1]));
     if ((!st.vb_td_committed) && a_wnd_mag > 0.76 && om_err_deg < 0.45 && h > 0.55 && h < 1.35 && r_xy < 1.35 &&
         rel_tl_deg < 2.25 && (v_xy < 0.22 || (v_xy > 0.24 && (in.v_rel_xy[0] * a_pred_xy[0] + in.v_rel_xy[1] * a_pred_xy[1]) > 0.06))) {
@@ -228,7 +229,7 @@ struct V12VbOut {
         az_net = std::min(az_net, clamp_val(2.8 * (-vz_cm - in.vz_rel), std::max(-3.0, a_min_net), a_max_net));
     } else if (h > 0.20 && h < 3.8 && est.main_propellant_kg > 1'500.0 && in.el_lb < (st.asds_active ? 32.5 : 28.0)) {
         // Zero-hover descent modulation (keeps vz <= -1.30 m/s for h >= 1.40 m -> 0 hover_duration_s!)
-        const double w_need = std::max(smoothstep((v_xy - 0.34) / 0.16), smoothstep((r_xy - 1.65) / 0.35) * (1.0 - smoothstep((p_dot_v - 0.05) / 0.20)));
+        const double w_need = std::max({smoothstep((v_xy - 0.34) / 0.16), smoothstep((r_xy - 1.65) / 0.35) * (1.0 - smoothstep((p_dot_v - 0.05) / 0.20)), w_surv});
         const double w_mod = w_need * (1.0 - smoothstep((h - 2.4) / 1.4));
         if (w_mod > 1e-4) {
             const double vz_tgt_m = -0.44 - 0.86 * smoothstep((h - 1.05) / 0.35);
@@ -292,7 +293,7 @@ struct V12VbOut {
         out.target_om_b = m3_tmul_v3(in.r_wb, in.om_d_w);
         out.target_om_b[2] = 0.0;
     }
-    const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
+    const double w_hi_tl = std::max(smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20), w_surv);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
     const double h_clr = std::max(0.0, h - 5.3 * std::sin(deg2rad(rel_tl_deg)));
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.20 + 5.80 * smoothstep((h_clr - 0.65) / 3.10));
@@ -310,7 +311,7 @@ struct V12VbOut {
     const double cr_kd = (st.asds_active ? 0.29 : 0.45) * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl);
     const double cr_acc = (st.asds_active ? 0.85 : 1.20) * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55));
     out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + cr_kd;
-    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + cr_acc;
+    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + cr_acc + 2.40 * w_surv;
     out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.2;
     out.term_kp_w = std::max({
         smoothstep((rel_tl_deg - 2.35) / 0.65),
