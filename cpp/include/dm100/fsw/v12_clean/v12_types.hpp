@@ -78,8 +78,6 @@ struct V12State {
     double dolilu_yaw_bias_rad{0.0}, asc_kick_deg{5.5}, asc_pitch_trim_deg{0.0};
     double asc_meco_reserve_kg{10'600.0}, asc_cutoff_time_s{-1.0}, asc_max_q_seen_pa{0.0};
     Vec3 asc_dir_filt{0.0, 0.0, 1.0};
-    std::array<Vec3, 14> asc_ap_hist{};
-    std::size_t asc_ap_cnt{0}, asc_ap_idx{0};
 
     // Flip, Boostback, Coast, EntryBurn, AeroGlide
     bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, eb_tailoff{false}, glide_has_prev_iip{false};

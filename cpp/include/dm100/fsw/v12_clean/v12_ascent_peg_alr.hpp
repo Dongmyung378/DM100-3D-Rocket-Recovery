@@ -254,45 +254,35 @@ struct V12MecoPred { double h_meco_m{60'000.0}, v_iner_m_s{1'800.0}, v_rel_m_s{1
                 dir_raw = {st_r * (pitch_x * u_dr[0] + pitch_y * u_cr[0]), st_r * (pitch_x * u_dr[1] + pitch_y * u_cr[1]), std::cos(th_raw)};
             }
         }
-        Vec3 v_flow_eff = v_air_hat_alr, v_flow_nf = v_air_hat_alr;
+        Vec3 v_flow_eff = v_air_hat_alr;
         double w_gust_slew = 0.0;
         if (est.has_v110_asc_a_perp && q_pa > 3'500.0 && h >= 500.0 && h <= 22'500.0 && ctx.vehicle.ascent_slender_lift_slope > 0.1) {
-            st.asc_ap_hist[st.asc_ap_idx] = est.v110_asc_a_perp_enu_m_s2;
-            st.asc_ap_idx = (st.asc_ap_idx + 1) % 14;
-            if (st.asc_ap_cnt < 14) ++st.asc_ap_cnt;
             const double w_alr = smoothstep((q_pa - 3'500.0) / 2'500.0) * smoothstep((h - 500.0) / 500.0) *
                                  (1.0 - smoothstep((h - 19'500.0) / 3'000.0));
             if (w_alr > 1e-6) {
                 const Mat3 r_wb_a = coords::quat_to_rotmat(est.quat_wxyz);
                 const Vec3 bz_a{r_wb_a[2], r_wb_a[5], r_wb_a[8]}, &ap = est.v110_asc_a_perp_enu_m_s2;
                 const double bz_dr = bz_a[0] * u_dr[0] + bz_a[1] * u_dr[1], bz_n = std::max(1e-6, std::hypot(bz_dr, bz_a[2]));
+                const double ap_dr = ap[0] * u_dr[0] + ap[1] * u_dr[1], ap_cr = ap[0] * u_cr[0] + ap[1] * u_cr[1];
+                const double ap_p = (ap_dr * bz_a[2] - ap[2] * bz_dr) / bz_n, a_mag = std::hypot(ap_p, ap_cr);
+                const double a_eff = std::max(0.0, a_mag - 0.04);
                 const double m_alr = (v_air_mag > 1.0) ? (v_air_mag / std::sqrt(1.4 * kRAir * std::max(atm[0], 150.0))) : 0.0;
                 const double dm1 = (m_alr - 1.05) / 0.22, dms = std::max(0.0, m_alr - 1.15);
                 const double corr = 1.0 + 0.35 * std::exp(-(dm1 * dm1)) + (0.12 + 0.14 / std::sqrt(1.0 + dms * dms)) * smoothstep((m_alr - 0.95) / 0.45);
                 const double m_a = std::max(nominal_mass_kg(ctx, est), 10'000.0), r_a = ctx.vehicle.body_radius_m;
                 const double b_lin = std::max(1.5, q_pa * corr * ctx.vehicle.ascent_slender_lift_slope * kPi * r_a * r_a / m_a);
                 const double a_quad = std::max(0.0, q_pa * corr * ctx.vehicle.normal_cd * (2.0 * r_a * ctx.vehicle.body_length_m) / m_a);
-                const Vec3 t_p{bz_a[2] * u_dr[0] / bz_n, bz_a[2] * u_dr[1] / bz_n, -bz_dr / bz_n}, t_c{u_cr[0], u_cr[1], 0.0};
-                auto shift_flow = [&](const Vec3& a_in, bool fts_atten, double& da_out) noexcept -> Vec3 {
-                    const double ap_dr = a_in[0] * u_dr[0] + a_in[1] * u_dr[1], ap_cr = a_in[0] * u_cr[0] + a_in[1] * u_cr[1];
-                    const double ap_p = (ap_dr * bz_a[2] - a_in[2] * bz_dr) / bz_n, a_mag = std::hypot(ap_p, ap_cr);
-                    const double a_eff = std::max(0.0, a_mag - 0.04);
-                    da_out = (a_eff > 1e-9) ? ((2.0 * a_eff) / (b_lin + std::sqrt(b_lin * b_lin + 4.0 * a_quad * a_eff))) : 0.0;
-                    if (a_mag <= 1e-9 || da_out <= 0.0) return v_air_hat_alr;
-                    const double da_cl = std::min(deg2rad(5.6), 0.96 * da_out) * w_alr;
+                const double da_raw = (a_eff > 1e-9) ? ((2.0 * a_eff) / (b_lin + std::sqrt(b_lin * b_lin + 4.0 * a_quad * a_eff))) : 0.0;
+                if (a_mag > 1e-9 && da_raw > 0.0) {
+                    const double da_cl = std::min(deg2rad(5.6), 0.96 * da_raw) * w_alr;
+                    const double dp = -(ap_p / a_mag) * da_cl;
                     double dy = -(ap_cr / a_mag) * da_cl;
-                    if (fts_atten && (!ctx.st.asds_active) && dy * iip_cr_m > 0.0 && abs_iip_cr > 3'500.0)
+                    if ((!ctx.st.asds_active) && dy * iip_cr_m > 0.0 && abs_iip_cr > 3'500.0)
                         dy *= 1.0 - 0.74 * smoothstep((abs_iip_cr - 3'500.0) / 3'500.0);
-                    const Vec3 vf = v_air_hat_alr + t_p * (-(ap_p / a_mag) * da_cl) + t_c * dy;
-                    return vf * (1.0 / std::max(norm3(vf), 1e-9));
-                };
-                double da_raw = 0.0, da_nf = 0.0;
-                v_flow_eff = shift_flow(ap, true, da_raw);
-                if (da_raw > 0.0) w_gust_slew = smoothstep((q_pa - 10'000.0) / 3'500.0) * smoothstep((rad2deg(da_raw) - 0.50) / 0.95);
-                if (q_pa >= q_hqa_min) {
-                    Vec3 s_ap{0.0, 0.0, 0.0};
-                    for (std::size_t k = 0; k < st.asc_ap_cnt; ++k) s_ap = s_ap + st.asc_ap_hist[k];
-                    v_flow_nf = shift_flow(s_ap * (1.0 / static_cast<double>(st.asc_ap_cnt)), false, da_nf);
+                    const Vec3 t_p{bz_a[2] * u_dr[0] / bz_n, bz_a[2] * u_dr[1] / bz_n, -bz_dr / bz_n}, t_c{u_cr[0], u_cr[1], 0.0};
+                    v_flow_eff = v_air_hat_alr + t_p * dp + t_c * dy;
+                    v_flow_eff = v_flow_eff * (1.0 / std::max(norm3(v_flow_eff), 1e-9));
+                    w_gust_slew = smoothstep((q_pa - 10'000.0) / 3'500.0) * smoothstep((rad2deg(da_raw) - 0.50) / 0.95);
                 }
             }
         }
@@ -346,18 +336,6 @@ struct V12MecoPred { double h_meco_m{60'000.0}, v_iner_m_s{1'800.0}, v_rel_m_s{1
                 w_gust_slew = std::max(w_gust_slew, 0.70 * w_pm);
                 kp_asc_sc = 1.0 + 0.65 * w_pm;
                 kd_asc_sc = 1.0 + 0.35 * w_pm;
-            }
-        }
-        // P3-1h: 14-tap (0.28 s @ 50 Hz) FIR Flex-1/2/Pogo-notched surgical High-Q AoA relief (q >= 20 kPa, acc <= 2.8)
-        if (q_pa >= q_hqa_min) {
-            const Mat3 r_wb_q = coords::quat_to_rotmat(est.quat_wxyz);
-            const Vec3 bz_q{r_wb_q[2], r_wb_q[5], r_wb_q[8]};
-            const double a_ca_nf = rad2deg(std::acos(clamp_val(v3_dot(bz_q, v_flow_nf), -1.0, 1.0)));
-            const double w_hqa = smoothstep((a_ca_nf - 4.25) / 0.55);
-            if (w_hqa > 1e-4) {
-                w_gust_slew = std::max(w_gust_slew, 0.70 * w_hqa);
-                kp_asc_sc = std::max(kp_asc_sc, 1.0 + 0.75 * w_hqa);
-                kd_asc_sc = std::max(kd_asc_sc, 1.0 + 0.35 * w_hqa);
             }
         }
         // Causal transonic buffet-rejecting command LPF + gust-adaptive slew limiter (strict <= 2.8 deg/s^2!)
