@@ -235,6 +235,15 @@ struct TrajectoryPredParams {
 
     bool entry_active = false;
     bool entry_done = entry_burn_done_init || (!include_entry_burn);
+    struct EbCkpt {
+        bool valid{false};
+        int step_i{0};
+        double x{0.0}, y{0.0}, z{0.0}, vx{0.0}, vy{0.0}, vz{0.0};
+        double mass{0.0}, t{0.0}, elapsed{0.0}, peak_q{0.0};
+    } eb_ckpt{};
+    int eb_skip_rem = 0;
+    int eb_stride = 12;
+    bool save_eb_ckpt_after_step = false;
     const double ign_wait =
         (burn_duration_s > 0.0 && engine_throttle0 < 0.05) ? p.ignition_delay_budget_s : 0.0;
     const double lo3 =
@@ -400,17 +409,20 @@ struct TrajectoryPredParams {
         }
 
         if (p.use_v65_rk2) {
+            save_eb_ckpt_after_step = false;
             if (!boosting && !entry_done && vz < 0.0 && z < 68'000.0) {
-                const Vec2 atm0 = atmo_lut.at_t_rho(z);
-                const double rho0 = atm0[1];
-                const Vec3 w0 = wind_lut.at(z, t);
-                const double rx0 = vx - w0[0], ry0 = vy - w0[1];
-                const double spd0 = std::sqrt(rx0 * rx0 + ry0 * ry0 + vz * vz);
-                const double q0 = 0.5 * rho0 * spd0 * spd0;
-                const double qdot0 = forces::compute_stagnation_heat_flux_w_m2(rho0, spd0, r);
                 if (!entry_active) {
+                    const double rho0 = atmo_lut.at_rho_inva(z)[0];
+                    const Vec3 w0 = wind_lut.at(z, t);
+                    const double rx0 = vx - w0[0], ry0 = vy - w0[1];
+                    const double spd0 = std::sqrt(rx0 * rx0 + ry0 * ry0 + vz * vz);
+                    const double q0 = 0.5 * rho0 * spd0 * spd0;
+                    const double qdot0 = forces::compute_stagnation_heat_flux_w_m2(rho0, spd0, r);
                     if (q0 > p.entry_q_trigger_pa || qdot0 > p.entry_heat_trigger_w_m2) {
                         entry_active = true;
+                        eb_skip_rem = 0;
+                        eb_stride = 12;
+                        eb_ckpt.valid = false;
                     } else if (q0 >= p.entry_min_ignite_q_pa || qdot0 >= p.entry_min_ignite_heat_w_m2) {
                         const auto [pq, pqd] = predict_unpowered_peak_q_3d(
                             z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
@@ -418,6 +430,9 @@ struct TrajectoryPredParams {
                         );
                         if (pq > p.entry_q_trigger_pa || pqd > p.entry_heat_trigger_w_m2) {
                             entry_active = true;
+                            eb_skip_rem = 0;
+                            eb_stride = 12;
+                            eb_ckpt.valid = false;
                         } else if ((pq < 0.92 * p.entry_q_trigger_pa &&
                                     pqd < 0.92 * p.entry_heat_trigger_w_m2) ||
                                    z < 11'000.0) {
@@ -425,17 +440,50 @@ struct TrajectoryPredParams {
                         }
                     }
                 } else {
-                    if (z < 11'000.0) {
-                        entry_active = false;
-                        entry_done = true;
-                    } else if (q0 <= p.entry_q_cutoff_pa && qdot0 <= p.entry_heat_cutoff_w_m2) {
-                        const auto [pq, pqd] = predict_unpowered_peak_q_3d(
-                            z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
-                            p.entry_q_cutoff_pa, p.entry_heat_cutoff_w_m2
-                        );
-                        if (pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) {
+                    if (eb_skip_rem > 0 && z >= 11'000.0) {
+                        --eb_skip_rem;
+                    } else {
+                        bool trigger_cutoff = (z < 11'000.0);
+                        if (!trigger_cutoff) {
+                            const double rho0 = atmo_lut.at_rho_inva(z)[0];
+                            const Vec3 w0 = wind_lut.at(z, t);
+                            const double rx0 = vx - w0[0], ry0 = vy - w0[1];
+                            const double spd0 = std::sqrt(rx0 * rx0 + ry0 * ry0 + vz * vz);
+                            const double q0 = 0.5 * rho0 * spd0 * spd0;
+                            const double qdot0 =
+                                forces::compute_stagnation_heat_flux_w_m2(rho0, spd0, r);
+                            if (q0 <= p.entry_q_cutoff_pa && qdot0 <= p.entry_heat_cutoff_w_m2) {
+                                const auto [pq, pqd] = predict_unpowered_peak_q_3d(
+                                    z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
+                                    p.entry_q_cutoff_pa, p.entry_heat_cutoff_w_m2
+                                );
+                                if (pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) {
+                                    trigger_cutoff = true;
+                                }
+                            }
+                        }
+                        if (trigger_cutoff) {
+                            if (eb_ckpt.valid && eb_stride > 1) {
+                                step_i = eb_ckpt.step_i;
+                                x = eb_ckpt.x;
+                                y = eb_ckpt.y;
+                                z = eb_ckpt.z;
+                                vx = eb_ckpt.vx;
+                                vy = eb_ckpt.vy;
+                                vz = eb_ckpt.vz;
+                                mass = eb_ckpt.mass;
+                                t = eb_ckpt.t;
+                                elapsed = eb_ckpt.elapsed;
+                                peak_q = eb_ckpt.peak_q;
+                                eb_ckpt.valid = false;
+                                eb_skip_rem = 0;
+                                eb_stride = (eb_stride > 3) ? 3 : 1;
+                                continue;
+                            }
                             entry_active = false;
                             entry_done = true;
+                        } else if (eb_stride > 1) {
+                            save_eb_ckpt_after_step = true;
                         }
                     }
                 }
@@ -461,6 +509,10 @@ struct TrajectoryPredParams {
             mass = std::max(p.booster_dry_mass_kg, mass - d2.flow * step);
             t += step;
             elapsed += step;
+            if (save_eb_ckpt_after_step) {
+                eb_ckpt = {true, step_i, x, y, z, vx, vy, vz, mass, t, elapsed, peak_q};
+                eb_skip_rem = eb_stride - 1;
+            }
             continue;
         }
 

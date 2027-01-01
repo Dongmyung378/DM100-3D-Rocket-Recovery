@@ -109,6 +109,11 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
             const double lo_w = std::max(0.2, hint_s - 2.0), hi_w = std::min(72.0, hint_s + 2.0), flo = eval_proj(lo_w);
             if (flo > 0.0) { const double fhi = eval_proj(hi_w); if (fhi <= 0.0) return brentq_v12(eval_proj, lo_w, hi_w, flo, fhi, 0.005, 18); }
         }
+        if ((!st.asds_active) && pv > 0.0) {
+            int lo_i = -1, hi_i = 8; double lo_t = 0.0, lo_v = pv, hi_t = 72.0, hi_v = 1.0;
+            while (hi_i - lo_i > 1) { const int mid = (lo_i + hi_i) >> 1; const double t_m = kLims[static_cast<std::size_t>(mid)], v_m = eval_proj(t_m); if (std::abs(v_m) < ba) { ba = std::abs(v_m); bt = t_m; } if (v_m > 0.0) { lo_i = mid; lo_t = t_m; lo_v = v_m; } else { hi_i = mid; hi_t = t_m; hi_v = v_m; } }
+            return (hi_i < 8 && lo_v * hi_v <= 0.0) ? brentq_v12(eval_proj, lo_t, hi_t, lo_v, hi_v, 0.02, 18) : bt;
+        }
         for (double lim : kLims) {
             const double val = eval_proj(lim);
             if (std::abs(val) < ba) { ba = std::abs(val); bt = lim; }
@@ -140,11 +145,9 @@ inline void step_boostback_planner_v12(const V12Context& ctx, const abi::Estimat
     const double max_d = st.asds_active ? 32.0 : 78.0;
     if (st.phase == abi::PhaseId::Boostback && st.bb_start_s >= 0.0) dur = std::min(dur, std::max(0.0, max_d - (est.time_s - st.bb_start_s)));
     else dur = std::min(dur, max_d);
-    st.bb_needed = (dur > 0.15);
-    st.bb_dir_tgt_xy = b_dir;
+    st.bb_needed = (dur > 0.15); st.bb_dir_tgt_xy = b_dir;
     if (st.phase != abi::PhaseId::Boostback) st.bb_dir_xy = b_dir;
-    st.bb_end_s = est.time_s + dur;
-    st.bb_last_replan_s = est.time_s;
+    st.bb_end_s = est.time_s + dur; st.bb_last_replan_s = est.time_s;
 }
 
 [[nodiscard]] inline abi::ActuatorCommand3DCpp step_flip_v12(const V12Context& ctx, const abi::EstimatedState3DCpp& est) noexcept {
