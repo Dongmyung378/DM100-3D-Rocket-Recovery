@@ -36,16 +36,21 @@ inline constexpr double kWgs84SomigK = 0.00193185265241;
     return {r_m, r_n};
 }
 
-[[nodiscard]] inline double wgs84_normal_gravity(double latitude_deg, double altitude_m) noexcept {
+[[nodiscard]] inline std::pair<double, double> wgs84_gravity_params(double latitude_deg) noexcept {
     const double sin_phi = std::sin(latitude_deg * kDegToRad);
     const double sin2 = sin_phi * sin_phi;
     const double w_sq = 1.0 - kWgs84E2 * sin2;
     const double w = std::sqrt(w_sq);
     const double gamma_0 = kWgs84GammaEq * (1.0 + kWgs84SomigK * sin2) / w;
-    const double h = altitude_m > 0.0 ? altitude_m : 0.0;
     const double r_n = kWgs84A / w;
     const double r_m = kWgs84A * (1.0 - kWgs84E2) / (w_sq * w);
     const double r_eff = std::sqrt(r_m * r_n);
+    return {gamma_0, r_eff};
+}
+
+[[nodiscard]] inline double wgs84_normal_gravity(double latitude_deg, double altitude_m) noexcept {
+    const auto [gamma_0, r_eff] = wgs84_gravity_params(latitude_deg);
+    const double h = altitude_m > 0.0 ? altitude_m : 0.0;
     const double ratio = r_eff / (r_eff + h);
     return gamma_0 * ratio * ratio;
 }

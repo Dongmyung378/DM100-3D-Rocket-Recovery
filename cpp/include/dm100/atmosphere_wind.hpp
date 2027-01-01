@@ -422,6 +422,27 @@ public:
         return {t_k, p_pa, rho};
     }
 
+    /// 0-ULP identical {T, rho} lookup skipping unused pressure exp() in unpowered aero loops.
+    [[nodiscard]] Vec2 at_t_rho(double altitude_m) const noexcept {
+        if (altitude_m <= 0.0) {
+            return {t_[0], rho_[0]};
+        }
+        const std::size_t last = n_entries_ - 1;
+        if (altitude_m >= max_h_) {
+            const Vec3 full = at(altitude_m);
+            return {full[0], full[2]};
+        }
+        const double pos = altitude_m * inv_dz_;
+        const auto idx = static_cast<std::size_t>(pos);
+        if (idx >= last) {
+            return {t_[last], rho_[last]};
+        }
+        const double frac = pos - static_cast<double>(idx);
+        const double t_k = t_[idx] + frac * (t_[idx + 1] - t_[idx]);
+        const double rho = std::exp(log_rho_[idx] + frac * (log_rho_[idx + 1] - log_rho_[idx]));
+        return {t_k, rho};
+    }
+
 private:
     double dz_{100.0};
     double inv_dz_{0.01};

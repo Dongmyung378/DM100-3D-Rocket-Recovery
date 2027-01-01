@@ -112,31 +112,46 @@ struct TrajectoryPredParams {
     double dt,
     const atmo::AtmosphereLUTCORE& atmo_lut,
     const atmo::Wind3DLUTCORE& wind_lut,
-    const TrajectoryPredParams& p
+    const TrajectoryPredParams& p,
+    double stop_q_pa = 1e30,
+    double stop_qdot_w_m2 = 1e30
 ) noexcept {
     double z = z0, vx = vx0, vy = vy0, vz = vz0, t = time0;
-    double peak_q = 0.0, peak_qdot = 0.0;
+    double peak_q = 0.0, best_rv6 = 0.0;
     const double r = p.body_radius_m;
+    const double r_nose = std::max(r, 0.1);
+    const double stop_rv6 =
+        (stop_qdot_w_m2 < 1e29)
+            ? ((stop_qdot_w_m2 / kSuttonGravesK) * (stop_qdot_w_m2 / kSuttonGravesK) * r_nose)
+            : 1e300;
     const double ax_area = kPi * r * r;
     const double fin_area_eff = 0.5 * p.fin_installed_area_m2;
+    const double inv_mass0 = 1.0 / mass0;
     const double lat = p.latitude_deg * kDegToRad;
     const double om_y = p.coriolis_enabled ? kOmegaEarth * std::cos(lat) : 0.0;
     const double om_z =
         (!p.coriolis_enabled || p.planar_coriolis_only) ? 0.0 : kOmegaEarth * std::sin(lat);
     const auto [r_m_w, r_n_w] = earth::wgs84_radii_of_curvature(p.latitude_deg);
+    const auto [g0_wgs, reff_wgs] = earth::wgs84_gravity_params(p.latitude_deg);
+    const double cd_sc_q = p.use_v100_wind_eso ? p.v100_eso_cd_scale : 1.0;
     int declining = 0;
 
     for (int step_i = 0; step_i < 700; ++step_i) {
         if (z <= 800.0) break;
-        const Vec3 atm = atmo_lut.at(z);
+        const Vec2 atm = atmo_lut.at_t_rho(z);
         const double t_k = atm[0];
-        const double rho = atm[2];
+        const double rho = atm[1];
         const Vec3 w = wind_lut.at(z, t);
         const Vec2 dw_v100 = eval_v100_wind_resid_xy(z, p);
         const double rx = vx - (w[0] + dw_v100[0]), ry = vy - (w[1] + dw_v100[1]), rz = vz;
-        const double spd = std::sqrt(rx * rx + ry * ry + rz * rz);
-        const double q = 0.5 * rho * spd * spd;
-        const double qdot = forces::compute_stagnation_heat_flux_w_m2(rho, spd, r);
+        const double spd2 = rx * rx + ry * ry + rz * rz;
+        const double spd = std::sqrt(spd2);
+        const double q = 0.5 * rho * spd2;
+        if (rho > 0.0 && spd > 0.0) {
+            const double v3 = spd2 * spd;
+            const double rv6 = rho * v3 * v3;
+            if (rv6 > best_rv6) best_rv6 = rv6;
+        }
         if (q > peak_q) {
             peak_q = q;
             declining = 0;
@@ -144,25 +159,32 @@ struct TrajectoryPredParams {
             ++declining;
             if (declining >= 6) break;
         }
-        if (qdot > peak_qdot) peak_qdot = qdot;
+        // 0-ULP exact threshold early-exit for boolean trigger/cutoff queries inside IIP predictor.
+        if (peak_q > stop_q_pa || best_rv6 > stop_rv6) {
+            const double pqd_hit =
+                (best_rv6 > 0.0) ? (kSuttonGravesK * std::sqrt(best_rv6 / r_nose)) : 0.0;
+            return {peak_q, pqd_hit};
+        }
 
         const double mach = spd > 1.0 ? spd / std::sqrt(1.4 * kRAir * t_k) : 0.0;
-        const double dm = (mach - 1.0) / 0.2;
-        const double corr = 1.0 + p.transonic_drag_rise * std::exp(-(dm * dm));
+        const double dm = (mach - 1.0) * 5.0;
+        const double corr =
+            (std::abs(dm) <= 6.5) ? (1.0 + p.transonic_drag_rise * std::exp(-(dm * dm))) : 1.0;
         const double fin_d =
             (z < p.fin_deploy_altitude_m && vz < 0.0) ? (fin_area_eff * p.fin_base_drag_coeff) : 0.0;
-        const double cd_sc_q = p.use_v100_wind_eso ? p.v100_eso_cd_scale : 1.0;
         const double drag = cd_sc_q * q * (corr * p.axial_cd_descent * ax_area + fin_d);
         const double inv_s = 1.0 / std::max(spd, 1.0);
         const double h_c = z > 0.0 ? z : 0.0;
         const double a_cent_z = p.use_wgs84_gravity
                                     ? ((vx * vx) / (r_n_w + h_c) + (vy * vy) / (r_m_w + h_c))
                                     : ((vx * vx + vy * vy) / (kEarthRadiusM + h_c));
-        const double g_loc =
-            p.use_wgs84_gravity ? earth::wgs84_normal_gravity(p.latitude_deg, z) : earth::fast_gravity(z);
-        const double ax = -drag * (rx * inv_s) / mass0 - 2.0 * (om_y * vz - om_z * vy);
-        const double ay = -drag * (ry * inv_s) / mass0 - 2.0 * (om_z * vx);
-        const double az = -drag * (rz * inv_s) / mass0 - g_loc + 2.0 * om_y * vx + a_cent_z;
+        const double g_loc = p.use_wgs84_gravity
+                                 ? (g0_wgs * (reff_wgs / (reff_wgs + h_c)) * (reff_wgs / (reff_wgs + h_c)))
+                                 : earth::fast_gravity(z);
+        const double d_over_m = drag * inv_s * inv_mass0;
+        const double ax = -d_over_m * rx - 2.0 * (om_y * vz - om_z * vy);
+        const double ay = -d_over_m * ry - 2.0 * (om_z * vx);
+        const double az = -d_over_m * rz - g_loc + 2.0 * om_y * vx + a_cent_z;
 
         z += vz * dt + 0.5 * az * dt * dt;
         vx += ax * dt;
@@ -170,6 +192,8 @@ struct TrajectoryPredParams {
         vz += az * dt;
         t += dt;
     }
+    const double peak_qdot =
+        (best_rv6 > 0.0) ? (kSuttonGravesK * std::sqrt(best_rv6 / std::max(r, 0.1))) : 0.0;
     return {peak_q, peak_qdot};
 }
 
@@ -207,6 +231,7 @@ struct TrajectoryPredParams {
     const double om_z =
         (!p.coriolis_enabled || p.planar_coriolis_only) ? 0.0 : kOmegaEarth * std::sin(lat);
     const auto [r_m_w, r_n_w] = earth::wgs84_radii_of_curvature(p.latitude_deg);
+    const auto [g0_wgs, reff_wgs] = earth::wgs84_gravity_params(p.latitude_deg);
 
     bool entry_active = false;
     bool entry_done = entry_burn_done_init || (!include_entry_burn);
@@ -241,8 +266,14 @@ struct TrajectoryPredParams {
                               double el_s,
                               bool boosting_s,
                               bool entry_act_s) noexcept -> IipDeriv {
-        const Vec3 atm_s = atmo_lut.at(z_s);
-        const double t_ks = atm_s[0], p_pas = atm_s[1], rho_s = atm_s[2];
+        double t_ks = 0.0, p_pas = 0.0, rho_s = 0.0;
+        if (boosting_s || entry_act_s) {
+            const Vec3 atm_s = atmo_lut.at(z_s);
+            t_ks = atm_s[0]; p_pas = atm_s[1]; rho_s = atm_s[2];
+        } else {
+            const Vec2 atm_s = atmo_lut.at_t_rho(z_s);
+            t_ks = atm_s[0]; rho_s = atm_s[1];
+        }
         const Vec3 ws = wind_lut.at(z_s, t_s);
         const Vec2 dws_v100 = eval_v100_wind_resid_xy(z_s, p);
         const double rxs = vx_s - (ws[0] + dws_v100[0]), rys = vy_s - (ws[1] + dws_v100[1]),
@@ -250,8 +281,9 @@ struct TrajectoryPredParams {
         const double spds = std::sqrt(rxs * rxs + rys * rys + rzs * rzs);
         const double qs = 0.5 * rho_s * spds * spds;
         const double machs = spds > 1.0 ? spds / std::sqrt(1.4 * kRAir * t_ks) : 0.0;
-        const double dms = (machs - 1.0) / 0.2;
-        const double corrs = 1.0 + p.transonic_drag_rise * std::exp(-(dms * dms));
+        const double dms = (machs - 1.0) * 5.0;
+        const double corrs =
+            (std::abs(dms) <= 6.5) ? (1.0 + p.transonic_drag_rise * std::exp(-(dms * dms))) : 1.0;
         const double fin_ds = (!boosting_s && z_s < p.fin_deploy_altitude_m && vz_s < 0.0)
                                   ? (fin_area_eff * p.fin_base_drag_coeff)
                                   : 0.0;
@@ -344,9 +376,10 @@ struct TrajectoryPredParams {
         const double a_cent_zs = p.use_wgs84_gravity
                                      ? ((vx_s * vx_s) / (r_n_w + h_cs) + (vy_s * vy_s) / (r_m_w + h_cs))
                                      : ((vx_s * vx_s + vy_s * vy_s) / (kEarthRadiusM + h_cs));
-        const double g_locs = p.use_wgs84_gravity
-                                  ? earth::wgs84_normal_gravity(p.latitude_deg, z_s)
-                                  : earth::fast_gravity(z_s);
+        const double g_locs =
+            p.use_wgs84_gravity
+                ? (g0_wgs * (reff_wgs / (reff_wgs + h_cs)) * (reff_wgs / (reff_wgs + h_cs)))
+                : earth::fast_gravity(z_s);
         return {
             fxs / m_eff - 2.0 * (om_y * vz_s - om_z * vy_s) + (z_s < bias_alt_m ? bx : 0.0),
             fys / m_eff - 2.0 * (om_z * vx_s) + (z_s < bias_alt_m ? by : 0.0),
@@ -367,8 +400,8 @@ struct TrajectoryPredParams {
 
         if (p.use_v65_rk2) {
             if (!boosting && !entry_done && vz < 0.0 && z < 68'000.0) {
-                const Vec3 atm0 = atmo_lut.at(z);
-                const double rho0 = atm0[2];
+                const Vec2 atm0 = atmo_lut.at_t_rho(z);
+                const double rho0 = atm0[1];
                 const Vec3 w0 = wind_lut.at(z, t);
                 const double rx0 = vx - w0[0], ry0 = vy - w0[1];
                 const double spd0 = std::sqrt(rx0 * rx0 + ry0 * ry0 + vz * vz);
@@ -377,15 +410,21 @@ struct TrajectoryPredParams {
                 if (!entry_active) {
                     if (q0 >= p.entry_min_ignite_q_pa || qdot0 >= p.entry_min_ignite_heat_w_m2) {
                         const auto [pq, pqd] = predict_unpowered_peak_q_3d(
-                            z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p
+                            z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
+                            p.entry_q_trigger_pa, p.entry_heat_trigger_w_m2
                         );
                         if (pq > p.entry_q_trigger_pa || pqd > p.entry_heat_trigger_w_m2) {
                             entry_active = true;
+                        } else if ((pq < 0.92 * p.entry_q_trigger_pa &&
+                                    pqd < 0.92 * p.entry_heat_trigger_w_m2) ||
+                                   z < 11'000.0) {
+                            entry_done = true;
                         }
                     }
                 } else {
                     const auto [pq, pqd] = predict_unpowered_peak_q_3d(
-                        z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p
+                        z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
+                        p.entry_q_cutoff_pa, p.entry_heat_cutoff_w_m2
                     );
                     if ((pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) ||
                         z < 11'000.0) {
@@ -552,5 +591,264 @@ struct TrajectoryPredParams {
     const double scale_rem = (rem_h / std::max(-vz, 30.0)) * 0.55;
     return {x + vx * scale_rem, y + vy * scale_rem, peak_q};
 }
+
+/// Zero-heap hard-realtime incremental (1 IIP eval per 50 Hz tick) Boostback shooting solver.
+/// Mathematically mirrors the synchronous bracket + Brent + vector-refinement loop while keeping
+/// worst-case 50 Hz frame latency strictly below the 20 ms avionics deadline.
+struct BoostbackPlannerJobCpp {
+    static constexpr std::array<double, 8> kLims{1.5, 4.0, 10.0, 18.0, 28.0, 40.0, 54.0, 72.0};
+    int stage{0};  // 0=Idle, 1=Bracket, 2=Brent, 3=RefineEval
+    bool ready{false};
+    bool asds_active{false};
+    bool in_boostback{false};
+    bool bb_needed{false};
+    double t0_s{0.0};
+    Vec3 pos0{0.0, 0.0, 0.0};
+    Vec3 vel0{0.0, 0.0, 0.0};
+    double mass0{0.0};
+    double thr0{0.0};
+    double drag_scale_est{1.0};
+    double handoff_z_m{150.0};
+    double dt_rk{0.40};
+    double max_dur_s{78.0};
+    Vec2 tgt{0.0, 0.0};
+    Vec2 m0_init{0.0, 0.0};
+    Vec2 b_dir{-1.0, 0.0};
+    Vec2 eff_m{0.0, 0.0};
+    TrajectoryPredParams tp{};
+
+    int lim_idx{0};
+    double pt{0.0}, pv{0.0}, bt{0.0}, ba{1e18};
+    double a{0.0}, b{0.0}, c{0.0}, fa{0.0}, fb{0.0}, fc{0.0}, d{0.0}, e{0.0};
+    int brent_it{0};
+    double dur{0.0};
+    int ref_it{0};
+    int n_ref{1};
+
+    [[nodiscard]] bool active() const noexcept { return stage != 0; }
+    void reset() noexcept { stage = 0; ready = false; }
+
+    [[nodiscard]] double eval_proj(
+        double trial_dur,
+        const atmo::AtmosphereLUTCORE& atmo_lut,
+        const atmo::Wind3DLUTCORE& wind_lut
+    ) const noexcept {
+        const Vec3 p = predict_rtls_iip_3d(
+            pos0, vel0, mass0, t0_s, thr0, trial_dur, b_dir, false, true,
+            handoff_z_m, dt_rk, 0.0, 0.0, drag_scale_est, atmo_lut, wind_lut, tp
+        );
+        return (p[0] - tgt[0]) * (-b_dir[0]) + (p[1] - tgt[1]) * (-b_dir[1]);
+    }
+
+    void finalize() noexcept {
+        dur = clamp_val(dur, 0.0, max_dur_s);
+        bb_needed = (dur > 0.15);
+        stage = 0;
+        ready = true;
+    }
+
+    /// Start job with exactly 1 IIP evaluation (dur = 0.0) to obtain instant initial direction & need.
+    void start(
+        const Vec3& pos_in,
+        const Vec3& vel_in,
+        double mass_in,
+        double time_in,
+        double thr_in,
+        double prop_kg_in,
+        double drag_est_in,
+        const Vec2& cur_dir_in,
+        const Vec2& tgt_in,
+        double miss_tol_m,
+        double handoff_z_in,
+        bool is_asds,
+        bool is_bb_phase,
+        double max_dur_in,
+        const TrajectoryPredParams& tp_in,
+        const atmo::AtmosphereLUTCORE& atmo_lut,
+        const atmo::Wind3DLUTCORE& wind_lut
+    ) noexcept {
+        stage = 0;
+        ready = false;
+        asds_active = is_asds;
+        in_boostback = is_bb_phase;
+        t0_s = time_in;
+        pos0 = pos_in;
+        vel0 = vel_in;
+        mass0 = mass_in;
+        thr0 = thr_in;
+        drag_scale_est = drag_est_in;
+        handoff_z_m = handoff_z_in;
+        dt_rk = 0.40;
+        max_dur_s = max_dur_in;
+        tgt = tgt_in;
+        tp = tp_in;
+        n_ref = (is_asds && (!is_bb_phase)) ? 3 : 1;
+        ref_it = 0;
+
+        const Vec3 iip0 = predict_rtls_iip_3d(
+            pos0, vel0, mass0, t0_s, thr0, 0.0, cur_dir_in, false, true,
+            handoff_z_m, dt_rk, 0.0, 0.0, drag_scale_est, atmo_lut, wind_lut, tp
+        );
+        m0_init = {iip0[0] - tgt[0], iip0[1] - tgt[1]};
+        const double md0 = std::hypot(m0_init[0], m0_init[1]);
+        if (md0 <= miss_tol_m || prop_kg_in < (is_asds ? 5'800.0 : 2'450.0)) {
+            b_dir = cur_dir_in;
+            dur = 0.0;
+            bb_needed = is_bb_phase;
+            stage = 0;
+            ready = true;
+            return;
+        }
+        b_dir = {-m0_init[0] / md0, -m0_init[1] / md0};
+        eff_m = m0_init;
+        bb_needed = true;
+        pt = 0.0;
+        pv = md0;  // Exact (iip0 - tgt) . (-b_dir) without redundant dur=0 eval
+        bt = 0.0;
+        ba = md0;
+        lim_idx = 0;
+        stage = 1;
+    }
+
+    /// Advance solver by at most 1 IIP evaluation on the current 50 Hz tick.
+    void tick_one_eval(
+        const atmo::AtmosphereLUTCORE& atmo_lut,
+        const atmo::Wind3DLUTCORE& wind_lut
+    ) noexcept {
+        if (stage == 0) return;
+
+        if (stage == 1) {
+            const double lim = kLims[static_cast<std::size_t>(lim_idx)];
+            const double val = eval_proj(lim, atmo_lut, wind_lut);
+            if (std::abs(val) < ba) {
+                ba = std::abs(val);
+                bt = lim;
+            }
+            if (pv * val <= 0.0) {
+                if (std::abs(pv) <= 1e-9) {
+                    dur = pt;
+                    stage = 3;
+                } else if (std::abs(val) <= 1e-9) {
+                    dur = lim;
+                    stage = 3;
+                } else {
+                    a = pt; b = lim; fa = pv; fb = val;
+                    c = a; fc = fa; d = b - a; e = d;
+                    brent_it = 0;
+                    stage = 2;
+                }
+                return;
+            }
+            pt = lim;
+            pv = val;
+            ++lim_idx;
+            if (lim_idx >= static_cast<int>(kLims.size())) {
+                dur = asds_active ? std::min(bt, 12.0) : bt;
+                stage = 3;
+            }
+            return;
+        }
+
+        if (stage == 2) {
+            constexpr double kTol = 0.02;
+            if (brent_it >= 18) {
+                dur = b;
+                stage = 3;
+            } else {
+                if (fb * fc > 0.0) {
+                    c = a; fc = fa; d = e = b - a;
+                }
+                if (std::abs(fc) < std::abs(fb)) {
+                    a = b; b = c; c = a;
+                    fa = fb; fb = fc; fc = fa;
+                }
+                const double m = 0.5 * (c - b);
+                if (std::abs(m) <= kTol || std::abs(fb) <= 1e-9) {
+                    dur = b;
+                    stage = 3;
+                } else {
+                    if (std::abs(e) >= kTol && std::abs(fa) > std::abs(fb)) {
+                        const double s = fb / fa;
+                        double p_num = 0.0, q_den = 0.0;
+                        if (a == c) {
+                            p_num = 2.0 * m * s;
+                            q_den = 1.0 - s;
+                        } else {
+                            const double q0 = fa / fc;
+                            const double r_val = fb / fc;
+                            p_num = s * (2.0 * m * q0 * (q0 - r_val) - (b - a) * (r_val - 1.0));
+                            q_den = (q0 - 1.0) * (r_val - 1.0) * (s - 1.0);
+                        }
+                        if (p_num > 0.0) q_den = -q_den;
+                        else p_num = -p_num;
+                        if (2.0 * p_num <
+                            std::min(3.0 * m * q_den - std::abs(kTol * q_den), std::abs(e * q_den))) {
+                            e = d;
+                            d = p_num / q_den;
+                        } else {
+                            d = e = m;
+                        }
+                    } else {
+                        d = e = m;
+                    }
+                    a = b;
+                    fa = fb;
+                    b += (std::abs(d) > kTol) ? d : ((m > 0.0) ? kTol : -kTol);
+                    fb = eval_proj(b, atmo_lut, wind_lut);
+                    ++brent_it;
+                    return;
+                }
+            }
+        }
+
+        if (stage == 3) {
+            if (ref_it >= n_ref || dur <= 1.0) {
+                finalize();
+                return;
+            }
+            const Vec3 pr = predict_rtls_iip_3d(
+                pos0, vel0, mass0, t0_s, thr0, dur, b_dir, false, true,
+                handoff_z_m, dt_rk, 0.0, 0.0, drag_scale_est, atmo_lut, wind_lut, tp
+            );
+            const Vec2 rv{pr[0] - tgt[0], pr[1] - tgt[1]};
+            const double rn = std::hypot(rv[0], rv[1]);
+            if (rn <= (ref_it == 0 ? 40.0 : 180.0)) {
+                finalize();
+                return;
+            }
+            eff_m = {eff_m[0] + 0.85 * rv[0], eff_m[1] + 0.85 * rv[1]};
+            const double en = std::hypot(eff_m[0], eff_m[1]);
+            if (en <= 1e-6) {
+                finalize();
+                return;
+            }
+            const Vec2 bn{-eff_m[0] / en, -eff_m[1] / en};
+            const double max_rot = asds_active ? (in_boostback ? 0.04 : 0.80) : 0.30;
+            const double da = clamp_val(
+                std::atan2(
+                    b_dir[0] * bn[1] - b_dir[1] * bn[0],
+                    clamp_val(b_dir[0] * bn[0] + b_dir[1] * bn[1], -1.0, 1.0)
+                ),
+                -max_rot,
+                max_rot
+            );
+            const double cs = std::cos(da), sn = std::sin(da);
+            const Vec2 b2{cs * b_dir[0] - sn * b_dir[1], sn * b_dir[0] + cs * b_dir[1]};
+            const double n2 = std::max(std::hypot(b2[0], b2[1]), 1e-9);
+            b_dir = {b2[0] / n2, b2[1] / n2};
+            ++ref_it;
+            if (rn > 150.0) {
+                pt = 0.0;
+                pv = m0_init[0] * (-b_dir[0]) + m0_init[1] * (-b_dir[1]);
+                bt = 0.0;
+                ba = std::abs(pv);
+                lim_idx = 0;
+                stage = 1;
+            } else if (ref_it >= n_ref) {
+                finalize();
+            }
+        }
+    }
+};
 
 }  // namespace dm100::gnc

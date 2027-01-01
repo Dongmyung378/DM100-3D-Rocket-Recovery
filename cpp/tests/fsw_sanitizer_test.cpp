@@ -614,6 +614,67 @@ int main() {
             check(ctrl_v65.last_diag.inner_loop_ticks > 0, "v6.5 B14 inner loop must tick");
             check(wcet.samples == 40 && wcet.p99_us() >= wcet.p50_us(),
                   "v6.5 L14.5 WCET histogram valid");
+
+            // 9. Verify real-time BoostbackPlannerJobCpp bounded termination + 0-ULP early-exit peak-q
+            gnc::TrajectoryPredParams tp{};
+            tp.body_radius_m = veh.body_radius_m;
+            tp.fin_installed_area_m2 = veh.fin_installed_area_m2;
+            tp.axial_cd_descent = veh.axial_cd_descent;
+            tp.fin_base_drag_coeff = 0.95;
+            tp.transonic_drag_rise = veh.transonic_drag_rise;
+            tp.sea_level_thrust_n = veh.sea_level_thrust_n;
+            tp.nozzle_exit_area_m2 = veh.nozzle_exit_area_m2;
+            tp.sea_level_isp_s = veh.sea_level_isp_s;
+            tp.engine_count = veh.total_engines;
+            tp.min_engine_throttle = 0.38;
+            tp.booster_dry_mass_kg = veh.booster_dry_mass_kg();
+            tp.launch_mass_kg = veh.launch_mass_kg();
+            tp.fin_deploy_altitude_m = 45'000.0;
+            tp.boostback_throttle_total = 3.0 / 7.0;
+            tp.boostback_max_load_g = 4.2;
+            tp.ignition_delay_budget_s = 0.85;
+            tp.entry_min_ignite_q_pa = 300.0;
+            tp.entry_min_ignite_heat_w_m2 = 25'000.0;
+            tp.entry_q_trigger_pa = 24'000.0;
+            tp.entry_heat_trigger_w_m2 = 300'000.0;
+            tp.entry_q_cutoff_pa = 16'500.0;
+            tp.entry_heat_cutoff_w_m2 = 200'000.0;
+            tp.entry_max_load_g = 4.5;
+            tp.latitude_deg = 28.5;
+            tp.coriolis_enabled = true;
+            tp.use_wgs84_gravity = true;
+            tp.use_v60_core_physics = true;
+            tp.use_v65_rk2 = true;
+            tp.boostback_engines = 3;
+
+            const auto [pq_full, pqd_full] = gnc::predict_unpowered_peak_q_3d(
+                52'000.0, -420.0, 20.0, -1'050.0, 14'500.0, 280.0, 0.45,
+                atmo_lut, wind_lut, tp
+            );
+            const auto [pq_fast, pqd_fast] = gnc::predict_unpowered_peak_q_3d(
+                52'000.0, -420.0, 20.0, -1'050.0, 14'500.0, 280.0, 0.45,
+                atmo_lut, wind_lut, tp, tp.entry_q_cutoff_pa, tp.entry_heat_cutoff_w_m2
+            );
+            check((pq_full > tp.entry_q_cutoff_pa || pqd_full > tp.entry_heat_cutoff_w_m2) ==
+                      (pq_fast > tp.entry_q_cutoff_pa || pqd_fast > tp.entry_heat_cutoff_w_m2),
+                  "0-ULP early-exit peak-q must match full integration boolean exactly");
+
+            gnc::BoostbackPlannerJobCpp bb_job{};
+            bb_job.start(
+                {42'000.0, 500.0, 68'000.0}, {1'250.0, 15.0, 420.0}, 20'500.0, 150.0, 0.0,
+                11'500.0, 1.0, {-1.0, 0.0}, {520.0, 0.0}, 250.0, 150.0, false, false, 78.0,
+                tp, atmo_lut, wind_lut
+            );
+            int bb_ticks = 0;
+            while (bb_job.active() && bb_ticks < 60) {
+                bb_job.tick_one_eval(atmo_lut, wind_lut);
+                ++bb_ticks;
+            }
+            check(bb_job.ready && (!bb_job.active()) && bb_ticks > 0 && bb_ticks < 60,
+                  "BoostbackPlannerJobCpp must converge in bounded ticks");
+            check(std::isfinite(bb_job.dur) && bb_job.dur > 1.0 && bb_job.dur <= 78.0 &&
+                      std::isfinite(bb_job.b_dir[0]) && std::isfinite(bb_job.b_dir[1]),
+                  "BoostbackPlannerJobCpp output must be finite & physically bounded");
         }
         g_track_heap.store(false);
         const std::size_t heap_calls = g_heap_alloc_calls.load();
