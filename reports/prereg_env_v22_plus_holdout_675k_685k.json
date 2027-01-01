@@ -1,0 +1,121 @@
+{
+  "schema": "dm100r_preregistered_holdout_protocol_v4",
+  "created_utc": "2027-01-01T16:02:00Z",
+  "environment": "Env v2.2+ (NASA GRAM uncapped 70/78 m/s tropopause jet, Cape 42..138 & VSFB 189..196 deg azimuths, rotated ASDS barge, propulsion throttle-valve lag/stuck-throttle physics) + Step 4 unified single-surface 24-wedge sloped-pad collar (r<=15m sloped, r>15m flat z=0, aligned slant radar range & range-rate) + ALL 9 Additive Strata (1..8 + 9_Cape_Polar_ASDS_V22 Cape South Polar 175..185 deg ASDS)",
+  "scoring_tool": "scripts/kaggle/compare_versions_v21.py --mode paired (Spec v2.1 spec_v21_metrics with explicit Cat=0 HYGIENE, PAIRED_IN_SPEC, PAIRED_PURE_LANDING, PAIRED_INSPEC_PURE_LANDING, PAIRED_LANDING_ANY, and 50Hz/200Hz RTOS telemetry)",
+  "apples_to_apples_same_plant": true,
+  "baseline_fsw_tag": "env-v22-base-9strata",
+  "baseline_fsw_sha": "7ffe42ddd7df1f3e74ea90f1a027d8dd44925cea",
+  "baseline_fsw_origin": "4b37f9fad16e45f458115f6123d944c6eab5478c FSW (zero C++/FSW diff verified via git diff -- cpp/) + additive 104-line go-cert-v22-cape-polar-asds-200 stratum in src/dm100_3d/validation_suites.py",
+  "candidate_fsw_sha": "f76d21beb877274d9c8144cd52f0d4fd31455a7c",
+  "candidate_fsw_summary": "Phase 2 frozen candidate on feat/v12.5-dm100r-clean: 933f79c4 control law preserved with 0-lag synchronous hard-realtime 50 Hz boostback planner (exact WGS84/Atmo LUT acceleration, 0-ULP 2-level 12->3->1 entry-burn cutoff checkpoint rewind, RTLS binary kLims bracket, RTLS warm-start, 0 heap allocs). Sub-Phase 2B 2-strike GFOLD tilt-cone ablation cleanly discarded after +0/-0 on dev bench.",
+  "v12_clean_physical_loc": 2999,
+  "v12_clean_max_file_loc": 670,
+  "seen_dev_and_diagnostic_seeds": [
+    605000,
+    615000,
+    625000,
+    635000,
+    645000
+  ],
+  "sealed_prior_holdout_seeds": [
+    655000,
+    665000
+  ],
+  "dev605k_9strata_paired_summary": {
+    "n_total": 5320,
+    "base_pass": 5266,
+    "cand_pass": 5276,
+    "fixed": 10,
+    "regr": 0,
+    "net": 10,
+    "mcnemar_p": 0.0020,
+    "inspec_paired": "4931 -> 4937 / 4960 (99.42% -> 99.54%, +6 Fix / 0 Regr, p=0.0312 SIG_IMPROVE)",
+    "pure_landing_paired": "+7 Fix / 0 Regr (p=0.0156 SIG_IMPROVE)",
+    "inspec_pure_landing_paired": "+6 Fix / 0 Regr (p=0.0312 SIG_IMPROVE)",
+    "landing_any_paired": "+8 Fix / 0 Regr (p=0.0078 SIG_IMPROVE)",
+    "vsfb_asds_500": "500/500 (100.00%, Cat=0, FP=0)",
+    "corridor_ext_400": "398/400 (99.50%, Cat=0, FP=0)",
+    "cape_polar_asds_200": "200/200 (100.00%, Cat=0, FP=0)",
+    "parity_vs_933f79c4_5120": "0/5120 pass/fail flips",
+    "parity_vs_e3bdc733_5320": "0/5320 flips, max|dpos|=0.000000000m, max|dtl|=0.000000000deg (exact 0-ULP)",
+    "rtos_50hz_kaggle_xeon_base": "mean=0.1069ms, med_max=41.067ms, p95_max=57.715ms, p99_max=68.601ms, >10ms=5316 (99.92%), >20ms=5193 (97.61%)",
+    "rtos_50hz_kaggle_xeon_cand": "mean=0.0559ms, med_max=5.307ms (7.74x faster), p95_max=8.774ms, p99_max=12.774ms, p99max=0.400ms (p99>2ms=0), >10ms=164 (3.08%), >20ms=8 (0.15%, all 8 are 100.18..100.44ms Linux CFS 100ms quota pauses; max non-CFS=19.788ms, 0/5312 non-CFS misses)",
+    "tail_alerts": 0,
+    "catastrophic": 0,
+    "non_landed": "5 -> 2",
+    "fp": "0/0/0",
+    "fwo": 0
+  },
+  "pre_holdout_local_checks_on_f76d21be": {
+    "fsw_sanitizer_test": "PASS (ABI=420, sizeof(ctrl)=229608, HeapAllocs=0 B, FswAsserts=0)",
+    "pytest_4_core_suites": "18/18 passed",
+    "gate1_fixed_corners_620": "620/620 (100.00%, Cat=0, FP=0, 50Hz worst=7.494ms, p99max=0.200ms, >10ms=0, >20ms=0)",
+    "cape_polar_asds_200": "200/200 (100.00%, Cat=0, FP=0, FWO=0, 50Hz worst=9.045ms, p99max=0.200ms, >20ms=0)",
+    "env_v21_legacy_1160_vs_true_base_4b37f9fa": "1153 -> 1155 / 1160 (99.40% -> 99.57%, +2 Fix / 0 Regr, Cat=0, FP=0, FWO=0, 50Hz worst=10.438ms, p99max=0.200ms, >20ms=0, exact 0-ULP vs e3bdc733)",
+    "single_threaded_rtos_12_flights": "RTLS 2.225..2.276ms, ASDS 1.320..1.708ms, CorrExt 2.362..2.690ms, FRTLS 2.239..2.362ms, p99=0.100ms"
+  },
+  "unseen_holdout_seeds": [
+    675000,
+    685000
+  ],
+  "no_optional_stopping": true,
+  "flights_per_seed_per_fsw": 5320,
+  "total_unseen_paired_flights_per_fsw": 10640,
+  "total_unseen_flights_both_fsw": 21280,
+  "strata_per_seed": {
+    "1_RTLS_CertV22_4000": 1000,
+    "2_ASDS_CertV22_4000": 1000,
+    "3_Fault_RTLS_V22_900": 900,
+    "4_Fault_ASDS_V22_900": 900,
+    "5_AscentEO_V22_60": 60,
+    "6_OODV22_Blind_360": 360,
+    "7_VSFB_ASDS_Starlink_V22": 500,
+    "8_Corridor_Ext_V22": 400,
+    "9_Cape_Polar_ASDS_V22": 200
+  },
+  "preregistered_relative_hygiene_and_rtos_criteria": {
+    "catastrophic_max": 0,
+    "fdir_fp_max": "0/0/0",
+    "false_wave_off_max": 0,
+    "baseline_pass_hard_safety_violations_max": 0,
+    "compiler_warnings_max": 0,
+    "runtime_errors_max": 0,
+    "combined_unseen_10640_net_min": 1,
+    "combined_unseen_10640_mcnemar_p_max": 0.05,
+    "combined_unseen_pure_landing_net_min": 1,
+    "combined_unseen_pure_landing_mcnemar_p_max": 0.05,
+    "combined_unseen_inspec_9920_net_min": 1,
+    "landing_tail_regression_alerts_max": 0,
+    "rtos_50hz_p99_gt2ms_max": 0,
+    "rtos_50hz_med_step_max_ms_max": 8.0,
+    "rtos_50hz_p99_step_max_ms_max": 18.0,
+    "rtos_50hz_non_cfs_gt20ms_rate_max": 0.002,
+    "v12_clean_physical_loc_max": 3000,
+    "v12_clean_max_file_loc_max": 680
+  },
+  "absolute_lcb_gate_reporting_policy": {
+    "mandatory_honest_reporting": true,
+    "note": "Always report exact Clopper-Pearson 95% LCB and explicit PASS/FAIL/UNDERPOWERED verdict against ALL three bars across all 9 strata (never conflate relative SIG_IMPROVE with absolute LCB gate pass).",
+    "original_approved_env_v21_standard_option_a": {
+      "normal_rtls_asds_lcb95": 0.9990,
+      "fault_rtls_asds_lcb95": 0.9950,
+      "blind_ood_lcb95": 0.9700,
+      "sample_size_note": "At N=2,000 normal flights (2 seeds), 0 fails yields LCB95=99.8503% < 99.90%, so Option A Normal gate requires N>=12,000 (k<=6); report exact observed LCB95 and power status honestly."
+    },
+    "option_b_intermediate_lcb95": {
+      "normal_rtls_asds_lcb95": 0.9975,
+      "fault_rtls_asds_lcb95": 0.9930,
+      "blind_ood_lcb95": 0.9550
+    },
+    "auditor_v22_gates_at_n2000_n1800_n1000_n800_n400": {
+      "v22_normal_rtls_lcb95": 0.9950,
+      "v22_normal_asds_lcb95": 0.9950,
+      "v22_fault_rtls_lcb95": 0.9850,
+      "v22_fault_asds_lcb95": 0.9850,
+      "v22_vsfb_asds_lcb95": 0.9900,
+      "v22_corridor_ext_lcb95": 0.9850,
+      "v22_cape_polar_asds_lcb95": 0.9850
+    }
+  }
+}
