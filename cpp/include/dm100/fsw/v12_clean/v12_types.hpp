@@ -82,13 +82,12 @@ struct V12State {
     // Flip, Boostback, Coast, EntryBurn, AeroGlide
     bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, eb_tailoff{false}, glide_has_prev_iip{false};
     bool glide_has_iip_filt{false}, glide_prev_blackout{false};
-    double flip_start_s{-1.0}, bb_start_s{-1.0}, bb_ullage_end_s{-1.0}, bb_end_s{0.0}, bb_planned_dur_s{0.0};
+    double flip_start_s{-1.0}, bb_start_s{-1.0}, bb_ullage_end_s{-1.0}, bb_end_s{0.0};
     double bb_last_replan_s{-1e9}, eb_start_s{-1.0}, eb_ullage_end_s{-1.0}, eb_tailoff_s{-1.0};
     double glide_start_s{-1.0}, glide_last_iip_s{-1e9}, drag_scale_est{1.0};
     Vec2 bb_dir_xy{-1.0, 0.0}, bb_dir_tgt_xy{-1.0, 0.0};
     Vec2 eb_steer_deg{0.0, 0.0}, eb_iip_vel_xy{0.0, 0.0}, glide_iip_xy{0.0, 0.0}, glide_iip_vel_xy{0.0, 0.0};
     Vec2 glide_iip_filt_xy{0.0, 0.0}, glide_alpha_deg{0.0, 0.0};
-    gnc::BoostbackPlannerJobCpp bb_job{};
 
     // Terminal Landing, ADMM MPC & VerticalBrake
     bool lb_single_engine{false}, has_se_started{false}, lb_in_vertical_body{false}, vb_td_committed{false};

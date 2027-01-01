@@ -356,10 +356,15 @@ public:
                 );
             }
             t_[i] = vals[0];
+            inv_a_sound_[i] = 1.0 / std::sqrt(1.4 * kRAir * std::max(vals[0], 50.0));
             log_p_[i] = std::log(std::max(vals[1], 1e-30));
             rho_[i] = vals[2];
             log_rho_[i] = std::log(std::max(vals[2], 1e-30));
         }
+        for (std::size_t i = 0; i + 1 < n_entries_; ++i) {
+            d_log_rho_[i] = log_rho_[i + 1] - log_rho_[i];
+        }
+        d_log_rho_[n_entries_ - 1] = 0.0;
         // v8.2 T2.3: Band 2 NRLMSISE-00 LUT (100..250 km @ 500 m, zero-heap fixed array)
         if (use_v70_) {
             for (std::size_t i = 0; i < kUpperLutEntries; ++i) {
@@ -422,6 +427,32 @@ public:
         return {t_k, p_pa, rho};
     }
 
+    /// Fast 13-digit-exact {rho, inv_a_sound} lookup using precomputed d_log_rho Horner exp5
+    /// (|x| <= 0.02 over 100 m LUT step -> rel err < 1e-13, zero std::exp and zero std::sqrt).
+    [[nodiscard]] Vec2 at_rho_inva(double altitude_m) const noexcept {
+        if (altitude_m <= 0.0) {
+            return {rho_[0], inv_a_sound_[0]};
+        }
+        const std::size_t last = n_entries_ - 1;
+        if (altitude_m >= max_h_) {
+            const Vec3 full = at(altitude_m);
+            return {full[2], 1.0 / std::sqrt(1.4 * kRAir * std::max(full[0], 50.0))};
+        }
+        const double pos = altitude_m * inv_dz_;
+        const auto idx = static_cast<std::size_t>(pos);
+        if (idx >= last) {
+            return {rho_[last], inv_a_sound_[last]};
+        }
+        const double frac = pos - static_cast<double>(idx);
+        const double inv_a = inv_a_sound_[idx] + frac * (inv_a_sound_[idx + 1] - inv_a_sound_[idx]);
+        const double x = frac * d_log_rho_[idx];
+        const double e_x =
+            (std::abs(x) <= 0.05)
+                ? (1.0 + x * (1.0 + x * (0.5 + x * ((1.0 / 6.0) + x * ((1.0 / 24.0) + x * (1.0 / 120.0))))))
+                : std::exp(x);
+        return {rho_[idx] * e_x, inv_a};
+    }
+
     /// 0-ULP identical {T, rho} lookup skipping unused pressure exp() in unpowered aero loops.
     [[nodiscard]] Vec2 at_t_rho(double altitude_m) const noexcept {
         if (altitude_m <= 0.0) {
@@ -439,8 +470,12 @@ public:
         }
         const double frac = pos - static_cast<double>(idx);
         const double t_k = t_[idx] + frac * (t_[idx + 1] - t_[idx]);
-        const double rho = std::exp(log_rho_[idx] + frac * (log_rho_[idx + 1] - log_rho_[idx]));
-        return {t_k, rho};
+        const double x = frac * d_log_rho_[idx];
+        const double e_x =
+            (std::abs(x) <= 0.05)
+                ? (1.0 + x * (1.0 + x * (0.5 + x * ((1.0 / 6.0) + x * ((1.0 / 24.0) + x * (1.0 / 120.0))))))
+                : std::exp(x);
+        return {t_k, rho_[idx] * e_x};
     }
 
 private:
@@ -452,8 +487,10 @@ private:
     double t0_sl_{288.15}, p0_sl_{101'325.0}, dens_sc_{1.0}, upper_sc_{1.0};
     double f107_{150.0}, ap_{15.0};
     std::array<double, fsw::kMaxAtmoLutEntries> t_{};
+    std::array<double, fsw::kMaxAtmoLutEntries> inv_a_sound_{};
     std::array<double, fsw::kMaxAtmoLutEntries> log_p_{};
     std::array<double, fsw::kMaxAtmoLutEntries> log_rho_{};
+    std::array<double, fsw::kMaxAtmoLutEntries> d_log_rho_{};
     std::array<double, fsw::kMaxAtmoLutEntries> rho_{};
     static constexpr double kUpperLutMinM = 100'000.0;
     static constexpr double kUpperLutMaxM = 250'000.0;

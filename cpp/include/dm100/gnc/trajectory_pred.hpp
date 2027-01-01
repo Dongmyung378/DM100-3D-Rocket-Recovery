@@ -138,9 +138,9 @@ struct TrajectoryPredParams {
 
     for (int step_i = 0; step_i < 700; ++step_i) {
         if (z <= 800.0) break;
-        const Vec2 atm = atmo_lut.at_t_rho(z);
-        const double t_k = atm[0];
-        const double rho = atm[1];
+        const Vec2 atm = atmo_lut.at_rho_inva(z);
+        const double rho = atm[0];
+        const double inv_a = atm[1];
         const Vec3 w = wind_lut.at(z, t);
         const Vec2 dw_v100 = eval_v100_wind_resid_xy(z, p);
         const double rx = vx - (w[0] + dw_v100[0]), ry = vy - (w[1] + dw_v100[1]), rz = vz;
@@ -166,7 +166,7 @@ struct TrajectoryPredParams {
             return {peak_q, pqd_hit};
         }
 
-        const double mach = spd > 1.0 ? spd / std::sqrt(1.4 * kRAir * t_k) : 0.0;
+        const double mach = spd > 1.0 ? (spd * inv_a) : 0.0;
         const double dm = (mach - 1.0) * 5.0;
         const double corr =
             (std::abs(dm) <= 6.5) ? (1.0 + p.transonic_drag_rise * std::exp(-(dm * dm))) : 1.0;
@@ -266,13 +266,14 @@ struct TrajectoryPredParams {
                               double el_s,
                               bool boosting_s,
                               bool entry_act_s) noexcept -> IipDeriv {
-        double t_ks = 0.0, p_pas = 0.0, rho_s = 0.0;
+        double p_pas = 0.0, rho_s = 0.0, inv_as = 0.0;
         if (boosting_s || entry_act_s) {
             const Vec3 atm_s = atmo_lut.at(z_s);
-            t_ks = atm_s[0]; p_pas = atm_s[1]; rho_s = atm_s[2];
+            p_pas = atm_s[1]; rho_s = atm_s[2];
+            inv_as = 1.0 / std::sqrt(1.4 * kRAir * std::max(atm_s[0], 50.0));
         } else {
-            const Vec2 atm_s = atmo_lut.at_t_rho(z_s);
-            t_ks = atm_s[0]; rho_s = atm_s[1];
+            const Vec2 atm_s = atmo_lut.at_rho_inva(z_s);
+            rho_s = atm_s[0]; inv_as = atm_s[1];
         }
         const Vec3 ws = wind_lut.at(z_s, t_s);
         const Vec2 dws_v100 = eval_v100_wind_resid_xy(z_s, p);
@@ -280,7 +281,7 @@ struct TrajectoryPredParams {
                      rzs = vz_s;
         const double spds = std::sqrt(rxs * rxs + rys * rys + rzs * rzs);
         const double qs = 0.5 * rho_s * spds * spds;
-        const double machs = spds > 1.0 ? spds / std::sqrt(1.4 * kRAir * t_ks) : 0.0;
+        const double machs = spds > 1.0 ? (spds * inv_as) : 0.0;
         const double dms = (machs - 1.0) * 5.0;
         const double corrs =
             (std::abs(dms) <= 6.5) ? (1.0 + p.transonic_drag_rise * std::exp(-(dms * dms))) : 1.0;
@@ -408,7 +409,9 @@ struct TrajectoryPredParams {
                 const double q0 = 0.5 * rho0 * spd0 * spd0;
                 const double qdot0 = forces::compute_stagnation_heat_flux_w_m2(rho0, spd0, r);
                 if (!entry_active) {
-                    if (q0 >= p.entry_min_ignite_q_pa || qdot0 >= p.entry_min_ignite_heat_w_m2) {
+                    if (q0 > p.entry_q_trigger_pa || qdot0 > p.entry_heat_trigger_w_m2) {
+                        entry_active = true;
+                    } else if (q0 >= p.entry_min_ignite_q_pa || qdot0 >= p.entry_min_ignite_heat_w_m2) {
                         const auto [pq, pqd] = predict_unpowered_peak_q_3d(
                             z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
                             p.entry_q_trigger_pa, p.entry_heat_trigger_w_m2
@@ -422,14 +425,18 @@ struct TrajectoryPredParams {
                         }
                     }
                 } else {
-                    const auto [pq, pqd] = predict_unpowered_peak_q_3d(
-                        z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
-                        p.entry_q_cutoff_pa, p.entry_heat_cutoff_w_m2
-                    );
-                    if ((pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) ||
-                        z < 11'000.0) {
+                    if (z < 11'000.0) {
                         entry_active = false;
                         entry_done = true;
+                    } else if (q0 <= p.entry_q_cutoff_pa && qdot0 <= p.entry_heat_cutoff_w_m2) {
+                        const auto [pq, pqd] = predict_unpowered_peak_q_3d(
+                            z, vx, vy, vz, mass, t, 0.45, atmo_lut, wind_lut, p,
+                            p.entry_q_cutoff_pa, p.entry_heat_cutoff_w_m2
+                        );
+                        if (pq <= p.entry_q_cutoff_pa && pqd <= p.entry_heat_cutoff_w_m2) {
+                            entry_active = false;
+                            entry_done = true;
+                        }
                     }
                 }
             }
