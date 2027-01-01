@@ -106,19 +106,13 @@ struct V12MecoPred {
             if (st.hold_down_anom_cnt >= 3) st.pad_abort_latched = true;
         }
         abi::ActuatorCommand3DCpp cmd{};
-        cmd.phase = abi::PhaseId::Ascent;
-        cmd.mission_mode = m_mode;
-        cmd.fdir_state = f_state;
+        cmd.phase = abi::PhaseId::Ascent; cmd.mission_mode = m_mode; cmd.fdir_state = f_state;
         if (st.pad_abort_latched) {
-            cmd.throttle_cmd = 0.0;
-            cmd.active_engines = 0;
-            cmd.release_hold_down = false;
-            cmd.pad_abort_commanded = true;
+            cmd.throttle_cmd = 0.0; cmd.active_engines = 0;
+            cmd.release_hold_down = false; cmd.pad_abort_commanded = true;
             return cmd;
         }
-        cmd.throttle_cmd = 1.0;
-        cmd.active_engines = 7;
-        cmd.has_engine_mask_7 = true;
+        cmd.throttle_cmd = 1.0; cmd.active_engines = 7; cmd.has_engine_mask_7 = true;
         cmd.engine_mask_7 = {true, true, true, true, true, true, true};
         cmd.release_hold_down = (est.time_s >= ctx.gnc_v2.hold_down_duration_s - 0.015);
         cmd.pad_abort_commanded = false;

@@ -333,6 +333,57 @@ def build_report(
         lines.append(
             f"{'PAIRED_TOTAL':28s} {tot_n:7d} {tot_bf:8d} {tot_cf:8d} {tot_fix:6d} {tot_reg:6d} {tot_net:+5d} {tot_p:10.4f} {tot_v:>16s}"
         )
+        # In-Spec vs OOD and Landing-only vs Ascent/Transient exact McNemar splits
+        in_fix = sum(1 for d, _, _ in all_fixes if "ood" not in d.lower())
+        in_reg = sum(1 for d, _, _ in all_regs if "ood" not in d.lower())
+        in_n = sum(
+            len(set((r["seed"], r["scenario"]) for r in b_by_dom[d]) & set((r["seed"], r["scenario"]) for r in c_by_dom[d]))
+            for d in shared_doms if "ood" not in d.lower()
+        )
+        def _is_landing_fail(row: dict[str, Any]) -> bool:
+            fcs = set(row.get("fc") or [])
+            if not fcs:
+                return row.get("outcome") != "landed"
+            return any(
+                c in fcs
+                for c in (
+                    "touchdown", "engine_off_standing", "v82_landing_burn_time",
+                    "v82_zero_hover", "v82_zero_crawl", "v82_zero_climb", "v82_touchdown_vz",
+                )
+            )
+        in_bf_c = in_cf_c = 0
+        for d in shared_doms:
+            if "ood" in d.lower():
+                continue
+            bm = {(r["seed"], r["scenario"]): r for r in b_by_dom[d]}
+            cm = {(r["seed"], r["scenario"]): r for r in c_by_dom[d]}
+            for k in set(bm) & set(cm):
+                if not bm[k]["passed"]:
+                    in_bf_c += 1
+                if not cm[k]["passed"]:
+                    in_cf_c += 1
+        in_p = exact_mcnemar_p(in_reg, in_fix)
+        in_net = in_fix - in_reg
+        in_v = "SIG_IMPROVE" if (in_p < 0.05 and in_net > 0) else ("SIG_REGRESS" if (in_p < 0.05 and in_net < 0) else "NOT_SIGNIFICANT")
+        lines.append(
+            f"{'PAIRED_IN_SPEC':28s} {in_n:7d} {in_bf_c:8d} {in_cf_c:8d} {in_fix:6d} {in_reg:6d} {in_net:+5d} {in_p:10.4f} {in_v:>16s}"
+        )
+        ld_fix = sum(1 for _, br, _ in all_fixes if _is_landing_fail(br))
+        ld_reg = sum(1 for _, _, cr in all_regs if _is_landing_fail(cr))
+        ld_p = exact_mcnemar_p(ld_reg, ld_fix)
+        ld_net = ld_fix - ld_reg
+        ld_v = "SIG_IMPROVE" if (ld_p < 0.05 and ld_net > 0) else ("SIG_REGRESS" if (ld_p < 0.05 and ld_net < 0) else "NOT_SIGNIFICANT")
+        lines.append(
+            f"{'PAIRED_LANDING_ONLY':28s} {tot_n:7d} {'-':>8s} {'-':>8s} {ld_fix:6d} {ld_reg:6d} {ld_net:+5d} {ld_p:10.4f} {ld_v:>16s}"
+        )
+        ld_in_fix = sum(1 for d, br, _ in all_fixes if ("ood" not in d.lower()) and _is_landing_fail(br))
+        ld_in_reg = sum(1 for d, _, cr in all_regs if ("ood" not in d.lower()) and _is_landing_fail(cr))
+        ld_in_p = exact_mcnemar_p(ld_in_reg, ld_in_fix)
+        ld_in_net = ld_in_fix - ld_in_reg
+        ld_in_v = "SIG_IMPROVE" if (ld_in_p < 0.05 and ld_in_net > 0) else ("SIG_REGRESS" if (ld_in_p < 0.05 and ld_in_net < 0) else "NOT_SIGNIFICANT")
+        lines.append(
+            f"{'PAIRED_INSPEC_LANDING':28s} {in_n:7d} {'-':>8s} {'-':>8s} {ld_in_fix:6d} {ld_in_reg:6d} {ld_in_net:+5d} {ld_in_p:10.4f} {ld_in_v:>16s}"
+        )
 
         lines.append(f"\n  Paired Regressions ({len(all_regs)} total, showing up to {max_flips}):")
         for dom, br, cr in all_regs[:max_flips]:
@@ -445,6 +496,8 @@ def build_report(
         ("V22 Normal ASDS", "2_ASDS_CertV22_4000", 0.9950),
         ("V22 Fault RTLS", "3_Fault_RTLS_V22_900", 0.9850),
         ("V22 Fault ASDS", "4_Fault_ASDS_V22_900", 0.9850),
+        ("V22 VSFB ASDS", "7_VSFB_ASDS_Starlink_V22", 0.9900),
+        ("V22 Corridor Ext", "8_Corridor_Ext_V22", 0.9850),
     ]
     for gname, dom, req_lcb in gate_specs:
         rs = c_by_dom.get(dom, [])
@@ -475,7 +528,8 @@ def build_report(
     lines.append("\n=== 4. UPSTREAM PHASE-LAG (vb_handoff_tilt >= 7 deg) vs DOWNSTREAM RECOVERY ===")
     for dom in (
         "1_RTLS_CertV21_4000", "2_ASDS_CertV21_4000", "3_Fault_RTLS_V21_750", "4_Fault_ASDS_V21_750",
-        "1_RTLS_CertV22_4000", "2_ASDS_CertV22_4000", "3_Fault_RTLS_V22_900", "4_Fault_ASDS_V22_900", "6_OODV22_Blind_360",
+        "1_RTLS_CertV22_4000", "2_ASDS_CertV22_4000", "3_Fault_RTLS_V22_900", "4_Fault_ASDS_V22_900",
+        "7_VSFB_ASDS_Starlink_V22", "8_Corridor_Ext_V22", "6_OODV22_Blind_360",
     ):
         if dom not in shared_doms:
             continue

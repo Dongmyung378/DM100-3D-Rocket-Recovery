@@ -168,7 +168,7 @@ struct V12MpcRef {
     if ((!st.lb_single_engine) && ((vz_dn <= v_sw_cap && h_foot >= (vz_dn * vz_dn) / (2.0 * std::max(a_max_1_net - 1.2, 2.0)) + 85.0) || vz_dn <= 56.0 || h_foot <= 320.0)) {
         st.lb_single_engine = true;
         if (!st.has_se_started) { st.has_se_started = true; st.se_started_s = est.time_s; }
-        if (std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]) > 25'000.0) ctx.estimator.reset_torque_bias_on_reconfig(false, false);
+        if (std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]) > 70'000.0) ctx.estimator.reset_torque_bias_on_reconfig(false, false);
     }
     const auto [lb_eng, lb_mask] = select_healthy_engine_mask(st.lb_single_engine ? 1 : 3, st.fdir.engine_failed);
     const auto [lo_a, hi_a] = ctx.vehicle.throttle_bounds(lb_eng);
@@ -220,7 +220,7 @@ struct V12MpcRef {
 
     // 3. Smoothed MEKF bias + aero + ground-effect + ground-vortex + Coriolis observer
     const double b_sc = std::min(1.0, 3.5 / std::max(norm3(est.accel_bias_world_m_s2), 1e-9)) * smoothstep((950.0 - h_foot) / 250.0);
-    const double a_bxy = 1.0 - std::exp(-ctx.settings.control_dt_s / (st.lb_in_vertical_body ? 0.60 : (1.45 - 1.00 * smoothstep((r_xy_now - 1.15) / 1.35))));
+    const double a_bxy = 1.0 - std::exp(-ctx.settings.control_dt_s / (st.lb_in_vertical_body ? 0.60 : (0.65 - 0.20 * smoothstep((r_xy_now - 1.15) / 1.35))));
     st.land_bxy_smooth[0] += a_bxy * (b_sc * est.accel_bias_world_m_s2[0] - st.land_bxy_smooth[0]);
     st.land_bxy_smooth[1] += a_bxy * (b_sc * est.accel_bias_world_m_s2[1] - st.land_bxy_smooth[1]);
     st.land_bz_smooth += (1.0 - std::exp(-ctx.settings.control_dt_s / 0.50)) * (b_sc * est.accel_bias_world_m_s2[2] - st.land_bz_smooth);
@@ -401,12 +401,12 @@ struct V12MpcRef {
                 const double v_in = v_rel_xy[0] * ux + v_rel_xy[1] * uy, a_in = a_now_xy[0] * ux + a_now_xy[1] * uy;
                 const double w_hi_ti = (!st.asds_active) ? (smoothstep((tilt_now_deg - 6.8) / 3.8) * (1.0 - smoothstep((r_xy_now - 4.35) / 0.85))) : 0.0;
                 const double tau_o = 0.98 + 0.30 * smoothstep(a_in / 0.80) + 1.05 * w_hi_ti * smoothstep((a_in - 0.35) / 0.35);
-                const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 3.2);
+                const double v_ef = v_in + tau_o * clamp_val(a_in, -1.8, 2.2);
                 const double r_ef = std::max(0.0, r_xy_now - tau_o * std::max(0.0, v_in) - 0.45 * tau_o * tau_o * std::max(0.0, a_in));
                 const double dv = v_ef - std::sqrt(2.0 * 0.52 * r_ef);
                 const double w_o = (1.0 - smoothstep((h_vref - 32.0) / 14.0)) * (1.0 - smoothstep((r_xy_now - 8.5) / 5.0)) * smoothstep((v_ef - 0.65) / 0.35);
                 if (dv > 0.0 && w_o > 1e-4) {
-                    const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -(1.8 + 2.4 * smoothstep((dv - 1.5) / 1.5)), 0.0);
+                    const double ac = a_xy_mpc[0] * ux + a_xy_mpc[1] * uy, cap = clamp_val(-1.65 * dv, -1.8, 0.0);
                     if (ac > cap) { a_xy_mpc[0] += w_o * (cap - ac) * ux; a_xy_mpc[1] += w_o * (cap - ac) * uy; w_ov_g = w_o * smoothstep(dv / 0.45); }
                 }
             }
