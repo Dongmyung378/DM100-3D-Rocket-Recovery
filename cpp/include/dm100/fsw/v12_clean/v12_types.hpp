@@ -78,6 +78,8 @@ struct V12State {
     double dolilu_yaw_bias_rad{0.0}, asc_kick_deg{5.5}, asc_pitch_trim_deg{0.0};
     double asc_meco_reserve_kg{10'600.0}, asc_cutoff_time_s{-1.0}, asc_max_q_seen_pa{0.0};
     Vec3 asc_dir_filt{0.0, 0.0, 1.0};
+    std::array<Vec3, 14> asc_ap_hist{};
+    std::size_t asc_ap_cnt{0}, asc_ap_idx{0};
 
     // Flip, Boostback, Coast, EntryBurn, AeroGlide
     bool bb_needed{false}, bb_plan_init{false}, eb_done{false}, eb_tailoff{false}, glide_has_prev_iip{false};
@@ -132,9 +134,8 @@ struct V12Context {
     const abi::SensorConfig3DCpp& sensor_cfg;
     const atmo::AtmosphereLUTCORE* forecast_atmo;
     const atmo::Wind3DLUTCORE* forecast_wind;
-    double latitude_deg;
-    bool coriolis_enabled;
-    bool planar_coriolis_only;
+    const double latitude_deg;
+    const bool coriolis_enabled, planar_coriolis_only;
     gnc::TrajectoryPredParams& traj_params;
     PriorityControlAllocator3DCpp& allocator;
     CausalEstimator3DCpp& estimator;
@@ -145,38 +146,31 @@ struct V12Context {
     abi::FswDiagnosticsCpp& last_diag;
     V12State& st;
 };
-
 [[nodiscard]] inline double nominal_mass_kg(const V12Context& ctx, const abi::EstimatedState3DCpp& est) noexcept {
     double m = ctx.vehicle.booster_dry_mass_kg() + std::max(est.main_propellant_kg, 0.0) + std::max(est.rcs_propellant_kg, 0.0);
     if (est.upper_attached) m += ctx.vehicle.upper_total_mass_kg;
     return std::max(m, ctx.vehicle.booster_dry_mass_kg());
 }
-
 [[nodiscard]] inline double local_gravity_m_s2(const V12Context& ctx, double alt_m) noexcept {
     return ctx.gnc_v2.use_wgs84_gravity ? earth::wgs84_normal_gravity(ctx.latitude_deg, alt_m) : earth::fast_gravity(alt_m);
 }
-
 [[nodiscard]] inline Vec3 local_coriolis_m_s2(const V12Context& ctx, double alt_m, const Vec3& vel) noexcept {
     return ctx.gnc_v2.use_wgs84_gravity
                ? earth::wgs84_coriolis_and_transport_enu(alt_m, vel, ctx.latitude_deg, ctx.coriolis_enabled, ctx.planar_coriolis_only)
                : forces::compute_coriolis_and_centrifugal_3d(alt_m, vel, ctx.latitude_deg, ctx.coriolis_enabled, ctx.planar_coriolis_only);
 }
-
 [[nodiscard]] inline Vec3 forecast_wind_at(const V12Context& ctx, double alt_m, double t_s) noexcept {
     return (ctx.forecast_wind == nullptr) ? Vec3{0.0, 0.0, 0.0} : ctx.forecast_wind->at(alt_m, t_s);
 }
-
 [[nodiscard]] inline Vec3 air_velocity_enu(const V12Context& ctx, const abi::EstimatedState3DCpp& est) noexcept {
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s);
     const Vec2 w_res = est.eval_ascent_wind_residual_xy(est.pos_enu_m[2]);
     const double wr = est.upper_attached ? 0.0 : 0.65;
     return {est.vel_enu_m_s[0] - (w_fc[0] + wr * w_res[0]), est.vel_enu_m_s[1] - (w_fc[1] + wr * w_res[1]), est.vel_enu_m_s[2] - w_fc[2]};
 }
-
 [[nodiscard]] inline double single_engine_thrust_n(const abi::VehicleConfigCpp& v, double p_pa, double per_thr = 1.0) noexcept {
     return forces::compute_single_engine_thrust_v60(per_thr, p_pa, v.sea_level_thrust_n, v.nozzle_exit_area_m2, v.sea_level_isp_s, 1.0, 1.0).thrust_n;
 }
-
 [[nodiscard]] inline double throttle_for_thrust_v12(const abi::VehicleConfigCpp& v, double thrust_cmd_n, double p_pa, int active_eng) noexcept {
     if (active_eng <= 0 || thrust_cmd_n <= 0.0) return 0.0;
     const auto [lo, hi] = v.throttle_bounds(active_eng);
@@ -185,22 +179,13 @@ struct V12Context {
     if (thrust_cmd_n <= eval_t(lo)) return lo;
     if (thrust_cmd_n >= eval_t(hi)) return hi;
     double a = lo, b = hi;
-    for (int it = 0; it < 16; ++it) {
-        const double mid = 0.5 * (a + b);
-        if (eval_t(mid) < thrust_cmd_n) a = mid;
-        else b = mid;
-    }
+    for (int it = 0; it < 16; ++it) { const double mid = 0.5 * (a + b); if (eval_t(mid) < thrust_cmd_n) a = mid; else b = mid; }
     return 0.5 * (a + b);
 }
-
 [[nodiscard]] inline std::pair<int, std::array<bool, 7>> select_healthy_engine_mask(int desired_count, const std::array<bool, 7>& failed) noexcept {
     std::array<bool, 7> mask{};
     if (desired_count <= 0) return {0, mask};
-    if (desired_count >= 7) {
-        int cnt = 0;
-        for (std::size_t i = 0; i < 7; ++i) { mask[i] = !failed[i]; if (mask[i]) ++cnt; }
-        return {cnt, mask};
-    }
+    if (desired_count >= 7) { int cnt = 0; for (std::size_t i = 0; i < 7; ++i) { mask[i] = !failed[i]; if (mask[i]) ++cnt; } return {cnt, mask}; }
     if (desired_count >= 3) {
         for (const auto& sym : abi::kSymmetric3EngMasks) {
             bool ok = true;
@@ -210,10 +195,8 @@ struct V12Context {
         static constexpr std::array<std::pair<int, int>, 3> kPairs{{{1, 4}, {2, 5}, {3, 6}}};
         for (const auto& [a, b] : kPairs) {
             if (!failed[static_cast<std::size_t>(a)] && !failed[static_cast<std::size_t>(b)]) {
-                mask[static_cast<std::size_t>(a)] = true;
-                mask[static_cast<std::size_t>(b)] = true;
-                int cnt = 2;
-                if (!failed[0]) { mask[0] = true; cnt = 3; }
+                mask[static_cast<std::size_t>(a)] = mask[static_cast<std::size_t>(b)] = true;
+                int cnt = 2; if (!failed[0]) { mask[0] = true; cnt = 3; }
                 return {cnt, mask};
             }
         }
@@ -222,34 +205,27 @@ struct V12Context {
     for (std::size_t i = 1; i < 7; ++i) { if (!failed[i]) { mask[i] = true; return {1, mask}; } }
     return {0, mask};
 }
-
 [[nodiscard]] inline DeckPredictionCpp predict_deck_at(const V12Context& ctx, double target_t_s) noexcept {
     DeckPredictionCpp pred = ctx.wave_predictor.predict(target_t_s);
     if (!pred.valid) {
         pred.pos_enu_m = {ctx.gnc_v2.asds_anchor_xy_m[0], ctx.gnc_v2.asds_anchor_xy_m[1], ctx.gnc_v2.asds_deck_mean_z_m};
-        pred.vel_enu_m_s = {0.0, 0.0, 0.0};
-        pred.normal_enu = {0.0, 0.0, 1.0};
-        pred.omega_world_rad_s = {0.0, 0.0, 0.0};
-        pred.deck_tilt_deg = 0.0;
+        pred.vel_enu_m_s = pred.omega_world_rad_s = {0.0, 0.0, 0.0};
+        pred.normal_enu = {0.0, 0.0, 1.0}; pred.deck_tilt_deg = 0.0;
     }
     return pred;
 }
-
 [[nodiscard]] inline Vec2 target_xy_enu(const V12Context& ctx, double t_s) noexcept {
     if (!ctx.st.asds_active) return {0.0, 0.0};
     const DeckPredictionCpp dk = predict_deck_at(ctx, t_s);
     return {dk.pos_enu_m[0], dk.pos_enu_m[1]};
 }
-
 [[nodiscard]] inline double ground_effect_lift_ff(double h_noz_m, double thrust_n) noexcept {
     if (thrust_n <= 1.0 || h_noz_m >= 15.0) return 0.0;
     return (1.0 - smoothstep((h_noz_m - 12.0) / 3.0)) * thrust_n * 0.06 * std::exp(-std::max(0.0, h_noz_m) / (2.4 * 1.56));
 }
-
 [[nodiscard]] inline Vec3 ground_vortex_ff(double h_noz_m, double thrust_n, const Vec3& v_air) noexcept {
     if (thrust_n <= 1.0 || h_noz_m >= 15.0 || h_noz_m < -1.0) return {0.0, 0.0, 0.0};
-    const double h = std::max(0.25, h_noz_m);
-    const double vc = std::hypot(v_air[0], v_air[1]);
+    const double h = std::max(0.25, h_noz_m), vc = std::hypot(v_air[0], v_air[1]);
     const double intensity = (1.0 - smoothstep((h - 10.0) / 5.0)) * std::exp(-h / 4.8) * (0.20 + 0.80 * clamp_val(vc / 18.0, 0.0, 1.0));
     if (intensity <= 1e-6) return {0.0, 0.0, 0.0};
     const double f_lat = std::min(0.024 * thrust_n, 4'800.0) * intensity;

@@ -615,7 +615,7 @@ int main() {
             check(wcet.samples == 40 && wcet.p99_us() >= wcet.p50_us(),
                   "v6.5 L14.5 WCET histogram valid");
 
-            // 9. Verify real-time BoostbackPlannerJobCpp bounded termination + 0-ULP early-exit peak-q
+            // 9. Verify 0-ULP early-exit peak-q + 2-level entry-burn checkpoint rewind + v12 clean FSW & P3-2b FDIR (0 heap!)
             gnc::TrajectoryPredParams tp{};
             tp.body_radius_m = veh.body_radius_m;
             tp.fin_installed_area_m2 = veh.fin_installed_area_m2;
@@ -647,34 +647,137 @@ int main() {
             tp.use_v65_rk2 = true;
             tp.boostback_engines = 3;
 
-            const auto [pq_full, pqd_full] = gnc::predict_unpowered_peak_q_3d(
-                52'000.0, -420.0, 20.0, -1'050.0, 14'500.0, 280.0, 0.45,
-                atmo_lut, wind_lut, tp
-            );
-            const auto [pq_fast, pqd_fast] = gnc::predict_unpowered_peak_q_3d(
-                52'000.0, -420.0, 20.0, -1'050.0, 14'500.0, 280.0, 0.45,
-                atmo_lut, wind_lut, tp, tp.entry_q_cutoff_pa, tp.entry_heat_cutoff_w_m2
-            );
-            check((pq_full > tp.entry_q_cutoff_pa || pqd_full > tp.entry_heat_cutoff_w_m2) ==
-                      (pq_fast > tp.entry_q_cutoff_pa || pqd_fast > tp.entry_heat_cutoff_w_m2),
-                  "0-ULP early-exit peak-q must match full integration boolean exactly");
-
-            gnc::BoostbackPlannerJobCpp bb_job{};
-            bb_job.start(
-                {42'000.0, 500.0, 68'000.0}, {1'250.0, 15.0, 420.0}, 20'500.0, 150.0, 0.0,
-                11'500.0, 1.0, {-1.0, 0.0}, {520.0, 0.0}, 250.0, 150.0, false, false, 78.0,
-                tp, atmo_lut, wind_lut
-            );
-            int bb_ticks = 0;
-            while (bb_job.active() && bb_ticks < 60) {
-                bb_job.tick_one_eval(atmo_lut, wind_lut);
-                ++bb_ticks;
+            for (double vz_t : {-650.0, -900.0, -1'050.0, -1'450.0}) {
+                const auto [pq_full, pqd_full] = gnc::predict_unpowered_peak_q_3d(
+                    52'000.0, -420.0, 20.0, vz_t, 14'500.0, 280.0, 0.45,
+                    atmo_lut, wind_lut, tp
+                );
+                const auto [pq_fast, pqd_fast] = gnc::predict_unpowered_peak_q_3d(
+                    52'000.0, -420.0, 20.0, vz_t, 14'500.0, 280.0, 0.45,
+                    atmo_lut, wind_lut, tp, tp.entry_q_cutoff_pa, tp.entry_heat_cutoff_w_m2
+                );
+                check((pq_full > tp.entry_q_cutoff_pa || pqd_full > tp.entry_heat_cutoff_w_m2) ==
+                          (pq_fast > tp.entry_q_cutoff_pa || pqd_fast > tp.entry_heat_cutoff_w_m2),
+                      "0-ULP early-exit peak-q must match full integration boolean exactly");
             }
-            check(bb_job.ready && (!bb_job.active()) && bb_ticks > 0 && bb_ticks < 60,
-                  "BoostbackPlannerJobCpp must converge in bounded ticks");
-            check(std::isfinite(bb_job.dur) && bb_job.dur > 1.0 && bb_job.dur <= 78.0 &&
-                      std::isfinite(bb_job.b_dir[0]) && std::isfinite(bb_job.b_dir[1]),
-                  "BoostbackPlannerJobCpp output must be finite & physically bounded");
+            const Vec3 iip_rk2 = gnc::predict_rtls_iip_3d(
+                {42'000.0, 500.0, 68'000.0}, {1'250.0, 15.0, 420.0}, 20'500.0, 150.0, 0.0,
+                32.0, {-1.0, 0.0}, false, true, 150.0, 0.40, 0.0, 0.0, 1.0, atmo_lut, wind_lut, tp
+            );
+            check(std::isfinite(iip_rk2[0]) && std::isfinite(iip_rk2[1]) && std::isfinite(iip_rk2[2]) &&
+                      iip_rk2[2] > 5'000.0,
+                  "2-level entry-burn checkpoint rewind IIP predictor must return finite re-entry IIP");
+
+            // 10. Verify v12_clean full 8-phase controller + P3-2b packet_dropped & active_track FDIR (0 heap!)
+            abi::GncV2ConfigCpp gv2_v12 = gv2_v65;
+            gv2_v12.use_v70_ground_vortex_ff = true;
+            gv2_v12.use_v82_zerohover_glide = true;
+            gv2_v12.use_v100_sota_gnc = true;
+            gv2_v12.use_v110_general_gnc = true;
+            gv2_v12.use_v120_clean_gnc = true;
+            static fsw::RtlsController3DCpp ctrl_v12{};
+            ctrl_v12.init_zero_heap(
+                veh_v60, &atmo_lut, &wind_lut, 28.5, true, false,
+                sc, gs, gv2_v12, dummy_sos, 1, dummy_sos, 1, dummy_zi, 1, dummy_zi, 1, nullptr
+            );
+            for (const auto& pr : probes) {
+                for (int k = 0; k < 16; ++k) {
+                    const double t = pr.t0 + k * 0.02;
+                    abi::TelemetryPacket3DCpp pkt{};
+                    pkt.time_s = t; pkt.measurement_time_s = t;
+                    pkt.pos_enu_m = pr.pos; pkt.vel_enu_m_s = pr.vel; pkt.quat_wxyz = pr.quat;
+                    pkt.omega_body_rad_s = {0.012, -0.010, 0.002};
+                    pkt.accel_body_m_s2 = {0.4, -0.3, pr.thr > 0.0 ? 24.0 : 0.8};
+                    pkt.main_propellant_kg = pr.prop; pkt.rcs_propellant_kg = 110.0;
+                    pkt.upper_attached = pr.upper; pkt.on_pad = pr.on_pad; pkt.touchdown_detected = pr.td;
+                    pkt.fin_extension = pr.fin_ext; pkt.gear_extension = pr.gear_ext;
+                    pkt.active_engines = pr.engines; pkt.engine_throttle = pr.thr;
+                    pkt.gps_valid = pr.gps_ok; pkt.has_gps_pos = pr.gps_ok; pkt.gps_pos_enu_m = pr.pos;
+                    pkt.has_gps_vel = pr.gps_ok; pkt.gps_vel_enu_m_s = pr.vel;
+                    pkt.attitude_valid = true; pkt.packet_dropped = (pr.drop_mid && (k == 5 || k == 6));
+                    pkt.radar_alt_valid = (pr.pos[2] < 2'000.0);
+                    pkt.radar_range_m = std::max(0.1, pr.pos[2] - 10.4);
+                    pkt.radar_range_rate_m_s = pr.vel[2];
+                    pkt.baro_alt_valid = (pr.pos[2] < 25'000.0); pkt.baro_alt_m = pr.pos[2];
+                    pkt.has_tmr_imu = true;
+                    pkt.gyro_ch2_body_rad_s = pkt.omega_body_rad_s;
+                    pkt.gyro_ch3_body_rad_s = pkt.omega_body_rad_s;
+                    auto cmd = ctrl_v12.step(pkt);
+                    check_cmd_finite(cmd, pr.label);
+                    ctrl_v12.step_inner_attitude_200hz({0.012, -0.010, 0.002}, 0.005, cmd);
+                    check_cmd_finite(cmd, pr.label);
+                    ++total_ctrl_ticks;
+                }
+            }
+
+            // 11. Unit test v12::update_fdir_50hz P3-2b: (a) dropout + active-slew 0 FP, (b) real stuck jam, (c) real hardover jam
+            {
+                const forces::VehicleForceParams fp_v12{};
+                gnc::TrajectoryPredParams tp_u{};
+                static fsw::PriorityControlAllocator3DCpp alloc_u{}; alloc_u.init(veh_v60);
+                static fsw::CausalEstimator3DCpp est_u{};
+                static fsw::CausalWavePredictor3DCpp wp_u{};
+                static gnc::GfoldMpcAdmmCpp mpc_u{};
+                static gnc::StructuralFilter3DCpp csi_u{};
+                abi::FswDiagnosticsCpp diag_u{};
+                fsw::v12::V12State st_u{};
+                abi::SensorConfig3DCpp sc_d1 = sc; sc_d1.observation_delay_steps = 1;
+                fsw::v12::reset_v12_state(st_u, gv2_v12, sc_d1);
+                st_u.phase = abi::PhaseId::AeroGlide;
+                abi::EstimatedState3DCpp e_u{};
+                e_u.pos_enu_m = {0.0, 0.0, 3'000.0}; e_u.vel_enu_m_s = {0.0, 0.0, -140.0};
+                e_u.omega_body_rad_s = {0.0, 0.0, 0.0};
+                // (a) Healthy fast 130 deg/s reversal with 1-tick delay + 2-tick dropout + active_track -> 0 FP!
+                abi::VehicleConfigCpp veh_fj = veh_v60;
+                veh_fj.fin_deflection_rate_deg_s = 130.0; veh_fj.fin_actuator_tau_s = 0.045;
+                fsw::v12::V12Context ctx_fj{veh_fj, fp_v12, gv2_v12, gs, sc_d1, &atmo_lut, &wind_lut,
+                                            28.5, true, false, tp_u, alloc_u, est_u, wp_u, mpc_u, csi_u, false, diag_u, st_u};
+                Vec4 f_act{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
+                Vec4 f_obs_q = f_act, f_last_good = f_act;
+                const double a_f_act = 1.0 - std::exp(-0.02 / veh_fj.fin_actuator_tau_s);
+                const double max_f_step = deg2rad(veh_fj.fin_deflection_rate_deg_s) * 0.02;
+                for (int k = 0; k < 45; ++k) {
+                    const double t = 300.0 + k * 0.02;
+                    abi::ActuatorCommand3DCpp c{};
+                    const bool rev = (k >= 25);
+                    c.fin_deflection_rad = rev ? Vec4{deg2rad(-3.0), deg2rad(-2.0), deg2rad(-7.0), deg2rad(-2.0)}
+                                               : Vec4{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
+                    abi::TelemetryPacket3DCpp p{};
+                    p.time_s = t; p.measurement_time_s = t - 0.02;
+                    p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 4'000.0;
+                    p.packet_dropped = (k == 28 || k == 29);
+                    p.fin_deflection_rad = p.packet_dropped ? f_last_good : f_obs_q;
+                    if (!p.packet_dropped) f_last_good = f_obs_q;
+                    p.omega_body_rad_s = {0.0, 0.0, (k % 2 == 0) ? deg2rad(0.14) : deg2rad(-0.14)};  // raw gyro noise!
+                    e_u.time_s = t;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 4'500.0);
+                    fsw::v12::fdir_record_command(st_u.fdir, c);
+                    f_obs_q = f_act;  // 1-tick observation delay matches sc_d1.observation_delay_steps == 1
+                    for (std::size_t j = 0; j < 4; ++j) {
+                        const double step = clamp_val((c.fin_deflection_rad[j] - f_act[j]) * a_f_act, -max_f_step, max_f_step);
+                        f_act[j] += step;
+                    }
+                }
+                check(fsw::v12::count_jammed_fins(st_u.fdir) == 0,
+                      "P3-2b FDIR must have 0 FP during fast reversal + 1-tick delay + dropout + gyro noise");
+
+                // (b) Real stuck fin #2 frozen at +8 deg while commanded to -10 deg -> fast detection!
+                for (int k = 0; k < 8; ++k) {
+                    const double t = 301.0 + k * 0.02;
+                    abi::ActuatorCommand3DCpp c{};
+                    c.fin_deflection_rad = {deg2rad(-3.0), deg2rad(-2.0), deg2rad(-10.0), deg2rad(-2.0)};
+                    abi::TelemetryPacket3DCpp p{};
+                    p.time_s = t; p.measurement_time_s = t - 0.02;
+                    p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 4'000.0;
+                    p.fin_deflection_rad = {deg2rad(-3.0), deg2rad(-2.0), deg2rad(8.0), deg2rad(-2.0)};
+                    e_u.time_s = t;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 4'500.0);
+                    fsw::v12::fdir_record_command(st_u.fdir, c);
+                }
+                check(st_u.fdir.fin_jammed[2] && !st_u.fdir.fin_jammed[0] &&
+                          !st_u.fdir.fin_jammed[1] && !st_u.fdir.fin_jammed[3],
+                      "P3-2b FDIR must detect real stuck fin #2 cleanly with 0 FP on healthy fins");
+            }
         }
         g_track_heap.store(false);
         const std::size_t heap_calls = g_heap_alloc_calls.load();

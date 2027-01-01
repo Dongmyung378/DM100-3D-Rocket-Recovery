@@ -131,7 +131,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         if (pkt.has_chamber_p_7 && act[i] && fd.eng_on_timer[i] >= 0.45 && fd.eng_pc_hat[i] >= 0.28)
             active_pc[n_steady++] = pkt.engine_chamber_pressure_ratio_7[i];
     }
-    if (pkt.has_chamber_p_7 && (!pkt.hold_down_clamped) && burning) {
+    if (pkt.has_chamber_p_7 && (!pkt.hold_down_clamped) && (!pkt.packet_dropped) && burning) {
         double med_pc = 0.0;
         if (n_steady >= 3) {
             for (int a = 1; a < n_steady; ++a) {
@@ -165,11 +165,9 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     }
 
     // 2. Fast `< 0.12 s` Interval + Roll-Corroborated Fin-Jam FDIR & Live Hardover Angle Tracker (0 FinJamFP)
-    const double om_z_now = pkt.omega_body_rad_s[2];
-    const double om_z_acc_deg_s2 = rad2deg((om_z_now - fd.prev_om_z_rad_s) / std::max(dt, 1e-4));
-    fd.prev_om_z_rad_s = om_z_now;
     if (pkt.upper_attached || pkt.fin_extension < 0.96) {
         fd.fin_fast_rad = fd.fin_slow_rad = fd.prev_fin_meas_rad = pkt.fin_deflection_rad;
+        fd.prev_om_z_rad_s = pkt.omega_body_rad_s[2];
         fd.fin_mismatch_cnt = {0, 0, 0, 0}; fd.fin_deploy_ready_s = -1.0;
         return;
     }
@@ -178,6 +176,15 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double tau_nom = std::max(ctx.vehicle.fin_actuator_tau_s, 0.015);
     const double a_fast = 1.0 - std::exp(-dt / (0.70 * tau_nom)), a_slow = 1.0 - std::exp(-dt / (1.38 * tau_nom));
     const double max_df_f = fin_rate * 1.12 * dt, max_df_s = fin_rate * 0.88 * dt;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const double u_c = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
+        fd.fin_fast_rad[i] = clamp_val(fd.fin_fast_rad[i] + clamp_val((u_c - fd.fin_fast_rad[i]) * a_fast, -max_df_f, max_df_f), -fin_lim, fin_lim);
+        fd.fin_slow_rad[i] = clamp_val(fd.fin_slow_rad[i] + clamp_val((u_c - fd.fin_slow_rad[i]) * a_slow, -max_df_s, max_df_s), -fin_lim, fin_lim);
+    }
+    if (pkt.packet_dropped) return;  // Never run residual detection against stale dropped telemetry!
+    const double om_z_now = pkt.omega_body_rad_s[2];
+    const double om_z_acc_deg_s2 = rad2deg((om_z_now - fd.prev_om_z_rad_s) / std::max(dt, 1e-4));
+    fd.prev_om_z_rad_s = om_z_now;
     const bool eo_quiet = (!fd.has_eo_time) || ((pkt.time_s - fd.eo_detected_time_s) > 0.80);
     const bool lb_fj_win = (ctx.st.phase == abi::PhaseId::LandingBurn) && (est.pos_enu_m[2] > 250.0) &&
                            (ctx.st.lb_start_s >= 0.0) && ((pkt.time_s - ctx.st.lb_start_s) < 15.0);
@@ -189,12 +196,8 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
     const double lead_jam_s = std::min(2.50, 1.40 + 0.85 * static_cast<double>(fd.delay_steps)) * dt;
     int n_exceed = 0;
     for (std::size_t i = 0; i < 4; ++i) {
-        const double u_c = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
-        fd.fin_fast_rad[i] = clamp_val(fd.fin_fast_rad[i] + clamp_val((u_c - fd.fin_fast_rad[i]) * a_fast, -max_df_f, max_df_f), -fin_lim, fin_lim);
-        fd.fin_slow_rad[i] = clamp_val(fd.fin_slow_rad[i] + clamp_val((u_c - fd.fin_slow_rad[i]) * a_slow, -max_df_s, max_df_s), -fin_lim, fin_lim);
         const double meas = pkt.fin_deflection_rad[i];
         if (fd.fin_jammed[i]) {
-            // Live hardover/stuck jam angle tracking (prevents 80 deg roll on slewing hardover jams!)
             const double v_raw = clamp_val((meas - fd.prev_fin_meas_rad[i]) / std::max(dt, 1e-4), -fin_rate, fin_rate);
             fd.fin_jam_vel_rad_s[i] = (std::abs(meas - fd.prev_fin_meas_rad[i]) < deg2rad(0.18)) ? (0.30 * fd.fin_jam_vel_rad_s[i]) : (0.55 * fd.fin_jam_vel_rad_s[i] + 0.45 * v_raw);
             fd.fin_jam_angles_rad[i] = clamp_val(meas + fd.fin_jam_vel_rad_s[i] * lead_jam_s, -fin_lim, fin_lim);
@@ -223,9 +226,12 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         if (n_exceed != 1) { fd.fin_mismatch_cnt[i] = 0; continue; }
         double max_other = 0.0;
         for (std::size_t k = 0; k < 4; ++k) { if (k != i && !fd.fin_jammed[k]) max_other = std::max(max_other, env_err[k]); }
+        const double u_c_i = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
+        const bool active_track = (std::abs(u_c_i - pkt.fin_deflection_rad[i]) < std::abs(u_c_i - fd.prev_fin_meas_rad[i]) - deg2rad(0.55)) &&
+                                  (std::abs(est.omega_body_rad_s[2]) < deg2rad(2.5));
         const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
-        const bool roll_corrob = isolated && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.85));
-        const bool strong_iso = isolated && (env_err[i] > deg2rad(1.25));
+        const bool roll_corrob = isolated && (!active_track) && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.85));
+        const bool strong_iso = isolated && (!active_track) && (env_err[i] > deg2rad(1.25));
         if (roll_corrob || (strong_iso && (++fd.fin_mismatch_cnt[i] >= 2))) {
             fd.fin_jammed[i] = true;
             const double v0 = clamp_val((pkt.fin_deflection_rad[i] - fd.prev_fin_meas_rad[i]) / std::max(dt, 1e-4), -fin_rate, fin_rate);
