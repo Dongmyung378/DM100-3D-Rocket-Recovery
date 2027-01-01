@@ -11,6 +11,7 @@ from dm100_3d.config import DM100VehicleConfig
 from dm100_3d.physics.sensors_v2 import SensorSuiteV2, SensorV2Settings
 from dm100_3d.plant_mujoco import MuJoCoRocketBody
 from dm100_3d.validation_suites import (
+    build_go_cert_v22_cape_polar_asds_200_suite,
     build_go_cert_v22_corridor_ext_400_suite,
     build_go_cert_v22_vsfb_asds_1000_suite,
     get_validation_suite,
@@ -140,3 +141,38 @@ def test_additive_v22_vsfb_asds_and_corridor_ext_suites() -> None:
     for sc in corr[200:]:
         assert abs(sc.atmosphere.latitude_deg - 28.5) < 1e-6
         assert sc.physics_v2 is not None and 170.0 <= sc.physics_v2.launch_azimuth_deg <= 185.0
+
+    cape_asds = build_go_cert_v22_cape_polar_asds_200_suite(seed_offset=605000)
+    assert len(cape_asds) == 200
+    assert len(get_validation_suite("go-cert-v22-cape-polar-asds-200")) == 200
+    for sc in cape_asds:
+        assert abs(sc.atmosphere.latitude_deg - 28.5) < 1e-6
+        assert sc.physics_v2 is not None
+        assert sc.physics_v2.asds_enabled is True
+        assert 170.0 <= sc.physics_v2.launch_azimuth_deg <= 185.0
+
+
+def test_auditor_strict_pure_landing_classification() -> None:
+    import sys
+    from pathlib import Path
+
+    scripts_kg = str(Path(__file__).resolve().parents[1] / "scripts" / "kaggle")
+    if scripts_kg not in sys.path:
+        sys.path.insert(0, scripts_kg)
+    import compare_versions_v21 as cv
+
+    # Mixed ascent + touchdown must NOT count as pure landing
+    mixed = {"fc": ["touchdown", "fts_corridor"], "outcome": "landed"}
+    assert cv.is_landing_any_fail(mixed) is True
+    assert cv.is_pure_landing_fail(mixed) is False
+
+    # Pure touchdown and structural/leg contact failures MUST count as pure landing
+    pure_td = {"fc": ["touchdown"], "outcome": "landed"}
+    pure_leg = {"fc": ["contact_load_g", "leg_stroke"], "outcome": "landed"}
+    assert cv.is_pure_landing_fail(pure_td) is True
+    assert cv.is_pure_landing_fail(pure_leg) is True
+
+    # Pure ascent/transient failure must NOT count as landing
+    pure_asc = {"fc": ["fts_corridor"], "outcome": "landed"}
+    assert cv.is_landing_any_fail(pure_asc) is False
+    assert cv.is_pure_landing_fail(pure_asc) is False

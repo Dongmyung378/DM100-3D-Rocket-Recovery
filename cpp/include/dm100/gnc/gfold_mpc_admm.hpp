@@ -466,12 +466,16 @@ public:
                 }
                 if (!best.converged) {
                     const auto pidx_hi = static_cast<std::size_t>(np - 1);
+                    const Vec3& n_p_hi = req.probe_deck_normal_enu[pidx_hi];
+                    const Vec3& v_p_hi = req.probe_deck_vel_enu[pidx_hi];
+                    const double w_pen_hi =
+                        w_sync * (std::abs(v_p_hi[2]) + 2.5 * std::hypot(n_p_hi[0], n_p_hi[1]));
                     try_tf(
                         tf_hi,
                         req.probe_deck_pos_enu[pidx_hi],
-                        req.probe_deck_vel_enu[pidx_hi],
-                        req.probe_deck_normal_enu[pidx_hi],
-                        ranked[0].wave_pen,
+                        v_p_hi,
+                        n_p_hi,
+                        w_pen_hi,
                         true
                     );
                 }

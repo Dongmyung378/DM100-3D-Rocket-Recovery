@@ -7349,6 +7349,107 @@ def build_go_cert_v22_corridor_ext_400_suite(seed_offset: int | None = None) -> 
     return out
 
 
+def build_go_cert_v22_cape_polar_asds_200_suite(
+    seed_offset: int | None = None,
+) -> list[Scenario3D]:
+    """Env v2.2 additive 200-case Cape South Polar corridor ASDS suite (az 170..185 deg)."""
+    off = _resolve_cert_seed_offset(seed_offset)
+    rng = np.random.default_rng(np.random.SeedSequence([20261219, int(off)]))
+    base_cases = build_mc_v65_asds_wet_suite(
+        n_replicates=2,
+        per_replicate=100,
+        root_seed=20261219 + off,
+        name_prefix="gocertv22-capepolar-asds",
+        suite_name="go-cert-v22-cape-polar-asds-200",
+        wave_seed_base=_safe_v22_int32_seed(9, off, 0),
+    )
+    out: list[Scenario3D] = []
+    for idx, sc in enumerate(base_cases):
+        launch_az = float(rng.uniform(170.0, 185.0))
+        anchor_xy = _asds_anchor_for_az(launch_az)
+        is_hw = (idx % 7 == 0)
+        is_wjet = (idx % 11 == 0)
+
+        wx0, wy0 = sc.wind.wind_x_profile, sc.wind.wind_y_profile
+        fwx0, fwy0 = sc.wind.forecast_wind_x_profile, sc.wind.forecast_wind_y_profile
+        sx0, sy0 = float(wx0[0][1]), float(wy0[0][1])
+        sw0 = float(np.hypot(sx0, sy0))
+        az_g = float(np.arctan2(sy0, sx0)) if sw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        sw = float(np.clip(float(rng.uniform(10.0, 14.0)) if is_hw else sw0, 0.5, 14.0))
+        jx0, jy0 = float(wx0[-1][1]), float(wy0[-1][1])
+        aw0 = float(np.hypot(jx0, jy0))
+        az_j = float(np.arctan2(jy0, jx0)) if aw0 > 1e-6 else float(rng.uniform(0.0, 2.0 * pi))
+        aw = (
+            float(rng.uniform(45.0, 70.0))
+            if is_wjet
+            else float(rng.uniform(max(sw + 4.0, 14.0), 48.0))
+        )
+        ex0 = float(wx0[0][1] - fwx0[0][1]) if fwx0 else float(rng.normal(0.0, 1.0))
+        ey0 = float(wy0[0][1] - fwy0[0][1]) if fwy0 else float(rng.normal(0.0, 1.0))
+        wind_use = _make_v22_gram_wind(
+            sw * cos(az_g), sw * sin(az_g), aw * cos(az_j), aw * sin(az_j), ex0, ey0
+        )
+
+        pv2 = sc.physics_v2
+        if pv2 is not None:
+            dp_raw = float(pv2.asds_dp_drift_amp_m)
+            dp_scaled = float(np.clip(0.8 + (dp_raw - 0.8) * (1.7 / 1.4), 0.8, 2.5))
+            w_seed = _safe_v22_int32_seed(9, off, idx)
+            tv_sc = float(rng.uniform(0.85, 1.35))
+            hs_new = min(float(pv2.asds_hs_m or 0.0), 2.50)
+            dry_new = min(float(pv2.dryden_sigma_m_s or 0.0), 3.0)
+            sh_cl = float(np.clip(float(pv2.jet_shear_peak_m_s or 0.0), -8.0, 8.0))
+            p_upd: dict[str, Any] = {
+                "launch_azimuth_deg": launch_az,
+                "asds_anchor_xy_m": anchor_xy,
+                "asds_hs_m": hs_new,
+                "asds_sea_state": min(int(pv2.asds_sea_state or 3), 4),
+                "asds_dp_drift_amp_m": dp_scaled,
+                "asds_wave_seed": w_seed,
+                "dryden_sigma_m_s": dry_new,
+                "jet_shear_peak_m_s": float(rng.uniform(4.0, 8.0)) if is_wjet else sh_cl,
+                "throttle_valve_tau_scale": tv_sc,
+            }
+            if is_wjet:
+                p_upd.update(
+                    jet_shear_azimuth_deg=float((np.degrees(az_j) + 45.0) % 360.0),
+                    jet_shear_alt_m=10_500.0,
+                    jet_shear_thickness_m=1_800.0,
+                )
+            pv2 = replace(pv2, **p_upd)
+        gv2 = (
+            replace(sc.gnc_v2, launch_azimuth_deg=launch_az, asds_anchor_xy_m=anchor_xy)
+            if sc.gnc_v2 is not None
+            else None
+        )
+        meta = dict(sc.suite_metadata or {})
+        meta.update(
+            {
+                "suite": "go-cert-v22-cape-polar-asds-200",
+                "env_v22": True,
+                "spec_v21": True,
+                "launch_site": "Cape",
+                "corridor": "Cape-SouthPolar-ASDS",
+                "launch_azimuth_deg": launch_az,
+                "high_wind_stress_band": bool(is_hw),
+                "winter_jet_aloft_band": bool(is_wjet),
+                "seed_offset": off,
+            }
+        )
+        out.append(
+            replace(
+                sc,
+                atmosphere=replace(sc.atmosphere, latitude_deg=28.5),
+                wind=wind_use,
+                seed=_safe_v22_int32_seed(9, off, idx),
+                physics_v2=pv2,
+                gnc_v2=gv2,
+                suite_metadata=meta,
+            )
+        )
+    return out
+
+
 SUPPORTED_SUITES: tuple[str, ...] = (
     "edge-3d",
     "holdout-3d",
@@ -7402,6 +7503,7 @@ SUPPORTED_SUITES: tuple[str, ...] = (
     "v22-ood-blind-360",
     "go-cert-v22-vsfb-asds-1000",
     "go-cert-v22-corridor-ext-400",
+    "go-cert-v22-cape-polar-asds-200",
 )
 
 
@@ -7511,6 +7613,8 @@ def get_validation_suite(name: str) -> list[Scenario3D]:
         return build_go_cert_v22_vsfb_asds_1000_suite()
     if name == "go-cert-v22-corridor-ext-400":
         return build_go_cert_v22_corridor_ext_400_suite()
+    if name == "go-cert-v22-cape-polar-asds-200":
+        return build_go_cert_v22_cape_polar_asds_200_suite()
     raise ValueError(
         f"Unknown suite {name!r}; expected one of {', '.join(repr(s) for s in SUPPORTED_SUITES)}"
     )

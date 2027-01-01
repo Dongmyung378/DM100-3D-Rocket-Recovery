@@ -75,6 +75,58 @@ def _seed_bucket(wave: str, job_id: str) -> str:
     return "All"
 
 
+LANDING_CRITERIA: frozenset[str] = frozenset(
+    {
+        "touchdown",
+        "engine_off_standing",
+        "v82_landing_burn_time",
+        "v82_zero_hover",
+        "v82_zero_crawl",
+        "v82_zero_climb",
+        "v82_touchdown_vz",
+        "contact_load_g",
+        "leg_force",
+        "leg_stroke",
+        "structural_tip",
+    }
+)
+NON_LANDING_CRITERIA: frozenset[str] = frozenset(
+    {
+        "fts_corridor",
+        "ascent_high_q_alpha",
+        "ascent_q_alpha",
+        "ascent_axial_g",
+        "roll_stability",
+        "angular_acceleration",
+        "angular_rate",
+        "dynamic_pressure",
+        "flight_load_g",
+        "tower_clearance",
+        "entry_heat_flux",
+        "fin_hinge",
+        "gimbal",
+        "pogo_stability",
+        "fault_transient_accel",
+    }
+)
+
+
+def is_landing_any_fail(row: dict[str, Any]) -> bool:
+    """Return True if any landing-phase criterion failed (including mixed ascent+landing)."""
+    fcs = set(row.get("fc") or [])
+    if not fcs:
+        return row.get("outcome") != "landed"
+    return bool(fcs & LANDING_CRITERIA)
+
+
+def is_pure_landing_fail(row: dict[str, Any]) -> bool:
+    """Return True strictly when landing criteria failed with ZERO ascent/transient failures."""
+    fcs = set(row.get("fc") or [])
+    if not fcs:
+        return row.get("outcome") != "landed"
+    return bool(fcs & LANDING_CRITERIA) and not bool(fcs & NON_LANDING_CRITERIA)
+
+
 def exact_mcnemar_p(b_pass_c_fail: int, b_fail_c_pass: int) -> float:
     """Exact two-sided binomial McNemar p-value without external dependencies."""
     n = b_pass_c_fail + b_fail_c_pass
@@ -333,24 +385,13 @@ def build_report(
         lines.append(
             f"{'PAIRED_TOTAL':28s} {tot_n:7d} {tot_bf:8d} {tot_cf:8d} {tot_fix:6d} {tot_reg:6d} {tot_net:+5d} {tot_p:10.4f} {tot_v:>16s}"
         )
-        # In-Spec vs OOD and Landing-only vs Ascent/Transient exact McNemar splits
+        # In-Spec vs OOD and Pure-Landing vs Inclusive-Landing exact McNemar splits
         in_fix = sum(1 for d, _, _ in all_fixes if "ood" not in d.lower())
         in_reg = sum(1 for d, _, _ in all_regs if "ood" not in d.lower())
         in_n = sum(
             len(set((r["seed"], r["scenario"]) for r in b_by_dom[d]) & set((r["seed"], r["scenario"]) for r in c_by_dom[d]))
             for d in shared_doms if "ood" not in d.lower()
         )
-        def _is_landing_fail(row: dict[str, Any]) -> bool:
-            fcs = set(row.get("fc") or [])
-            if not fcs:
-                return row.get("outcome") != "landed"
-            return any(
-                c in fcs
-                for c in (
-                    "touchdown", "engine_off_standing", "v82_landing_burn_time",
-                    "v82_zero_hover", "v82_zero_crawl", "v82_zero_climb", "v82_touchdown_vz",
-                )
-            )
         in_bf_c = in_cf_c = 0
         for d in shared_doms:
             if "ood" in d.lower():
@@ -368,21 +409,29 @@ def build_report(
         lines.append(
             f"{'PAIRED_IN_SPEC':28s} {in_n:7d} {in_bf_c:8d} {in_cf_c:8d} {in_fix:6d} {in_reg:6d} {in_net:+5d} {in_p:10.4f} {in_v:>16s}"
         )
-        ld_fix = sum(1 for _, br, _ in all_fixes if _is_landing_fail(br))
-        ld_reg = sum(1 for _, _, cr in all_regs if _is_landing_fail(cr))
+        pl_fix = sum(1 for _, br, _ in all_fixes if is_pure_landing_fail(br))
+        pl_reg = sum(1 for _, _, cr in all_regs if is_pure_landing_fail(cr))
+        pl_p = exact_mcnemar_p(pl_reg, pl_fix)
+        pl_net = pl_fix - pl_reg
+        pl_v = "SIG_IMPROVE" if (pl_p < 0.05 and pl_net > 0) else ("SIG_REGRESS" if (pl_p < 0.05 and pl_net < 0) else "NOT_SIGNIFICANT")
+        lines.append(
+            f"{'PAIRED_PURE_LANDING':28s} {tot_n:7d} {'-':>8s} {'-':>8s} {pl_fix:6d} {pl_reg:6d} {pl_net:+5d} {pl_p:10.4f} {pl_v:>16s}"
+        )
+        pli_fix = sum(1 for d, br, _ in all_fixes if ("ood" not in d.lower()) and is_pure_landing_fail(br))
+        pli_reg = sum(1 for d, _, cr in all_regs if ("ood" not in d.lower()) and is_pure_landing_fail(cr))
+        pli_p = exact_mcnemar_p(pli_reg, pli_fix)
+        pli_net = pli_fix - pli_reg
+        pli_v = "SIG_IMPROVE" if (pli_p < 0.05 and pli_net > 0) else ("SIG_REGRESS" if (pli_p < 0.05 and pli_net < 0) else "NOT_SIGNIFICANT")
+        lines.append(
+            f"{'PAIRED_INSPEC_PURE_LANDING':28s} {in_n:7d} {'-':>8s} {'-':>8s} {pli_fix:6d} {pli_reg:6d} {pli_net:+5d} {pli_p:10.4f} {pli_v:>16s}"
+        )
+        ld_fix = sum(1 for _, br, _ in all_fixes if is_landing_any_fail(br))
+        ld_reg = sum(1 for _, _, cr in all_regs if is_landing_any_fail(cr))
         ld_p = exact_mcnemar_p(ld_reg, ld_fix)
         ld_net = ld_fix - ld_reg
         ld_v = "SIG_IMPROVE" if (ld_p < 0.05 and ld_net > 0) else ("SIG_REGRESS" if (ld_p < 0.05 and ld_net < 0) else "NOT_SIGNIFICANT")
         lines.append(
-            f"{'PAIRED_LANDING_ONLY':28s} {tot_n:7d} {'-':>8s} {'-':>8s} {ld_fix:6d} {ld_reg:6d} {ld_net:+5d} {ld_p:10.4f} {ld_v:>16s}"
-        )
-        ld_in_fix = sum(1 for d, br, _ in all_fixes if ("ood" not in d.lower()) and _is_landing_fail(br))
-        ld_in_reg = sum(1 for d, _, cr in all_regs if ("ood" not in d.lower()) and _is_landing_fail(cr))
-        ld_in_p = exact_mcnemar_p(ld_in_reg, ld_in_fix)
-        ld_in_net = ld_in_fix - ld_in_reg
-        ld_in_v = "SIG_IMPROVE" if (ld_in_p < 0.05 and ld_in_net > 0) else ("SIG_REGRESS" if (ld_in_p < 0.05 and ld_in_net < 0) else "NOT_SIGNIFICANT")
-        lines.append(
-            f"{'PAIRED_INSPEC_LANDING':28s} {in_n:7d} {'-':>8s} {'-':>8s} {ld_in_fix:6d} {ld_in_reg:6d} {ld_in_net:+5d} {ld_in_p:10.4f} {ld_in_v:>16s}"
+            f"{'PAIRED_LANDING_ANY':28s} {tot_n:7d} {'-':>8s} {'-':>8s} {ld_fix:6d} {ld_reg:6d} {ld_net:+5d} {ld_p:10.4f} {ld_v:>16s}"
         )
 
         lines.append(f"\n  Paired Regressions ({len(all_regs)} total, showing up to {max_flips}):")
@@ -498,6 +547,7 @@ def build_report(
         ("V22 Fault ASDS", "4_Fault_ASDS_V22_900", 0.9850),
         ("V22 VSFB ASDS", "7_VSFB_ASDS_Starlink_V22", 0.9900),
         ("V22 Corridor Ext", "8_Corridor_Ext_V22", 0.9850),
+        ("V22 Cape Polar ASDS", "9_Cape_Polar_ASDS_V22", 0.9850),
     ]
     for gname, dom, req_lcb in gate_specs:
         rs = c_by_dom.get(dom, [])
@@ -524,12 +574,44 @@ def build_report(
             f"P(reroll FAIL|obs)={100*reroll_fail_p:5.1f}% -> {status}{edge}"
         )
 
+    # 4B. Explicit 3-tier Absolute LCB Disclosure (Option A / Option B / Auditor V22)
+    v22_policy_rows = [
+        ("Normal RTLS", "1_RTLS_CertV22_4000", 0.9990, 0.9975, 0.9950),
+        ("Normal ASDS", "2_ASDS_CertV22_4000", 0.9990, 0.9975, 0.9950),
+        ("Fault RTLS", "3_Fault_RTLS_V22_900", 0.9950, 0.9930, 0.9850),
+        ("Fault ASDS", "4_Fault_ASDS_V22_900", 0.9950, 0.9930, 0.9850),
+        ("Blind OOD", "6_OODV22_Blind_360", 0.9700, 0.9550, None),
+    ]
+    if any(c_by_dom.get(dom) for _, dom, _, _, _ in v22_policy_rows):
+        lines.append(f"\n=== 3B. ABSOLUTE LCB POLICY CHECK ({cand_name}: Option A / Option B / V22) ===")
+        for label, dom, opt_a, opt_b, v22_req in v22_policy_rows:
+            rs = c_by_dom.get(dom, [])
+            if not rs:
+                continue
+            n = len(rs)
+            fails = sum(1 for r in rs if not r["passed"])
+            cat = sum(1 for r in rs if r["cat"])
+            lcb = clopper_pearson_lcb_95(n - fails, n)
+            max_lcb = clopper_pearson_lcb_95(n, n)
+            def _verdict(req: float | None) -> str:
+                if req is None:
+                    return "N/A"
+                if max_lcb < req:
+                    return f"UNDERPOWERED(<{100*req:.2f}%)"
+                return "PASS" if (lcb >= req and cat == 0) else "FAIL"
+            lines.append(
+                f"  {label:14s} (N={n:5d}, fail={fails:3d}, LCB={100*lcb:7.4f}%): "
+                f"OptA({100*opt_a:.2f}%)={_verdict(opt_a):22s} | "
+                f"OptB({100*opt_b:.2f}%)={_verdict(opt_b):22s} | "
+                f"V22({f'{100*v22_req:.2f}%' if v22_req else 'none'})={_verdict(v22_req)}"
+            )
+
     # 5. Upstream Phase-Lag vs Downstream Recovery Diagnostic
     lines.append("\n=== 4. UPSTREAM PHASE-LAG (vb_handoff_tilt >= 7 deg) vs DOWNSTREAM RECOVERY ===")
     for dom in (
         "1_RTLS_CertV21_4000", "2_ASDS_CertV21_4000", "3_Fault_RTLS_V21_750", "4_Fault_ASDS_V21_750",
         "1_RTLS_CertV22_4000", "2_ASDS_CertV22_4000", "3_Fault_RTLS_V22_900", "4_Fault_ASDS_V22_900",
-        "7_VSFB_ASDS_Starlink_V22", "8_Corridor_Ext_V22", "6_OODV22_Blind_360",
+        "7_VSFB_ASDS_Starlink_V22", "8_Corridor_Ext_V22", "9_Cape_Polar_ASDS_V22", "6_OODV22_Blind_360",
     ):
         if dom not in shared_doms:
             continue

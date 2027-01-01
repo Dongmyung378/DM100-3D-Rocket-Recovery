@@ -574,7 +574,7 @@ struct V12MpcRef {
     const double roll_err_lb = std::abs(rad2deg(coords::roll_angle_az_rad(est.quat_wxyz, ctx.gnc_v2.launch_azimuth_deg)));
     aopt.roll_rate_limit_deg_s = st.lb_in_vertical_body ? std::min(7.5, aopt.rate_limit_deg_s) : 7.5;
     aopt.roll_accel_limit_deg_s2 = (el_lb < 0.65 && ba.q_pa > 4'000.0) ? 1.5 : (st.asds_active ? (2.4 + 2.0 * smoothstep((roll_err_lb - 1.5) / 1.5)) : 4.5);
-    aopt.has_thrust_tilt = has_thrust_tilt; aopt.thrust_tilt_body_xy = thrust_tilt_b; aopt.use_xy_torque_bias = (!st.has_se_started) || ((est.time_s - st.se_started_s) > 0.05) || (std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]) <= 25'000.0);
+    aopt.has_thrust_tilt = has_thrust_tilt; aopt.thrust_tilt_body_xy = thrust_tilt_b; aopt.use_xy_torque_bias = (!st.has_se_started) || ((est.time_s - st.se_started_s) > 0.05) || (std::hypot(est.torque_bias_body_nm[0], est.torque_bias_body_nm[1]) <= 25'000.0);  // 50ms soft FF pause (>25kNm) vs hard MEKF reset (>70kNm)
     aopt.target_omega_body_rad_s = target_om_b; aopt.has_engine_mask_7 = (cmd_eng > 0); aopt.engine_mask_7 = lb_mask;
     const auto att = attitude_allocate_v12(ctx, est, dir_des, thr, aopt);
 
