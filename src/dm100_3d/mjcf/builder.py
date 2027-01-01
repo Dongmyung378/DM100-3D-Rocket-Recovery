@@ -14,7 +14,7 @@ Design choices for exact 2D-to-3D equivalence and RK4 numerical stability:
 
 from __future__ import annotations
 
-from math import cos, radians, sin
+from math import cos, pi, radians, sin
 from xml.etree import ElementTree as ET
 
 import mujoco
@@ -189,6 +189,43 @@ def build_dm100_mjcf_xml(
             solref="0.006 1.0",
             solimp="0.95 0.99 0.001",
         )
+        # 24 non-overlapping convex wedges forming flat z=0 outer collar in r=[15, 35] m.
+        # Inner chord midpoint sits at r = pad_radius_m (zero intrusion into r < 15 m,
+        # zero overlap -> exact 1x contact stiffness, zero void, zero phantom floor).
+        pad_r = float(pad_radius_m)
+        n_seg = 24
+        dth = 2.0 * pi / float(n_seg)
+        r_in_v = pad_r / cos(0.5 * dth)
+        r_out_v = pad_r + 20.0
+        z_bot = -2.0
+        for ci in range(n_seg):
+            th0 = float(ci) * dth
+            th1 = float(ci + 1) * dth
+            x0i, y0i = r_in_v * cos(th0), r_in_v * sin(th0)
+            x1i, y1i = r_in_v * cos(th1), r_in_v * sin(th1)
+            x1o, y1o = r_out_v * cos(th1), r_out_v * sin(th1)
+            x0o, y0o = r_out_v * cos(th0), r_out_v * sin(th0)
+            verts = (
+                f"{x0i:.6f} {y0i:.6f} 0.0 {x1i:.6f} {y1i:.6f} 0.0 "
+                f"{x1o:.6f} {y1o:.6f} 0.0 {x0o:.6f} {y0o:.6f} 0.0 "
+                f"{x0i:.6f} {y0i:.6f} {z_bot:.2f} {x1i:.6f} {y1i:.6f} {z_bot:.2f} "
+                f"{x1o:.6f} {y1o:.6f} {z_bot:.2f} {x0o:.6f} {y0o:.6f} {z_bot:.2f}"
+            )
+            mname = f"sloped_pad_collar_mesh_{ci:02d}"
+            ET.SubElement(asset, "mesh", name=mname, vertex=verts)
+            ET.SubElement(
+                world,
+                "geom",
+                name=f"sloped_pad_collar_{ci:02d}",
+                type="mesh",
+                mesh=mname,
+                material="ground_mat",
+                contype="8",
+                conaffinity="0",
+                friction=f"{gear.friction_coefficient:.4f} 0.005 0.0001",
+                solref="0.006 1.0",
+                solimp="0.95 0.99 0.001",
+            )
 
     # Booster root body: origin at hull base (station = 0.0 m)
     init_base_z = -g.nozzle_station_m

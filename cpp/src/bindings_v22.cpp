@@ -392,6 +392,17 @@ void bind_body_bridge_from_python(
     br.booster_bid = nb::cast<int>(body_obj.attr("booster_bid"));
     br.ground_gid = nb::cast<int>(body_obj.attr("ground_gid"));
     br.sloped_pad_gid = nb::cast<int>(body_obj.attr("sloped_pad_gid"));
+    br.sloped_pad_collar_count = 0;
+    if (nb::hasattr(body_obj, "sloped_pad_collar_gids")) {
+        nb::sequence cg_seq = nb::cast<nb::sequence>(body_obj.attr("sloped_pad_collar_gids"));
+        const int n_cg = std::min(
+            static_cast<int>(nb::len(cg_seq)), plant::MuJoCoBodyBridge::kMaxPadCollarGeoms
+        );
+        for (int i = 0; i < n_cg; ++i) {
+            br.sloped_pad_collar_gids[static_cast<std::size_t>(i)] = nb::cast<int>(cg_seq[i]);
+        }
+        br.sloped_pad_collar_count = n_cg;
+    }
     br.sloped_pad_enabled = nb::cast<bool>(body_obj.attr("sloped_pad_enabled"));
     br.pad_radius_m = nb::cast<double>(body_obj.attr("pad_radius_m"));
     br.pad_normal_enu = read_vec_v22<3>(body_obj.attr("pad_normal_enu"));

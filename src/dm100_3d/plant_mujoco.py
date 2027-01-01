@@ -189,6 +189,15 @@ class MuJoCoRocketBody:
             if self.sloped_pad_enabled
             else -1
         )
+        collar_list: list[int] = []
+        if self.sloped_pad_enabled:
+            for ci in range(24):
+                cgid = mujoco.mj_name2id(
+                    self.model, mujoco.mjtObj.mjOBJ_GEOM, f"sloped_pad_collar_{ci:02d}"
+                )
+                if cgid >= 0:
+                    collar_list.append(int(cgid))
+        self.sloped_pad_collar_gids: tuple[int, ...] = tuple(collar_list)
         self.asds_bid = (
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "asds_deck")
             if self.asds_enabled
@@ -209,6 +218,7 @@ class MuJoCoRocketBody:
         gids = {self.ground_gid}
         if self.sloped_pad_gid >= 0:
             gids.add(self.sloped_pad_gid)
+        gids.update(self.sloped_pad_collar_gids)
         if self.asds_gid >= 0:
             gids.add(self.asds_gid)
         self.ground_gids: frozenset[int] = frozenset(gids)
@@ -721,16 +731,30 @@ class MuJoCoRocketBody:
             fm.geom_conaffinity[self.ground_gid] = 7
             fm.geom_contype[self.sloped_pad_gid] = 8
             fm.geom_conaffinity[self.sloped_pad_gid] = 0
+            for cgid in self.sloped_pad_collar_gids:
+                fm.geom_contype[cgid] = 8
+                fm.geom_conaffinity[cgid] = 0
             return
-        fm.geom_contype[self.sloped_pad_gid] = 1
-        fm.geom_conaffinity[self.sloped_pad_gid] = 7
         r_xy = hypot(float(pos_xy_m[0]), float(pos_xy_m[1]))
-        # Disable flat z=0 plane only when ALL 4 landing legs (~5.3 m radius) lie strictly
-        # inside the finite sloped pad disc so outer feet never fall into an unphysical void.
-        if r_xy < max(0.0, self.pad_radius_m - 6.0):
+        # Partitioned single-contact geometry (zero void, zero phantom floor, 1x stiffness):
+        # - r_xy < pad_radius + 6 m (21 m): all 4 legs lie within r < 26.3 m (< 35 m collar),
+        #   so sloped_pad (r<=15) + 24-wedge collar (r in [15,35]) are ON and ground_plane is OFF.
+        # - r_xy >= pad_radius + 6 m (21 m): all 4 legs lie strictly outside r > 15 m,
+        #   so infinite flat z=0 ground_plane is ON and sloped_pad + collar are OFF.
+        if r_xy < self.pad_radius_m + 6.0:
+            fm.geom_contype[self.sloped_pad_gid] = 1
+            fm.geom_conaffinity[self.sloped_pad_gid] = 7
+            for cgid in self.sloped_pad_collar_gids:
+                fm.geom_contype[cgid] = 1
+                fm.geom_conaffinity[cgid] = 7
             fm.geom_contype[self.ground_gid] = 8
             fm.geom_conaffinity[self.ground_gid] = 0
         else:
+            fm.geom_contype[self.sloped_pad_gid] = 8
+            fm.geom_conaffinity[self.sloped_pad_gid] = 0
+            for cgid in self.sloped_pad_collar_gids:
+                fm.geom_contype[cgid] = 8
+                fm.geom_conaffinity[cgid] = 0
             fm.geom_contype[self.ground_gid] = 1
             fm.geom_conaffinity[self.ground_gid] = 7
 
@@ -1064,7 +1088,13 @@ class MuJoCoRocketBody:
         )
         if enable_implicitfast and dt_s > 0.0:
             min_tc = 2.0 * float(dt_s)
-            gids = [self.ground_gid, self.sloped_pad_gid, self.asds_gid, *self.leg_gids]
+            gids = [
+                self.ground_gid,
+                self.sloped_pad_gid,
+                *self.sloped_pad_collar_gids,
+                self.asds_gid,
+                *self.leg_gids,
+            ]
             for gid in gids:
                 if 0 <= gid < fm.ngeom and float(fm.geom_solref[gid, 0]) < min_tc:
                     fm.geom_solref[gid, 0] = min_tc

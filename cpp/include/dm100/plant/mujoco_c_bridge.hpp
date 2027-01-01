@@ -235,6 +235,9 @@ public:
     int booster_dof_adr{0};
     int ground_gid{0};
     int sloped_pad_gid{-1};
+    static constexpr int kMaxPadCollarGeoms = 24;
+    std::array<int, kMaxPadCollarGeoms> sloped_pad_collar_gids{};
+    int sloped_pad_collar_count{0};
     int asds_bid{-1};
     int asds_gid{-1};
     int asds_qpos_adr{-1};
@@ -362,6 +365,13 @@ public:
         }
     }
 
+    [[nodiscard]] inline bool is_collar_gid(int gid) const noexcept {
+        for (int i = 0; i < sloped_pad_collar_count; ++i) {
+            if (sloped_pad_collar_gids[static_cast<std::size_t>(i)] == gid) return true;
+        }
+        return false;
+    }
+
     inline void update_ground_surface(bool is_upper_attached, double px, double py) noexcept {
         if (!sloped_pad_enabled || sloped_pad_gid < 0) return;
         mjModel* fm = full_m ? full_m : m;
@@ -371,17 +381,35 @@ public:
             fm->geom_conaffinity[ground_gid] = 7;
             fm->geom_contype[sloped_pad_gid] = 8;
             fm->geom_conaffinity[sloped_pad_gid] = 0;
+            for (int i = 0; i < sloped_pad_collar_count; ++i) {
+                const int cgid = sloped_pad_collar_gids[static_cast<std::size_t>(i)];
+                fm->geom_contype[cgid] = 8;
+                fm->geom_conaffinity[cgid] = 0;
+            }
             return;
         }
-        fm->geom_contype[sloped_pad_gid] = 1;
-        fm->geom_conaffinity[sloped_pad_gid] = 7;
         const double r_xy = std::hypot(px, py);
-        // Only disable flat z=0 ground plane when ALL 4 landing legs (half-span ~5.3 m)
-        // are strictly inside the finite sloped_pad_geom disc (prevents void under outer legs).
-        if (r_xy < std::max(0.0, pad_radius_m - 6.0)) {
+        // Strictly partitioned single-contact geometry (zero void, zero phantom floor, 1x stiffness):
+        // - r_xy < pad_radius + 6 m (21 m): sloped_pad (r<=15) + 24-wedge collar (r in [15,35]) ON, plane OFF.
+        // - r_xy >= pad_radius + 6 m (21 m): all 4 legs strictly in r > 15 m -> infinite z=0 plane ON, pad+collar OFF.
+        if (r_xy < pad_radius_m + 6.0) {
+            fm->geom_contype[sloped_pad_gid] = 1;
+            fm->geom_conaffinity[sloped_pad_gid] = 7;
+            for (int i = 0; i < sloped_pad_collar_count; ++i) {
+                const int cgid = sloped_pad_collar_gids[static_cast<std::size_t>(i)];
+                fm->geom_contype[cgid] = 1;
+                fm->geom_conaffinity[cgid] = 7;
+            }
             fm->geom_contype[ground_gid] = 8;
             fm->geom_conaffinity[ground_gid] = 0;
         } else {
+            fm->geom_contype[sloped_pad_gid] = 8;
+            fm->geom_conaffinity[sloped_pad_gid] = 0;
+            for (int i = 0; i < sloped_pad_collar_count; ++i) {
+                const int cgid = sloped_pad_collar_gids[static_cast<std::size_t>(i)];
+                fm->geom_contype[cgid] = 8;
+                fm->geom_conaffinity[cgid] = 0;
+            }
             fm->geom_contype[ground_gid] = 1;
             fm->geom_conaffinity[ground_gid] = 7;
         }
@@ -741,9 +769,9 @@ public:
             const int g1 = con.geom1;
             const int g2 = con.geom2;
             const bool g1_ground = (g1 == ground_gid || (sloped_pad_gid >= 0 && g1 == sloped_pad_gid) ||
-                                    (asds_gid >= 0 && g1 == asds_gid));
+                                    is_collar_gid(g1) || (asds_gid >= 0 && g1 == asds_gid));
             const bool g2_ground = (g2 == ground_gid || (sloped_pad_gid >= 0 && g2 == sloped_pad_gid) ||
-                                    (asds_gid >= 0 && g2 == asds_gid));
+                                    is_collar_gid(g2) || (asds_gid >= 0 && g2 == asds_gid));
             int surf_gid = -1;
             int other = -1;
             double sign = 1.0;
@@ -1143,6 +1171,9 @@ public:
             };
             clamp_geom_sr(ground_gid);
             clamp_geom_sr(sloped_pad_gid);
+            for (int i = 0; i < sloped_pad_collar_count; ++i) {
+                clamp_geom_sr(sloped_pad_collar_gids[static_cast<std::size_t>(i)]);
+            }
             clamp_geom_sr(asds_gid);
             for (int i = 0; i < 4; ++i) clamp_geom_sr(leg_gids[static_cast<std::size_t>(i)]);
         }

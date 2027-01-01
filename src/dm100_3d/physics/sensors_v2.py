@@ -506,7 +506,7 @@ class SensorSuiteV2:
         radar_range_rate = 0.0
         if (not upper_attached) and alt_m < s.radar_max_alt_m and tilt_deg <= s.radar_max_tilt_deg:
             p_base = pos_com_enu_m - rot_wb @ np.array([0.0, 0.0, cg_station_m], dtype=np.float64)
-            hit_ok, true_rng, _ = compute_base_slant_radar_range_m(
+            hit_ok, true_rng, r_hit_xy = compute_base_slant_radar_range_m(
                 pos_base_enu_m=p_base,
                 rot_wb=rot_wb,
                 pad_normal_enu=pad_normal_enu,
@@ -532,9 +532,10 @@ class SensorSuiteV2:
                         radar_range_rate = float(n_deck @ (vel_com_enu_m_s - v_deck)) / (-denom)
                 else:
                     d_ray = -rot_wb[:, 2]
+                    hit_sloped = sloped_pad_enabled and (r_hit_xy <= s.pad_radius_m)
                     n_surf = (
                         np.asarray(pad_normal_enu, dtype=np.float64).reshape(3)
-                        if sloped_pad_enabled
+                        if hit_sloped
                         else np.array([0.0, 0.0, 1.0], dtype=np.float64)
                     )
                     denom = float(n_surf @ d_ray)
