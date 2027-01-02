@@ -361,7 +361,7 @@ struct V12MpcRef {
             const double r_err = std::max({r_xy_now, std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]), 2.2 * v_xy_now});
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
             const double span = 11.5 + 7.5 * smoothstep((r_xy_now - 80.0) / 40.0) * smoothstep((h_vref - 65.0) / 50.0);
-            const double fast_brk_fl = 2.0 + 11.5 * smoothstep((v_xy_now - 5.8) / 2.5) * smoothstep((h_vref - (h_vb_lim - 2.0)) / 2.0);
+            const double fast_brk_fl = st.asds_active ? (2.0 + 11.5 * smoothstep((v_xy_now - 5.8) / 2.5) * smoothstep((h_vref - (h_vb_lim - 2.0)) / 2.0)) : 0.0;
             const double base = std::max({2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0), fast_brk_fl});
             return deg2rad(clamp_val(base + wt_hd, 2.0, 25.0));
         }();
@@ -543,7 +543,7 @@ struct V12MpcRef {
         else if (el_lb < 0.90) { const double bi = smoothstep((el_lb - 0.35) / 0.55); dir_des = d_ret * (1.0 - bi) + dir_des * bi; }
 
         // Wave 2 Phase-Matched Crisp 1-engine attitude loop (kp=0.72, kd=1.83, acc=3.55 -> exact tau_eff ~ 2.17 s!)
-        const double w_lo_emg = (1.0 - smoothstep((h_vref - 20.0) / 12.0)) * smoothstep((v_xy_now - 6.0) / 2.0);
+        const double w_lo_emg = st.asds_active ? ((1.0 - smoothstep((h_vref - 20.0) / 12.0)) * smoothstep((v_xy_now - 6.0) / 2.0)) : 0.0;
         double acc_l = 0.85 + 1.95 * smoothstep((el_lb - 0.42) / 0.55) * smoothstep((est.engine_throttle - lit_thr) / 0.030) + std::max(1.80 * w_unwind, 2.00 * w_ov_g) + 1.80 * w_lo_emg;
         if (crisp_1e && el_lb > 1.2) {
             acc_l = std::max(acc_l, 3.55 + std::max(1.45 * w_unwind, 1.50 * w_ov_g) + 1.80 * w_lo_emg);

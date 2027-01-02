@@ -290,17 +290,15 @@ struct V12VbOut {
         std::asin(clamp_val(f_req_b[0] / f_mag, -0.45, 0.45)),
         std::asin(clamp_val(f_req_b[1] / f_mag, -0.45, 0.45)),
     };
-    const double w_asds_cr = st.asds_active ? ((1.0 - smoothstep((h / std::max(vz_dn, 0.42) - 0.28) / 0.24)) * smoothstep((om_err_deg - 0.48) / 0.24)) : 0.0;
+    double om_cr_eff = om_err_deg;
     if (st.asds_active) {
-        Vec3 om_d_tgt = in.om_d_w;
-        if (w_asds_cr > 1e-3) {
-            const Vec3 om_a = predict_deck_at(ctx, est.time_s + 0.30).omega_world_rad_s, om_b = predict_deck_at(ctx, est.time_s + 0.52).omega_world_rad_s;
-            const double lag_dot = (in.om_d_w[0] - in.om_w[0]) * (om_b[0] - om_a[0]) + (in.om_d_w[1] - in.om_w[1]) * (om_b[1] - om_a[1]);
-            if (lag_dot > 0.0) for (std::size_t i = 0; i < 3; ++i) om_d_tgt[i] += w_asds_cr * (om_b[i] - om_a[i]);
-        }
-        out.target_om_b = m3_tmul_v3(in.r_wb, om_d_tgt);
+        const Vec3 om_ld = predict_deck_at(ctx, est.time_s + 0.30).omega_world_rad_s, om_nw = predict_deck_at(ctx, est.time_s).omega_world_rad_s;
+        const double e_now = rad2deg(std::hypot(in.om_w[0] - (in.om_d_w[0] - (om_ld[0] - om_nw[0])), in.om_w[1] - (in.om_d_w[1] - (om_ld[1] - om_nw[1]))));
+        om_cr_eff = std::min(om_err_deg, e_now);
+        out.target_om_b = m3_tmul_v3(in.r_wb, in.om_d_w);
         out.target_om_b[2] = 0.0;
     }
+    const double w_asds_cr = st.asds_active ? ((1.0 - smoothstep((h / std::max(vz_dn, 0.42) - 0.28) / 0.24)) * smoothstep((om_cr_eff - 0.75) / 0.35)) : 0.0;
     const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
     const double w_urg = smoothstep((h - 1.0) / 1.5) * std::max(smoothstep((tl_err_deg - 2.0) / 1.6), smoothstep((v_xy - 1.55) / 0.85));
     const double h_clr = st.asds_active ? h : std::max(0.0, h - 5.3 * std::sin(deg2rad(rel_tl_deg)));
@@ -316,9 +314,9 @@ struct V12VbOut {
         3.80 * w_hi_tl;
     out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl + 3.0 * w_vb_emg;
     if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
-    const double cr_kd = st.asds_active ? (0.55 * w_asds_cr * (1.0 - w_hi_tl))
+    const double cr_kd = st.asds_active ? (0.65 * w_asds_cr * (1.0 - w_hi_tl))
                                         : (0.45 * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl));
-    const double cr_acc = st.asds_active ? (1.60 * w_asds_cr)
+    const double cr_acc = st.asds_active ? (1.90 * w_asds_cr)
                                          : (1.20 * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55)));
     out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + cr_kd;
     out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + cr_acc;

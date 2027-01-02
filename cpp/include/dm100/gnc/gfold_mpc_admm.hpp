@@ -1076,7 +1076,7 @@ private:
                 (th_w_eff_v101 + 3.8 * r_need_v101) * smoothstep((alt_rel - 7.0) / 4.0);
             th_kv_v82 = std::max(th_kv_v82, std::min(14.5, v101_cone_fl));
         }
-        if (cfg.use_v82_mode && req.v110_mode && v_xy_0 > 5.8 && alt_rel > 4.5) {
+        if (cfg.use_v82_mode && req.v110_mode && req.moving_deck && v_xy_0 > 5.8 && alt_rel > 4.5) {
             const double fast_cone_fl =
                 13.5 * smoothstep((v_xy_0 - 5.8) / 2.5) * smoothstep((alt_rel - 4.5) / 2.5);
             th_kv_v82 = std::max(th_kv_v82, fast_cone_fl);
