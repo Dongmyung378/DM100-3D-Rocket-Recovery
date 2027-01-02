@@ -229,16 +229,6 @@ struct V12MpcRef {
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s), v_air = air_velocity_enu(ctx, est);
     const auto ba = forces::compute_body_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
                                                          ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle);
-    // P4-3: Eliminate Stage-2 high-q AoA body-lift over-tilt feedback above h=95m (0-ULP if tilt<=11.5, q<=350, or h<=95).
-    Vec2 ba_xy_ff{ba.f_world_n[0], ba.f_world_n[1]};
-    const double tilt_deg_ff = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
-    if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && tilt_deg_ff > 11.5 && ba.q_pa > 350.0 && h_vref > 95.0) {
-        const auto ba_v = forces::compute_body_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, cg,
-                                                               ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle);
-        const double w_lc = smoothstep((tilt_deg_ff - 11.5) / 4.5) * smoothstep((ba.q_pa - 350.0) / 250.0) * smoothstep((h_vref - 95.0) / 30.0);
-        ba_xy_ff[0] += w_lc * (ba_v.f_world_n[0] - ba.f_world_n[0]);
-        ba_xy_ff[1] += w_lc * (ba_v.f_world_n[1] - ba.f_world_n[1]);
-    }
     Vec3 fa_fw{0.0, 0.0, 0.0};
     if (est.fin_extension >= 0.05) {
         fa_fw = forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
@@ -246,17 +236,18 @@ struct V12MpcRef {
     }
     const double h_noz = h_foot - ctx.vehicle.gear_foot_station_m + ctx.vehicle.nozzle_station_m;
     const double t_cur_n = static_cast<double>(lb_eng) * single_engine_thrust_n(ctx.vehicle, p_pa, clamp_val(est.engine_throttle * (7.0 / lb_eng), 0.0, 1.2));
+    const double a_t_now = std::max(t_min / mass, t_cur_n / mass);
+    const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
+    const double tilt_rad_sp = std::hypot(tilt_x, tilt_y), tilt_deg_sp = rad2deg(tilt_rad_sp);
     const double f_ge_z = (st.lb_single_engine && h_foot < 18.0) ? ground_effect_lift_ff(h_noz, std::max(t_min, t_cur_n)) : 0.0;
     const Vec3 f_gv = (st.lb_single_engine && h_foot < 15.0) ? (ground_vortex_ff(h_noz, std::max(t_min, t_cur_n), v_air) * 0.85) : Vec3{0.0, 0.0, 0.0};
     const Vec3 a_dist_obs{
-        (ba_xy_ff[0] + fa_fw[0] + f_gv[0]) / mass + st.land_bxy_smooth[0] + a_cor[0],
-        (ba_xy_ff[1] + fa_fw[1] + f_gv[1]) / mass + st.land_bxy_smooth[1] + a_cor[1],
+        (ba.f_world_n[0] + fa_fw[0] + f_gv[0]) / mass + st.land_bxy_smooth[0] + a_cor[0],
+        (ba.f_world_n[1] + fa_fw[1] + f_gv[1]) / mass + st.land_bxy_smooth[1] + a_cor[1],
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
     // 4. Phase-Matched Smith Predictor (v12.3 W4: v12.2 unified crisp_1e 2.02..2.30 s + tilt-gated tau_near)
-    const double tilt_x = std::atan2(r_wb[2], std::max(r_wb[8], 0.1)), tilt_y = std::atan2(r_wb[5], std::max(r_wb[8], 0.1));
-    const double tilt_deg_sp = rad2deg(std::hypot(tilt_x, tilt_y));
     const Vec3 om_w = m3_mul_v3(r_wb, est.omega_body_rad_s);
     const double rate_tx = om_w[1], rate_ty = -om_w[0], el_lb = std::max(0.0, est.time_s - st.lb_start_s);
     const double t_go_kin = 2.0 * std::max(h_vref, 1.0) / std::max(vz_dn + v_td_tgt, 1.0);
@@ -270,7 +261,7 @@ struct V12MpcRef {
         const double tau_near = (st.asds_active ? 1.24 : 1.22) + 0.85 * smoothstep((h_vref - 16.0) / 18.0);
         tau_lead = std::min(tau_lead, (1.0 - w_near) * tau_lead + w_near * tau_near);
     }
-    const double dt_mid = std::min(0.68, 0.40 * tau_lead), a_t_now = std::max(t_min / mass, t_cur_n / mass);
+    const double dt_mid = std::min(0.68, 0.40 * tau_lead);
     const Vec2 a_now_xy{a_t_now * std::sin(clamp_val(tilt_x + rate_tx * dt_mid, -deg2rad(24.0), deg2rad(24.0))) + a_dist_obs[0],
                         a_t_now * std::sin(clamp_val(tilt_y + rate_ty * dt_mid, -deg2rad(24.0), deg2rad(24.0))) + a_dist_obs[1]};
     const Vec2 p_lead_mpc{est.pos_enu_m[0] + est.vel_enu_m_s[0] * tau_lead + 0.50 * a_now_xy[0] * tau_lead * tau_lead,
@@ -299,7 +290,7 @@ struct V12MpcRef {
         req.mass0_kg = mass; req.dry_mass_kg = ctx.vehicle.booster_dry_mass_kg();
         req.t_min_n = t_min_1; req.t_max_n = t_max_1; req.isp_eff_s = ctx.vehicle.sea_level_isp_s;
         req.gravity_m_s2 = g_loc; req.v_touchdown_m_s = v_td_tgt; req.ground_effect_coeff = 0.06; req.z_target_m = 0.0;
-        req.a_aero_now_enu_m_s2 = {(ba_xy_ff[0] + fa_fw[0]) / mass + st.land_bxy_smooth[0], (ba_xy_ff[1] + fa_fw[1]) / mass + st.land_bxy_smooth[1], (ba.f_world_n[2] + fa_fw[2]) / mass + st.land_bz_smooth};
+        req.a_aero_now_enu_m_s2 = {(ba.f_world_n[0] + fa_fw[0]) / mass + st.land_bxy_smooth[0], (ba.f_world_n[1] + fa_fw[1]) / mass + st.land_bxy_smooth[1], (ba.f_world_n[2] + fa_fw[2]) / mass + st.land_bz_smooth};
         req.moving_deck = st.asds_active; req.v90_mode = req.v100_mode = req.v110_mode = true;
         req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 8.5 || r_xy_now > 110.0 || std::hypot(a_dist_obs[0], a_dist_obs[1]) > 0.45);
         req.a_wind_stat_xy_m_s2 = {(ba_st.f_world_n[0] + fa_st_f[0]) / mass + st.land_bxy_smooth[0], (ba_st.f_world_n[1] + fa_st_f[1]) / mass + st.land_bxy_smooth[1]};
@@ -370,7 +361,8 @@ struct V12MpcRef {
             const double r_err = std::max({r_xy_now, std::hypot(p_rel_xy[0] + 2.0 * v_rel_xy[0], p_rel_xy[1] + 2.0 * v_rel_xy[1]), 2.2 * v_xy_now});
             const double wt_hd = std::min(9.5, rad2deg(std::atan2(std::hypot(a_dist_obs[0], a_dist_obs[1]), std::max(g_loc, 5.0)))) * smoothstep((h_vref - 6.0) / 5.5);
             const double span = 11.5 + 7.5 * smoothstep((r_xy_now - 80.0) / 40.0) * smoothstep((h_vref - 65.0) / 50.0);
-            const double base = std::max(2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0));
+            const double fast_brk_fl = 2.0 + 11.5 * smoothstep((v_xy_now - 5.8) / 2.5) * smoothstep((h_vref - (h_vb_lim - 2.0)) / 2.0);
+            const double base = std::max({2.0 + span * smoothstep((h_vref - 24.0) / 52.0), 2.0 + 8.5 * smoothstep((r_err - 1.4) / 4.0) * smoothstep((h_vref - (h_vb_lim - 1.0)) / 9.0), fast_brk_fl});
             return deg2rad(clamp_val(base + wt_hd, 2.0, 25.0));
         }();
 
@@ -551,10 +543,11 @@ struct V12MpcRef {
         else if (el_lb < 0.90) { const double bi = smoothstep((el_lb - 0.35) / 0.55); dir_des = d_ret * (1.0 - bi) + dir_des * bi; }
 
         // Wave 2 Phase-Matched Crisp 1-engine attitude loop (kp=0.72, kd=1.83, acc=3.55 -> exact tau_eff ~ 2.17 s!)
-        double acc_l = 0.85 + 1.95 * smoothstep((el_lb - 0.42) / 0.55) * smoothstep((est.engine_throttle - lit_thr) / 0.030) + std::max(1.80 * w_unwind, 2.00 * w_ov_g);
+        const double w_lo_emg = (1.0 - smoothstep((h_vref - 20.0) / 12.0)) * smoothstep((v_xy_now - 6.0) / 2.0);
+        double acc_l = 0.85 + 1.95 * smoothstep((el_lb - 0.42) / 0.55) * smoothstep((est.engine_throttle - lit_thr) / 0.030) + std::max(1.80 * w_unwind, 2.00 * w_ov_g) + 1.80 * w_lo_emg;
         if (crisp_1e && el_lb > 1.2) {
-            acc_l = std::max(acc_l, 3.55 + std::max(1.45 * w_unwind, 1.50 * w_ov_g));
-            aopt.rate_limit_deg_s = st.asds_active ? (7.2 + 2.6 * smoothstep((h_vref - 75.0) / 55.0) + 1.5 * w_ov_g) : (7.6 + 2.2 * smoothstep((h_vref - 65.0) / 55.0) + 1.5 * std::max(w_ov_g, w_unwind));
+            acc_l = std::max(acc_l, 3.55 + std::max(1.45 * w_unwind, 1.50 * w_ov_g) + 1.80 * w_lo_emg);
+            aopt.rate_limit_deg_s = (st.asds_active ? (7.2 + 2.6 * smoothstep((h_vref - 75.0) / 55.0) + 1.5 * std::max(w_ov_g, w_unwind * smoothstep((v_xy_now - 3.5) / 2.0))) : (7.6 + 2.2 * smoothstep((h_vref - 65.0) / 55.0) + 1.5 * std::max(w_ov_g, w_unwind))) + 3.0 * w_lo_emg;
             aopt.term_kp_w = std::max({0.55, w_unwind, w_ov_g});
             aopt.kd_xy_scale = 1.06;
         } else {

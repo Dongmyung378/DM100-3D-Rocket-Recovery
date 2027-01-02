@@ -155,8 +155,10 @@ struct V12VbOut {
     const double w_vhi = smoothstep((ve_n - 0.20) / 0.24);
     const double k_vb_deg = 4.25 + 3.05 * w_vhi + 2.00 * smoothstep((ve_n - 0.35) / 0.22) * smoothstep((h - 0.15) / 0.55);
     Vec2 th_vbrk{-deg2rad(k_vb_deg) * v_err[0] * w_vb, -deg2rad(k_vb_deg) * v_err[1] * w_vb};
+    const double w_vb_emg = st.asds_active ? smoothstep((v_xy - 4.5) / 1.5) : 0.0;
+    const double vb_emg_deg = 4.5 * w_vb_emg * smoothstep((h - 1.0) / 1.2);
     const double vbrk_lim = deg2rad(2.85 + 2.35 * w_vhi + 0.85 * smoothstep((h - 2.5) / 4.0) +
-                                    5.0 * smoothstep((v_xy - 1.6) / 1.1) * smoothstep((h - 1.8) / 1.4));
+                                    5.0 * smoothstep((v_xy - 1.6) / 1.1) * smoothstep((h - 1.8) / 1.4) + vb_emg_deg);
     const double vbn = std::hypot(th_vbrk[0], th_vbrk[1]);
     if (vbn > vbrk_lim && vbn > 1e-12) th_vbrk = {th_vbrk[0] * vbrk_lim / vbn, th_vbrk[1] * vbrk_lim / vbn};
 
@@ -187,10 +189,10 @@ struct V12VbOut {
         const double rc_td = 1.30 + 0.36 * std::max(smoothstep((a_wnd_mag - 0.48) / 0.24), smoothstep((v_xy - 0.22) / 0.24));
         const double rel_cap = deg2rad(rc_td + (4.40 - rc_td) * smoothstep((h - 2.15) / 2.65) +
                                        1.20 * smoothstep((r_xy - 1.85) / 0.70) * h_tilt_gate +
-                                       4.80 * smoothstep((v_xy - 1.50) / 1.00) * smoothstep((h - 1.80) / 1.40));
+                                       4.80 * smoothstep((v_xy - 1.50) / 1.00) * smoothstep((h - 1.80) / 1.40) + vb_emg_deg);
         const double rn = std::hypot(rel_d[0], rel_d[1]);
         if (rn > rel_cap && rn > 1e-12) vb_dir_xy = {d_tilt_raw[0] + rel_d[0] * rel_cap / rn, d_tilt_raw[1] + rel_d[1] * rel_cap / rn};
-        const double abs_cap = deg2rad(4.60 + 4.50 * smoothstep((h - 2.0) / 2.0));
+        const double abs_cap = deg2rad(4.60 + 4.50 * smoothstep((h - 2.0) / 2.0) + vb_emg_deg);
         const double abn = std::hypot(vb_dir_xy[0], vb_dir_xy[1]);
         if (abn > abs_cap && abn > 1e-12) vb_dir_xy = {vb_dir_xy[0] * abs_cap / abn, vb_dir_xy[1] * abs_cap / abn};
     } else {
@@ -288,8 +290,15 @@ struct V12VbOut {
         std::asin(clamp_val(f_req_b[0] / f_mag, -0.45, 0.45)),
         std::asin(clamp_val(f_req_b[1] / f_mag, -0.45, 0.45)),
     };
+    const double w_asds_cr = st.asds_active ? ((1.0 - smoothstep((h / std::max(vz_dn, 0.42) - 0.28) / 0.24)) * smoothstep((om_err_deg - 0.48) / 0.24)) : 0.0;
     if (st.asds_active) {
-        out.target_om_b = m3_tmul_v3(in.r_wb, in.om_d_w);
+        Vec3 om_d_tgt = in.om_d_w;
+        if (w_asds_cr > 1e-3) {
+            const Vec3 om_a = predict_deck_at(ctx, est.time_s + 0.30).omega_world_rad_s, om_b = predict_deck_at(ctx, est.time_s + 0.52).omega_world_rad_s;
+            const double lag_dot = (in.om_d_w[0] - in.om_w[0]) * (om_b[0] - om_a[0]) + (in.om_d_w[1] - in.om_w[1]) * (om_b[1] - om_a[1]);
+            if (lag_dot > 0.0) for (std::size_t i = 0; i < 3; ++i) om_d_tgt[i] += w_asds_cr * (om_b[i] - om_a[i]);
+        }
+        out.target_om_b = m3_tmul_v3(in.r_wb, om_d_tgt);
         out.target_om_b[2] = 0.0;
     }
     const double w_hi_tl = smoothstep((rel_tl_deg - 3.7) / 1.4) * smoothstep((h - 0.72) / 1.20);
@@ -298,18 +307,21 @@ struct V12VbOut {
     const double rl_up = st.asds_active ? (2.8 + 3.2 * smoothstep((h - 2.0) / 4.5)) : (0.20 + 5.80 * smoothstep((h_clr - 0.65) / 3.10));
     const double h_unw_gate = st.asds_active ? smoothstep((h - 0.58) / 0.65) : smoothstep((h_clr - 0.34) / 0.52);
     const double unw_gain = st.asds_active ? 2.40 : (1.20 + 1.20 * smoothstep((h_clr - 0.50) / 0.55));
+    const double rtls_tl_rescue = (!st.asds_active) ? (0.95 * smoothstep((rel_tl_deg - 2.55) / 0.45) * smoothstep((h_clr - 0.10) / 0.28) * (1.0 - smoothstep((h_clr - 0.40) / 0.45)) * (1.0 - smoothstep((v_xy - 0.55) / 0.30))) : 0.0;
     out.fb_rate_limit_deg_s =
         0.05 + 5.15 * smoothstep((h - 1.10) / 3.40) +
         0.22 * smoothstep((v_xy - 0.16) / 0.18) * smoothstep((h - 0.25) / 0.50) +
-        unw_gain * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate +
+        unw_gain * smoothstep((rel_tl_deg - 2.35) / 0.60) * h_unw_gate + rtls_tl_rescue +
         1.40 * smoothstep((tl_err_deg - 0.90) / 0.70) * smoothstep((v_xy - 0.22) / 0.16) * smoothstep((h - 0.45) / 0.55) +
         3.80 * w_hi_tl;
-    out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl;
+    out.rate_limit_deg_s = rl_up + (9.0 - rl_up) * w_hi_tl + 3.0 * w_vb_emg;
     if (!st.asds_active) out.rate_limit_deg_s = std::max(out.rate_limit_deg_s, out.fb_rate_limit_deg_s);
-    const double rtls_cr_kd = st.asds_active ? 0.0 : (0.45 * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl));
-    const double rtls_cr_acc = st.asds_active ? 0.0 : (1.20 * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55)));
-    out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + rtls_cr_kd;
-    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + rtls_cr_acc;
+    const double cr_kd = st.asds_active ? (0.55 * w_asds_cr * (1.0 - w_hi_tl))
+                                        : (0.45 * (1.0 - smoothstep((h_clr - 0.25) / 0.60)) * (1.0 - w_hi_tl));
+    const double cr_acc = st.asds_active ? (1.60 * w_asds_cr)
+                                         : (1.20 * smoothstep((om_err_deg - 0.40) / 0.55) * (1.0 - smoothstep((h_clr - 0.40) / 0.55)));
+    out.kd_xy_scale = 1.0 + 0.35 * (1.0 - smoothstep((h - 0.60) / 0.80)) * (1.0 - w_hi_tl) + cr_kd;
+    out.accel_limit_deg_s2 = 2.20 + 0.50 * vb_ramp + 1.80 * w_urg + 1.80 * smoothstep((rel_tl_deg - 2.40) / 1.00) + cr_acc;
     out.accel_guard_deg_s2 = out.accel_limit_deg_s2 + 1.2;
     out.term_kp_w = std::max({
         smoothstep((rel_tl_deg - 2.35) / 0.65),
