@@ -135,7 +135,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         fd.fin_slow_rad[i] = clamp_val(fd.fin_slow_rad[i] + clamp_val((u_c - fd.fin_slow_rad[i]) * a_slow, -max_df_s, max_df_s), -fin_lim, fin_lim);
     }
     fd.dt_valid_s += dt;
-    if (pkt.packet_dropped) return;  // Never run residual detection against stale dropped telemetry!
+    if (pkt.packet_dropped && ((!pkt.has_tmr_imu) || (pkt.fin_deflection_rad == fd.prev_fin_meas_rad))) return;  // Live v2 fin+TMR bus runs during nav dropout!
     const double dt_eff = std::max(fd.dt_valid_s, dt);
     fd.dt_valid_s = 0.0;
     const double om_z_now = om_z_tmr();
@@ -184,7 +184,7 @@ inline void update_fdir_50hz(const V12Context& ctx, const abi::TelemetryPacket3D
         for (std::size_t k = 0; k < 4; ++k) { if (k != i && !fd.fin_jammed[k]) max_other = std::max(max_other, env_err[k]); }
         const double u_c_i = clamp_val(cmd->fin_deflection_rad[i], -fin_lim, fin_lim);
         const bool active_track = (std::abs(u_c_i - pkt.fin_deflection_rad[i]) < std::abs(u_c_i - fd.prev_fin_meas_rad[i]) - deg2rad(0.55)) &&
-                                  (std::abs(est.omega_body_rad_s[2]) < deg2rad(2.5));
+                                  ((u_c_i - pkt.fin_deflection_rad[i]) * (u_c_i - fd.prev_fin_meas_rad[i]) >= 0.0) && (std::abs(om_z_now) < deg2rad(2.5));
         const bool isolated = (env_err[i] > 2.2 * max_other + deg2rad(0.45));
         const bool roll_corrob = (dt_eff <= 0.025) && isolated && (!active_track) && (kFinRollSgn[i] * signed_err[i] * om_z_acc_deg_s2 > 0.0) && (std::abs(om_z_acc_deg_s2) > 6.0) && (env_err[i] > deg2rad(0.85));
         const bool strong_iso = isolated && (!active_track) && (env_err[i] > deg2rad(1.25));

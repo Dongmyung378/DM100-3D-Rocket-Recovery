@@ -849,6 +849,54 @@ int main() {
                 check(st_u.fdir.engine_failed[0] && st_u.fdir.has_eo_time &&
                           fsw::v12::count_failed_engines(st_u.fdir) == 1,
                       "P4-1 EO FDIR must latch engine 0 at lo1=0.05143 with packet_dropped=true on tick 2");
+
+                // (d) Live v2 fin+TMR bus during nav packet_dropped=true: immediate 1-tick Fin-Jam latch + live angle tracking!
+                fsw::v12::reset_v12_state(st_u, gv2_v12, sc_d1);
+                st_u.phase = abi::PhaseId::LandingBurn;
+                st_u.lb_start_s = 550.0;
+                e_u = abi::EstimatedState3DCpp{};
+                e_u.pos_enu_m = {0.0, 0.0, 900.0}; e_u.vel_enu_m_s = {0.0, 0.0, -90.0};
+                e_u.main_propellant_kg = 2'500.0; e_u.engine_throttle = 0.25;
+                for (int k = 0; k < 25; ++k) {
+                    const double t = 554.30 + k * 0.02;
+                    abi::ActuatorCommand3DCpp c{};
+                    c.fin_deflection_rad = {0.0, 0.0, 0.0, 0.0};
+                    abi::TelemetryPacket3DCpp p{};
+                    p.time_s = t; p.measurement_time_s = t - 0.02;
+                    p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 2'500.0;
+                    p.has_tmr_imu = true;
+                    p.fin_deflection_rad = {0.0, 0.0, 0.0, 0.0};
+                    p.omega_body_rad_s = p.gyro_ch2_body_rad_s = p.gyro_ch3_body_rad_s = {0.0, 0.0, 0.0};
+                    e_u.time_s = t;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 7'400.0);
+                    fsw::v12::fdir_record_command(st_u.fdir, c);
+                }
+                {
+                    // Onset tick during nav packet_dropped=true with live fin #3 deflection (-3.8 deg) and live TMR roll accel (-14 deg/s^2)
+                    const double t_on = 554.80;
+                    abi::ActuatorCommand3DCpp c{};
+                    c.fin_deflection_rad = {0.0, 0.0, 0.0, 0.0};
+                    abi::TelemetryPacket3DCpp p{};
+                    p.time_s = t_on; p.measurement_time_s = t_on - 0.04; p.packet_dropped = true;
+                    p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 2'500.0;
+                    p.has_tmr_imu = true;
+                    p.fin_deflection_rad = {0.0, 0.0, 0.0, deg2rad(-3.8)};
+                    p.omega_body_rad_s = p.gyro_ch2_body_rad_s = p.gyro_ch3_body_rad_s = {0.0, 0.0, deg2rad(-0.28)};
+                    e_u.time_s = t_on;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 7'400.0);
+                    fsw::v12::fdir_record_command(st_u.fdir, c);
+                    check(st_u.fdir.fin_jammed[3] && !st_u.fdir.fin_jammed[0] &&
+                              !st_u.fdir.fin_jammed[1] && !st_u.fdir.fin_jammed[2],
+                          "P4.1 Fin-Jam FDIR must latch live v2 fin #3 hardover immediately during nav packet_dropped=true");
+                    const double ang_on = st_u.fdir.fin_jam_angles_rad[3];
+                    // Subsequent nav dropout tick: live hardover angle tracker must keep advancing!
+                    p.time_s = t_on + 0.02; p.fin_deflection_rad[3] = deg2rad(-5.6);
+                    p.omega_body_rad_s = p.gyro_ch2_body_rad_s = p.gyro_ch3_body_rad_s = {0.0, 0.0, deg2rad(-0.62)};
+                    e_u.time_s = p.time_s;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 7'400.0);
+                    check(st_u.fdir.fin_jam_angles_rad[3] < ang_on - deg2rad(0.5),
+                          "P4.1 Fin-Jam FDIR must keep tracking live hardover fin angle during nav packet_dropped=true");
+                }
             }
         }
         g_track_heap.store(false);

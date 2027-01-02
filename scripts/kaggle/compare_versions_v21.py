@@ -230,6 +230,11 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
     step_means = [r["step_mean_ms"] for r in rows if r["step_mean_ms"] is not None]
     step_p99s = [r["step_p99_ms"] for r in rows if r["step_p99_ms"] is not None]
     step_maxs = [r["step_max_ms"] for r in rows if r["step_max_ms"] is not None]
+    step_gt10 = sum(1 for x in step_maxs if x > 10.0)
+    step_gt50_cfs = sum(1 for x in step_maxs if x > 50.0)
+    step_gt20_non_cfs = sum(1 for x in step_maxs if 20.0 < x <= 50.0)
+    step_non_cfs_vals = [x for x in step_maxs if x <= 50.0]
+    step_non_cfs_denom = len(step_non_cfs_vals)
     inner_means = [r["inner_mean_ms"] for r in rows if r["inner_mean_ms"] is not None]
     inner_p99s = [r["inner_p99_ms"] for r in rows if r["inner_p99_ms"] is not None]
     meta = {
@@ -247,9 +252,19 @@ def load_run(roots: list[Path], seed_filter: str = "ALL") -> tuple[dict[str, Any
         "cat": sum(1 for r in rows if r["cat"]),
         "non_landed": sum(1 for r in rows if r["outcome"] != "landed"),
         "cat_cases": [(r["domain"], r["scenario"], r["outcome"]) for r in rows if r["cat"]],
+        "step_n": len(step_maxs),
         "step_mean_ms": (sum(step_means) / len(step_means)) if step_means else None,
         "step_max_p99_ms": max(step_p99s) if step_p99s else None,
         "step_p99_gt2": sum(1 for x in step_p99s if x > 2.0),
+        "step_med_max_ms": _pct(step_maxs, 50.0) if step_maxs else None,
+        "step_p95_max_ms": _pct(step_maxs, 95.0) if step_maxs else None,
+        "step_p99_max_ms": _pct(step_maxs, 99.0) if step_maxs else None,
+        "step_gt10": step_gt10,
+        "step_gt20_non_cfs": step_gt20_non_cfs,
+        "step_gt50_cfs": step_gt50_cfs,
+        "step_non_cfs_denom": step_non_cfs_denom,
+        "step_non_cfs_gt20_rate": (step_gt20_non_cfs / step_non_cfs_denom) if step_non_cfs_denom > 0 else 0.0,
+        "step_non_cfs_worst_ms": max(step_non_cfs_vals) if step_non_cfs_vals else None,
         "step_worst_ms": max(step_maxs) if step_maxs else None,
         "inner_mean_ms": (sum(inner_means) / len(inner_means)) if inner_means else None,
         "inner_max_p99_ms": max(inner_p99s) if inner_p99s else None,
@@ -297,6 +312,21 @@ def build_report(
             f"| shas={[s[:8] for s in m['shas']]} | warns={m['cpp_warns']} | errs={m['n_errors']} "
             f"| Cat={m['cat']} NonLand={m['non_landed']} FP={m['fp_s']}/{m['fp_f']}/{m['fp_e']} FWO={m['fwo']} | HYGIENE={'PASS' if hyg else 'FAIL'}{t_str}"
         )
+        if m.get("step_med_max_ms") is not None:
+            rtos_ok = (
+                m["step_p99_gt2"] == 0
+                and m["step_med_max_ms"] <= 8.0
+                and m["step_p99_max_ms"] <= 18.0
+                and m["step_non_cfs_gt20_rate"] <= 0.002
+            )
+            gt10_pct = 100.0 * m["step_gt10"] / max(m["step_n"], 1)
+            nc_worst = f"{m['step_non_cfs_worst_ms']:.2f}ms" if m.get("step_non_cfs_worst_ms") is not None else "n/a"
+            lines.append(
+                f"    [50Hz-RTOS] med_max={m['step_med_max_ms']:.3f}ms(<=8.0) | p95_max={m['step_p95_max_ms']:.3f}ms "
+                f"| p99_max={m['step_p99_max_ms']:.3f}ms(<=18.0) | >10ms={m['step_gt10']}({gt10_pct:.2f}%) "
+                f"| non-CFS(20..50ms)={m['step_gt20_non_cfs']}/{m['step_non_cfs_denom']}(rate={m['step_non_cfs_gt20_rate']:.6f},<=0.002,max={nc_worst}) "
+                f"| CFS(>50ms)={m['step_gt50_cfs']} | p99>2ms={m['step_p99_gt2']}(==0) | RTOS={'PASS' if rtos_ok else 'FAIL'}"
+            )
         if not m["single_sha"]:
             lines.append(f"    [PROVENANCE-ALERT] Multiple SHAs detected in {lbl}: {m['shas']}")
         if m["cat"] > 0:
@@ -308,9 +338,11 @@ def build_report(
         phys_list = [len(p.read_text(encoding="utf-8").splitlines()) for p in hdrs]
         nb_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()) for p in hdrs]
         code_list = [sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("//")) for p in hdrs]
+        max_f = max(phys_list) if phys_list else 0
         lines.append(
-            f"  [LOCAL WORKTREE LOC - NOT EVALUATED SHA] v12_clean ({len(hdrs)} headers): phys={sum(phys_list)} (max_file={max(phys_list) if phys_list else 0}) "
-            f"| nonblank={sum(nb_list)} | code={sum(code_list)} | phys<=3000={'PASS' if sum(phys_list) <= 3000 else 'FAIL'}"
+            f"  [LOCAL WORKTREE LOC - NOT EVALUATED SHA] v12_clean ({len(hdrs)} headers): phys={sum(phys_list)} (max_file={max_f}) "
+            f"| nonblank={sum(nb_list)} | code={sum(code_list)} | phys<=3000={'PASS' if sum(phys_list) <= 3000 else 'FAIL'} "
+            f"| max_file<=680={'PASS' if max_f <= 680 else 'FAIL'}"
         )
 
     # Gate 1 Fixed Corners official spec_v21_metrics summary (when present in candidate)

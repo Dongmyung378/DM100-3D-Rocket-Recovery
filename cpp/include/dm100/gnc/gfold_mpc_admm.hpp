@@ -1036,6 +1036,11 @@ private:
             std::max(v_app_0, v_xy_0 * (1.0 - smoothstep((r_xy_0 - 10.0) / 10.0)));
         const double brk_ratio_0 =
             (v_brk_0 * v_brk_0) / (2.0 * a_brk_eff * std::max(r_xy_0, 5.0));
+        const double br_thr_rtls =
+            (req.v110_mode && (!req.moving_deck))
+                ? (0.72 + 0.50 * smoothstep((alt_rel - 120.0) / 50.0) *
+                              (1.0 - smoothstep(a_tail_0 / 0.15)))
+                : 0.72;
         const double w_v_early =
             (cfg.use_v82_mode && (req.moving_deck || req.high_wind_rtls || use_v90_wind_cone_f))
                 ? (req.moving_deck
@@ -1043,7 +1048,7 @@ private:
                           smoothstep((v_brk_0 - 3.6) / 2.2) *
                           smoothstep((alt_rel - 14.0) / 14.0))
                        : (use_v90_wind_cone_f
-                              ? (smoothstep((brk_ratio_0 - 0.72) / 0.30) *
+                              ? (smoothstep((brk_ratio_0 - br_thr_rtls) / 0.30) *
                                  smoothstep((v_brk_0 - 4.2) / 2.2) *
                                  smoothstep((alt_rel - 16.0) / 14.0))
                               : (smoothstep((brk_ratio_0 - 0.46) / 0.22) *
