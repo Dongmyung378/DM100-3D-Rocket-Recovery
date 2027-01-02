@@ -594,8 +594,10 @@ public:
                     out.accel_enu_m_s2[k] = best.u[k];
                 }
             }
-            has_last_valid = true;
-            last_valid = out;
+            if (!(req.v110_mode && (!best.converged) && has_last_valid && (req.time_s - last_valid.plan_start_s) < 1.20)) {
+                has_last_valid = true;
+                last_valid = out;
+            }
             if (cfg.use_v82_mode) {
                 if (best.converged) {
                     has_last_lam_u = true;
@@ -1500,7 +1502,10 @@ private:
             }
         }
 
-        const double tan_gs = std::tan(deg2rad(cfg.glide_slope_max_deg));
+        const double gs_deg = (relaxed && req.v110_mode)
+                                  ? std::max(cfg.glide_slope_max_deg, 78.0)
+                                  : cfg.glide_slope_max_deg;
+        const double tan_gs = std::tan(deg2rad(gs_deg));
         int total_iters = 0;
         bool last_pass_converged = false;
 

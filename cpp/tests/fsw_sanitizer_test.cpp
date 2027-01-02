@@ -710,7 +710,10 @@ int main() {
                 }
             }
 
-            // 11. Unit test v12::update_fdir_50hz P3-2b: (a) dropout + active-slew 0 FP, (b) real stuck jam, (c) real hardover jam
+            // 11. Unit test v12::update_fdir_50hz P4-1:
+            //     (a) multi-tick dropout (K=1,2,3) during high-q AeroGlide 130 deg/s reversal + ch0 +50 deg/s TMR spike -> 0 FP
+            //     (b) real stuck fin #2 -> fast detection with 0 FP on healthy fins
+            //     (c) 1-engine low-throttle (0.05143) EO with packet_dropped=true + !burning eng_low_cnt reset
             {
                 const forces::VehicleForceParams fp_v12{};
                 gnc::TrajectoryPredParams tp_u{};
@@ -722,61 +725,130 @@ int main() {
                 abi::FswDiagnosticsCpp diag_u{};
                 fsw::v12::V12State st_u{};
                 abi::SensorConfig3DCpp sc_d1 = sc; sc_d1.observation_delay_steps = 1;
-                fsw::v12::reset_v12_state(st_u, gv2_v12, sc_d1);
-                st_u.phase = abi::PhaseId::AeroGlide;
                 abi::EstimatedState3DCpp e_u{};
                 e_u.pos_enu_m = {0.0, 0.0, 3'000.0}; e_u.vel_enu_m_s = {0.0, 0.0, -140.0};
-                e_u.omega_body_rad_s = {0.0, 0.0, 0.0};
-                // (a) Healthy fast 130 deg/s reversal with 1-tick delay + 2-tick dropout + active_track -> 0 FP!
+                e_u.omega_body_rad_s = {0.0, 0.0, deg2rad(3.0)};
                 abi::VehicleConfigCpp veh_fj = veh_v60;
                 veh_fj.fin_deflection_rate_deg_s = 130.0; veh_fj.fin_actuator_tau_s = 0.045;
                 fsw::v12::V12Context ctx_fj{veh_fj, fp_v12, gv2_v12, gs, sc_d1, &atmo_lut, &wind_lut,
                                             28.5, true, false, tp_u, alloc_u, est_u, wp_u, mpc_u, csi_u, false, diag_u, st_u};
-                Vec4 f_act{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
-                Vec4 f_obs_q = f_act, f_last_good = f_act;
                 const double a_f_act = 1.0 - std::exp(-0.02 / veh_fj.fin_actuator_tau_s);
                 const double max_f_step = deg2rad(veh_fj.fin_deflection_rate_deg_s) * 0.02;
-                for (int k = 0; k < 45; ++k) {
-                    const double t = 300.0 + k * 0.02;
-                    abi::ActuatorCommand3DCpp c{};
-                    const bool rev = (k >= 25);
-                    c.fin_deflection_rad = rev ? Vec4{deg2rad(-3.0), deg2rad(-2.0), deg2rad(-7.0), deg2rad(-2.0)}
-                                               : Vec4{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
-                    abi::TelemetryPacket3DCpp p{};
-                    p.time_s = t; p.measurement_time_s = t - 0.02;
-                    p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 4'000.0;
-                    p.packet_dropped = (k == 28 || k == 29);
-                    p.fin_deflection_rad = p.packet_dropped ? f_last_good : f_obs_q;
-                    if (!p.packet_dropped) f_last_good = f_obs_q;
-                    p.omega_body_rad_s = {0.0, 0.0, (k % 2 == 0) ? deg2rad(0.14) : deg2rad(-0.14)};  // raw gyro noise!
-                    e_u.time_s = t;
-                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 4'500.0);
-                    fsw::v12::fdir_record_command(st_u.fdir, c);
-                    f_obs_q = f_act;  // 1-tick observation delay matches sc_d1.observation_delay_steps == 1
-                    for (std::size_t j = 0; j < 4; ++j) {
-                        const double step = clamp_val((c.fin_deflection_rad[j] - f_act[j]) * a_f_act, -max_f_step, max_f_step);
-                        f_act[j] += step;
-                    }
-                }
-                check(fsw::v12::count_jammed_fins(st_u.fdir) == 0,
-                      "P3-2b FDIR must have 0 FP during fast reversal + 1-tick delay + dropout + gyro noise");
+                const double fin_lim_t = deg2rad(veh_fj.fin_deflection_limit_deg);
 
-                // (b) Real stuck fin #2 frozen at +8 deg while commanded to -10 deg -> fast detection!
+                // (a) Multi-tick dropout K = 1, 2, 3 during high-q AeroGlide 130 deg/s reversal + ch0 +50 deg/s spike -> 0 FP!
+                for (int k_drop = 1; k_drop <= 3; ++k_drop) {
+                    fsw::v12::reset_v12_state(st_u, gv2_v12, sc_d1);
+                    st_u.phase = abi::PhaseId::AeroGlide;
+                    Vec4 f_act{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
+                    Vec4 f_obs_q = f_act, f_last_good = f_act;
+                    double om_z_true = 0.0;
+                    for (int k = 0; k < 45; ++k) {
+                        const double t = 300.0 + k * 0.02;
+                        abi::ActuatorCommand3DCpp c{};
+                        const bool rev = (k >= 25);
+                        c.fin_deflection_rad = rev ? Vec4{deg2rad(-3.0), deg2rad(-2.0), deg2rad(-7.0), deg2rad(-2.0)}
+                                                   : Vec4{deg2rad(-11.0), deg2rad(-12.0), deg2rad(12.5), deg2rad(10.0)};
+                        abi::TelemetryPacket3DCpp p{};
+                        p.time_s = t; p.measurement_time_s = t - 0.02;
+                        p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 4'000.0;
+                        p.packet_dropped = (k >= 28 && k < 28 + k_drop);
+                        p.fin_deflection_rad = p.packet_dropped ? f_last_good : f_obs_q;
+                        if (!p.packet_dropped) f_last_good = f_obs_q;
+                        // Transient 1-tick hinge-load lag on fin #3 at k==26 (TMR spike test) & k==28+k_drop (recovery gate test)
+                        if ((!p.packet_dropped) && k == 26) {
+                            p.fin_deflection_rad[3] = clamp_val(p.fin_deflection_rad[3] + deg2rad(1.4), -fin_lim_t, fin_lim_t);
+                        }
+                        if ((!p.packet_dropped) && k == 28 + k_drop) {
+                            p.fin_deflection_rad[3] = clamp_val(p.fin_deflection_rad[3] + deg2rad(2.3), -fin_lim_t, fin_lim_t);
+                        }
+                        if (k >= 28 && k <= 28 + k_drop) om_z_true += deg2rad(0.15);
+                        const bool ch0_spike = (k == 26 || k == 28 + k_drop);
+                        p.omega_body_rad_s = {0.0, 0.0, ch0_spike ? deg2rad(50.0) : om_z_true};
+                        p.has_tmr_imu = true;
+                        p.gyro_ch2_body_rad_s = {0.0, 0.0, om_z_true};
+                        p.gyro_ch3_body_rad_s = {0.0, 0.0, om_z_true};
+                        e_u.time_s = t;
+                        fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 12'000.0);
+                        fsw::v12::fdir_record_command(st_u.fdir, c);
+                        f_obs_q = f_act;  // 1-tick observation delay matches sc_d1.observation_delay_steps == 1
+                        for (std::size_t j = 0; j < 4; ++j) {
+                            const double step = clamp_val((c.fin_deflection_rad[j] - f_act[j]) * a_f_act, -max_f_step, max_f_step);
+                            f_act[j] += step;
+                        }
+                    }
+                    check(!st_u.fdir.fin_jammed[0] && !st_u.fdir.fin_jammed[1] &&
+                              !st_u.fdir.fin_jammed[2] && !st_u.fdir.fin_jammed[3],
+                          "P4-1 FDIR must have 0 FP across K=1,2,3 dropouts + 130 deg/s reversal + ch0 +50 deg/s TMR spike");
+                    check(st_u.fdir.dt_valid_s == 0.0, "P4-1 FDIR dt_valid_s must reset to 0 after valid recovery tick");
+                }
+
+                // (b) Real stuck fin #2 frozen at +8 deg while commanded to -10 deg -> fast detection with 0 FP on healthy fins!
                 for (int k = 0; k < 8; ++k) {
-                    const double t = 301.0 + k * 0.02;
+                    const double t = 300.0 + (45 + k) * 0.02;
                     abi::ActuatorCommand3DCpp c{};
                     c.fin_deflection_rad = {deg2rad(-3.0), deg2rad(-2.0), deg2rad(-10.0), deg2rad(-2.0)};
                     abi::TelemetryPacket3DCpp p{};
                     p.time_s = t; p.measurement_time_s = t - 0.02;
                     p.upper_attached = false; p.fin_extension = 1.0; p.main_propellant_kg = 4'000.0;
                     p.fin_deflection_rad = {deg2rad(-3.0), deg2rad(-2.0), deg2rad(8.0), deg2rad(-2.0)};
+                    p.has_tmr_imu = true;
+                    p.omega_body_rad_s = p.gyro_ch2_body_rad_s = p.gyro_ch3_body_rad_s = {0.0, 0.0, 0.0};
                     e_u.time_s = t;
-                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 4'500.0);
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 12'000.0);
                     fsw::v12::fdir_record_command(st_u.fdir, c);
                 }
                 check(st_u.fdir.fin_jammed[2] && !st_u.fdir.fin_jammed[0] &&
                           !st_u.fdir.fin_jammed[1] && !st_u.fdir.fin_jammed[3],
-                      "P3-2b FDIR must detect real stuck fin #2 cleanly with 0 FP on healthy fins");
+                      "P4-1 FDIR must detect real stuck fin #2 cleanly with 0 FP on healthy fins");
+
+                // (c) 1-engine low-throttle (lo1 = 0.36/7 = 0.05143) EO during packet_dropped=true + !burning eng_low_cnt reset
+                fsw::v12::reset_v12_state(st_u, gv2_v12, sc_d1);
+                st_u.phase = abi::PhaseId::LandingBurn;
+                const double lo1 = veh_fj.single_engine_min_throttle / static_cast<double>(veh_fj.total_engines);
+                e_u = abi::EstimatedState3DCpp{};
+                e_u.pos_enu_m = {0.0, 0.0, 450.0}; e_u.vel_enu_m_s = {0.0, 0.0, -45.0};
+                e_u.main_propellant_kg = 2'500.0; e_u.engine_throttle = lo1;
+                auto run_eo_tick = [&](int tick_idx, double est_thr, double cmd_thr, int n_eng, double pc0, bool dropped) {
+                    const double t = 350.0 + tick_idx * 0.02;
+                    abi::ActuatorCommand3DCpp c{};
+                    c.throttle_cmd = cmd_thr; c.active_engines = n_eng;
+                    c.has_engine_mask_7 = true;
+                    c.engine_mask_7 = {n_eng > 0, false, false, false, false, false, false};
+                    abi::TelemetryPacket3DCpp p{};
+                    p.time_s = t; p.measurement_time_s = t - 0.02;
+                    p.upper_attached = false; p.on_pad = false; p.hold_down_clamped = false;
+                    p.main_propellant_kg = 2'500.0; p.fin_extension = 1.0;
+                    p.packet_dropped = dropped;
+                    p.has_chamber_p_7 = true;
+                    p.engine_chamber_pressure_ratio_7 = {pc0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+                    e_u.time_s = t; e_u.engine_throttle = est_thr;
+                    fsw::v12::update_fdir_50hz(ctx_fj, p, e_u, 900.0);
+                    fsw::v12::fdir_record_command(st_u.fdir, c);
+                };
+                // Warm up steady 1-engine burn at lo1 = 0.05143
+                for (int k = 0; k < 50; ++k) run_eo_tick(k, lo1, lo1, 1, 0.36, false);
+                check(st_u.fdir.eng_on_timer[0] >= 0.45 && st_u.fdir.eng_pc_hat[0] >= 0.28,
+                      "P4-1 EO FDIR must keep burning=true at 1-engine min throttle 0.05143");
+                // Inject 1 low-Pc tick during RF packet drop -> partial count = 1, not yet latched
+                run_eo_tick(50, lo1, lo1, 1, 0.05, true);
+                check(st_u.fdir.eng_low_cnt[0] == 1 && !st_u.fdir.engine_failed[0],
+                      "P4-1 EO FDIR must run chamber-Pc check during packet_dropped=true");
+                // Shutdown (!burning) must immediately clear partial eng_low_cnt
+                run_eo_tick(51, 0.0, 0.0, 0, 0.05, false);
+                check(st_u.fdir.eng_low_cnt[0] == 0 && !st_u.fdir.engine_failed[0],
+                      "P4-1 EO FDIR !burning branch must clear stale partial eng_low_cnt");
+                // Restart steady 1-engine burn at lo1 -> subsequent EO requires clean 2-tick confirmation even with packet_dropped=true
+                for (int k = 52; k < 107; ++k) run_eo_tick(k, lo1, lo1, 1, 0.36, false);
+                check(st_u.fdir.eng_on_timer[0] >= 0.45 && st_u.fdir.eng_pc_hat[0] >= 0.28 && st_u.fdir.eng_low_cnt[0] == 0,
+                      "P4-1 EO FDIR restarted 1-engine burn must re-establish steady window with zero stale count");
+                run_eo_tick(107, lo1, lo1, 1, 0.05, true);
+                check(st_u.fdir.eng_low_cnt[0] == 1 && !st_u.fdir.engine_failed[0],
+                      "P4-1 EO FDIR restarted burn must require clean 2-tick confirmation (tick 1)");
+                run_eo_tick(108, lo1, lo1, 1, 0.05, true);
+                check(st_u.fdir.engine_failed[0] && st_u.fdir.has_eo_time &&
+                          fsw::v12::count_failed_engines(st_u.fdir) == 1,
+                      "P4-1 EO FDIR must latch engine 0 at lo1=0.05143 with packet_dropped=true on tick 2");
             }
         }
         g_track_heap.store(false);

@@ -62,11 +62,67 @@ struct V12FdirState {
     Vec4 fin_fast_rad{0.0, 0.0, 0.0, 0.0}, fin_slow_rad{0.0, 0.0, 0.0, 0.0}, prev_fin_meas_rad{0.0, 0.0, 0.0, 0.0};
     Vec4 fin_jam_vel_rad_s{0.0, 0.0, 0.0, 0.0};
     double prev_om_z_rad_s{0.0};
+    double dt_valid_s{0.0};
     std::array<int, 4> fin_mismatch_cnt{0, 0, 0, 0}, fin_frozen_cnt{0, 0, 0, 0};
     std::array<bool, 4> fin_jammed{false, false, false, false};
     Vec4 fin_jam_angles_rad{0.0, 0.0, 0.0, 0.0};
     abi::MissionModeId mission_mode{abi::MissionModeId::Rtls};
 };
+
+struct V12AttitudeOpts {
+    double rate_limit_deg_s{10.0}, fb_rate_limit_deg_s{0.0}, roll_rate_limit_deg_s{8.0};
+    double accel_limit_deg_s2{4.0}, roll_accel_limit_deg_s2{6.0}, accel_guard_deg_s2{5.0};
+    bool allow_fins{false}, force_passive_fins{false}, has_thrust_tilt{false};
+    bool use_xy_torque_bias{false}, roll_rate_damp_only{false}, has_engine_mask_7{false};
+    Vec2 thrust_tilt_body_xy{0.0, 0.0};
+    Vec3 target_omega_body_rad_s{0.0, 0.0, 0.0};
+    std::array<bool, 7> engine_mask_7{};
+    double gimbal_soft_limit_rad{0.0}, term_kp_w{0.0}, kp_xy_scale{1.0}, kd_xy_scale{1.0};
+    double vb_gimbal_max_step_deg{1.0}, rcs_deadband_nm{0.0};
+};
+struct V12AttitudeOut {
+    Vec2 gimbal_rad{0.0, 0.0};
+    Vec3 rcs_torque_nm{0.0, 0.0, 0.0};
+    Vec4 fin_deflection_rad{0.0, 0.0, 0.0, 0.0};
+    bool has_engine_throttles_7{false};
+    std::array<double, 7> engine_throttles_7{};
+};
+inline void fdir_record_command(V12FdirState& fd, const abi::ActuatorCommand3DCpp& cmd) noexcept {
+    fd.latest_throttle_cmd = cmd.throttle_cmd;
+    if (fd.fifo_count < V12FdirState::kFifoCap) {
+        fd.cmd_fifo[(fd.fifo_head + fd.fifo_count) % V12FdirState::kFifoCap] = cmd;
+        ++fd.fifo_count;
+    } else {
+        fd.cmd_fifo[fd.fifo_head] = cmd;
+        fd.fifo_head = (fd.fifo_head + 1) % V12FdirState::kFifoCap;
+    }
+}
+inline void fdir_update_latest_fin_cmd(V12FdirState& fd, const Vec4& fin_rad) noexcept {
+    if (fd.fifo_count == 0) return;
+    fd.cmd_fifo[(fd.fifo_head + fd.fifo_count - 1) % V12FdirState::kFifoCap].fin_deflection_rad = fin_rad;
+}
+[[nodiscard]] inline const abi::ActuatorCommand3DCpp* fdir_delayed_cmd(const V12FdirState& fd) noexcept {
+    const int idx = static_cast<int>(fd.fifo_count) - 1 - fd.delay_steps;
+    return (fd.fifo_count == 0 || idx < 0) ? nullptr
+                                           : &fd.cmd_fifo[(fd.fifo_head + static_cast<std::size_t>(idx)) % V12FdirState::kFifoCap];
+}
+[[nodiscard]] inline int count_failed_engines(const V12FdirState& fd) noexcept {
+    int c = 0;
+    for (bool b : fd.engine_failed) { if (b) ++c; }
+    return c;
+}
+[[nodiscard]] inline int count_jammed_fins(const V12FdirState& fd) noexcept {
+    int c = 0;
+    for (bool b : fd.fin_jammed) { if (b) ++c; }
+    return c;
+}
+[[nodiscard]] inline abi::FdirStateId current_fdir_state_id(const V12FdirState& fd) noexcept {
+    const bool eo = count_failed_engines(fd) > 0, fj = count_jammed_fins(fd) > 0;
+    if (eo && fj) return abi::FdirStateId::MultiFault;
+    if (fj) return abi::FdirStateId::FinJam;
+    if (eo) return (fd.mission_mode == abi::MissionModeId::DownrangeSplashdownAbort) ? abi::FdirStateId::EngineOutAbort : abi::FdirStateId::EngineOutRtls;
+    return abi::FdirStateId::Nominal;
+}
 
 struct V12State {
     abi::PhaseId phase{abi::PhaseId::Ascent};

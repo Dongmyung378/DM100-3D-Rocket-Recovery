@@ -229,6 +229,16 @@ struct V12MpcRef {
     const Vec3 w_fc = forecast_wind_at(ctx, est.pos_enu_m[2], est.time_s), v_air = air_velocity_enu(ctx, est);
     const auto ba = forces::compute_body_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
                                                          ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle);
+    // P4-3: Eliminate Stage-2 high-q AoA body-lift over-tilt feedback above h=95m (0-ULP if tilt<=11.5, q<=350, or h<=95).
+    Vec2 ba_xy_ff{ba.f_world_n[0], ba.f_world_n[1]};
+    const double tilt_deg_ff = rad2deg(coords::tilt_angle_rad(est.quat_wxyz));
+    if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && tilt_deg_ff > 11.5 && ba.q_pa > 350.0 && h_vref > 95.0) {
+        const auto ba_v = forces::compute_body_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, cg,
+                                                               ctx.force_params, 1.0, false, {0.0, 0.0, 0.0}, 1.0, 0.0, {0.0, 0.0, 0.0}, est.engine_throttle);
+        const double w_lc = smoothstep((tilt_deg_ff - 11.5) / 4.5) * smoothstep((ba.q_pa - 350.0) / 250.0) * smoothstep((h_vref - 95.0) / 30.0);
+        ba_xy_ff[0] += w_lc * (ba_v.f_world_n[0] - ba.f_world_n[0]);
+        ba_xy_ff[1] += w_lc * (ba_v.f_world_n[1] - ba.f_world_n[1]);
+    }
     Vec3 fa_fw{0.0, 0.0, 0.0};
     if (est.fin_extension >= 0.05) {
         fa_fw = forces::compute_fins_aero_3d_precomp(atm, w_fc, est.vel_enu_m_s, r_wb, est.omega_body_rad_s, cg,
@@ -239,8 +249,8 @@ struct V12MpcRef {
     const double f_ge_z = (st.lb_single_engine && h_foot < 18.0) ? ground_effect_lift_ff(h_noz, std::max(t_min, t_cur_n)) : 0.0;
     const Vec3 f_gv = (st.lb_single_engine && h_foot < 15.0) ? (ground_vortex_ff(h_noz, std::max(t_min, t_cur_n), v_air) * 0.85) : Vec3{0.0, 0.0, 0.0};
     const Vec3 a_dist_obs{
-        (ba.f_world_n[0] + fa_fw[0] + f_gv[0]) / mass + st.land_bxy_smooth[0] + a_cor[0],
-        (ba.f_world_n[1] + fa_fw[1] + f_gv[1]) / mass + st.land_bxy_smooth[1] + a_cor[1],
+        (ba_xy_ff[0] + fa_fw[0] + f_gv[0]) / mass + st.land_bxy_smooth[0] + a_cor[0],
+        (ba_xy_ff[1] + fa_fw[1] + f_gv[1]) / mass + st.land_bxy_smooth[1] + a_cor[1],
         (ba.f_world_n[2] + fa_fw[2] + f_ge_z + f_gv[2]) / mass + st.land_bz_smooth + a_cor[2],
     };
 
@@ -253,7 +263,8 @@ struct V12MpcRef {
     const bool crisp_1e = st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && (h_vref < 350.0);
     const double lead_floor = 0.68 + 0.32 * smoothstep((v_xy_now - 3.0) / 4.0);
     const double tau_nom = crisp_1e ? (2.02 + 0.28 * smoothstep((tilt_deg_sp - 7.0) / 7.0)) : 2.15;
-    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), 0.56 * t_go_kin);
+    const double tgo_cap = 0.56 - 0.11 * (1.0 - smoothstep((h_vref - 20.0) / 15.0)) * smoothstep((v_xy_now - 3.0) / 2.5);
+    double tau_lead = std::min(tau_nom * clamp_val((h_vref - 20.0) / 60.0, lead_floor, 1.0), tgo_cap * t_go_kin);
     if (r_xy_now < 10.0 && tilt_deg_sp < 7.0) {
         const double w_near = (1.0 - smoothstep((r_xy_now - 5.0) / 5.0)) * (1.0 - smoothstep((tilt_deg_sp - 3.5) / 3.5));
         const double tau_near = (st.asds_active ? 1.24 : 1.22) + 0.85 * smoothstep((h_vref - 16.0) / 18.0);
@@ -288,7 +299,7 @@ struct V12MpcRef {
         req.mass0_kg = mass; req.dry_mass_kg = ctx.vehicle.booster_dry_mass_kg();
         req.t_min_n = t_min_1; req.t_max_n = t_max_1; req.isp_eff_s = ctx.vehicle.sea_level_isp_s;
         req.gravity_m_s2 = g_loc; req.v_touchdown_m_s = v_td_tgt; req.ground_effect_coeff = 0.06; req.z_target_m = 0.0;
-        req.a_aero_now_enu_m_s2 = {(ba.f_world_n[0] + fa_fw[0]) / mass + st.land_bxy_smooth[0], (ba.f_world_n[1] + fa_fw[1]) / mass + st.land_bxy_smooth[1], (ba.f_world_n[2] + fa_fw[2]) / mass + st.land_bz_smooth};
+        req.a_aero_now_enu_m_s2 = {(ba_xy_ff[0] + fa_fw[0]) / mass + st.land_bxy_smooth[0], (ba_xy_ff[1] + fa_fw[1]) / mass + st.land_bxy_smooth[1], (ba.f_world_n[2] + fa_fw[2]) / mass + st.land_bz_smooth};
         req.moving_deck = st.asds_active; req.v90_mode = req.v100_mode = req.v110_mode = true;
         req.high_wind_rtls = (!st.asds_active) && (std::hypot(w_15[0], w_15[1]) > 8.5 || r_xy_now > 110.0 || std::hypot(a_dist_obs[0], a_dist_obs[1]) > 0.45);
         req.a_wind_stat_xy_m_s2 = {(ba_st.f_world_n[0] + fa_st_f[0]) / mass + st.land_bxy_smooth[0], (ba_st.f_world_n[1] + fa_st_f[1]) / mass + st.land_bxy_smooth[1]};
@@ -315,8 +326,10 @@ struct V12MpcRef {
         ++st.mpc_solves; st.mpc_next_solve_s = est.time_s + 0.20;
         if (sol.feasible) {
             ++st.mpc_valid_solves; if (sol.converged) ++st.mpc_converged_solves;
-            if (st.has_mpc_sol) { st.has_mpc_prev_sol = true; st.mpc_prev_sol = st.mpc_sol; st.mpc_blend_start_s = est.time_s; }
-            st.has_mpc_sol = true; st.mpc_sol = sol;
+            if (sol.converged || (!st.has_mpc_sol) || ((est.time_s - st.mpc_sol.plan_start_s) >= std::min(1.20, std::max(0.25, st.mpc_sol.flight_time_s - 0.25)))) {
+                if (st.has_mpc_sol) { st.has_mpc_prev_sol = true; st.mpc_prev_sol = st.mpc_sol; st.mpc_blend_start_s = est.time_s; }
+                st.has_mpc_sol = true; st.mpc_sol = sol;
+            }
             st.mpc_max_iter = std::max(st.mpc_max_iter, sol.iterations);
             st.mpc_max_solve_ms = std::max(st.mpc_max_solve_ms, sol.solve_ms);
             ctx.last_diag.last_step_mpc_solved = true; ctx.last_diag.last_step_mpc_solve_ms = sol.solve_ms;
@@ -466,13 +479,21 @@ struct V12MpcRef {
             if (vz_dn < vz_fl) u_nom[2] = std::min(u_nom[2], std::max(t_min / mass, g_loc - a_dist_obs[2] - 2.4 * (vz_fl - vz_dn)));
         }
         if (st.lb_single_engine && (!st.wave_off_divert) && vz_dn <= 0.55) u_nom[2] = t_min / mass;
-        // v12.3 W4: Wrong-way-tilt anti-climb throttle cap + immediate unwind boost down to 10 m + pre-CBF clamp
-        if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && mpc_ref.valid && h_vref > 10.0 && tilt_deg_sp > 9.0) {
-            const double opp_dot = tilt_x * u_nom[0] + tilt_y * u_nom[1], a_br_o = (vz_dn * vz_dn - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_vref - 1.5, 1.5), 3.0);
-            if (opp_dot < -0.15 && a_br_o < 0.78 * a_max_1_net) {
-                const double w_opp = smoothstep((tilt_deg_sp - 9.0) / 4.0) * smoothstep((-opp_dot - 0.15) / 0.35);
-                u_nom[2] = std::min(u_nom[2], (1.0 - w_opp) * u_nom[2] + w_opp * std::max(t_min / mass, g_loc + a_br_o - a_dist_obs[2] + 1.2));
-                w_unwind = std::max(w_unwind, w_opp);
+        // P4-2(a): Wrong-way-tilt excess-thrust cap (0-ULP base_ddb3 for h>=60m or v_xy<=3m/s; tighter below h=60m when v_xy>3)
+        if (st.lb_single_engine && (!is_abort) && (!st.wave_off_divert) && h_vref > h_vb_lim && (tilt_deg_sp > 9.0 || (h_vref < 60.0 && v_xy_now > 3.0 && tilt_deg_sp > 6.0))) {
+            const double w_fast_lo = (1.0 - smoothstep((h_vref - 45.0) / 15.0)) * smoothstep((v_xy_now - 3.0) / 2.5);
+            const double opp_dot = tilt_x * u_nom[0] + tilt_y * u_nom[1];
+            const double a_br_o = (vz_dn * vz_dn - v_td_tgt * v_td_tgt) / std::max(2.0 * std::max(h_vref - 1.5, 1.5), 3.0);
+            const double opp_th = 0.15 - 0.03 * w_fast_lo, tl_th = 9.0 - 3.0 * w_fast_lo, tl_rmp = 4.0 - 1.5 * w_fast_lo;
+            const bool br_ok = (w_fast_lo > 1e-4) ? (a_br_o < (0.78 - 0.06 * w_fast_lo) * a_max_1_net) : (mpc_ref.valid && a_br_o < 0.78 * a_max_1_net);
+            if (opp_dot < -opp_th && br_ok) {
+                const double w_br_guard = (w_fast_lo > 1e-4) ? (1.0 - w_fast_lo * smoothstep((a_br_o / a_max_1_net - 0.62) / 0.10)) : 1.0;
+                const double w_opp = smoothstep((tilt_deg_sp - tl_th) / tl_rmp) * smoothstep((-opp_dot - opp_th) / 0.35) * w_br_guard;
+                const double u_z_before = u_nom[2];
+                const double u_z_cap = std::max(g_loc + a_br_o - a_dist_obs[2] + (1.20 - 0.15 * w_fast_lo), t_min / mass);
+                u_nom[2] = std::min(u_nom[2], (1.0 - w_opp) * u_nom[2] + w_opp * u_z_cap);
+                const double w_unw_gate = 1.0 - w_fast_lo * (1.0 - std::max(smoothstep((tilt_deg_sp - 8.5) / 2.0), smoothstep((u_z_before - u_z_cap - 2.0) / 2.5)));
+                w_unwind = std::max(w_unwind, w_opp * w_unw_gate);
             }
         }
         u_nom[2] = clamp_val(u_nom[2], t_min / mass, t_max / mass);
