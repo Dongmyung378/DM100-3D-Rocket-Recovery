@@ -1,0 +1,106 @@
+============================================================================================================================
+DM100-R SPEC v2.1 AUTOMATED FALSIFICATION AUDIT (PAIRED): base_7ffe_705k vs p3_ddb3_705k
+============================================================================================================================
+  [base_7ffe_705k] N=  5320 | workers= 5 | single_sha=True | shas=['7ffe42dd'] | warns=0 | errs=0 | Cat=0 NonLand=1 FP=0/0/0 FWO=0 | HYGIENE=PASS | 50Hz=0.1048ms(p99max=0.600ms,>2ms=0,worst=127.4ms) 200Hz=0.00039ms(p99max=0.0500ms)
+  [p3_ddb3_705k] N=  5320 | workers= 5 | single_sha=True | shas=['ddb3cf3c'] | warns=0 | errs=0 | Cat=0 NonLand=0 FP=0/0/0 FWO=0 | HYGIENE=PASS | 50Hz=0.0572ms(p99max=1.100ms,>2ms=0,worst=22.0ms) 200Hz=0.00041ms(p99max=0.0500ms)
+  [LOCAL WORKTREE LOC - NOT EVALUATED SHA] v12_clean (7 headers): phys=2954 (max_file=676) | nonblank=2772 | code=2670 | phys<=3000=PASS
+
+=== 1. PAIRED EXACT McNEMAR COMPARISON (9 shared strata) ===
+Stratum                       N_pair BaseFail CandFail  Fixed   Regr   Net  McNemar_p          Verdict
+----------------------------------------------------------------------------------------------------------------------------
+1_RTLS_CertV22_4000             1000        1        1      0      0    +0     1.0000  NOT_SIGNIFICANT
+2_ASDS_CertV22_4000             1000        1        1      0      0    +0     1.0000  NOT_SIGNIFICANT
+3_Fault_RTLS_V22_900             900       14        9      6      1    +5     0.1250  NOT_SIGNIFICANT
+4_Fault_ASDS_V22_900             900        8        5      3      0    +3     0.2500  NOT_SIGNIFICANT
+5_AscentEO_V22_60                 60        1        1      0      0    +0     1.0000  NOT_SIGNIFICANT
+6_OODV22_Blind_360               360       27       22      5      0    +5     0.0625  NOT_SIGNIFICANT
+7_VSFB_ASDS_Starlink_V22         500        0        0      0      0    +0     1.0000  NOT_SIGNIFICANT
+8_Corridor_Ext_V22               400        2        1      1      0    +1     1.0000  NOT_SIGNIFICANT
+9_Cape_Polar_ASDS_V22            200        0        0      0      0    +0     1.0000  NOT_SIGNIFICANT
+----------------------------------------------------------------------------------------------------------------------------
+PAIRED_TOTAL                    5320       54       40     15      1   +14     0.0005      SIG_IMPROVE
+PAIRED_IN_SPEC                  4960       27       18     10      1    +9     0.0117      SIG_IMPROVE
+PAIRED_PURE_LANDING             5320        -        -      5      1    +4     0.2188  NOT_SIGNIFICANT
+PAIRED_INSPEC_PURE_LANDING      4960        -        -      4      1    +3     0.3750  NOT_SIGNIFICANT
+PAIRED_LANDING_ANY              5320        -        -      5      1    +4     0.2188  NOT_SIGNIFICANT
+
+  Paired Regressions (1 total, showing up to 25):
+    [REGR] 3_Fault_RTLS_V22_900     gocfv22rtls-s1-eo-137      | BASE: out=landed pos=0.72 tl=2.85 vh=0.14 cr=0.30 roll=0.91 fc=[] || CAND: out=landed pos=0.89 tl=3.01 vh=0.14 cr=0.26 roll=0.91 fc=['touchdown']
+
+  Paired Fixes (15 total, showing up to 25):
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s2-fj-015      | BASE: out=landed pos=3.05 tl=2.01 vh=0.24 cr=0.18 roll=1.41 fc=['touchdown'] || CAND: out=landed pos=0.13 tl=1.78 vh=0.07 cr=0.08 roll=1.41 fc=[]
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s4-jet-012     | BASE: out=landed pos=0.10 tl=1.16 vh=0.02 cr=0.09 roll=2.88 fc=['fts_corridor'] || CAND: out=landed pos=0.11 tl=1.18 vh=0.06 cr=0.09 roll=1.53 fc=[]
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s4-jet-030     | BASE: out=landed pos=0.10 tl=2.05 vh=0.12 cr=0.28 roll=3.25 fc=['fts_corridor'] || CAND: out=landed pos=0.16 tl=1.91 vh=0.10 cr=0.20 roll=1.69 fc=[]
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s4-jet-150     | BASE: out=landed pos=0.21 tl=2.05 vh=0.13 cr=0.26 roll=3.26 fc=['fts_corridor'] || CAND: out=landed pos=0.14 tl=2.11 vh=0.07 cr=0.05 roll=1.81 fc=[]
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s6-tv-109      | BASE: out=landed pos=0.34 tl=1.02 vh=0.07 cr=0.11 roll=1.18 fc=['angular_acceleration'] || CAND: out=landed pos=0.37 tl=1.50 vh=0.13 cr=0.12 roll=1.18 fc=[]
+    [FIX ] 3_Fault_RTLS_V22_900     gocfv22rtls-s6-tv-139      | BASE: out=landed pos=0.05 tl=0.42 vh=0.05 cr=0.19 roll=1.27 fc=['angular_acceleration'] || CAND: out=landed pos=0.05 tl=0.37 vh=0.06 cr=0.21 roll=1.27 fc=[]
+    [FIX ] 4_Fault_ASDS_V22_900     gocfv22asds-s2-fj-076      | BASE: out=landed pos=4.53 tl=0.85 vh=1.47 cr=0.09 roll=0.84 fc=['touchdown'] || CAND: out=landed pos=0.23 tl=1.68 vh=0.05 cr=0.35 roll=0.84 fc=[]
+    [FIX ] 4_Fault_ASDS_V22_900     gocfv22asds-s2-fj-114      | BASE: out=standing_unstable pos=1.45 tl=6.88 vh=0.87 cr=1.10 roll=0.72 fc=['touchdown', 'engine_off_standing'] || CAND: out=landed pos=0.28 tl=0.73 vh=0.07 cr=0.28 roll=0.72 fc=[]
+    [FIX ] 4_Fault_ASDS_V22_900     gocfv22asds-s5-disp-007    | BASE: out=landed pos=2.13 tl=2.39 vh=0.24 cr=0.18 roll=1.87 fc=['touchdown'] || CAND: out=landed pos=1.82 tl=1.97 vh=0.12 cr=0.17 roll=1.87 fc=[]
+    [FIX ] 6_OODV22_Blind_360       v22ood-s2-shear-asds-015   | BASE: out=landed pos=1.27 tl=2.13 vh=0.50 cr=0.13 roll=1.25 fc=['touchdown'] || CAND: out=landed pos=1.19 tl=2.12 vh=0.47 cr=0.14 roll=1.25 fc=[]
+    [FIX ] 6_OODV22_Blind_360       v22ood-s2-shear-rtls-007   | BASE: out=landed pos=0.24 tl=0.59 vh=0.08 cr=0.17 roll=2.52 fc=['fts_corridor'] || CAND: out=landed pos=0.16 tl=0.48 vh=0.06 cr=0.24 roll=3.31 fc=[]
+    [FIX ] 6_OODV22_Blind_360       v22ood-s2-shear-rtls-010   | BASE: out=landed pos=0.17 tl=0.96 vh=0.10 cr=0.18 roll=2.45 fc=['fts_corridor'] || CAND: out=landed pos=0.15 tl=0.63 vh=0.06 cr=0.08 roll=1.39 fc=[]
+    [FIX ] 6_OODV22_Blind_360       v22ood-s2-shear-rtls-013   | BASE: out=landed pos=0.39 tl=1.19 vh=0.06 cr=0.13 roll=2.87 fc=['fts_corridor'] || CAND: out=landed pos=0.16 tl=1.47 vh=0.09 cr=0.16 roll=3.25 fc=[]
+    [FIX ] 6_OODV22_Blind_360       v22ood-s2-shear-rtls-025   | BASE: out=landed pos=0.31 tl=1.24 vh=0.10 cr=0.26 roll=2.79 fc=['fts_corridor'] || CAND: out=landed pos=0.34 tl=1.42 vh=0.05 cr=0.13 roll=3.20 fc=[]
+    [FIX ] 8_Corridor_Ext_V22       gocertv22-corrext-r00-c000 | BASE: out=landed pos=1.19 tl=2.62 vh=0.11 cr=0.10 roll=3.23 fc=['fts_corridor'] || CAND: out=landed pos=0.50 tl=0.89 vh=0.04 cr=0.33 roll=2.96 fc=[]
+
+=== 2. ALL-CRITERIA CONTINUOUS MARGIN TAIL REGRESSION AUDIT ===
+Criterion                          Base(min/p0.1/p1/<0)         Cand(min/p0.1/p1/<0)    d_min   d_p0.1   d_<0 Flag
+----------------------------------------------------------------------------------------------------------------------------
+angular_acceleration           -0.108/ 0.058/ 0.180/  2      0.050/ 0.161/ 0.182/  0   +0.158   +0.104     -2 improved
+angular_rate                    0.220/ 0.278/ 0.293/  0      0.220/ 0.278/ 0.293/  0   +0.000   -0.000     +0 ok
+ascent_axial_g                  0.083/ 0.088/ 0.089/  0      0.083/ 0.088/ 0.089/  0   +0.000   +0.000     +0 ok
+ascent_high_q_alpha            -0.056/-0.006/ 0.094/  6     -0.056/-0.006/ 0.094/  6   +0.000   +0.000     +0 ok
+ascent_q_alpha                  0.042/ 0.093/ 0.169/  0      0.042/ 0.095/ 0.169/  0   +0.000   +0.001     +0 ok
+contact_load_g                  0.389/ 0.437/ 0.468/  0      0.428/ 0.439/ 0.468/  0   +0.039   +0.002     +0 ok
+contact_rate                   -1.195/ 0.001/ 0.308/  6     -0.434/ 0.023/ 0.304/  5   +0.761   +0.022     -1 ok
+dynamic_pressure                0.246/ 0.295/ 0.309/  0      0.246/ 0.295/ 0.309/  0   +0.000   +0.000     +0 ok
+entry_heat_flux                 0.754/ 0.776/ 0.804/  0      0.754/ 0.776/ 0.804/  0   +0.000   +0.000     +0 ok
+fin_hinge                       0.799/ 0.823/ 0.861/  0      0.799/ 0.823/ 0.860/  0   +0.000   -0.000     +0 ok
+flight_load_g                   0.169/ 0.172/ 0.227/  0      0.169/ 0.172/ 0.227/  0   +0.000   +0.000     +0 ok
+fts_corridor                   -0.421/-0.162/ 0.319/  8      0.025/ 0.160/ 0.415/  0   +0.446   +0.321     -8 improved
+gimbal                          0.377/ 0.394/ 0.461/  0      0.377/ 0.397/ 0.462/  0   -0.000   +0.002     +0 ok
+horizontal_foot_speed          -3.664/-0.470/ 0.558/ 14     -3.658/-0.288/ 0.582/ 11   +0.006   +0.182     -3 improved
+leg_force                       0.589/ 0.624/ 0.671/  0      0.589/ 0.625/ 0.673/  0   +0.000   +0.001     +0 ok
+leg_stroke                      0.305/ 0.550/ 0.631/  0      0.372/ 0.549/ 0.634/  0   +0.067   -0.001     +0 ok
+pogo_stability                  0.996/ 0.996/ 0.996/  0      0.996/ 0.996/ 0.996/  0   +0.000   +0.000     +0 ok
+position_error                 -7.874/-0.662/ 0.368/ 21     -7.159/-0.677/ 0.373/ 18   +0.714   -0.014     -3 improved
+roll_stability                  0.270/ 0.352/ 0.531/  0      0.275/ 0.367/ 0.548/  0   +0.005   +0.015     +0 ok
+structural_bending_sf           2.407/ 2.528/ 2.935/  0      2.407/ 2.528/ 2.943/  0   +0.000   +0.000     +0 ok
+structural_tip                  0.833/ 0.839/ 0.855/  0      0.834/ 0.840/ 0.855/  0   +0.001   +0.001     +0 ok
+touchdown_tilt                 -1.294/-0.105/ 0.179/ 13     -1.028/-0.088/ 0.176/ 11   +0.266   +0.017     -2 improved
+tower_clearance                23.106/23.298/23.634/  0     23.106/23.298/23.634/  0   +0.000   +0.000     +0 ok
+tps_base_temp                   0.477/ 0.478/ 0.488/  0      0.477/ 0.478/ 0.488/  0   -0.000   -0.000     +0 ok
+tps_fin_le_temp                 0.744/ 0.746/ 0.747/  0      0.744/ 0.746/ 0.747/  0   -0.000   +0.000     +0 ok
+tps_interstage_temp             0.648/ 0.654/ 0.655/  0      0.648/ 0.654/ 0.655/  0   -0.000   -0.000     +0 ok
+tps_nozzle_temp                 0.509/ 0.509/ 0.517/  0      0.509/ 0.509/ 0.517/  0   -0.000   -0.000     +0 ok
+tps_tank_wall_temp              0.324/ 0.337/ 0.341/  0      0.324/ 0.337/ 0.341/  0   -0.000   -0.000     +0 ok
+vertical_foot_speed             0.247/ 0.324/ 0.389/  0      0.247/ 0.320/ 0.389/  0   +0.000   -0.003     +0 ok
+  Total tail-regression alerts (all paired): 0
+  Baseline-pass hard-safety violations (N=5266): 0 (NONE)
+
+=== 3. GATE BOUNDARY SENSITIVITY (p3_ddb3_705k) ===
+  V22 Normal RTLS        (N= 1000): fails=  1/1 max_allow | Cat=0 | LCB=99.5265% (req 99.50%) | +1fail LCB=99.3718% | P(reroll FAIL|obs)= 26.4% -> PASS [RAZOR-EDGE: +1 fail flips to FAIL!]
+  V22 Normal ASDS        (N= 1000): fails=  1/1 max_allow | Cat=0 | LCB=99.5265% (req 99.50%) | +1fail LCB=99.3718% | P(reroll FAIL|obs)= 26.4% -> PASS [RAZOR-EDGE: +1 fail flips to FAIL!]
+  V22 Fault RTLS         (N=  900): fails=  9/7 max_allow | Cat=0 | LCB=98.2615% (req 98.50%) | +1fail LCB=98.1226% | P(reroll FAIL|obs)= 67.6% -> FAIL
+  V22 Fault ASDS         (N=  900): fails=  5/7 max_allow | Cat=0 | LCB=98.8355% (req 98.50%) | +1fail LCB=98.6884% | P(reroll FAIL|obs)= 13.3% -> PASS
+  V22 VSFB ASDS          (N=  500): fails=  0/1 max_allow | Cat=0 | LCB=99.4026% (req 99.00%) | +1fail LCB=99.0548% | P(reroll FAIL|obs)=  0.0% -> PASS
+  V22 Corridor Ext       (N=  400): fails=  1/1 max_allow | Cat=0 | LCB=98.8196% (req 98.50%) | +1fail LCB=98.4345% | P(reroll FAIL|obs)= 26.4% -> PASS [RAZOR-EDGE: +1 fail flips to FAIL!]
+  V22 Cape Polar ASDS    (N=  200): fails=  0/0 max_allow | Cat=0 | LCB=98.5133% (req 98.50%) | +1fail LCB=97.6502% | P(reroll FAIL|obs)=  0.0% -> PASS [RAZOR-EDGE: +1 fail flips to FAIL!]
+
+=== 3B. ABSOLUTE LCB POLICY CHECK (p3_ddb3_705k: Option A / Option B / V22) ===
+  Normal RTLS    (N= 1000, fail=  1, LCB=99.5265%): OptA(99.90%)=UNDERPOWERED(<99.90%)  | OptB(99.75%)=UNDERPOWERED(<99.75%)  | V22(99.50%)=PASS
+  Normal ASDS    (N= 1000, fail=  1, LCB=99.5265%): OptA(99.90%)=UNDERPOWERED(<99.90%)  | OptB(99.75%)=UNDERPOWERED(<99.75%)  | V22(99.50%)=PASS
+  Fault RTLS     (N=  900, fail=  9, LCB=98.2615%): OptA(99.50%)=FAIL                   | OptB(99.30%)=FAIL                   | V22(98.50%)=FAIL
+  Fault ASDS     (N=  900, fail=  5, LCB=98.8355%): OptA(99.50%)=FAIL                   | OptB(99.30%)=FAIL                   | V22(98.50%)=PASS
+  Blind OOD      (N=  360, fail= 22, LCB=91.3884%): OptA(97.00%)=FAIL                   | OptB(95.50%)=FAIL                   | V22(none)=N/A
+
+=== 4. UPSTREAM PHASE-LAG (vb_handoff_tilt >= 7 deg) vs DOWNSTREAM RECOVERY ===
+  1_RTLS_CertV22_4000      | base_7ffe_705k: vbt>=7= 21 (fail  0 [ 0.0%]) p99=8.16 max=9.74  ||  p3_ddb3_705k: vbt>=7= 21 (fail  0 [ 0.0%]) p99=8.16 max=9.74
+  2_ASDS_CertV22_4000      | base_7ffe_705k: vbt>=7= 10 (fail  0 [ 0.0%]) p99=6.99 max=8.79  ||  p3_ddb3_705k: vbt>=7= 11 (fail  0 [ 0.0%]) p99=7.05 max=8.85
+  3_Fault_RTLS_V22_900     | base_7ffe_705k: vbt>=7= 47 (fail  4 [ 8.5%]) p99=9.39 max=12.82  ||  p3_ddb3_705k: vbt>=7= 44 (fail  3 [ 6.8%]) p99=9.51 max=12.61
+  4_Fault_ASDS_V22_900     | base_7ffe_705k: vbt>=7= 47 (fail  3 [ 6.4%]) p99=8.74 max=11.97  ||  p3_ddb3_705k: vbt>=7= 44 (fail  2 [ 4.5%]) p99=8.64 max=12.23
+  7_VSFB_ASDS_Starlink_V22 | base_7ffe_705k: vbt>=7=  4 (fail  0 [ 0.0%]) p99=6.14 max=8.24  ||  p3_ddb3_705k: vbt>=7=  4 (fail  0 [ 0.0%]) p99=6.13 max=8.19
+  8_Corridor_Ext_V22       | base_7ffe_705k: vbt>=7=  8 (fail  0 [ 0.0%]) p99=7.44 max=9.67  ||  p3_ddb3_705k: vbt>=7=  8 (fail  0 [ 0.0%]) p99=7.44 max=9.56
+  9_Cape_Polar_ASDS_V22    | base_7ffe_705k: vbt>=7=  3 (fail  0 [ 0.0%]) p99=7.02 max=7.53  ||  p3_ddb3_705k: vbt>=7=  2 (fail  0 [ 0.0%]) p99=6.94 max=7.67
+  6_OODV22_Blind_360       | base_7ffe_705k: vbt>=7= 74 (fail 15 [20.3%]) p99=12.31 max=16.22  ||  p3_ddb3_705k: vbt>=7= 70 (fail 12 [17.1%]) p99=12.40 max=16.28
